@@ -225,6 +225,7 @@ pub fn generate_module() -> WatModule {
         struct Array {
             array: mut AnyrefArray,
             length: mut i32,
+            length_writable: mut i32,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
         }
@@ -768,6 +769,7 @@ pub fn generate_module() -> WatModule {
                     return Array {
                         array: new_array_tmp,
                         length: len!(new_array_tmp),
+                        length_writable: 1,
                         properties: null,
                         own_prototype: global_array_prototype
                     };
@@ -799,6 +801,7 @@ pub fn generate_module() -> WatModule {
                     return Array {
                         array: new_array,
                         length: len!(new_array),
+                        length_writable: 1,
                         properties: null,
                         own_prototype: global_array_prototype
                     };
@@ -818,6 +821,7 @@ pub fn generate_module() -> WatModule {
             return Array {
                 array: new_array,
                 length: array.length,
+                length_writable: 1,
                 properties: null,
                 own_prototype: global_array_prototype
             };
@@ -1744,6 +1748,24 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid property descriptor")));
         }
 
+        // Canonical array indices exclude leading zeroes and 2^32-1.
+        fn fs_array_index_key(key: String) -> i64 {
+            let length: i32 = key.length;
+            let digits: I32Array = key.data;
+            if length == 0 || length > 10 { return -1 as i64; }
+            if length > 1 { if digits[0] == 48 { return -1 as i64; } }
+            let result: i64 = 0;
+            let i: i32 = 0;
+            while i < length {
+                let digit: i32 = digits[i] - 48;
+                if digit < 0 || digit > 9 { return -1 as i64; }
+                result = result * (10 as i64) + (digit as i64);
+                if result > ((4294967296.0 as i64) - (2 as i64)) { return -1 as i64; }
+                i += 1;
+            }
+            return result;
+        }
+
         fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let target: anyref = first_argument_or_null(arguments);
             if is_primitive(target) { fs_invalid_descriptor(); }
@@ -1782,6 +1804,31 @@ pub fn generate_module() -> WatModule {
             let is_accessor: i32 = has_get || has_set;
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
+
+            if ref_test!(target, Array) && ref_test!(key, String) {
+                if get_data_offset_str((key as String).data) == data!("length") {
+                    let array: Array = target as Array;
+                    let new_length: i32 = array.length;
+                    // ArraySetLength performs both numeric conversions before
+                    // inspecting the current, potentially mutated descriptor.
+                    if has_value { new_length = fs_array_checked_length(value); }
+                    if is_accessor || (has_configurable && configurable) || (has_enumerable && enumerable) { fs_invalid_descriptor(); }
+                    if array.length_writable == 0 {
+                        if has_writable && writable { fs_invalid_descriptor(); }
+                        if has_value && new_length != array.length { fs_invalid_descriptor(); }
+                    }
+                    let resized: i32 = 1;
+                    if has_value && new_length != array.length { resized = fs_array_resize(array, new_length); }
+                    if has_writable && !writable { array.length_writable = 0; }
+                    if !resized { fs_invalid_descriptor(); }
+                    return target;
+                }
+                let array: Array = target as Array;
+                if array.length_writable == 0 {
+                    let index: i64 = fs_array_index_key(key as String);
+                    if index >= (array.length as i64) { fs_invalid_descriptor(); }
+                }
+            }
 
             let existing: Nullable<Property>;
             if ref_test!(key, Symbol) { existing = get_own_property_sym(target, key as Symbol); }
@@ -1922,32 +1969,91 @@ pub fn generate_module() -> WatModule {
             return new_number(0 as f64);
         }
 
-        fn ArraySetLength(array: Array, value: anyref) -> anyref {
-            let length_number: Number = ToLength(value);
-
-            if is_infinity(length_number) || is_nan(length_number) || !is_integer(length_number) {
-                let error: anyref = create_error(data!("RangeError"), create_string_from_array("Failed to set the 'length' property on 'Array': Invalid array length"));
-                throw!(JSException, error);
+        fn fs_array_checked_length(value: anyref) -> i32 {
+            // ToUint32 and ToNumber are separate observable conversions.
+            let low: i32 = ToInt32(value);
+            let unsigned: f64 = low as f64;
+            if low < 0 { unsigned = unsigned + 4294967296.0; }
+            let number: Number = ToNumber(value);
+            if number.value != unsigned {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
             }
+            // Dense storage currently uses a signed i32 length; sparse lengths
+            // above that limit remain an explicit runtime limitation.
+            return (unsigned as i64) as i32;
+        }
 
-            let lengthf64: f64 = length_number.value;
-            let new_length: i32 = trunc!(lengthf64) as i32;
-
-            return array_set_length(array, new_length);
+        fn ArraySetLength(array: Array, value: anyref, throw_on_failure: i32) -> anyref {
+            let new_length: i32 = fs_array_checked_length(value);
+            if array.length_writable == 0 && new_length != array.length {
+                if throw_on_failure { fs_invalid_descriptor(); }
+                fs_assignment_rejected();
+                return array;
+            }
+            if !fs_array_resize(array, new_length) {
+                if throw_on_failure { fs_invalid_descriptor(); }
+                fs_assignment_rejected();
+            }
+            return array;
         }
 
         fn JAWSM_TrySetArrayLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let target: anyref = first_argument_or_null(arguments);
             if ref_test!(target, Array) {
-                // This runtime synthesizes Array.length as always writable in
-                // get_own_property; readonly array lengths are not supported.
-                // Reuse the same conversion/resize path as ordinary assignment,
-                // without allocating a JS descriptor object just to inspect it.
-                ArraySetLength(target as Array, second_argument_or_null(arguments));
+                // Let the JS builtin's throwing fallback handle a read-only
+                // length without allocating a descriptor in the common case.
+                if (target as Array).length_writable == 0 { return new_boolean(0); }
+                ArraySetLength(target as Array, second_argument_or_null(arguments), 1);
                 return new_boolean(1);
             }
             // Array-like objects retain the JS property/setter fallback.
             return new_boolean(0);
+        }
+
+        // Array index descriptors may live in the optional property map.
+        // Delete configurable indices on shrink and stop at the highest
+        // non-configurable index, as required by ArraySetLength.
+        fn fs_array_resize(array: Array, requested: i32) -> i32 {
+            if requested < 0 || requested >= array.length || ref_test!(array.properties, null) {
+                array_set_length(array, requested);
+                return 1;
+            }
+            let map: PropertyMap = array.properties as PropertyMap;
+            fs_materialize_propertymap(map);
+            let old_length: i32 = array.length;
+            let limit: i32 = requested;
+            let blocked: i32 = 0;
+            let i: i32 = 0;
+            while i < map.size {
+                let entries: PropertyEntriesArray = map.entries;
+                let property: Property = entries[i] as Property;
+                let text: Nullable<String> = null;
+                if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                else { text = offset_to_string(property.key); }
+                if !ref_test!(text, null) {
+                    let index: i64 = fs_array_index_key(text as String);
+                    if index >= (requested as i64) && index < (old_length as i64) && property.flags & PROPERTY_CONFIGURABLE == 0 {
+                        if index >= (limit as i64) { limit = (index as i32) + 1; }
+                        blocked = 1;
+                    }
+                }
+                i += 1;
+            }
+            i = 0;
+            while i < map.size {
+                let entries: PropertyEntriesArray = map.entries;
+                let property: Property = entries[i] as Property;
+                let text: Nullable<String> = null;
+                if property.key < 0 { text = get_interned_string_by_key(map.interner, property.key); }
+                else { text = offset_to_string(property.key); }
+                let index: i64 = -1 as i64;
+                if !ref_test!(text, null) { index = fs_array_index_key(text as String); }
+                if index >= (limit as i64) && index < (old_length as i64) {
+                    propertymap_delete(map, property.key);
+                } else { i += 1; }
+            }
+            array_set_length(array, limit);
+            return !blocked;
         }
 
         fn array_set_length(array: Array, new_length: i32) -> Array {
@@ -2699,7 +2805,12 @@ pub fn generate_module() -> WatModule {
             // values and every multi-argument call denote actual elements.
             if count == 1 {
                 if ref_test!(arguments[0], Number) {
-                    return create_array(ToLength(arguments[0]).value as i32);
+                    let length: f64 = (arguments[0] as Number).value;
+                    let max_length: f64 = 4294967295.0;
+                    if length != length || length < 0.0 || length > max_length || length != trunc!(length) {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
+                    }
+                    return create_array(length as i32);
                 }
             }
             let result: Array = create_array(count);
@@ -4247,6 +4358,7 @@ pub fn generate_module() -> WatModule {
             return Array {
                 array: elements,
                 length: size,
+                length_writable: 1,
                 properties: null,
                 own_prototype: global_array_prototype
             };
@@ -5221,9 +5333,11 @@ pub fn generate_module() -> WatModule {
             let mut result: Nullable<Property> = null;
 
             if ref_test!(target, Array) && name == data!("length") {
+                let flags: i32 = 0;
+                if (target as Array).length_writable != 0 { flags = PROPERTY_WRITABLE; }
                 return Property {
                     value: new_number((target as Array).length as f64),
-                    flags: PROPERTY_WRITABLE,
+                    flags: flags,
                     key: 0
                 };
             }
@@ -5610,6 +5724,7 @@ pub fn generate_module() -> WatModule {
             let mut array: Array = target as Array;
 
             if index > array.length - 1 {
+                if array.length_writable == 0 { fs_assignment_rejected(); return; }
                 array = array_set_length(array, index + 1);
             }
 
@@ -5893,7 +6008,8 @@ pub fn generate_module() -> WatModule {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }
             if ref_test!(target, Array) && name == data!("length") {
-                ArraySetLength(target as Array, value);
+                if (target as Array).length_writable == 0 { fs_assignment_rejected(); return; }
+                ArraySetLength(target as Array, value, 0);
                 return;
             }
 

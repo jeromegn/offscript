@@ -92,10 +92,11 @@
       "variants": 11512,
       "status": "partial",
       "implemented": [
-        "Array constructor preserves non-Number single arguments and all multi-argument element lists"
+        "Array constructor preserves non-Number single arguments and all multi-argument element lists",
+        "Array length conversion, writable descriptor, and partial shrink around indexed descriptors"
       ],
       "remaining": [
-        "numeric length validation and sparse capacity",
+        "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",
         "remaining iteration/collection/generator work from roadmap"
       ]
     },
