@@ -1229,6 +1229,91 @@
         "runtime-failure": 3
       },
       "files_all_variants_pass": 21
+    },
+    {
+      "id": "224dd0103b4cda67754f5d7c399ae31f63fcee859bea10a9e7ce598d052a430e",
+      "label": "Bare var baseline",
+      "reference_only": false,
+      "source_revision": "83bafac45a8a6a1acfc0ecf908cc748170140383",
+      "recorded_utc": "2026-10-26T21:04:14.686186+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0e2f178a103c970117aaf88a157cef7e469a1e6dd645521ef27f1cc8ebf92b06",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-hoisted-globals-before",
+      "binary_sha256": "143451932c2f1bada8bfc7f2108d19eb1b21ef3b92429bc8a147771a156072e7",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "bfd559182dc8c9ad06b4c8c8ceafa3f64f1160e5e7852c9a4727364be70fefb6",
+      "label": "Bare var preserves bindings",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:04:14.805060+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0e2f178a103c970117aaf88a157cef7e469a1e6dd645521ef27f1cc8ebf92b06",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-hoisted-globals-after",
+      "binary_sha256": "fdef19dca7f4be4a304faaca37852d7662ca01333fec824e558695c7fe519ee7",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "b0f383db1857bdc23ab8fb877fd3fb85a22a4c62b76c783395fc8856583f5eaa",
+      "label": "Bare var global control",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:08:45.776168+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-global-code-hoisted-final",
+      "binary_sha256": "fdef19dca7f4be4a304faaca37852d7662ca01333fec824e558695c7fe519ee7",
+      "result_integrity": "sha256",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 40,
+        "runtime-failure": 3,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 11,
+        "runtime-failure": 3
+      },
+      "files_all_variants_pass": 21
     }
   ]
 }

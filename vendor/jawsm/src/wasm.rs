@@ -4694,7 +4694,10 @@ pub fn generate_module() -> WatModule {
                         // do not retain a stale second root in the scope table.
                         let entries: EntriesArray = scope.entries;
                         entries[(scope.size - 1) * 2 + 1] = null;
-                    } else {
+                    } else if var_flag & VARIABLE_FUNC != 0 || !ref_test!(value, null) {
+                        // A hoisted var declaration without an initializer
+                        // creates a binding but does not write an existing
+                        // object property or invoke its setter.
                         set_property_value(object, name, value);
                     }
                 }
@@ -4711,6 +4714,10 @@ pub fn generate_module() -> WatModule {
                             return;
                         }
                     }
+                    // Hoisting emits an undefined-valued var declaration;
+                    // any initializer is assigned at its source position.
+                    // Re-declaring a binding must not erase its value.
+                    if scope == (global_scope as Scope) && var_flag == VARIABLE_VAR && ref_test!(value, null) { return; }
                     fs_scope_write(scope, existing, value);
                 } else if flags & VARIABLE_CONST != 0 {
                     // const declaration, throw error

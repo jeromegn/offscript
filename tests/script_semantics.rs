@@ -1,6 +1,20 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn bare_var_declarations_preserve_existing_global_values() {
+    let source = r#"
+      var Object; var Infinity; var NaN; var undefined;
+      function check(ok){if(!ok)throw new Error('bare var declaration');}
+      check(typeof Object==='function' && Infinity===globalThis.Infinity);
+      check(NaN!==NaN && undefined===globalThis.undefined);
+      function parameter(x){var x; return x;}
+      check(parameter(7)===7);
+      print('bare var bindings ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "bare var bindings ok\n");
+}
+
+#[test]
 fn global_lexicals_shadow_configurable_intrinsic_properties() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('global lexical');}

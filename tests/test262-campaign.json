@@ -57,7 +57,8 @@
         "global var/function bindings share object properties; resolve dynamic global properties",
         "intrinsic global object properties, mutable bindings, and captured runtime error constructors and prototypes",
         "global lexical bindings shadow configurable object properties and reject restricted or declared global names",
-        "mutable class declaration bindings"
+        "mutable class declaration bindings",
+        "bare global var redeclarations preserve existing values and do not invoke setters"
       ],
       "remaining": [
         "complete global declaration instantiation, temporal dead zones and deletion semantics",

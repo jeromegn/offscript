@@ -87,3 +87,12 @@ fn global_lexical_binding_respects_existing_property_attributes() {
     assert_eq!(restricted.status, "throw");
     assert_eq!(restricted.error_type.as_deref(), Some("SyntaxError"));
 }
+
+#[test]
+fn bare_global_var_does_not_set_an_existing_accessor() {
+    let result = run(
+        "var existingAccessor; if (existingAccessor !== 42 || calls !== 0) throw 0;",
+        "var calls=0; Object.defineProperty(globalThis, 'existingAccessor', {configurable:true, get:function(){return 42;}, set:function(){calls++;}});",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+}
