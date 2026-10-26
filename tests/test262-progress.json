@@ -4674,6 +4674,122 @@
         "pass": 40
       },
       "files_all_variants_pass": 20
+    },
+    {
+      "id": "bde7fac799a8c2f03c406b556f6390616dce19904ecad0dd96491866601505a5",
+      "label": "Bound function metadata before",
+      "reference_only": false,
+      "source_revision": "3beb42f15e4e2593f5e8cd2e2a245cc89e234083",
+      "recorded_utc": "2026-10-26T23:44:06.070521+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0883faf59942c27da8944526f0bd88bf7cf224f6b02af0dc7fefe41175336db0",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-bound-before",
+      "binary_sha256": "ceec019dcbc3e0679503e72b487b9638b91e182a66fe9f8558ca673eb1ded920",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "runtime-failure": 16,
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "1c358394c255d88a0643b1701346e4faa8b8b87535137078430c52325fb62428",
+      "label": "Bound function metadata",
+      "reference_only": false,
+      "source_revision": "5e8d6cef60c0c3aef9b10c1418e5c22ac1fc57f2",
+      "recorded_utc": "2026-10-26T23:44:06.105423+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0883faf59942c27da8944526f0bd88bf7cf224f6b02af0dc7fefe41175336db0",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-bound-after",
+      "binary_sha256": "4a983c93e7e9c4345003428538acaeccd51213865543ee606b0f63d9ee2671e8",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 12,
+        "runtime-failure": 6
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 6
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "4d0192905c07380dae5af3dd536cfbf5cb5af4aa9b6fd028fdbbfab8f2bc5d65",
+      "label": "Bound construction before",
+      "reference_only": false,
+      "source_revision": "3beb42f15e4e2593f5e8cd2e2a245cc89e234083",
+      "recorded_utc": "2026-10-26T23:44:06.141246+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cc8b8fbfcb9d1bcd93a51baf5cfcb26f5c3c902d2242d419a802f67d496e6deb",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-bound-construct-before",
+      "binary_sha256": "ceec019dcbc3e0679503e72b487b9638b91e182a66fe9f8558ca673eb1ded920",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "runtime-failure": 6,
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 6
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "3a34b0fdbe43808fc027496fefac7f794af30d3c19a8fa402c376656429ab903",
+      "label": "Bound construction",
+      "reference_only": false,
+      "source_revision": "5e8d6cef60c0c3aef9b10c1418e5c22ac1fc57f2",
+      "recorded_utc": "2026-10-26T23:44:06.177323+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cc8b8fbfcb9d1bcd93a51baf5cfcb26f5c3c902d2242d419a802f67d496e6deb",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-bound-construct-after",
+      "binary_sha256": "4a983c93e7e9c4345003428538acaeccd51213865543ee606b0f63d9ee2671e8",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 6,
+        "runtime-failure": 4
+      },
+      "positive": {
+        "pass": 6,
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 3
     }
   ]
 }

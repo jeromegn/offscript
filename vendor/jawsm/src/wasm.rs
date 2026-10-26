@@ -179,6 +179,15 @@ pub fn generate_module() -> WatModule {
             strict: mut i32,
         }
 
+        // Materialized only by Function.prototype.bind; ordinary functions do
+        // not pay for a bound target, argument list, or receiver field.
+        struct BoundFunctionRecord {
+            target: Function,
+            bound_this: anyref,
+            bound_arguments: JSArgs,
+            bound_function: mut Nullable<Function>,
+        }
+
         // struct Class {
         //     constructor: Nullable<JSFunc>,
         //
@@ -4509,24 +4518,76 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(this as Function, new_this, rest, null);
         }
 
-        fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // TODO: throw error if this is not true?
-            if len!(arguments) > 0 && ref_test!(this, Function) {
-                let function: Function = this as Function;
-                let new_function: Function = Function {
-                    scope: function.scope,
-                    func: function.func,
-                    this: arguments[0],
-                    properties: clone_propertymap(fs_function_properties(function)),
-                    own_prototype: function.own_prototype,
-                    builtin: function.builtin,
-                    strict: function.strict,
-                };
-
-                return new_function;
+        fn BoundFunction_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
+            let bound_arguments: JSArgs = bound.bound_arguments;
+            let count: i32 = len!(bound_arguments);
+            let forwarded: JSArgs = arguments;
+            if count != 0 {
+                let length: i32 = len!(arguments);
+                if count > 2147483647 - length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many arguments"))); }
+                forwarded = [null; count + length];
+                array_copy(JSArgs, JSArgs, forwarded, 0, bound_arguments, 0, count);
+                if length != 0 { array_copy(JSArgs, JSArgs, forwarded, count, arguments, 0, length); }
             }
+            if is_new_target(meta) {
+                let new_target: anyref = (meta as FunctionMetadata).new_target;
+                let self_function: Function = bound.bound_function as Function;
+                let target_function: Function = new_target as Function;
+                if target_function == self_function { new_target = bound.target; }
+                return fs_call_explicit(bound.target, this, forwarded, create_function_metadata(new_target));
+            }
+            return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
+        }
 
-            return this;
+        fn Function_bind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !ref_test!(this, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("bind target is not callable")));
+            }
+            let target: Function = this as Function;
+            let count: i32 = len!(arguments);
+            let bound_count: i32 = 0;
+            if count > 1 { bound_count = count - 1; }
+            let bound_arguments: JSArgs = create_arguments_0();
+            if bound_count != 0 {
+                bound_arguments = [null; bound_count];
+                array_copy(JSArgs, JSArgs, bound_arguments, 0, arguments, 1, bound_count);
+            }
+            let bound: BoundFunctionRecord = BoundFunctionRecord {
+                target: target, bound_this: first_argument_or_null(arguments), bound_arguments: bound_arguments, bound_function: null,
+            };
+            let bound_scope: Scope = new_scope(null);
+            bound_scope.entries = [bound; 1];
+            let result: Function = new_function(bound_scope, BoundFunction_invoke, null);
+            result.builtin = 1 | 8 | 16 | (target.builtin & 2);
+            result.own_prototype = target.own_prototype;
+            bound.bound_function = result;
+
+            // SetFunctionLength reads an own length before Get(target, "name").
+            let length: f64 = 0.0;
+            let own_length: Nullable<Property> = get_own_property(target, data!("length"));
+            if !ref_test!(own_length, null) {
+                let value: anyref = get_value_of_property(own_length, target);
+                if ref_test!(value, Number) {
+                    let number: f64 = (value as Number).value;
+                    if number > 0.0 {
+                        if number == f64::INFINITY { length = number; }
+                        else {
+                            length = trunc!(number) - (bound_count as f64);
+                            if length < 0.0 { length = 0.0; }
+                        }
+                    }
+                }
+            }
+            let name_value: anyref = get_property_value(target, data!("name"));
+            let name: String = create_string_from_array("");
+            if ref_test!(name_value, String) || ref_test!(name_value, StaticString) { name = ToString(name_value); }
+            let bound_name: String = add_strings(create_string_from_array("bound "), name);
+            result.properties = create_propertymap();
+            set_property(result, data!("length"), Property { value: new_number(length), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(result, data!("name"), Property { value: bound_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+            return result;
         }
 
         fn Function_bind_simple(function: anyref, this: anyref) -> anyref {
@@ -6327,6 +6388,17 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not a constructor")));
             }
             return function;
+        }
+
+        // Direct new on a bound constructor delegates allocation to the
+        // target; a bound function's own prototype property is irrelevant.
+        fn fs_constructor_prototype(function: Function) -> anyref {
+            let target: Function = function;
+            while target.builtin & 16 != 0 {
+                let entries: EntriesArray = target.scope.entries;
+                target = (entries[0] as BoundFunctionRecord).target;
+            }
+            return get_property_value(target, data!("prototype"));
         }
 
         fn create_object() -> Object {
@@ -9415,7 +9487,7 @@ pub fn generate_module() -> WatModule {
                 return 0 as i31ref;
             }
 
-            let target_prototype_anyref: anyref = get_property_value(constructor, data!("prototype"));
+            let target_prototype_anyref: anyref = fs_constructor_prototype(constructor as Function);
             // is it possible to define a local of ref type and not assign anything right away?
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;

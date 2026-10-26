@@ -2414,11 +2414,8 @@ impl WasmTranslator {
         let prototype_instructions = vec![
             W::call("$fs_require_constructor"),
             W::local_tee(&constructor),
-            W::I32Const(self.insert_data_string("prototype").0),
-            W::call("$get_property"),
-            W::local_get(&constructor),
             W::ref_cast(WasmType::r#ref("$Function")),
-            W::call("$get_value_of_property"),
+            W::call("$fs_constructor_prototype"),
             W::local_set(&prototype_local),
             // Inherited methods must be visible while the constructor runs.
             W::local_get(&new_instance),
