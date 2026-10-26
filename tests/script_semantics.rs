@@ -1,6 +1,48 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn numeric_predicates_distinguish_coercing_globals_from_number_methods() {
+    let source = r#"
+      var checks=0; function check(ok){checks++;if(!ok)throw new Error('numeric predicate '+checks);}
+      check(isNaN(undefined) && isNaN('x') && !isNaN('3'));
+      check(isFinite(null) && isFinite('3') && !isFinite(undefined) && !isFinite(Infinity));
+      check(Number.isNaN(NaN) && !Number.isNaN('x') && !Number.isNaN(new Number(NaN)));
+      check(Number.isFinite(0) && !Number.isFinite(null) && !Number.isFinite(Infinity));
+      check(Number.isInteger(-0) && !Number.isInteger(Infinity) && !Number.isInteger(1.5));
+      check(Number.isSafeInteger(9007199254740991) && !Number.isSafeInteger(9007199254740992));
+      var calls=0; var object={valueOf:function(){calls++;return 3;}};
+      check(isFinite(object) && calls===1);
+      check(!Number.isFinite(object) && calls===1);
+      var threw=0;
+      try{isNaN(Symbol());}catch(e){if(e instanceof TypeError)threw++;}
+      try{isFinite(1n);}catch(e){if(e instanceof TypeError)threw++;}
+      try{new isNaN();}catch(e){if(e instanceof TypeError)threw++;}
+      check(threw===3);
+      check(isNaN.name==='isNaN' && isNaN.length===1);
+      check(!Object.prototype.hasOwnProperty.call(isNaN,'prototype'));
+      print('numeric predicates ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "numeric predicates ok\n");
+}
+
+#[test]
+fn identifier_assignment_resolves_before_evaluating_the_rhs() {
+    let source = r#"
+      'use strict';
+      var observed=0;
+      function rhs(){observed++; globalThis.createdOnRhs=5; return 7;}
+      var threw=false;
+      try { createdOnRhs=rhs(); } catch(e) { threw=e instanceof ReferenceError; }
+      if(!threw || observed!==1 || globalThis.createdOnRhs!==5) throw new Error('reference timing');
+      var current=1;
+      current += (current=4);
+      if(current!==5)throw new Error('compound ordering');
+      print('reference timing ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "reference timing ok\n");
+}
+
+#[test]
 fn binding_failures_throw_intrinsic_error_objects() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('binding error');}

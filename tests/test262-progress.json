@@ -194,6 +194,85 @@
         "unsupported-compiler": 5
       },
       "files_all_variants_pass": 7
+    },
+    {
+      "id": "447ff1cbbfd4273fa9e90997ceb90ab2751515ebc5e6fd2ef787e2a8d0d4acab",
+      "label": "Numeric predicates before",
+      "reference_only": false,
+      "source_revision": "931fedf0fb3ba2070d47bc9c5d1217e4c388b22e",
+      "recorded_utc": "2026-10-26T19:51:21.962060+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fe14d249b5252e3b3df71af66641ecc6723e485b4a2422871a01bfa280b1e023",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-predicates-before",
+      "binary_sha256": "d191aded9284c6d87592aa37c38cec531be7ec13290940c119ef1c46cd590c0c",
+      "files": 64,
+      "variants": 128,
+      "statuses": {
+        "runtime-failure": 128
+      },
+      "positive": {
+        "runtime-failure": 128
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "82624dd8263ee3e6bc812bf97a7f2c7fa23a73d9567d147828b9ef8037fd0f30",
+      "label": "Captured assignment references",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T19:51:22.011573+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "09f8da3309fa507fe7014e2c55cc4682f4c3afa0604f13badd9e4be290778080",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-identifiers-reference",
+      "binary_sha256": "dc25a2d7b39f1fad0206efa006a628eb17c3cb30594fd589937472d10399c795",
+      "files": 14,
+      "variants": 22,
+      "statuses": {
+        "pass": 17,
+        "unsupported-compiler": 5
+      },
+      "positive": {
+        "pass": 14,
+        "unsupported-compiler": 5
+      },
+      "files_all_variants_pass": 9
+    },
+    {
+      "id": "46d8a778e5af46c279f0b131cab13bad93cfb9eb65c0f6e37e3e313dc5c28a2a",
+      "label": "Numeric predicates implemented",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T19:53:23.021208+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fe14d249b5252e3b3df71af66641ecc6723e485b4a2422871a01bfa280b1e023",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-predicates-after",
+      "binary_sha256": "dc25a2d7b39f1fad0206efa006a628eb17c3cb30594fd589937472d10399c795",
+      "files": 64,
+      "variants": 128,
+      "statuses": {
+        "runtime-failure": 24,
+        "pass": 104
+      },
+      "positive": {
+        "pass": 104,
+        "runtime-failure": 24
+      },
+      "files_all_variants_pass": 52
     }
   ]
 }

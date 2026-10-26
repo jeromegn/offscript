@@ -45,7 +45,8 @@
         "lexical function strictness",
         "strictness restoration across calls and guest exceptions",
         "independent REPL cell directives",
-        "intrinsic ReferenceError/TypeError/SyntaxError objects for binding failures"
+        "intrinsic ReferenceError/TypeError/SyntaxError objects for binding failures",
+        "identifier assignment resolves the binding reference before RHS evaluation"
       ],
       "remaining": [
         "global object/environment binding integration",
@@ -65,7 +66,14 @@
       "files": 3385,
       "title": "Scalar builtins, strings, JSON and Date",
       "variants": 6754,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "coercing global isNaN/isFinite and non-coercing Number numeric predicates"
+      ],
+      "remaining": [
+        "ordinary property descriptor correctness for builtin metadata",
+        "Number constants and remaining scalar builtin work from roadmap"
+      ]
     },
     "04-iteration": {
       "files": 5846,

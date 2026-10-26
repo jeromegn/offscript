@@ -2369,8 +2369,11 @@ impl WasmTranslator {
         match target {
             AssignTarget::Identifier(identifier) => {
                 let offset = self.add_identifier(identifier);
-                (vec![], vec![W::local_get("$scope"), W::i32_const(offset), W::call("$get_variable")],
-                 vec![W::local_get("$scope"), W::i32_const(offset), W::local_get(value), W::call("$assign_variable")])
+                let reference = self.current_function().add_local("$binding_reference",
+                    WasmType::Ref("$Scope".into(), Nullable::True));
+                (vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference)],
+                 vec![W::local_get(&reference), W::i32_const(offset), W::call("$fs_get_binding_reference")],
+                 vec![W::local_get(&reference), W::i32_const(offset), W::local_get(value), W::call("$fs_put_binding_reference")])
             }
             AssignTarget::Access(PropertyAccess::Simple(access)) => {
                 let receiver = self.current_function().add_local("$receiver", WasmType::Anyref);

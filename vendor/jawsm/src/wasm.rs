@@ -1970,6 +1970,55 @@ pub fn generate_module() -> WatModule {
             return value == floor!(value);
         }
 
+        fn fs_require_call(meta: anyref) {
+            if is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function is not a constructor")));
+            }
+        }
+
+        fn Global_isNaN(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(is_nan(ToNumber(first_argument_or_null(arguments))));
+        }
+
+        fn Global_isFinite(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = ToNumber(first_argument_or_null(arguments));
+            return new_boolean(!is_nan(number) && !is_infinity(number));
+        }
+
+        fn Number_isNaN(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, Number) { return new_boolean(0); }
+            return new_boolean(is_nan(value as Number));
+        }
+
+        fn Number_isFinite(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, Number) { return new_boolean(0); }
+            let number: Number = value as Number;
+            return new_boolean(!is_nan(number) && !is_infinity(number));
+        }
+
+        fn Number_isInteger(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, Number) { return new_boolean(0); }
+            let number: Number = value as Number;
+            return new_boolean(!is_nan(number) && !is_infinity(number) && is_integer(number));
+        }
+
+        fn Number_isSafeInteger(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, Number) { return new_boolean(0); }
+            let number: Number = value as Number;
+            let maximum: f64 = 9007199254740991.0;
+            return new_boolean(is_integer(number) && number.value >= -maximum && number.value <= maximum);
+        }
+
         fn ToInteger(target: anyref) -> Number {
             let number: Number = ToNumber(target);
             let value: f64 = number.value;
@@ -4092,6 +4141,15 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        fn fs_named_builtin(callable: Function, name: i32, arity: i32) -> Function {
+            callable.builtin = 1;
+            // Non-constructible builtins must not lazily acquire a .prototype.
+            callable.properties = create_propertymap();
+            set_property(callable, data!("name"), Property { value: ToString(offset_to_string(name)), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(callable, data!("length"), Property { value: new_number(arity as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            return callable;
+        }
+
         fn create_object() -> Object {
             return Object {
                 properties: create_propertymap(),
@@ -4262,6 +4320,31 @@ pub fn generate_module() -> WatModule {
             } else {
                 throw!(JSException, create_error(data!("ReferenceError"), ToString(offset_to_string(name))));
             }
+        }
+
+        // A Reference remembers its environment before RHS evaluation. Never
+        // resolve an originally missing identifier again after RHS side effects.
+        fn fs_resolve_binding(scope: Scope, name: i32) -> Nullable<Scope> {
+            let current: Nullable<Scope> = scope;
+            while !ref_test!(current, null) {
+                if variablemap_get(current as Scope, name) >= 0 { return current; }
+                current = current.parent;
+            }
+            return null;
+        }
+
+        fn fs_get_binding_reference(scope: Nullable<Scope>, name: i32) -> anyref {
+            if ref_test!(scope, null) { throw!(JSException, create_reference_error(name)); }
+            return get_variable(scope as Scope, name);
+        }
+
+        fn fs_put_binding_reference(scope: Nullable<Scope>, name: i32, value: anyref) {
+            if ref_test!(scope, null) {
+                if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
+                declare_variable(global_scope as Scope, name, value, VARIABLE_VAR);
+                return;
+            }
+            assign_variable(scope as Scope, name, value);
         }
 
         fn delete_variable(scope: Scope, name: i32) {
@@ -7922,6 +8005,12 @@ pub fn generate_module() -> WatModule {
             let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
             set_property(number_constructor, data!("parseInt"), create_property(parse_int));
+            declare_variable(global_scope as Scope, data!("isNaN"), fs_named_builtin(new_function(global_scope as Scope, Global_isNaN, null), data!("isNaN"), 1), VARIABLE_VAR);
+            declare_variable(global_scope as Scope, data!("isFinite"), fs_named_builtin(new_function(global_scope as Scope, Global_isFinite, null), data!("isFinite"), 1), VARIABLE_VAR);
+            set_property(number_constructor, data!("isNaN"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isNaN, null), data!("isNaN"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(number_constructor, data!("isFinite"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isFinite, null), data!("isFinite"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(number_constructor, data!("isInteger"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isInteger, null), data!("isInteger"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(number_constructor, data!("isSafeInteger"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isSafeInteger, null), data!("isSafeInteger"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             setup_object_constructor(object_constructor);
 
