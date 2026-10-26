@@ -196,6 +196,21 @@ pub fn generate_module() -> WatModule {
             value: mut anyref,
         }
 
+        // ArrayBuffer's backing bytes are packed Wasm GC storage, shared by
+        // its DataView objects and retained only while either remains live.
+        type ArrayBufferBytes = [mut i8];
+        struct ArrayBufferRecord {
+            bytes: mut ArrayBufferBytes,
+            max_byte_length: i32,
+            resizable: i32,
+        }
+        struct DataViewRecord {
+            buffer: Object,
+            byte_offset: i32,
+            byte_length: i32,
+            length_tracking: i32,
+        }
+
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
         // JS object before and after materialization, including in getters.
@@ -343,6 +358,8 @@ pub fn generate_module() -> WatModule {
         static mut global_string_prototype: Nullable<Object> = null;
         static mut global_bigint_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
+        static mut global_arraybuffer_prototype: Nullable<Object> = null;
+        static mut global_dataview_prototype: Nullable<Object> = null;
         static mut fs_reference_error_constructor: Nullable<Function> = null;
         static mut fs_type_error_constructor: Nullable<Function> = null;
         static mut fs_range_error_constructor: Nullable<Function> = null;
@@ -2256,6 +2273,222 @@ pub fn generate_module() -> WatModule {
             return min_num(integer, length);
         }
 
+        // ToIndex returns an exact nonnegative integer. This storage backend
+        // currently supports i32-sized allocations; larger valid ECMA indices
+        // fail as allocation limits rather than wrapping or trapping.
+        fn fs_binary_to_index(value: anyref) -> i32 {
+            if ref_test!(value, null) { return 0; }
+            let integer: Number = ToIntegerOrInfinity(value);
+            if integer.value < 0.0 || integer.value > (2147483647 as f64) || is_infinity(integer) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid byte index")));
+            }
+            return integer.value as i32;
+        }
+
+        fn fs_arraybuffer_record(value: anyref) -> ArrayBufferRecord {
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                if ref_test!(record, ArrayBufferRecord) { return record as ArrayBufferRecord; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer receiver required")));
+        }
+
+        fn fs_dataview_record(value: anyref) -> DataViewRecord {
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                if ref_test!(record, DataViewRecord) { return record as DataViewRecord; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView receiver required")));
+        }
+
+        fn fs_binary_prototype(meta: anyref, fallback: anyref) -> anyref {
+            let new_target: anyref = (meta as FunctionMetadata).new_target;
+            let prototype: anyref = get_property_value(new_target, data!("prototype"));
+            if is_object(prototype) { return prototype; }
+            return fallback;
+        }
+
+        fn ArrayBuffer_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer requires new"))); }
+            let length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let maximum: i32 = length;
+            let resizable: i32 = 0;
+            if len!(arguments) > 1 {
+                let options: anyref = arguments[1];
+                if is_object(options) {
+                    let requested: anyref = get_property_value(options, data!("maxByteLength"));
+                    if !ref_test!(requested, null) {
+                        maximum = fs_binary_to_index(requested);
+                        resizable = 1;
+                        if maximum < length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid maximum byte length"))); }
+                    }
+                }
+            }
+            let prototype: anyref = fs_binary_prototype(meta, global_arraybuffer_prototype);
+            let bytes: ArrayBufferBytes = [0; length];
+            let result: Object = create_object();
+            result.own_prototype = prototype;
+            result.value = ArrayBufferRecord { bytes: bytes, max_byte_length: maximum, resizable: resizable };
+            return result;
+        }
+
+        fn ArrayBuffer_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(this).bytes;
+            return new_number(len!(bytes) as f64);
+        }
+        fn ArrayBuffer_maxByteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_arraybuffer_record(this).max_byte_length as f64);
+        }
+        fn ArrayBuffer_resizable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_arraybuffer_record(this).resizable);
+        }
+        fn ArrayBuffer_resize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            if record.resizable == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Buffer is not resizable"))); }
+            let new_length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            if new_length > record.max_byte_length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum byte length exceeded"))); }
+            // Allocation occurs only for an actual resize; views retain the
+            // record and thus observe the new buffer without copying aliases.
+            let old: ArrayBufferBytes = record.bytes;
+            let old_length: i32 = len!(old);
+            if new_length != old_length {
+                let next: ArrayBufferBytes = [0; new_length];
+                let copy_length: i32 = old_length;
+                if new_length < copy_length { copy_length = new_length; }
+                array_copy(ArrayBufferBytes, ArrayBufferBytes, next, 0, old, 0, copy_length);
+                record.bytes = next;
+            }
+            return null;
+        }
+        fn ArrayBuffer_isView(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if ref_test!(value, Object) { return new_boolean(ref_test!((value as Object).value, DataViewRecord)); }
+            return new_boolean(0);
+        }
+
+        fn DataView_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView requires new"))); }
+            let buffer: anyref = first_argument_or_null(arguments);
+            let record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
+            let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+            let current: ArrayBufferBytes = record.bytes;
+            let length: i32 = len!(current);
+            if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
+            let view_length: i32 = length - offset;
+            let tracking: i32 = record.resizable;
+            if len!(arguments) > 2 {
+                if !ref_test!(arguments[2], null) {
+                    view_length = fs_binary_to_index(arguments[2]);
+                    tracking = 0;
+                    // Conversion can run user code that resizes the buffer.
+                    current = record.bytes;
+                    length = len!(current);
+                    if offset > length || view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
+                }
+            }
+            let result: Object = create_object();
+            result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking };
+            return result;
+        }
+        fn fs_dataview_length_for(view: DataViewRecord, bytes: ArrayBufferBytes) -> i32 {
+            let size: i32 = len!(bytes);
+            if view.byte_offset > size { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
+            if view.length_tracking != 0 { return size - view.byte_offset; }
+            if view.byte_length > size - view.byte_offset { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
+            return view.byte_length;
+        }
+        fn fs_dataview_length(view: DataViewRecord) -> i32 {
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            return fs_dataview_length_for(view, bytes);
+        }
+        fn DataView_buffer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_dataview_record(this).buffer;
+        }
+        fn DataView_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_dataview_length(fs_dataview_record(this)) as f64);
+        }
+        fn DataView_byteOffset(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            fs_dataview_length(view);
+            return new_number(view.byte_offset as f64);
+        }
+        fn fs_dataview_get_byte(this: anyref, arguments: JSArgs) -> i32 {
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            // Offset coercion can resize the backing buffer; fetch it only
+            // afterwards, and use the same reference for bounds and the read.
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            if index >= fs_dataview_length_for(view, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            return bytes[view.byte_offset + index] as i32;
+        }
+        fn DataView_getUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_dataview_get_byte(this, arguments) as f64);
+        }
+        fn DataView_getInt8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: i32 = fs_dataview_get_byte(this, arguments);
+            if value >= 128 { value = value - 256; }
+            return new_number(value as f64);
+        }
+        fn DataView_setUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let number: i32 = ToInt32(second_argument_or_null(arguments));
+            // Value conversion may resize; retrieve storage after it completes.
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            if index >= fs_dataview_length_for(view, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            bytes[view.byte_offset + index] = number;
+            return null;
+        }
+
+        fn fs_binary_getter(target: Object, name: i32, getter: Function) {
+            set_property(target, name, Property {
+                value: AccessorMethod { get: getter, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
+        fn fs_setup_binary_globals() {
+            let arraybuffer: Function = fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_constructor, null), data!("ArrayBuffer"), 1);
+            let arraybuffer_prototype: Object = create_object();
+            global_arraybuffer_prototype = arraybuffer_prototype;
+            set_property(arraybuffer, data!("prototype"), create_bare_property(arraybuffer_prototype));
+            set_property(arraybuffer_prototype, data!("constructor"), Property { value: arraybuffer, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            fs_binary_getter(arraybuffer_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_byteLength, null), data!("get byteLength"), 0));
+            fs_binary_getter(arraybuffer_prototype, data!("maxByteLength"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_maxByteLength, null), data!("get maxByteLength"), 0));
+            fs_binary_getter(arraybuffer_prototype, data!("resizable"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_resizable, null), data!("get resizable"), 0));
+            set_property(arraybuffer_prototype, data!("resize"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_resize, null), data!("resize"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(arraybuffer, data!("isView"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_isView, null), data!("isView"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(arraybuffer_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("ArrayBuffer"), 11), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, data!("ArrayBuffer"), arraybuffer, VARIABLE_VAR);
+
+            let dataview: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_constructor, null), data!("DataView"), 1);
+            let dataview_prototype: Object = create_object();
+            global_dataview_prototype = dataview_prototype;
+            set_property(dataview, data!("prototype"), create_bare_property(dataview_prototype));
+            set_property(dataview_prototype, data!("constructor"), Property { value: dataview, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            fs_binary_getter(dataview_prototype, data!("buffer"), fs_named_builtin(new_function(global_scope as Scope, DataView_buffer, null), data!("get buffer"), 0));
+            fs_binary_getter(dataview_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, DataView_byteLength, null), data!("get byteLength"), 0));
+            fs_binary_getter(dataview_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, DataView_byteOffset, null), data!("get byteOffset"), 0));
+            set_property(dataview_prototype, data!("getUint8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getUint8, null), data!("getUint8"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getInt8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getInt8, null), data!("getInt8"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setUint8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setUint8, null), data!("setUint8"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setInt8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setUint8, null), data!("setInt8"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(dataview_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("DataView"), 8), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
+        }
+
         fn ToIntegerOrInfinity(value: anyref) -> Number {
             let number: Number = ToNumber(value);
             if is_nan(number) || (number.value == 0 as f64) {
@@ -3448,26 +3681,21 @@ pub fn generate_module() -> WatModule {
             return create_string_from_array(data);
         }
 
+        fn fs_string_wrapper_value(value: anyref) -> anyref {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
+            if ref_test!(value, Object) {
+                let inner: anyref = (value as Object).value;
+                if ref_test!(inner, String) || ref_test!(inner, StaticString) { return inner; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String receiver required")));
+        }
+
         fn String_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if ref_test!(this, String) || ref_test!(this, StaticString) {
-                return this;
-            }
-
-            if ref_test!(this, Object) {
-                return ToString((this as Object).value);
-            }
-
-            return null;
+            return fs_string_wrapper_value(this);
         }
 
         fn String_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if ref_test!(this, Object) {
-                if !ref_test!((this as Object).value, null) {
-                    return (this as Object).value;
-                }
-            }
-
-            return this;
+            return fs_string_wrapper_value(this);
         }
 
         fn Object_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -5603,6 +5831,19 @@ pub fn generate_module() -> WatModule {
             }
 
             return arg2;
+        }
+
+        // Pattern lowering clones its source before removing selected keys.
+        // Binary internal slots must not escape into the ordinary rest object.
+        fn fs_finalize_object_rest(value: anyref) -> anyref {
+            if ref_test!(value, Object) {
+                let object: Object = value as Object;
+                if ref_test!(object.value, ArrayBufferRecord) || ref_test!(object.value, DataViewRecord) {
+                    object.value = null;
+                    object.own_prototype = global_object_prototype;
+                }
+            }
+            return value;
         }
 
         fn get_array_rest(obj: anyref, i: i32) -> anyref {
@@ -8447,6 +8688,7 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("NaN"), create_bare_property(new_number(f64::NAN)));
 
             setup_object_constructor(object_constructor);
+            fs_setup_binary_globals();
 
             global_this = create_global_this();
             let scope: Scope = global_scope as Scope;

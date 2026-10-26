@@ -1399,6 +1399,182 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 35
+    },
+    {
+      "id": "c58ccc63fc5dd2a4ed8668ad6885153b168ab0ea9989c7115ed5a912296ad609",
+      "label": "ArrayBuffer before",
+      "reference_only": false,
+      "source_revision": "22217d71a04e22cdde898863834608ff43b5f439",
+      "recorded_utc": "2026-10-26T21:17:28.037647+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6108f7088f9b2858e8a6493fa30924c672515f773a2fe9c1f74c79797b5262f2",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-arraybuffer-foundation-before",
+      "binary_sha256": "42286b51b4e7200dac3d014a10cb4856e64929a66b130fa8c82e4858a9766f1d",
+      "result_integrity": "sha256",
+      "files": 19,
+      "variants": 38,
+      "statuses": {
+        "runtime-failure": 36,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "runtime-failure": 36
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "710c6b9a1b56b7b674ed4b55f18ed2a859d2ef536f439208a818d2ff3dc7b595",
+      "label": "ArrayBuffer byte storage",
+      "reference_only": false,
+      "source_revision": "5a764a680aa7ee358e50093c3b133427af5b6112",
+      "recorded_utc": "2026-10-26T21:17:28.073267+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6108f7088f9b2858e8a6493fa30924c672515f773a2fe9c1f74c79797b5262f2",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-arraybuffer-foundation-v4",
+      "binary_sha256": "957b7244bcc567239e64f8ccedf11b8447e8601acc732f715d8cb61a8f6a86e8",
+      "result_integrity": "sha256",
+      "files": 19,
+      "variants": 38,
+      "statuses": {
+        "pass": 32,
+        "harness-blocked": 2,
+        "runtime-failure": 4
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 32,
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 16
+    },
+    {
+      "id": "5b060ca19ed49ec0618cdace900b80274662115eae2814ff0e34fc19a25301f7",
+      "label": "DataView byte access before",
+      "reference_only": false,
+      "source_revision": "22217d71a04e22cdde898863834608ff43b5f439",
+      "recorded_utc": "2026-10-26T21:17:28.111482+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e39e48bacf585defbd4e22ff6e2e745852d748e777d23f007c3752b2cdd96d07",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-dataview-u8-before",
+      "binary_sha256": "42286b51b4e7200dac3d014a10cb4856e64929a66b130fa8c82e4858a9766f1d",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "runtime-failure": 16
+      },
+      "positive": {
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "a4d0d2806646ab193ca22d1e38aad477d420a124d5288ca20b5f9e687cf1d6d4",
+      "label": "DataView byte access",
+      "reference_only": false,
+      "source_revision": "5a764a680aa7ee358e50093c3b133427af5b6112",
+      "recorded_utc": "2026-10-26T21:17:28.148031+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e39e48bacf585defbd4e22ff6e2e745852d748e777d23f007c3752b2cdd96d07",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-dataview-u8-v4",
+      "binary_sha256": "957b7244bcc567239e64f8ccedf11b8447e8601acc732f715d8cb61a8f6a86e8",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "pass": 14,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 14,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "4683cc68e26ed2a73202d9c390bf188ac56c2900a76eb4d6123d8672c2456002",
+      "label": "ArrayBuffer integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:20:21.842745+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6108f7088f9b2858e8a6493fa30924c672515f773a2fe9c1f74c79797b5262f2",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-arraybuffer-foundation-integrated",
+      "binary_sha256": "52e586a2dda7fad04335698a20daee4b7c46dc4d9653cf55e6783195b5d0b17f",
+      "result_integrity": "sha256",
+      "files": 19,
+      "variants": 38,
+      "statuses": {
+        "pass": 32,
+        "harness-blocked": 2,
+        "runtime-failure": 4
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 32,
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 16
+    },
+    {
+      "id": "af49a7ad37f3261cb4c96aa21b60c55dea14a90764d627380b440ecf4cc6288c",
+      "label": "DataView byte access integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:20:21.876704+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e39e48bacf585defbd4e22ff6e2e745852d748e777d23f007c3752b2cdd96d07",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-dataview-u8-integrated",
+      "binary_sha256": "52e586a2dda7fad04335698a20daee4b7c46dc4d9653cf55e6783195b5d0b17f",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "pass": 14,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 14,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 7
     }
   ]
 }

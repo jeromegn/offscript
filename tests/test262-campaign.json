@@ -108,7 +108,16 @@
       "files": 2991,
       "title": "ArrayBuffer, DataView and typed arrays",
       "variants": 5936,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "Wasm GC-backed ArrayBuffer storage and initial DataView byte operations"
+      ],
+      "remaining": [
+        "typed arrays, buffer detachment and transfer",
+        "ArrayBuffer slice and species",
+        "multibyte DataView operations",
+        "large sparse buffers and remaining binary semantics"
+      ]
     },
     "06-async": {
       "files": 3650,

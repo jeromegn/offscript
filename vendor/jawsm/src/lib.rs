@@ -419,6 +419,7 @@ impl WasmTranslator {
                                 W::local_get("$scope"),
                                 W::I32Const(offset),
                                 W::local_get(&current_argument),
+                                W::call("$fs_finalize_object_rest"),
                                 W::I32Const(var_type.clone().unwrap().to_i32()),
                                 W::call("$declare_variable"),
                             ]);
@@ -461,7 +462,7 @@ impl WasmTranslator {
                             );
                         }
                         ObjectPatternElement::AssignmentRestPropertyAccess { access } => {
-                            let assign_instructions = vec![W::local_get(&current_argument)];
+                            let assign_instructions = vec![W::local_get(&current_argument), W::call("$fs_finalize_object_rest")];
 
                             result.append(
                                 &mut self
