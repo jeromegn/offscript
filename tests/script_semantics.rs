@@ -1,6 +1,27 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn binding_failures_throw_intrinsic_error_objects() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('binding error');}
+      var reached=0;
+      try { missingBinding; } catch(e) { check(e instanceof ReferenceError); reached++; }
+      function assign(){'use strict'; undeclaredBinding=3;}
+      try { assign(); } catch(e) { check(e instanceof ReferenceError); reached++; }
+      const immutableBinding=4;
+      try { immutableBinding=5; } catch(e) { check(e instanceof TypeError); reached++; }
+      check(immutableBinding===4);
+      check(typeof missingBinding==='undefined');
+      check(reached===3);
+      print('binding errors ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "binding errors ok\n"
+    );
+}
+
+#[test]
 fn array_constructor_preserves_element_arguments_without_coercing_them() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('array constructor');}

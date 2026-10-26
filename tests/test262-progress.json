@@ -134,6 +134,66 @@
         "pass": 28
       },
       "files_all_variants_pass": 14
+    },
+    {
+      "id": "9a4ec85bb5d22aa9ca5d69bed9bcc63fcfae9c078143b539da586966d8fc295b",
+      "label": "Identifier baseline",
+      "reference_only": false,
+      "source_revision": "d2667df1ebb669938d52207d620a71ce1630aa6d",
+      "recorded_utc": "2026-10-26T19:35:20.357169+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "09f8da3309fa507fe7014e2c55cc4682f4c3afa0604f13badd9e4be290778080",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-identifiers-before",
+      "binary_sha256": "90b616f49bf86c2ca6ee4ab4258dbe65ed031ba02bc91589363a520b2a392899",
+      "files": 14,
+      "variants": 22,
+      "statuses": {
+        "pass": 12,
+        "unsupported-compiler": 5,
+        "runtime-failure": 4,
+        "fail-expected-runtime-error": 1
+      },
+      "positive": {
+        "pass": 10,
+        "runtime-failure": 4,
+        "unsupported-compiler": 5
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "4f06af4c2b68c11009cf4e249c70a8cd6904934ede594cd203acfd3bddb52222",
+      "label": "Typed binding errors",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T19:35:20.391316+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "09f8da3309fa507fe7014e2c55cc4682f4c3afa0604f13badd9e4be290778080",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-identifiers-after",
+      "binary_sha256": "d191aded9284c6d87592aa37c38cec531be7ec13290940c119ef1c46cd590c0c",
+      "files": 14,
+      "variants": 22,
+      "statuses": {
+        "pass": 14,
+        "unsupported-compiler": 5,
+        "runtime-failure": 2,
+        "fail-expected-runtime-error": 1
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 2,
+        "unsupported-compiler": 5
+      },
+      "files_all_variants_pass": 7
     }
   ]
 }

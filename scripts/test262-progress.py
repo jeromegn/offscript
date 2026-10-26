@@ -17,7 +17,7 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def record(directory, label, reference):
+def record(directory, label, reference, source_revision=None):
     directory = directory.resolve()
     report_path = directory / 'report.json'
     report = json.loads(report_path.read_text())
@@ -40,7 +40,10 @@ def record(directory, label, reference):
     series = {'pin':report['pin']['revision'], 'selection':sha(directory/'selection.json'),
               'adapter':report['adapter_sha256'], 'protocol':report['settings'].get('adapter','legacy'),
               'timeout':report['settings']['timeout']}
+    if source_revision:
+        source_revision = subprocess.check_output(['git','rev-parse','--verify',source_revision+'^{commit}'],cwd=ROOT,text=True).strip()
     measurement = {'id':sha(report_path), 'label':label, 'reference_only':reference,
+        'source_revision': source_revision or ('pre-git' if reference else 'introducing-commit'),
         'recorded_utc':datetime.now(timezone.utc).isoformat(), 'series':series,
         'report':str(directory.relative_to(ROOT)) if directory.is_relative_to(ROOT) else str(directory),
         'binary_sha256':report['hashes'][binary], 'files':engine['files'], 'variants':engine['variants'],
@@ -104,7 +107,10 @@ def chart(output):
     output.parent.mkdir(parents=True,exist_ok=True)
     output.write_text('\n'.join(svg)+'\n')
     output.with_suffix('.json').write_text(json.dumps([
-        {**r,'introducing_commit':commits.get(r['id'])} for r in ledger['measurements']],indent=2)+'\n')
+        {**r,'introducing_commit':commits.get(r['id']),
+         'source_commit':commits.get(r['id']) if r.get('source_revision','introducing-commit') == 'introducing-commit'
+             and not r['reference_only'] else r.get('source_revision')}
+        for r in ledger['measurements']],indent=2)+'\n')
 
 
 def main():
@@ -112,9 +118,10 @@ def main():
     commands=parser.add_subparsers(dest='command',required=True)
     add=commands.add_parser('record');add.add_argument('--report',type=Path,required=True)
     add.add_argument('--label',required=True);add.add_argument('--reference',action='store_true')
+    add.add_argument('--source-revision',help='tested source commit when recording a frozen older binary')
     draw=commands.add_parser('chart');draw.add_argument('--output',type=Path,default=ROOT/'target/test262-progress.svg')
     args=parser.parse_args()
-    if args.command=='record': record(args.report,args.label,args.reference)
+    if args.command=='record': record(args.report,args.label,args.reference,args.source_revision)
     else: chart(args.output)
 
 

@@ -44,7 +44,8 @@
         "independent runtime/user source parsing",
         "lexical function strictness",
         "strictness restoration across calls and guest exceptions",
-        "independent REPL cell directives"
+        "independent REPL cell directives",
+        "intrinsic ReferenceError/TypeError/SyntaxError objects for binding failures"
       ],
       "remaining": [
         "global object/environment binding integration",

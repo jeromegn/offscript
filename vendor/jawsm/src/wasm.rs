@@ -4250,7 +4250,7 @@ pub fn generate_module() -> WatModule {
                     current_scope = current_scope.parent;
                 } else {
                     if fs_scope_flags(current_scope as Scope, slot) & VARIABLE_CONST != 0 {
-                        throw!(JSException, 13 as i31ref);
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
                     }
                     fs_scope_write(current_scope as Scope, slot, value);
                     return;
@@ -4260,7 +4260,7 @@ pub fn generate_module() -> WatModule {
             if global_strict_mode == 0 {
                 declare_variable(global_scope as Scope, name, value, VARIABLE_VAR);
             } else {
-                throw!(JSException, create_string_from_array("ReferenceError: variable not defined"));
+                throw!(JSException, create_error(data!("ReferenceError"), ToString(offset_to_string(name))));
             }
         }
 
@@ -4378,10 +4378,10 @@ pub fn generate_module() -> WatModule {
                     fs_scope_write(scope, existing, value);
                 } else if flags & VARIABLE_CONST != 0 {
                     // const declaration, throw error
-                    throw!(JSException, 10 as i31ref);
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate lexical declaration")));
                 } else if flags & VARIABLE_LET {
                     // let declaration, throw error
-                    throw!(JSException, 11 as i31ref);
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate lexical declaration")));
                 }
             }
         }
@@ -4428,12 +4428,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_reference_error(name: i32) -> anyref {
-            let constructor: Function = get_variable(global_scope as Scope, data!("ReferenceError")) as Function;
-            let object: Object = create_object();
-            let arguments: JSArgs = create_arguments_1(new_static_string(data!("could not find reference"), 24));
-            call_function(constructor, object, arguments, null);
-
-            return return_new_instance_result(object, null, get_property(constructor, data!("prototype")), constructor);
+            return create_error(data!("ReferenceError"), ToString(offset_to_string(name)));
         }
 
         // This is doing the same thing that get_variable, but if it can't find a variable it just
@@ -4466,9 +4461,7 @@ pub fn generate_module() -> WatModule {
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
-                        // TODO: this should throw reference error, but we have to implement it in
-                        // here, not in JS
-                        throw!(JSException, offset_to_string(name));
+                        throw!(JSException, create_reference_error(name));
                     }
                 } else {
                     return fs_scope_read(current_scope as Scope, slot);
