@@ -46,7 +46,7 @@ function __fsAdopt(p, value) {
     if (typeof then === 'function') {
       __fsQueue(function () {
         var called = false;
-        try { then.call(value, function (v) { if (!called) { called = true; __fsAdopt(p, v); } },
+        try { __es.call2(then, value, function (v) { if (!called) { called = true; __fsAdopt(p, v); } },
           function (e) { if (!called) { called = true; __fsSettle(p, 2, e); } });
         } catch (e) { if (!called) __fsSettle(p, 2, e); }
       }); return;

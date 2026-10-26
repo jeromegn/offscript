@@ -1811,7 +1811,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "1544fdfad58676b9644277c777355ffb8d49914d",
     "source_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a"
   },
   {
@@ -1840,7 +1840,7 @@
       "pass": 14
     },
     "files_all_variants_pass": 7,
-    "introducing_commit": null,
+    "introducing_commit": "1544fdfad58676b9644277c777355ffb8d49914d",
     "source_commit": "a77736d8d0068c312bc919a7ff619b715d73230d"
   },
   {
@@ -1869,8 +1869,8 @@
       "pass": 14
     },
     "files_all_variants_pass": 7,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "1544fdfad58676b9644277c777355ffb8d49914d",
+    "source_commit": "1544fdfad58676b9644277c777355ffb8d49914d"
   },
   {
     "id": "8f05c1dade5b0fdf7bcdf1fdc1ed88c8d00baa0790a78405d47627e40e4ff548",
@@ -1898,6 +1898,99 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
+    "introducing_commit": "1544fdfad58676b9644277c777355ffb8d49914d",
+    "source_commit": "1544fdfad58676b9644277c777355ffb8d49914d"
+  },
+  {
+    "id": "08392a2cfc9b30c7287c9229fbf4ab24b3ad7b96991a9de75aac8957136a3b99",
+    "label": "Thenable call before",
+    "reference_only": false,
+    "source_revision": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
+    "recorded_utc": "2026-10-26T21:28:55.027379+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "11aa091be2d8216a456d17dfb6b3a51143bb271339d1bf998da492d22a6368bb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-call-before",
+    "binary_sha256": "52e586a2dda7fad04335698a20daee4b7c46dc4d9653cf55e6783195b5d0b17f",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 8,
+      "fail-async-completion": 2
+    },
+    "positive": {
+      "fail-async-completion": 2,
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb"
+  },
+  {
+    "id": "e344c43d26af636e3cca3bca6b5911ea4fa3c9941197a9921084c75f6a6c5678",
+    "label": "Thenable call semantics",
+    "reference_only": false,
+    "source_revision": "47b771dce953b015f9ac9c71bb0201affea0ba2a",
+    "recorded_utc": "2026-10-26T21:28:55.062607+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "11aa091be2d8216a456d17dfb6b3a51143bb271339d1bf998da492d22a6368bb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-call-after",
+    "binary_sha256": "afc10a8fead6cb43032748914622a3b916186ac929b54386f1dfc29cefffd46d",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 8,
+      "fail-async-completion": 2
+    },
+    "positive": {
+      "fail-async-completion": 2,
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": "47b771dce953b015f9ac9c71bb0201affea0ba2a"
+  },
+  {
+    "id": "d5011d2e99fd1fa94ab837feaac0680ce917287ef1e36df7f8ef34ae4b3ba116",
+    "label": "Thenable guest call integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T21:30:39.803557+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "11aa091be2d8216a456d17dfb6b3a51143bb271339d1bf998da492d22a6368bb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-call-integrated",
+    "binary_sha256": "74f53faa375eb526323d12865898a60183c53c05e8998203661ec739ee606818",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 8,
+      "fail-async-completion": 2
+    },
+    "positive": {
+      "fail-async-completion": 2,
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
     "introducing_commit": null,
     "source_commit": null
   }

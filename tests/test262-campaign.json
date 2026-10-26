@@ -133,7 +133,8 @@
       "variants": 7146,
       "status": "partial",
       "implemented": [
-        "iterable Promise.all and Promise.race with generic constructor and resolve lookup"
+        "iterable Promise.all and Promise.race with generic constructor and resolve lookup",
+        "thenable adoption invokes then without observable Function.prototype.call"
       ],
       "remaining": [
         "complete Promise capability, species and all combinator semantics",
