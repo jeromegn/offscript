@@ -1666,6 +1666,118 @@
         "unsupported-compiler": 12
       },
       "files_all_variants_pass": 31
+    },
+    {
+      "id": "990f3492348fd25bb1783c3d5cd199f7609ab825389c578120bf010a265eebd1",
+      "label": "Computed object keys before",
+      "reference_only": false,
+      "source_revision": "bd088529c0461e1042dbdb63050f9e6026b15f8a",
+      "recorded_utc": "2026-10-26T21:26:03.000661+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6e49a66effa52427bb05bdca42668d2e6a6440ff11e32a25564b0e6b80d7d49d",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-computed-properties-before",
+      "binary_sha256": "fdef19dca7f4be4a304faaca37852d7662ca01333fec824e558695c7fe519ee7",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "fail-async": 4,
+        "pass": 8,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "fail-async": 4,
+        "pass": 8,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 4
+    },
+    {
+      "id": "26545f750bbb598186334348780a5dfe832293f2968372a0b8fb6a1d79cd678c",
+      "label": "Computed object keys",
+      "reference_only": false,
+      "source_revision": "a77736d8d0068c312bc919a7ff619b715d73230d",
+      "recorded_utc": "2026-10-26T21:26:03.031584+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6e49a66effa52427bb05bdca42668d2e6a6440ff11e32a25564b0e6b80d7d49d",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-computed-properties-final",
+      "binary_sha256": "1ef8c18a6beab7448dffc175591548261fabe60ab9394a65b32ee13e6d01a2e5",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 14
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "ae9fc70c2b74697bf20302af47f8b7796eb1c023b38c82d7d3e5f79113b5ee18",
+      "label": "Computed object keys integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:28:44.208715+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6e49a66effa52427bb05bdca42668d2e6a6440ff11e32a25564b0e6b80d7d49d",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-computed-properties-integrated",
+      "binary_sha256": "88b5fd661e1698450fd71ee4411ada0de3433e16bbbf7e313686efa15a0ed2ad",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 14
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "8f05c1dade5b0fdf7bcdf1fdc1ed88c8d00baa0790a78405d47627e40e4ff548",
+      "label": "Promise symbol iterators",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:28:44.241369+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "136e1a196a8f3faf217d6f56a2ca276aba0332d267a44cf05b2c41b1ab51c03b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-promise-computed-integrated",
+      "binary_sha256": "88b5fd661e1698450fd71ee4411ada0de3433e16bbbf7e313686efa15a0ed2ad",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
     }
   ]
 }

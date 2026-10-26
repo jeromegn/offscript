@@ -4518,6 +4518,71 @@ pub fn generate_module() -> WatModule {
             return Property { value: value, flags: 0, key: 0 };
         }
 
+        // Object literal properties are created as own properties; unlike
+        // assignment they do not invoke inherited setters. The compiler has
+        // already performed ToPropertyKey before evaluating the value.
+        fn fs_define_literal_named(target: Object, key: i32, value: anyref) {
+            if fs_compact_store(target.properties, key, value) { return; }
+            set_property(target, key, create_property(value));
+        }
+
+        fn fs_define_literal_property(target: Object, key: anyref, value: anyref) {
+            if ref_test!(key, String) {
+                let offset: i32 = get_data_offset_str((key as String).data);
+                if offset != 0 { if fs_compact_store(target.properties, offset, value) { return; } }
+            }
+            let property: Property = create_property(value);
+            if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
+            else { set_property_str(target, key, property); }
+        }
+
+        // Method and accessor names come from the already-coerced property
+        // key. Ordinary value properties must not rename existing functions.
+        fn fs_literal_function_name(callable: Function, key: anyref, prefix: i32) {
+            let name: Nullable<String> = null;
+            if ref_test!(key, Symbol) {
+                let description: Nullable<String> = (key as Symbol).description;
+                if ref_test!(description, null) { name = create_empty_string(); }
+                else { name = add_strings(add_strings(create_string_from_array("["), description as String), create_string_from_array("]")); }
+            } else { name = key as String; }
+            if prefix == 1 { name = add_strings(create_string_from_array("get "), name as String); }
+            else if prefix == 2 { name = add_strings(create_string_from_array("set "), name as String); }
+            set_property(callable, data!("name"), Property { value: name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+        }
+
+        fn fs_define_literal_method(target: Object, key: anyref, callable: Function) {
+            fs_literal_function_name(callable, key, 0);
+            fs_define_literal_property(target, key, callable);
+        }
+
+        fn fs_define_literal_accessor(target: Object, key: anyref, callable: Function, is_set: i32) {
+            if is_set { fs_literal_function_name(callable, key, 2); }
+            else { fs_literal_function_name(callable, key, 1); }
+            let previous: Nullable<Property> = null;
+            if ref_test!(key, Symbol) { previous = get_own_property_sym(target, key as Symbol); }
+            else { previous = get_own_property_str(target, key); }
+            if !ref_test!(previous, null) {
+                let old_property: Property = previous as Property;
+                let old_value: anyref = old_property.value;
+                if ref_test!(old_value, AccessorMethod) {
+                    let accessor: AccessorMethod = old_value as AccessorMethod;
+                    if is_set { accessor.set = callable; } else { accessor.get = callable; }
+                    old_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+                    return;
+                }
+            }
+            let getter: Nullable<Function> = null;
+            let setter: Nullable<Function> = null;
+            if is_set { setter = callable; } else { getter = callable; }
+            let property: Property = Property {
+                value: AccessorMethod { get: getter, set: setter },
+                flags: PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER,
+                key: 0
+            };
+            if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
+            else { set_property_str(target, key, property); }
+        }
+
         // TODO: this is almost the same as create_get_property, refactor
         fn create_get_property_str(value: anyref, target: anyref, name: String) -> Property {
             let property: Nullable<Property> = get_own_property_str(target, name);

@@ -2102,7 +2102,7 @@ impl WasmTranslator {
                         W::local_get(&new_instance),
                         W::i32_const(offset),
                         W::local_get(&temp),
-                        W::call("$set_property_value"),
+                        W::call("$fs_define_literal_named"),
                     ]
                 }
                 PropertyDefinition::Property(property_name, expression) => match property_name {
@@ -2114,7 +2114,7 @@ impl WasmTranslator {
                             W::local_get(&new_instance),
                             W::i32_const(offset),
                             W::local_get(&temp),
-                            W::call("$set_property_value"),
+                            W::call("$fs_define_literal_named"),
                         ]);
                         result
                     }
@@ -2122,9 +2122,9 @@ impl WasmTranslator {
                         vec![
                             W::local_get(&new_instance),
                             ..self.translate_expression(computed, true),
-                            W::call("$to_string"),
+                            W::call("$ToPropertyKey"),
                             ..self.translate_expression(expression, true),
-                            W::call("$set_property_value_str"),
+                            W::call("$fs_define_literal_property"),
                         ]
                     }
                 },
@@ -2149,24 +2149,17 @@ impl WasmTranslator {
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
-                                    let prop_local = self.current_function().add_local(
-                                        "$property_name",
-                                        WasmType::Ref("$String".to_string(), Nullable::False),
-                                    );
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
-                                        W::local_tee(&prop_local),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_get_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::local_get(&new_instance),
-                                        W::local_get(&prop_local),
-                                        W::call("$create_get_property_str"),
-                                        W::call("$set_property_str"),
+                                        W::i32_const(0),
+                                        W::call("$fs_define_literal_accessor"),
                                     ]
                                 }
                             }
@@ -2190,24 +2183,17 @@ impl WasmTranslator {
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
-                                    let prop_local = self.current_function().add_local(
-                                        "$property_name",
-                                        WasmType::Ref("$String".to_string(), Nullable::False),
-                                    );
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
-                                        W::local_tee(&prop_local),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_set_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::local_get(&new_instance),
-                                        W::local_get(&prop_local),
-                                        W::call("$create_set_property_str"),
-                                        W::call("$set_property_str"),
+                                        W::i32_const(1),
+                                        W::call("$fs_define_literal_accessor"),
                                     ]
                                 }
                             }
@@ -2224,20 +2210,20 @@ impl WasmTranslator {
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value"),
+                                        W::call("$fs_define_literal_named"),
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_function_generic(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value_str"),
+                                        W::call("$fs_define_literal_method"),
                                     ]
                                 }
                             }
@@ -2254,20 +2240,20 @@ impl WasmTranslator {
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value"),
+                                        W::call("$fs_define_literal_named"),
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_generator_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value_str"),
+                                        W::call("$fs_define_literal_method"),
                                     ]
                                 }
                             }
@@ -2284,20 +2270,20 @@ impl WasmTranslator {
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value"),
+                                        W::call("$fs_define_literal_named"),
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_async_generator_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value_str"),
+                                        W::call("$fs_define_literal_method"),
                                     ]
                                 }
                             }
@@ -2314,20 +2300,20 @@ impl WasmTranslator {
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value"),
+                                        W::call("$fs_define_literal_named"),
                                     ]
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
-                                        W::call("$to_string"),
+                                        W::call("$ToPropertyKey"),
                                         ..self.translate_async_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
                                         ),
-                                        W::call("$set_property_value_str"),
+                                        W::call("$fs_define_literal_method"),
                                     ]
                                 }
                             }
