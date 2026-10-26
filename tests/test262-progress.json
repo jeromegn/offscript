@@ -3352,6 +3352,91 @@
         "pass": 24
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "c369e74c2f6ef70b2bcaf9748ee2e56c84ee300e2c46cfdde5ebc7f05c41a8de",
+      "label": "Block TDZ before",
+      "reference_only": false,
+      "source_revision": "d6ef09357e8bdf6288a4af1e7630dde54f84c40c",
+      "recorded_utc": "2026-10-26T22:47:57.594405+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "56c16c618dd007a45fbe91adc07585401190d0b9732b27994730b80f062ee764",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-tdz-repaired-before",
+      "binary_sha256": "6d7697cc6ea1f7a2c1aa50f9bd089b18cb7bd15184e737d24f7c8c55a951ed13",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 13,
+        "runtime-failure": 1
+      },
+      "positive": {
+        "pass": 13,
+        "runtime-failure": 1
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "c99c8254e499508b79d06f5b518ed6fc79204909d006fb62794d3a8a60ea3ff8",
+      "label": "Block TDZ isolated",
+      "reference_only": false,
+      "source_revision": "d672ac2a6fff7e04b3b4b4f42dd6769746bcfb20",
+      "recorded_utc": "2026-10-26T22:47:57.645053+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "56c16c618dd007a45fbe91adc07585401190d0b9732b27994730b80f062ee764",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-tdz-guarded",
+      "binary_sha256": "9521076b374247e2da7389dd41ed66334bcf86002008807ee2c006fd0107018b",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 14
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "be13357f026d4e1c253664e0caea549fc7e638eb08cbbdaa1aa112d467a60693",
+      "label": "Block scope TDZ control",
+      "reference_only": false,
+      "source_revision": "d672ac2a6fff7e04b3b4b4f42dd6769746bcfb20",
+      "recorded_utc": "2026-10-26T22:47:57.710430+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b51a63fbb093846f7906f5939a58ab18a75fd0e679a12fe8b0a01524f56e035",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-tdz-guarded-control",
+      "binary_sha256": "9521076b374247e2da7389dd41ed66334bcf86002008807ee2c006fd0107018b",
+      "result_integrity": "sha256",
+      "files": 18,
+      "variants": 36,
+      "statuses": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "positive": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "files_all_variants_pass": 12
     }
   ]
 }

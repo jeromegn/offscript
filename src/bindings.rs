@@ -147,6 +147,14 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
         }
         W::Try { .. } => info.eligible = false,
         W::Call(name) => {
+            // Predeclared lexical bindings may hold a private uninitialized
+            // sentinel. Keep this function and its captures on checked scope
+            // access paths until the optimizer models lexical initialization.
+            if name == "$fs_predeclare_lexical" {
+                info.eligible = false;
+                info.opaque = true;
+                return;
+            }
             let binding = matches!(
                 name.as_str(),
                 "$declare_variable"

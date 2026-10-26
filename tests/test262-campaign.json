@@ -60,7 +60,8 @@
         "mutable class declaration bindings",
         "bare global var redeclarations preserve existing values and do not invoke setters",
         "computed object literal keys use ToPropertyKey once and define own string/symbol data, methods and accessors",
-        "lexical block environments with closure capture, cleanup on abrupt completion and block function instantiation"
+        "lexical block environments with closure capture, cleanup on abrupt completion and block function instantiation",
+        "temporal dead zone checks for direct block let, const and class declarations"
       ],
       "remaining": [
         "complete global declaration instantiation, temporal dead zones and deletion semantics",
@@ -68,7 +69,7 @@
         "descriptor and prototype correctness",
         "complete intrinsic errors and coercions",
         "realm ownership interfaces",
-        "block temporal dead zones and full Annex B function conflict handling"
+        "function-body, global and loop-head temporal dead zones; full Annex B function conflict handling"
       ]
     },
     "02-language": {

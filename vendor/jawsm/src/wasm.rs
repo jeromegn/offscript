@@ -5481,6 +5481,7 @@ pub fn generate_module() -> WatModule {
         fn assign_variable(scope: Scope, name: i32, value: anyref) {
             let mut current_scope: Nullable<Scope> = scope;
             let slot: i32;
+            let flags: i32;
 
             while !ref_test!(current_scope, null) {
                 slot = variablemap_get(current_scope as Scope, name);
@@ -5490,7 +5491,11 @@ pub fn generate_module() -> WatModule {
                 if slot < 0 {
                     current_scope = current_scope.parent;
                 } else {
-                    if fs_scope_flags(current_scope as Scope, slot) & VARIABLE_CONST != 0 {
+                    flags = fs_scope_flags(current_scope as Scope, slot);
+                    if flags & (VARIABLE_LET | VARIABLE_CONST) != 0 && fs_scope_uninitialized(current_scope as Scope, slot) {
+                        throw!(JSException, create_reference_error(name));
+                    }
+                    if flags & VARIABLE_CONST != 0 {
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
                     }
                     fs_scope_write(current_scope as Scope, slot, value);
@@ -5638,6 +5643,16 @@ pub fn generate_module() -> WatModule {
 
         fn fs_scope_read(scope: Scope, slot: i32) -> anyref {
             let entries: EntriesArray = scope.entries;
+            // Reuse the loaded value on this hot path rather than calling a
+            // helper which would reload the scope and entry for every read.
+            let value: anyref = entries[slot * 2 + 1];
+            if !ref_test!(value, null) {
+                if ref_test!(value, i31ref) {
+                    if (value as i31ref) == (4 as i31ref) {
+                        throw!(JSException, create_reference_error(fs_binding_key(entries[slot * 2])));
+                    }
+                }
+            }
             if scope == (global_scope as Scope) {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
@@ -5646,7 +5661,25 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
                 }
             }
-            return entries[slot * 2 + 1];
+            return value;
+        }
+
+        // Values 0/1 represent booleans, 2 null, and 3 an array hole. This
+        // private i31 value is never exposed to JS: reads and writes check it.
+        fn fs_scope_uninitialized(scope: Scope, slot: i32) -> i32 {
+            let entries: EntriesArray = scope.entries;
+            let value: anyref = entries[slot * 2 + 1];
+            if ref_test!(value, null) { return 0; }
+            if ref_test!(value, i31ref) { return (value as i31ref) == (4 as i31ref); }
+            return 0;
+        }
+
+        fn fs_predeclare_lexical(scope: Scope, name: i32, var_flag: i32) {
+            if variablemap_get(scope, name) >= 0 {
+                throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate lexical declaration")));
+            }
+            let uninitialized: i31ref = 4 as i31ref;
+            variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
         }
 
         fn fs_scope_write(scope: Scope, slot: i32, value: anyref) {
@@ -5718,6 +5751,11 @@ pub fn generate_module() -> WatModule {
                 }
             } else {
                 flags = fs_scope_flags(scope, existing);
+                if flags == var_flag && flags & (VARIABLE_LET | VARIABLE_CONST) != 0 && fs_scope_uninitialized(scope, existing) {
+                    let entries: EntriesArray = scope.entries;
+                    entries[existing * 2 + 1] = value;
+                    return;
+                }
                 if flags & VARIABLE_PARAM != 0 || flags & VARIABLE_VAR != 0 || flags & VARIABLE_FUNC != 0 {
                     if scope == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 && !ref_test!(global_this, null) {
                         let entries: EntriesArray = scope.entries;

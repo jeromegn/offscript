@@ -3474,6 +3474,24 @@ impl WasmTranslator {
         }
 
         let outer = self.current_function().add_local("$block_scope", WasmType::r#ref("$Scope"));
+        let mut predeclared = vec![];
+        for statement in block.statement_list().statements() {
+            let declaration = match statement {
+                StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) => declaration,
+                _ => continue,
+            };
+            let var_type = match declaration {
+                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                _ => VarType::Let,
+            };
+            for name in boa_ast::operations::bound_names(declaration) {
+                let offset = self.add_identifier(&name);
+                predeclared.extend([
+                    W::local_get("$scope"), W::i32_const(offset),
+                    W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
+                ]);
+            }
+        }
         let mut entry = vec![];
         let mut instructions = vec![];
         for statement in block.statement_list().statements() {
@@ -3512,6 +3530,7 @@ impl WasmTranslator {
         vec![
             W::local_get("$scope"), W::local_tee(&outer),
             W::call("$new_scope"), W::local_set("$scope"),
+            ..predeclared,
             ..entry,
             ..body,
         ]
