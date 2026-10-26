@@ -3526,7 +3526,65 @@
       "pass": 84
     },
     "files_all_variants_pass": 42,
-    "introducing_commit": null,
+    "introducing_commit": "66b97ccc52934c26551072713c952682816d57f9",
     "source_commit": "b09375f90e4a96618da5b9fe7720338762993c04"
+  },
+  {
+    "id": "64eb614777f0f0369f9066aa62a24f95cd818071674f7a5e3693ef2f34b0a8aa",
+    "label": "BigInt truthiness integrated",
+    "reference_only": false,
+    "source_revision": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "recorded_utc": "2026-10-26T22:42:04.863207+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "27ed19eba818e505da5f3a71457a7ab6d023449ce977ad621c30cae15aba6c19",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-bigint-truth-integrated",
+    "binary_sha256": "bb11148fd3c29c54bc25d0cff8823784e086b4a967c279581527a47c2ff48d32",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "6da112bb6f24b71c035907c40eedaf0f71677293"
+  },
+  {
+    "id": "539d70aaf759a2cbd4ed81ade152148b14c6d53a084365f7cbd3bcbcb4fc45b6",
+    "label": "DataView BigInt integrated",
+    "reference_only": false,
+    "source_revision": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "recorded_utc": "2026-10-26T22:42:34.843553+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "569e55168b82c9e90f7aeed18730efff7402d6e237a9bbb243667e2813d47e07",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-dataview-bigint-integrated",
+    "binary_sha256": "bb11148fd3c29c54bc25d0cff8823784e086b4a967c279581527a47c2ff48d32",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": "6da112bb6f24b71c035907c40eedaf0f71677293"
   }
 ]
