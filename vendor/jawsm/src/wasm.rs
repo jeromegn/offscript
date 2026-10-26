@@ -4570,8 +4570,25 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_literal_accessor(target: Object, key: anyref, callable: Function, is_set: i32) {
+            fs_define_accessor(target, key, callable, is_set, 1);
+        }
+
+        fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            fs_literal_function_name(callable, key, 0);
+            let property: Property = Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
+            if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
+            else { set_property_str(target, key, property); }
+        }
+
+        fn fs_define_class_accessor(target: anyref, key: anyref, callable: Function, is_set: i32) {
+            fs_define_accessor(target, key, callable, is_set, 0);
+        }
+
+        fn fs_define_accessor(target: anyref, key: anyref, callable: Function, is_set: i32, enumerable: i32) {
             if is_set { fs_literal_function_name(callable, key, 2); }
             else { fs_literal_function_name(callable, key, 1); }
+            let flags: i32 = PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+            if enumerable { flags = flags | PROPERTY_ENUMERABLE; }
             let previous: Nullable<Property> = null;
             if ref_test!(key, Symbol) { previous = get_own_property_sym(target, key as Symbol); }
             else { previous = get_own_property_str(target, key); }
@@ -4581,7 +4598,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(old_value, AccessorMethod) {
                     let accessor: AccessorMethod = old_value as AccessorMethod;
                     if is_set { accessor.set = callable; } else { accessor.get = callable; }
-                    old_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+                    old_property.flags = flags;
                     return;
                 }
             }
@@ -4590,7 +4607,7 @@ pub fn generate_module() -> WatModule {
             if is_set { setter = callable; } else { getter = callable; }
             let property: Property = Property {
                 value: AccessorMethod { get: getter, set: setter },
-                flags: PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER,
+                flags: flags,
                 key: 0
             };
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }

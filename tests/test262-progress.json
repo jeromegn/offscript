@@ -2116,6 +2116,60 @@
         "pass": 7
       },
       "files_all_variants_pass": 5
+    },
+    {
+      "id": "d41b2a7a70404bc164c2696f74817c4941653c11b9c5a27a6d831c8194217464",
+      "label": "Computed class methods before",
+      "reference_only": false,
+      "source_revision": "7d17b1903a3979b459c870bc2f462e442bb86dc0",
+      "recorded_utc": "2026-10-26T22:01:11.705635+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0daca4b271fe85f33fbb861307d1f6ea05c358604f36b445ee04810dfa8e5997",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-class-computed-before",
+      "binary_sha256": "b82138b57c8fa3d6cc132783e5a15161d6288288727b57d7d9bb3244a9ef7b79",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "compiler-failure": 20
+      },
+      "positive": {
+        "compiler-failure": 20
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "52ad0007162f7752fd7cc6de62afbd01139e2980d027f09cf6a643f43245f74f",
+      "label": "Computed class methods",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T22:01:11.760372+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0daca4b271fe85f33fbb861307d1f6ea05c358604f36b445ee04810dfa8e5997",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-class-computed-after",
+      "binary_sha256": "2f2f24732e34856423946ea9ae08d48c8c7974039d297c10113c422d4c996914",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "pass": 20
+      },
+      "positive": {
+        "pass": 20
+      },
+      "files_all_variants_pass": 10
     }
   ]
 }

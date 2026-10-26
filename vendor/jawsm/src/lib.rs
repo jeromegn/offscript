@@ -1699,43 +1699,21 @@ impl WasmTranslator {
                                 }
                             }
                             PropertyName::Computed(expression) => {
-                                let prop_local = self
-                                    .current_function()
-                                    .add_local("property_name", WasmType::r#ref("$String"));
-
                                 let mut result = vec![
+                                    target_instruction,
                                     ..self.translate_expression(expression, true),
-                                    W::call("$to_string"),
-                                    W::local_set(&prop_local),
+                                    W::call("$ToPropertyKey"),
+                                    ..function_instructions,
                                 ];
-
-                                let mut function_instructions = match class_method_definition.kind()
-                                {
-                                    boa_ast::property::MethodDefinitionKind::Get => vec![
-                                        target_instruction.clone(),
-                                        ..function_instructions,
-                                        target_instruction.clone(),
-                                        W::local_get(&prop_local),
-                                        W::call("$create_get_property_str"),
-                                        W::call("$set_property_str"),
-                                    ],
-                                    boa_ast::property::MethodDefinitionKind::Set => vec![
-                                        target_instruction.clone(),
-                                        ..function_instructions,
-                                        target_instruction.clone(),
-                                        W::local_get(&prop_local),
-                                        W::call("$create_set_property_str"),
-                                        W::call("$set_property_str"),
-                                    ],
-                                    _ => vec![
-                                        target_instruction,
-                                        ..function_instructions,
-                                        W::call("$set_property_value_str"),
-                                    ],
-                                };
-
-                                result.append(&mut function_instructions);
-
+                                match class_method_definition.kind() {
+                                    boa_ast::property::MethodDefinitionKind::Get => result.extend([
+                                        W::i32_const(0), W::call("$fs_define_class_accessor"),
+                                    ]),
+                                    boa_ast::property::MethodDefinitionKind::Set => result.extend([
+                                        W::i32_const(1), W::call("$fs_define_class_accessor"),
+                                    ]),
+                                    _ => result.push(W::call("$fs_define_class_method")),
+                                }
                                 result
                             }
                         },
