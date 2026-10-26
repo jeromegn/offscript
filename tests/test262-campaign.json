@@ -136,12 +136,14 @@
         "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks",
         "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support",
         "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support",
-        "Uint8Array foundation with shared ArrayBuffer storage and integer-indexed views"
+        "Uint8Array foundation with shared ArrayBuffer storage and integer-indexed views",
+        "Uint8Array values, keys, entries and Symbol.iterator with live view state"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",
         "ArrayBuffer slice and species",
-        "large sparse buffers and remaining binary semantics"
+        "large sparse buffers and remaining binary semantics",
+        "share Array Iterator prototype and next semantics with ordinary array iterators"
       ]
     },
     "06-async": {

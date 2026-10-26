@@ -218,6 +218,12 @@ pub fn generate_module() -> WatModule {
             byte_length: i32,
             length_tracking: i32,
         }
+        struct Uint8ArrayIteratorRecord {
+            // Exhaustion releases the view and its backing buffer.
+            target: mut Nullable<Object>,
+            next_index: mut i32,
+            kind: i32,
+        }
 
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
@@ -370,6 +376,7 @@ pub fn generate_module() -> WatModule {
         static mut global_bigint_prototype: Nullable<Object> = null;
         static mut global_typedarray_prototype: Nullable<Object> = null;
         static mut global_uint8array_prototype: Nullable<Object> = null;
+        static mut global_array_iterator_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
         static mut global_arraybuffer_prototype: Nullable<Object> = null;
         static mut global_dataview_prototype: Nullable<Object> = null;
@@ -3107,6 +3114,64 @@ pub fn generate_module() -> WatModule {
             if fs_is_uint8array(this) { return new_static_string(data!("Uint8Array"), 10); }
             return null;
         }
+        fn Iterator_identity(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return this;
+        }
+        fn fs_iterator_result(value: anyref, done: i32) -> Object {
+            // A result object must be distinct on each call. Compact own
+            // properties avoid materializing descriptors in the common case.
+            let result: Object = create_object();
+            fs_define_literal_named(result, data!("value"), value);
+            fs_define_literal_named(result, data!("done"), new_boolean(done));
+            return result;
+        }
+        fn fs_uint8array_iterator(this: anyref, kind: i32) -> Object {
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            if fs_uint8array_length(view) < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
+            let iterator: Object = create_object();
+            iterator.own_prototype = global_array_iterator_prototype;
+            iterator.value = Uint8ArrayIteratorRecord { target: this as Object, next_index: 0, kind: kind };
+            return iterator;
+        }
+        fn TypedArray_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_uint8array_iterator(this, 1);
+        }
+        fn TypedArray_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_uint8array_iterator(this, 0);
+        }
+        fn TypedArray_entries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_uint8array_iterator(this, 2);
+        }
+        fn Uint8ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
+            let state: anyref = (this as Object).value;
+            if !ref_test!(state, Uint8ArrayIteratorRecord) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
+            let iterator: Uint8ArrayIteratorRecord = state as Uint8ArrayIteratorRecord;
+            if ref_test!(iterator.target, null) { return fs_iterator_result(null, 1); }
+            let view: Uint8ArrayRecord = fs_uint8array_record(iterator.target as Object);
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let length: i32 = fs_uint8array_length_for(view, bytes);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
+            let index: i32 = iterator.next_index;
+            if index >= length {
+                iterator.target = null;
+                return fs_iterator_result(null, 1);
+            }
+            iterator.next_index = index + 1;
+            if iterator.kind == 0 { return fs_iterator_result(new_number(index as f64), 0); }
+            let value: anyref = new_number((bytes[view.byte_offset + index] as i32) as f64);
+            if iterator.kind == 1 { return fs_iterator_result(value, 0); }
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = pair.array;
+            elements[0] = new_number(index as f64);
+            elements[1] = value;
+            return fs_iterator_result(pair, 0);
+        }
 
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
             set_property(target, name, Property {
@@ -3164,6 +3229,14 @@ pub fn generate_module() -> WatModule {
 
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
             typedarray.builtin = 1;
+            let iterator_prototype: Object = create_object();
+            let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
+            set_property_sym(iterator_prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let array_iterator_prototype: Object = create_object();
+            array_iterator_prototype.own_prototype = iterator_prototype;
+            global_array_iterator_prototype = array_iterator_prototype;
+            set_property(array_iterator_prototype, data!("next"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Uint8ArrayIterator_next, null), data!("next"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(array_iterator_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("Array Iterator"), 14), flags: PROPERTY_CONFIGURABLE, key: 0 });
             let typedarray_prototype: Object = create_object();
             global_typedarray_prototype = typedarray_prototype;
             set_property(typedarray, data!("prototype"), create_bare_property(typedarray_prototype));
@@ -3174,6 +3247,11 @@ pub fn generate_module() -> WatModule {
             fs_binary_getter(typedarray_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteOffset, null), data!("get byteOffset"), 0));
             let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
             set_property_sym(typedarray_prototype, symbol_to_string_tag as Symbol, Property { value: AccessorMethod { get: tag_getter, set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
+            let values: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_values, null), data!("values"), 0);
+            set_property(typedarray_prototype, data!("values"), Property { value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(typedarray_prototype, symbol_iterator as Symbol, Property { value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("keys"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_keys, null), data!("keys"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             uint8array.builtin = 1;
