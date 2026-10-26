@@ -125,12 +125,13 @@
       "status": "partial",
       "implemented": [
         "Wasm GC-backed ArrayBuffer storage and initial DataView byte operations",
-        "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks"
+        "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks",
+        "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support"
       ],
       "remaining": [
         "typed arrays, buffer detachment and transfer",
         "ArrayBuffer slice and species",
-        "floating point and BigInt DataView operations",
+        "BigInt DataView operations",
         "large sparse buffers and remaining binary semantics"
       ]
     },

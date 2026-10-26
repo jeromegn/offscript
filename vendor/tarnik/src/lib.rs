@@ -1505,11 +1505,11 @@ fn get_type(
         WatInstruction::F32Ne => Some(WasmType::I32),
         WatInstruction::F64Ne => Some(WasmType::I32),
         WatInstruction::I32And => Some(WasmType::I32),
-        WatInstruction::I64And => Some(WasmType::I32),
+        WatInstruction::I64And => Some(WasmType::I64),
         WatInstruction::I32Or => Some(WasmType::I32),
-        WatInstruction::I64Or => Some(WasmType::I32),
+        WatInstruction::I64Or => Some(WasmType::I64),
         WatInstruction::I32Xor => Some(WasmType::I32),
-        WatInstruction::I64Xor => Some(WasmType::I32),
+        WatInstruction::I64Xor => Some(WasmType::I64),
         WatInstruction::I32LtS => Some(WasmType::I32),
         WatInstruction::I64LtS => Some(WasmType::I32),
         WatInstruction::I32LtU => Some(WasmType::I32),
@@ -3740,6 +3740,23 @@ fn translate_macro(
                     "The trunc!() macro expects an identifier, for example trunc!(x);",
                 ));
             }
+        }
+        "f32_from_bits" | "f32_to_bits" | "f64_from_bits" | "f64_to_bits" => {
+            let expr: Expr = ::syn::parse::Parser::parse2(Expr::parse, tokens)?;
+            let (expected, operation) = match name.as_str() {
+                "f32_from_bits" => (WasmType::I32, WatInstruction::F32ReinterpretI32),
+                "f32_to_bits" => (WasmType::F32, WatInstruction::I32ReinterpretF32),
+                "f64_from_bits" => (WasmType::I64, WatInstruction::F64ReinterpretI64),
+                "f64_to_bits" => (WasmType::F64, WatInstruction::I64ReinterpretF64),
+                _ => unreachable!(),
+            };
+            let mut input = Vec::new();
+            translate_expression(module, function, &mut input, &expr, None, Some(&expected))?;
+            if get_type(module, function, &input) != Some(expected) {
+                return Err(syn::Error::new(macro_span, format!("{name}! has an invalid input type")));
+            }
+            instructions.extend(input);
+            instructions.push(operation);
         }
         "ref_test" => {
             ::syn::parse::Parser::parse2(

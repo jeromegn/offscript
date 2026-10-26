@@ -2622,6 +2622,9 @@ pub fn generate_module() -> WatModule {
             let number: i32 = ToInt32(second_argument_or_null(arguments));
             let little: i32 = 0;
             if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            fs_dataview_write_bits(view, index, width, little, number as i64);
+        }
+        fn fs_dataview_write_bits(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
             let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
             let available: i32 = fs_dataview_length_for(view, bytes);
             if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
@@ -2630,7 +2633,7 @@ pub fn generate_module() -> WatModule {
             while i < width {
                 let shift: i32 = (width - i - 1) * 8;
                 if little { shift = i * 8; }
-                bytes[start + i] = (number >> shift) & 255;
+                bytes[start + i] = ((bits >> (shift as i64)) & (255 as i64)) as i32;
                 i += 1;
             }
         }
@@ -2661,6 +2664,40 @@ pub fn generate_module() -> WatModule {
         fn DataView_setInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             fs_dataview_set_integer(this, arguments, 4);
+            return null;
+        }
+        fn DataView_getFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i32 = fs_dataview_get_integer(this, arguments, 4) as i32;
+            let value: f32 = f32_from_bits!(bits);
+            return new_number(value as f64);
+        }
+        fn DataView_getFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i64 = fs_dataview_get_integer(this, arguments, 8);
+            return new_number(f64_from_bits!(bits));
+        }
+        fn DataView_setFloat32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let little: i32 = 0;
+            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            let rounded: f32 = value as f32;
+            let bits: i32 = f32_to_bits!(rounded);
+            fs_dataview_write_bits(view, index, 4, little, bits as i64);
+            return null;
+        }
+        fn DataView_setFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let little: i32 = 0;
+            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            let bits: i64 = f64_to_bits!(value);
+            fs_dataview_write_bits(view, index, 8, little, bits);
             return null;
         }
 
@@ -2707,6 +2744,10 @@ pub fn generate_module() -> WatModule {
             set_property(dataview_prototype, data!("setInt16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt16, null), data!("setInt16"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setUint32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setUint32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setInt32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setInt32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getFloat32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat32, null), data!("getFloat32"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat64, null), data!("getFloat64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setFloat32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat32, null), data!("setFloat32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat64, null), data!("setFloat64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(dataview_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("DataView"), 8), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
         }
