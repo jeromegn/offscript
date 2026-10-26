@@ -1617,56 +1617,66 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn fs_descriptor_object(value: anyref, flags: i32) -> Object {
+            let result: Object = create_object();
+            if ref_test!(value, AccessorMethod) {
+                fs_define_literal_named(result, data!("get"), (value as AccessorMethod).get);
+                fs_define_literal_named(result, data!("set"), (value as AccessorMethod).set);
+            } else {
+                fs_define_literal_named(result, data!("value"), value);
+                fs_define_literal_named(result, data!("writable"), new_boolean((flags & PROPERTY_WRITABLE) != 0));
+            }
+            fs_define_literal_named(result, data!("enumerable"), new_boolean((flags & PROPERTY_ENUMERABLE) != 0));
+            fs_define_literal_named(result, data!("configurable"), new_boolean((flags & PROPERTY_CONFIGURABLE) != 0));
+            return result;
+        }
+
+        fn fs_get_own_property_descriptor(obj: anyref, key: anyref) -> anyref {
+            if ref_test!(key, String) {
+                let text: String = key as String;
+                let string: anyref = obj;
+                if ref_test!(obj, Object) {
+                    let inner: anyref = (obj as Object).value;
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) { string = inner; }
+                }
+                if ref_test!(string, String) || ref_test!(string, StaticString) {
+                    let length: i32 = fs_regex_string_length(string);
+                    if get_data_offset_str(text.data) == data!("length") {
+                        return fs_descriptor_object(new_number(length as f64), 0);
+                    }
+                    let index: i64 = fs_array_index_key(text);
+                    if index >= (0 as i64) && index < (length as i64) {
+                        let characters: I32Array = [0; 1];
+                        characters[0] = fs_regex_string_code(string, index as i32);
+                        return fs_descriptor_object(String { data: characters, length: 1 }, PROPERTY_ENUMERABLE);
+                    }
+                }
+            }
+            let property: Nullable<Property> = null;
+            if ref_test!(key, Symbol) { property = get_own_property_sym(obj, key as Symbol); }
+            else { property = get_own_property_str(obj, key); }
+            if !ref_test!(property, null) {
+                let descriptor: Property = property as Property;
+                return fs_descriptor_object(descriptor.value, descriptor.flags);
+            }
+            if ref_test!(obj, Array) && ref_test!(key, String) {
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    let array: Array = obj as Array;
+                    if is_array_element_available(array, index as i32) {
+                        let values: AnyrefArray = array.array;
+                        return fs_descriptor_object(values[index as i32], PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE);
+                    }
+                }
+            }
+            return null;
+        }
+
         fn Object_getOwnPropertyDescriptor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // right now it's the same as Object.keys(), but it should differ for arrays
+            fs_require_call(meta);
             let obj: anyref = ToObject(first_argument_or_null(arguments));
             let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
-            let maybe_property: anyref;
-            let property: Property;
-
-            if ref_test!(key, Symbol) {
-                maybe_property = get_own_property_sym(obj, key as Symbol);
-            } else {
-                maybe_property = get_own_property_str(obj, key);
-            }
-
-            if ref_test!(maybe_property, null) {
-                return null;
-            }
-
-            property = maybe_property as Property;
-            let result: Object = create_object();
-            let configurable: i31ref = 0 as i31ref;
-            let writable: i31ref = 0 as i31ref;
-            let enumerable: i31ref = 0 as i31ref;
-            let value: anyref = property.value;
-
-            if ref_test!(value, AccessorMethod) {
-                set_property_value(result, data!("get"), (value as AccessorMethod).get);
-                set_property_value(result, data!("set"), (value as AccessorMethod).set);
-            } else {
-                set_property_value(result, data!("value"), value);
-            }
-
-            if property.flags & PROPERTY_CONFIGURABLE != 0 {
-                configurable = 1 as i31ref;
-            }
-
-            if property.flags & PROPERTY_WRITABLE != 0 {
-                writable = 1 as i31ref;
-            }
-
-            if property.flags & PROPERTY_ENUMERABLE != 0 {
-                enumerable = 1 as i31ref;
-            }
-
-            if !ref_test!(value, AccessorMethod) {
-                set_property_value(result, data!("writable"), writable);
-            }
-            set_property_value(result, data!("enumerable"), enumerable);
-            set_property_value(result, data!("configurable"), configurable);
-
-            return result;
+            return fs_get_own_property_descriptor(obj, key);
         }
 
         fn Object_getOwnPropertyNames(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2082,6 +2092,16 @@ pub fn generate_module() -> WatModule {
                 else { current = get_own_prototype(current); }
             }
             return null;
+        }
+
+        fn Reflect_getOwnPropertyDescriptor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.getOwnPropertyDescriptor requires an object")));
+            }
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            return fs_get_own_property_descriptor(target, key);
         }
 
         fn Reflect_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -10289,6 +10309,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("get"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
