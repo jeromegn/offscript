@@ -2564,5 +2564,193 @@
     "files_all_variants_pass": 19,
     "introducing_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0",
     "source_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0"
+  },
+  {
+    "id": "c6053fd67d46dad11f0b202b9f16addd621d6124134277c80f7a946e8c6d11ba",
+    "label": "Promise capabilities before",
+    "reference_only": false,
+    "source_revision": "7d17b1903a3979b459c870bc2f462e442bb86dc0",
+    "recorded_utc": "2026-10-26T22:15:41.842146+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "aa7ca4d9cd6929ebfaa4bf5919cae974b03e717615829bd6c80d447c9c1bb32c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-more-before",
+    "binary_sha256": "b82138b57c8fa3d6cc132783e5a15161d6288288727b57d7d9bb3244a9ef7b79",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 8,
+      "runtime-failure": 32,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 8,
+      "runtime-failure": 32,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "7d17b1903a3979b459c870bc2f462e442bb86dc0"
+  },
+  {
+    "id": "9daf3d6864eef4d0fa9c93d64fdc525b335e2fa2cde74a88b0bbe90f6d2eda5a",
+    "label": "Promise capabilities isolated",
+    "reference_only": false,
+    "source_revision": "5493a2342a95db582aad91df46296fafedf853cc",
+    "recorded_utc": "2026-10-26T22:15:41.897575+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "aa7ca4d9cd6929ebfaa4bf5919cae974b03e717615829bd6c80d447c9c1bb32c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-more-final3",
+    "binary_sha256": "100ae2ba75bda2021e2c4d4d668932e7eb8eaa7ac52e41d09d126f33f7f6a204",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 34,
+      "unsupported-compiler": 2,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 34,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 17,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "5493a2342a95db582aad91df46296fafedf853cc"
+  },
+  {
+    "id": "20ced15cd6682599668aac52eb15250a45edff4e7722fb1a76686454ae51397f",
+    "label": "Promise resolver metadata before",
+    "reference_only": false,
+    "source_revision": "7d17b1903a3979b459c870bc2f462e442bb86dc0",
+    "recorded_utc": "2026-10-26T22:15:41.965927+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c18836cc5862d279c3bcef4612b6a81f82ca0d416592639d02d95b3bdc53fc68",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-resolver-before",
+    "binary_sha256": "b82138b57c8fa3d6cc132783e5a15161d6288288727b57d7d9bb3244a9ef7b79",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "runtime-failure": 12,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 12
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "7d17b1903a3979b459c870bc2f462e442bb86dc0"
+  },
+  {
+    "id": "07a5b8af1919adff141dac6a1d7e2937129db815a7981246aeabb62cf77d6c05",
+    "label": "Promise resolver metadata isolated",
+    "reference_only": false,
+    "source_revision": "5493a2342a95db582aad91df46296fafedf853cc",
+    "recorded_utc": "2026-10-26T22:15:42.050548+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c18836cc5862d279c3bcef4612b6a81f82ca0d416592639d02d95b3bdc53fc68",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-resolver-after",
+    "binary_sha256": "100ae2ba75bda2021e2c4d4d668932e7eb8eaa7ac52e41d09d126f33f7f6a204",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "5493a2342a95db582aad91df46296fafedf853cc"
+  },
+  {
+    "id": "4780ee549e1c8748bcdead6d9a1f61b5f95ce71b16c5a3dbb81b67a16829eab5",
+    "label": "Promise capabilities integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T22:22:22.184004+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "aa7ca4d9cd6929ebfaa4bf5919cae974b03e717615829bd6c80d447c9c1bb32c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-integrated",
+    "binary_sha256": "48305725a5c3bf0980523578fc18011767ff381d43501237fa9b47e33133ce55",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 34,
+      "unsupported-compiler": 2,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 34,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 17,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652"
+  },
+  {
+    "id": "044812c315cb683f282440643f896e7555efdfb329db83214a3c130543d14c51",
+    "label": "Promise resolver metadata integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T22:22:22.235464+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c18836cc5862d279c3bcef4612b6a81f82ca0d416592639d02d95b3bdc53fc68",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-resolver-integrated",
+    "binary_sha256": "48305725a5c3bf0980523578fc18011767ff381d43501237fa9b47e33133ce55",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652",
+    "source_commit": "eae834a99804e23ea01aea0e2681b97c14cfe652"
   }
 ]
