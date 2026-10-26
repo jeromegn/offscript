@@ -367,13 +367,13 @@
 <path d="M 90 7670 V 7815 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="7819.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="7674.0" font-size="12" text-anchor="end">7</text>
-<circle cx="120.0" cy="7711.428571428572" r="5" fill="#34d399"><title>Method constructibility before: 5/7; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="7711.428571428572" r="5" fill="#34d399"><title>Method constructibility before: 5/7; introducing commit 5d2efa243f; measured checkpoint</title></circle>
 <text x="120.0" y="7699.428571428572" font-size="13" text-anchor="middle">5</text>
 <text x="120.0" y="7840" font-size="12" text-anchor="middle">Method constructibility before</text>
-<circle cx="560.0" cy="7670.0" r="5" fill="#34d399"><title>Method constructibility: 7/7; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="560.0" cy="7670.0" r="5" fill="#34d399"><title>Method constructibility: 7/7; introducing commit 5d2efa243f; measured checkpoint</title></circle>
 <text x="560.0" y="7658.0" font-size="13" text-anchor="middle">7</text>
 <text x="560.0" y="7840" font-size="12" text-anchor="middle">Method constructibility</text>
-<circle cx="1000.0" cy="7670.0" r="5" fill="#34d399"><title>Method constructibility integrated: 7/7; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="7670.0" r="5" fill="#34d399"><title>Method constructibility integrated: 7/7; introducing commit 5d2efa243f; measured checkpoint</title></circle>
 <text x="1000.0" y="7658.0" font-size="13" text-anchor="middle">7</text>
 <text x="1000.0" y="7840" font-size="12" text-anchor="middle">Method constructibility integrated</text>
 <polyline points="120.0,7711.428571428572 560.0,7670.0 1000.0,7670.0" fill="none" stroke="#34d399" stroke-width="2"/>

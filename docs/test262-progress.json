@@ -2202,7 +2202,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "5d2efa243f05c03895a0ccf065ea0fca4538cd8e",
     "source_commit": "1fe65ed0e748784ce020d12075d8e64855661a34"
   },
   {
@@ -2231,7 +2231,7 @@
       "pass": 7
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "5d2efa243f05c03895a0ccf065ea0fca4538cd8e",
     "source_commit": "b320b6ee0665eb5c1b1f05b4d3312834624539bd"
   },
   {
@@ -2260,7 +2260,7 @@
       "pass": 7
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "5d2efa243f05c03895a0ccf065ea0fca4538cd8e",
+    "source_commit": "5d2efa243f05c03895a0ccf065ea0fca4538cd8e"
   }
 ]
