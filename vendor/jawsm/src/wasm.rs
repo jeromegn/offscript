@@ -673,6 +673,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn setup_object_constructor(constructor: Function) {
+            set_property(constructor, data!("hasOwn"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwn, null), data!("hasOwn"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("create"),
                 create_property_function(global_scope as Scope, Object_create, null));
 
@@ -1669,25 +1673,60 @@ pub fn generate_module() -> WatModule {
             return new_boolean(((property as Property).flags & PROPERTY_ENUMERABLE) != 0);
         }
 
-        fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            fs_require_call(meta);
-            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
-            let value: anyref = ToObject(this);
+        // The key is already converted. Check exotic own properties without
+        // allocating descriptors or walking the prototype chain.
+        fn fs_has_own_key(value: anyref, key: anyref) -> i32 {
             let property: Nullable<Property>;
             if ref_test!(key, Symbol) {
                 property = get_own_property_sym(value, key as Symbol);
             } else {
                 let text: String = key as String;
+                let index: i64 = -1 as i64;
+                let string: anyref = value;
+                if ref_test!(value, Object) {
+                    let inner: anyref = (value as Object).value;
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) { string = inner; }
+                }
+                let length: i32 = -1;
+                if ref_test!(string, String) { length = (string as String).length; }
+                else if ref_test!(string, StaticString) { length = (string as StaticString).length; }
+                if length >= 0 || ref_test!(value, Array) { index = fs_array_index_key(text); }
+                if length >= 0 {
+                    if get_data_offset_str(text.data) == data!("length") { return 1; }
+                    if index >= (0 as i64) && index < (length as i64) { return 1; }
+                }
+                if ref_test!(value, Array) {
+                    if get_data_offset_str(text.data) == data!("length") { return 1; }
+                    if index >= (0 as i64) && index < (2147483647 as i64) {
+                        if is_array_element_available(value as Array, index as i32) { return 1; }
+                    }
+                }
                 if ref_test!(value, Object) {
                     let map: PropertyMap = (value as Object).properties;
                     if !ref_test!(map.shape, null) {
-                        return new_boolean(fs_compact_slot(map, get_data_offset_str(text.data)) >= 0);
+                        return fs_compact_slot(map, get_data_offset_str(text.data)) >= 0;
                     }
                 }
                 property = get_own_property_str(value, text);
             }
+            return !ref_test!(property, null);
+        }
 
-            return new_boolean(!ref_test!(property, null));
+        fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
+            let value: anyref = ToObject(this);
+            return new_boolean(fs_has_own_key(value, key));
+        }
+
+        fn Object_hasOwn(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            // ToObject has no observable effect for non-null primitives here:
+            // their transient wrappers are never exposed to the property key.
+            if is_null_or_undefined(value) { ToObject(value); }
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            return new_boolean(fs_has_own_key(value, key));
         }
 
         fn create_error(constructor_offset: i32, message: String) -> Object {

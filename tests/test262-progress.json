@@ -3437,6 +3437,147 @@
         "unsupported-compiler": 12
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "f170bc92eabc893c8831413fb998d55fe20d7b6159a37099d328e1e0de0553ab",
+      "label": "Block TDZ integrated",
+      "reference_only": false,
+      "source_revision": "f7e814aa42a3508f4765ddd6c118fbf1372c0d8d",
+      "recorded_utc": "2026-10-26T22:54:13.854105+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "56c16c618dd007a45fbe91adc07585401190d0b9732b27994730b80f062ee764",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-tdz-integrated",
+      "binary_sha256": "1362b599db85b15fbf161d5558a996867fab416282c5936b023386412d2ef66a",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 14
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "907892674ea9383e428f405d3b6b44406302a6e6a135c86895d108ffe7320853",
+      "label": "Block TDZ scope integrated",
+      "reference_only": false,
+      "source_revision": "f7e814aa42a3508f4765ddd6c118fbf1372c0d8d",
+      "recorded_utc": "2026-10-26T22:54:13.889344+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b51a63fbb093846f7906f5939a58ab18a75fd0e679a12fe8b0a01524f56e035",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-tdz-scope-integrated",
+      "binary_sha256": "1362b599db85b15fbf161d5558a996867fab416282c5936b023386412d2ef66a",
+      "result_integrity": "sha256",
+      "files": 18,
+      "variants": 36,
+      "statuses": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "positive": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "files_all_variants_pass": 12
+    },
+    {
+      "id": "0cb3f8ef0fb58be7faf406362cb00864239c6f4250d89bbfabbbc60dcd96cfaf",
+      "label": "Object.hasOwn before",
+      "reference_only": false,
+      "source_revision": "47a9a545586c60a76e9d102d70e1724259cf563a",
+      "recorded_utc": "2026-10-26T22:56:43.698417+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "32eba7023e78014ffde4b33a082325336bfda22d35f9e3e837a4b903274d324e",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-hasown-focus-before",
+      "binary_sha256": "bb11148fd3c29c54bc25d0cff8823784e086b4a967c279581527a47c2ff48d32",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "runtime-failure": 16,
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "7e8e04544156b3fb5c6b0871889140996fab2aee14a97a0def867efb6211389e",
+      "label": "Object.hasOwn integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T22:56:43.738216+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "32eba7023e78014ffde4b33a082325336bfda22d35f9e3e837a4b903274d324e",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-hasown-focus-integrated",
+      "binary_sha256": "f998f4d8e2d448feabc251faaa21cb43ed038c949953060aecac6c5cb1e8b7fe",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "pass": 22
+      },
+      "positive": {
+        "pass": 22
+      },
+      "files_all_variants_pass": 11
+    },
+    {
+      "id": "3187ef3afd0d16410f8bf227abd4bfd0929469f2da671b87241a3ddfda6b9453",
+      "label": "Object.hasOwn full selection before",
+      "reference_only": false,
+      "source_revision": "47a9a545586c60a76e9d102d70e1724259cf563a",
+      "recorded_utc": "2026-10-26T22:56:43.787700+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ddb07f4812f27d0cc219d1c7b67e1c033d1e9f62133f1cead36d53e5d40cd679",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-hasown-before",
+      "binary_sha256": "bb11148fd3c29c54bc25d0cff8823784e086b4a967c279581527a47c2ff48d32",
+      "result_integrity": "sha256",
+      "files": 62,
+      "variants": 124,
+      "statuses": {
+        "runtime-failure": 116,
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8,
+        "runtime-failure": 116
+      },
+      "files_all_variants_pass": 4
     }
   ]
 }
