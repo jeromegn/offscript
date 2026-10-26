@@ -1,6 +1,24 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn number_constants_have_exact_values_and_intrinsic_attributes() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('number constant');}
+      check(Number.MAX_VALUE===1.7976931348623157e308);
+      check(Number.MIN_VALUE===5e-324 && Number.MIN_VALUE>0);
+      check(Number.EPSILON===2.220446049250313e-16);
+      check(Number.MAX_SAFE_INTEGER===9007199254740991);
+      check(Number.MIN_SAFE_INTEGER===-9007199254740991);
+      check(Number.POSITIVE_INFINITY===Infinity && Number.NEGATIVE_INFINITY===-Infinity);
+      check(Number.isNaN(Number.NaN) && Number.isFinite(Number.MAX_VALUE));
+      var d=Object.getOwnPropertyDescriptor(Number,'MAX_VALUE');
+      check(d.value===Number.MAX_VALUE && !d.writable && !d.enumerable && !d.configurable);
+      print('number constants ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "number constants ok\n");
+}
+
+#[test]
 fn assignments_respect_data_and_accessor_descriptors() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('property assignment');}

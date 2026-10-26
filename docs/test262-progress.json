@@ -316,6 +316,64 @@
       "runtime-failure": 8
     },
     "files_all_variants_pass": 60,
+    "introducing_commit": "d53931651eeb5075ef7de613774d03a5b2495caf",
+    "source_commit": "d53931651eeb5075ef7de613774d03a5b2495caf"
+  },
+  {
+    "id": "a27a298b2176f99effa3d367e29680a0cc54ee5e86b8a038da9f3184a4dd2030",
+    "label": "Number constants before",
+    "reference_only": false,
+    "source_revision": "d53931651eeb5075ef7de613774d03a5b2495caf",
+    "recorded_utc": "2026-10-26T20:03:49.155445+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d0ecb31c2e309ceaebf2e183cacd3ae96c4d137df4c30d250a0e29f29ab8771b",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-number-constants-before",
+    "binary_sha256": "34952ddf26dd5931dc6302e44bae61a1f9069a521318e797777d0e7ad08a4696",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 28,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 28
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "d53931651eeb5075ef7de613774d03a5b2495caf"
+  },
+  {
+    "id": "34a973dbb5f01b1953a18f9d0651ca3550cb683f0fa4a0ab49665819ad4ae64f",
+    "label": "Number constants implemented",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T20:03:49.201442+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d0ecb31c2e309ceaebf2e183cacd3ae96c4d137df4c30d250a0e29f29ab8771b",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-number-constants-after",
+    "binary_sha256": "a2de46bb202a322fb49f84ad382b643a502114e2ae9cbe39ffe217bb1ebb4e8a",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 28,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 28,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }

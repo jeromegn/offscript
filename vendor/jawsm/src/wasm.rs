@@ -8032,6 +8032,20 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("isFinite"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isFinite, null), data!("isFinite"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(number_constructor, data!("isInteger"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isInteger, null), data!("isInteger"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(number_constructor, data!("isSafeInteger"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isSafeInteger, null), data!("isSafeInteger"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            // These intrinsic constants are non-writable, non-enumerable, and
+            // non-configurable. Explicit f64 locals preserve all IEEE bits.
+            let number_max: f64 = 1.7976931348623157e308;
+            let number_min: f64 = 5e-324;
+            let number_epsilon: f64 = 2.220446049250313e-16;
+            let number_max_safe: f64 = 9007199254740991.0;
+            set_property(number_constructor, data!("MAX_VALUE"), create_bare_property(new_number(number_max)));
+            set_property(number_constructor, data!("MIN_VALUE"), create_bare_property(new_number(number_min)));
+            set_property(number_constructor, data!("EPSILON"), create_bare_property(new_number(number_epsilon)));
+            set_property(number_constructor, data!("MAX_SAFE_INTEGER"), create_bare_property(new_number(number_max_safe)));
+            set_property(number_constructor, data!("MIN_SAFE_INTEGER"), create_bare_property(new_number(-number_max_safe)));
+            set_property(number_constructor, data!("POSITIVE_INFINITY"), create_bare_property(new_number(f64::INFINITY)));
+            set_property(number_constructor, data!("NEGATIVE_INFINITY"), create_bare_property(new_number(f64::NEG_INFINITY)));
+            set_property(number_constructor, data!("NaN"), create_bare_property(new_number(f64::NAN)));
 
             setup_object_constructor(object_constructor);
 
