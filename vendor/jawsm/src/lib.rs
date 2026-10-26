@@ -2919,6 +2919,19 @@ impl WasmTranslator {
         (offset as i32, length as i32)
     }
 
+    // The loop head shadows outer names even while the iterable is evaluated.
+    fn predeclare_iteration_bindings(&mut self, binding: &Binding, var_type: VarType) -> InstructionsList {
+        let mut result = vec![];
+        for name in boa_ast::operations::bound_names(binding) {
+            let offset = self.add_identifier(&name);
+            result.extend([
+                W::local_get("$scope"), W::i32_const(offset),
+                W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
+            ]);
+        }
+        result
+    }
+
     // TODO: handle await variant of for loop
     // TODO: handle calling return() on the iterator
     fn translate_for_of_loop(&mut self, for_of_loop: &ForOfLoop) -> InstructionsList {
@@ -2932,6 +2945,15 @@ impl WasmTranslator {
         use boa_ast::declaration::Binding;
         use boa_ast::statement::iteration::IterableLoopInitializer;
         let target = self.translate_expression(for_of_loop.iterable(), true);
+        let lexical = match for_of_loop.initializer() {
+            IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
+            IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
+            _ => None,
+        };
+        let predeclared = lexical.as_ref().map(|(binding, kind)|
+            self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
+        let outer = self.current_function().add_local("$for_of_scope", WasmType::r#ref("$Scope"));
+        let iterable = self.current_function().add_local("$for_of_iterable", WasmType::Anyref);
 
         let current = self
             .current_function()
@@ -2945,9 +2967,10 @@ impl WasmTranslator {
 
         let initializer = match for_of_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
+                let offset = self.add_identifier(identifier);
                 vec![
                     W::local_get("$scope"),
-                    W::I32Const(identifier.sym().get() as i32),
+                    W::I32Const(offset),
                     W::local_get(&current),
                     W::call("$assign_variable"),
                 ]
@@ -3020,55 +3043,39 @@ impl WasmTranslator {
             ),
         };
 
-        let block_instructions = vec![
-            // set up new scope
-            W::local_get("$scope"),
-            W::call("$new_scope"),
-            W::local_set("$scope"),
-            // set up the current element
+        let mut block_instructions = vec![
             W::local_get(&iterator),
             W::call("$get_iterator_next"),
             W::local_tee(&iterator_result),
-            W::call("$get_iterator_result_value"),
-            W::local_set(&current),
-            // check if we're done, it has to happen before processing cause done: true
-            // element is ignored
-            W::local_get(&iterator_result),
             W::call("$is_iterator_done"),
             W::br_if(&current_loop_break_name),
-            // execute variable initializer
-            ..initializer,
-            // when using continue, we can't skip all the initialization and
-            // scope manipulation parts
-            W::block(
-                &current_continue_block_name,
-                Signature::default(),
-                vec![
-                    // there should be a fresh scope set up for each iteration of the loop
-                    W::local_get("$scope"),
-                    W::call("$new_scope"),
-                    W::local_set("$scope"),
-                    ..self.translate_statement(for_of_loop.body()),
-                    // TODO: this is not isolated to a for loop, but I haven't thought about this
-                    // before and I don't want to forget: what about the scope in try/catch? I need
-                    // to look into it
-                    // scope cleanup
-                    W::local_get("$scope"),
-                    W::call("$extract_parent_scope"),
-                    W::local_set("$scope"),
-                ],
-            ),
-            // scope cleanup
-            W::local_get("$scope"),
-            W::call("$extract_parent_scope"),
-            W::local_set("$scope"),
-            W::br(&current_loop_name),
+            W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
         ];
+        if lexical.is_some() {
+            block_instructions.extend([
+                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+            ]);
+            block_instructions.extend(predeclared.clone());
+        }
+        block_instructions.extend(initializer);
+        block_instructions.push(W::block(
+            &current_continue_block_name, Signature::default(), self.translate_statement(for_of_loop.body()),
+        ));
+        block_instructions.extend([
+            W::local_get(&outer), W::local_set("$scope"), W::br(&current_loop_name),
+        ]);
 
-        let result = vec![
-            ..target,
+        let mut evaluation = vec![];
+        if lexical.is_some() {
+            evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            evaluation.extend(predeclared);
+        }
+        evaluation.extend(target);
+        evaluation.extend([
+            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
             W::call("$get_iterator"),
             W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&iterable),
             W::r#loop(
                 &current_loop_name,
                 vec![W::block(
@@ -3077,7 +3084,17 @@ impl WasmTranslator {
                     block_instructions,
                 )],
             ),
+        ]);
+        // Restore the outer environment on every completion and release temporary roots.
+        let cleanup = vec![
+            W::local_get(&outer), W::local_set("$scope"),
+            W::ref_null_any(), W::local_set(&iterable),
+            W::ref_null_any(), W::local_set(&current),
+            W::ref_null_any(), W::local_set(&iterator_result),
+            W::ref_null_any(), W::local_set(&iterator),
         ];
+        let result = vec![W::local_get("$scope"), W::local_set(&outer),
+            ..finally::lower(self.current_function(), evaluation, cleanup)];
 
         self.exit_block();
 
@@ -3094,6 +3111,15 @@ impl WasmTranslator {
         use boa_ast::declaration::Binding;
         use boa_ast::statement::iteration::IterableLoopInitializer;
         let target = self.translate_expression(for_in_loop.target(), true);
+        let lexical = match for_in_loop.initializer() {
+            IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
+            IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
+            _ => None,
+        };
+        let predeclared = lexical.as_ref().map(|(binding, kind)|
+            self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
+        let outer = self.current_function().add_local("$for_in_scope", WasmType::r#ref("$Scope"));
+        let iterable = self.current_function().add_local("$for_in_object", WasmType::Anyref);
 
         let current = self
             .current_function()
@@ -3107,9 +3133,10 @@ impl WasmTranslator {
 
         let initializer = match for_in_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
+                let offset = self.add_identifier(identifier);
                 vec![
                     W::local_get("$scope"),
-                    W::I32Const(identifier.sym().get() as i32),
+                    W::I32Const(offset),
                     W::local_get(&current),
                     W::call("$assign_variable"),
                 ]
@@ -3182,11 +3209,7 @@ impl WasmTranslator {
             ),
         };
 
-        let block_instructions = vec![
-            // set up new scope
-            W::local_get("$scope"),
-            W::call("$new_scope"),
-            W::local_set("$scope"),
+        let mut block_instructions = vec![
             // check if we're done
             W::local_get(&i),
             W::local_get(&length),
@@ -3197,45 +3220,39 @@ impl WasmTranslator {
             W::local_get(&i),
             W::array_get("$StringArray"),
             W::local_set(&current),
-            // execute variable initializer
-            ..initializer,
-            // when using continue, we can't skip all the initialization and
-            // scope manipulation parts
-            W::block(
-                &current_continue_block_name,
-                Signature::default(),
-                vec![
-                    // there should be a fresh scope set up for each iteration of the loop
-                    W::local_get("$scope"),
-                    W::call("$new_scope"),
-                    W::local_set("$scope"),
-                    ..self.translate_statement(for_in_loop.body()),
-                    // TODO: this is not isolated to a for loop, but I haven't thought about this
-                    // before and I don't want to forget: what about the scope in try/catch? I need
-                    // to look into it
-                    // scope cleanup
-                    W::local_get("$scope"),
-                    W::call("$extract_parent_scope"),
-                    W::local_set("$scope"),
-                ],
-            ),
+        ];
+        if lexical.is_some() {
+            block_instructions.extend([
+                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+            ]);
+            block_instructions.extend(predeclared.clone());
+        }
+        block_instructions.extend(initializer);
+        block_instructions.push(W::block(
+            &current_continue_block_name, Signature::default(), self.translate_statement(for_in_loop.body()),
+        ));
+        block_instructions.extend([
             W::local_get(&i),
             W::I32Const(1),
             W::I32Add,
             W::local_set(&i),
-            // scope cleanup
-            W::local_get("$scope"),
-            W::call("$extract_parent_scope"),
-            W::local_set("$scope"),
+            W::local_get(&outer), W::local_set("$scope"),
             W::br(&current_loop_name),
-        ];
+        ]);
 
-        let result = vec![
-            ..target,
+        let mut evaluation = vec![];
+        if lexical.is_some() {
+            evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            evaluation.extend(predeclared);
+        }
+        evaluation.extend(target);
+        evaluation.extend([
+            W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
             W::call("$get_enumerable_property_names"),
             W::local_tee(&properties),
             W::ArrayLen,
             W::local_set(&length),
+            W::ref_null_any(), W::local_set(&iterable),
             W::I32Const(0),
             W::local_set(&i),
             W::r#loop(
@@ -3246,7 +3263,15 @@ impl WasmTranslator {
                     block_instructions,
                 )],
             ),
+        ]);
+        // Restore the outer environment on every completion and release temporary roots.
+        let cleanup = vec![
+            W::local_get(&outer), W::local_set("$scope"),
+            W::ref_null_any(), W::local_set(&iterable),
+            W::ref_null_any(), W::local_set(&current),
         ];
+        let result = vec![W::local_get("$scope"), W::local_set(&outer),
+            ..finally::lower(self.current_function(), evaluation, cleanup)];
 
         self.exit_block();
 

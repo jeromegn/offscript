@@ -5014,6 +5014,72 @@
         "runtime-failure": 6
       },
       "files_all_variants_pass": 11
+    },
+    {
+      "id": "7ed9b00020622964d3860e900e557c7cd11368797d78fae16b8b49eb3ccd6347",
+      "label": "Iterable loop lexical bindings before",
+      "reference_only": false,
+      "source_revision": "42e7deb1a6e7be05c12f4f376187e93cdacb97c0",
+      "recorded_utc": "2026-10-26T23:54:07.674240+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "bbf84dd8a597eeb1bc90694a97aa054c0aae15f948fa982e1452a8c69d5d843f",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-iterable-loop-combined-before",
+      "binary_sha256": "1073ab14535a922dc5fe6534084ccdb93458ee7d89aa0f1a3726d8b4caf37690",
+      "result_integrity": "sha256",
+      "files": 30,
+      "variants": 58,
+      "statuses": {
+        "runtime-failure": 18,
+        "unsupported-compiler": 2,
+        "pass": 34,
+        "adapter-protocol-failure": 4
+      },
+      "positive": {
+        "adapter-protocol-failure": 4,
+        "pass": 18,
+        "runtime-failure": 18,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 17
+    },
+    {
+      "id": "62709198c3aea99ebd5f64f4c98e55bda25fd47a3f5947d251044f2a876b3ed9",
+      "label": "Iterable loop lexical bindings",
+      "reference_only": false,
+      "source_revision": "c62ffd7fe32c7daaa85c6c11a3847d7acd2806f5",
+      "recorded_utc": "2026-10-26T23:54:07.711170+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "bbf84dd8a597eeb1bc90694a97aa054c0aae15f948fa982e1452a8c69d5d843f",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-iterable-loop-combined-after",
+      "binary_sha256": "5034a92b9e85df3df3e13a9a58090deb3df9317837202d7b68ca07681a24e050",
+      "result_integrity": "sha256",
+      "files": 30,
+      "variants": 58,
+      "statuses": {
+        "pass": 48,
+        "runtime-failure": 4,
+        "unsupported-compiler": 2,
+        "adapter-protocol-failure": 4
+      },
+      "positive": {
+        "adapter-protocol-failure": 4,
+        "pass": 32,
+        "runtime-failure": 4,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 24
     }
   ]
 }
