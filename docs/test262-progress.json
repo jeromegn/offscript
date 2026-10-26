@@ -4477,5 +4477,191 @@
     "files_all_variants_pass": 27,
     "introducing_commit": "dc5d5c2cb1bf860b09d938b0181da792e06a8558",
     "source_commit": "c489e600d638fefb7f69e2cca0a7d54757fd825a"
+  },
+  {
+    "id": "8505ee55271667ed351b9a76b1ad9df5fd12ef73df1aa8c7bc1846bb400b239f",
+    "label": "Uint8ClampedArray before",
+    "reference_only": false,
+    "source_revision": "547993c7993602acd4b8410d5a64f9fb8689acea",
+    "recorded_utc": "2026-10-26T23:26:01.801107+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0b2246614f155380d75cf58e8a5bd4f4f4c24a3e003cbab9e336a34b3a89d330",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-clamped-before-all",
+    "binary_sha256": "d30c9308b31e067ae03a65edff9cb5757c7749951310c451993add2610f94b00",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "runtime-failure": 22,
+      "harness-setup-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "runtime-failure": 22
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "547993c7993602acd4b8410d5a64f9fb8689acea"
+  },
+  {
+    "id": "2fe64a7315e019bc8149ce11b875f11260062499001dd725680ca36f179bc2b4",
+    "label": "Uint8ClampedArray isolated",
+    "reference_only": false,
+    "source_revision": "f5b842b1a7c0d233178b7a7a64d44be191b5a066",
+    "recorded_utc": "2026-10-26T23:26:01.836452+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0b2246614f155380d75cf58e8a5bd4f4f4c24a3e003cbab9e336a34b3a89d330",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-clamped-after-all",
+    "binary_sha256": "a8702b4c41940bc4fd9a3da384da272b7d123a8adec922337d5b6c489513fe07",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "pass": 20,
+      "runtime-failure": 2,
+      "harness-setup-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "pass": 20,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "f5b842b1a7c0d233178b7a7a64d44be191b5a066"
+  },
+  {
+    "id": "71c69c6521e497d462bfc496f1560d6fcb914caa2c7b079e00e74ce5ca3685d2",
+    "label": "Int8Array integrated",
+    "reference_only": false,
+    "source_revision": "d52b438803f1ad6005772011a1180ad0d70d1396",
+    "recorded_utc": "2026-10-26T23:26:15.642517+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0af5816ece3a07ae373b8c2e1fb8e4fdfea4e12814fdbf4274a108d2b477a4df",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-int8-integrated",
+    "binary_sha256": "ceec019dcbc3e0679503e72b487b9638b91e182a66fe9f8558ca673eb1ded920",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 20,
+      "runtime-failure": 2,
+      "harness-setup-failure": 2
+    },
+    "positive": {
+      "harness-setup-failure": 2,
+      "pass": 20,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "d52b438803f1ad6005772011a1180ad0d70d1396"
+  },
+  {
+    "id": "7e30c4fed4dcc5d359ffa7e45e6726f26c37e695b3c0bcfa75b4fb4752340d50",
+    "label": "Uint8Array iterator with Int8 integrated",
+    "reference_only": false,
+    "source_revision": "d52b438803f1ad6005772011a1180ad0d70d1396",
+    "recorded_utc": "2026-10-26T23:26:15.711657+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9822f553d06bf577d2c9e4421d79a2e8340a218594cc3903ca516242a020a7bd",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-int8-uint8-iterator-control",
+    "binary_sha256": "ceec019dcbc3e0679503e72b487b9638b91e182a66fe9f8558ca673eb1ded920",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "positive": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "d52b438803f1ad6005772011a1180ad0d70d1396"
+  },
+  {
+    "id": "570635134bc6c76a0c24ce918e4c6eb70e0a80eb91097d5e86d886470052b4db",
+    "label": "Function and parameter TDZ integrated",
+    "reference_only": false,
+    "source_revision": "8bb44805dc3c8db52d9a431c5183db60cd6633dd",
+    "recorded_utc": "2026-10-26T23:28:54.950489+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "afc57fc32e6656687dc7c7e198a0d83f5087a36a6645788d2620904b2d976963",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-function-tdz-integrated",
+    "binary_sha256": "ee71a501b01a7d1a6ee77b1b8b7c0eb2c2dd5cd25df40283aecbef5bfd88f9bb",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "8bb44805dc3c8db52d9a431c5183db60cd6633dd"
+  },
+  {
+    "id": "ef808b5408c6a28e2d71cf345e08f5db9af26f332fb98df2420377842f7976b7",
+    "label": "Block TDZ with function changes integrated",
+    "reference_only": false,
+    "source_revision": "8bb44805dc3c8db52d9a431c5183db60cd6633dd",
+    "recorded_utc": "2026-10-26T23:28:54.986310+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "56c16c618dd007a45fbe91adc07585401190d0b9732b27994730b80f062ee764",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-function-tdz-block-integrated",
+    "binary_sha256": "ee71a501b01a7d1a6ee77b1b8b7c0eb2c2dd5cd25df40283aecbef5bfd88f9bb",
+    "result_integrity": "sha256",
+    "files": 7,
+    "variants": 14,
+    "statuses": {
+      "pass": 14
+    },
+    "positive": {
+      "pass": 14
+    },
+    "files_all_variants_pass": 7,
+    "introducing_commit": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+    "source_commit": "8bb44805dc3c8db52d9a431c5183db60cd6633dd"
   }
 ]
