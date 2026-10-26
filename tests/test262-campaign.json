@@ -72,7 +72,14 @@
       "files": 17499,
       "title": "Functions, classes, grammar and lowering",
       "variants": 33320,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "optional property/call chains and delete with reference and evaluation order preservation"
+      ],
+      "remaining": [
+        "optional private, super, eval, spread and async iteration cases",
+        "functions, classes, grammar and lowering from roadmap"
+      ]
     },
     "03-scalars": {
       "files": 3385,

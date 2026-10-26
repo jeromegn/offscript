@@ -1946,16 +1946,29 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_iterator(target: anyref) -> anyref {
-            // TODO: handle lack of iterator or iterator not being a function
-            let iterator_func: Function = get_property_value_sym(target, symbol_iterator as Symbol) as Function;
-            return call_function(iterator_func, target, create_arguments_0(), null);
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not iterable")));
+            }
+            let iterator_func: anyref = get_property_value_sym(target, symbol_iterator as Symbol);
+            if !ref_test!(iterator_func, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
+            }
+            let iterator: anyref = call_function(iterator_func, target, create_arguments_0(), null);
+            if !is_object(iterator) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object")));
+            }
+            return iterator;
         }
 
         fn get_iterator_next(iterator: anyref) -> anyref {
-            // TODO: handle next not being a function
-            let next_func: Function = get_property_value(iterator, data!("next")) as Function;
+            let next_func: anyref = get_property_value(iterator, data!("next"));
+            if !ref_test!(next_func, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
+            }
             let result: anyref = call_function(next_func, iterator, create_arguments_0(), null);
-
+            if !is_object(result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+            }
             return result;
         }
 
@@ -5985,17 +5998,23 @@ pub fn generate_module() -> WatModule {
                     }
                     return fast_value;
                 }
+                let dense_limit: f64 = 2147483647.0;
+                if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
+                    return get_array_element(target, fast_index as i32);
+                }
             }
 
             if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {
-                let index: Number = ToNumber(prop_name);
-
-                if !is_nan(index) && !is_infinity(index) && is_integer(index) {
-                    if index.value < 0 as f64 {
-                        return null;
-                    }
-                    return get_array_element(target, index.value as i32);
+                // Array indexing is based on canonical property keys, not
+                // numeric coercion: true, "01", and objects returning Symbols
+                // must remain distinct from numeric element 1.
+                let key: anyref = ToPropertyKey(prop_name);
+                if ref_test!(key, Symbol) { return get_property_value_sym(target, key as Symbol); }
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    return get_array_element(target, index as i32);
                 }
+                return get_property_value_str(target, key as String);
             }
 
             if ref_test!(target, StaticString) {
@@ -6003,11 +6022,13 @@ pub fn generate_module() -> WatModule {
             }
 
             if ref_test!(target, String) {
-                let index: Number = ToNumber(prop_name);
-
-                if !is_nan(index) && !is_infinity(index) && is_integer(index) {
-                    return get_string_character(target as String, index.value as i32);
+                let key: anyref = ToPropertyKey(prop_name);
+                if ref_test!(key, Symbol) { return get_property_value_sym(target, key as Symbol); }
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    return get_string_character(target as String, index as i32);
                 }
+                return get_property_value_str(target, key as String);
             }
 
             if is_object(target) {
@@ -6034,15 +6055,23 @@ pub fn generate_module() -> WatModule {
                     fast_data[fast_index as i32] = value;
                     return;
                 }
+                let dense_limit: f64 = 2147483647.0;
+                if fast_index >= 0.0 && fast_index < dense_limit && fast_index == floor!(fast_index) {
+                    set_array_element(target, fast_index as i32, value);
+                    return;
+                }
             }
 
             if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {
-                let index: Number = ToNumber(prop_name);
-
-                if !is_nan(index) && !is_infinity(index) && is_integer(index) {
-                    set_array_element(target, index.value as i32, value);
+                let key: anyref = ToPropertyKey(prop_name);
+                if ref_test!(key, Symbol) { set_property_value_sym(target, key as Symbol, value); return; }
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    set_array_element(target, index as i32, value);
                     return;
                 }
+                set_property_value_str(target, key as String, value);
+                return;
             }
 
             if is_object(target) {

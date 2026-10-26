@@ -1524,7 +1524,7 @@
       "runtime-failure": 36
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
     "source_commit": "22217d71a04e22cdde898863834608ff43b5f439"
   },
   {
@@ -1557,7 +1557,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
     "source_commit": "5a764a680aa7ee358e50093c3b133427af5b6112"
   },
   {
@@ -1586,7 +1586,7 @@
       "runtime-failure": 16
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
     "source_commit": "22217d71a04e22cdde898863834608ff43b5f439"
   },
   {
@@ -1617,7 +1617,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 7,
-    "introducing_commit": null,
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
     "source_commit": "5a764a680aa7ee358e50093c3b133427af5b6112"
   },
   {
@@ -1650,8 +1650,8 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
+    "source_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb"
   },
   {
     "id": "af49a7ad37f3261cb4c96aa21b60c55dea14a90764d627380b440ecf4cc6288c",
@@ -1681,6 +1681,103 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 7,
+    "introducing_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb",
+    "source_commit": "be3eb2f63151518561f7a1a7a606288bf6ff5ceb"
+  },
+  {
+    "id": "37a37b55fb27452e81e1ddcc7fcdad09da08fe49f589f62a9c57bb29bd2e3642",
+    "label": "Optional chaining before",
+    "reference_only": false,
+    "source_revision": "30a60cd29f2d2e040e435a7936dc83caaf48d4c9",
+    "recorded_utc": "2026-10-26T21:20:59.106250+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6bebe3ea865d78b101ac102733a23a3bf67e1716509caa9bdddcb6f4130096b2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-optional-chaining-before",
+    "binary_sha256": "d2cdcfbaccfbf35f52162c38356285b9c2b486f44c241f2e32edd94634f92e20",
+    "result_integrity": "sha256",
+    "files": 38,
+    "variants": 76,
+    "statuses": {
+      "pass": 26,
+      "unsupported-compiler": 50
+    },
+    "positive": {
+      "pass": 2,
+      "unsupported-compiler": 50
+    },
+    "files_all_variants_pass": 13,
+    "introducing_commit": null,
+    "source_commit": "30a60cd29f2d2e040e435a7936dc83caaf48d4c9"
+  },
+  {
+    "id": "21dc61f48b697a57d612c0ca0e27535054824a59f64b2e9e1914a196e5aca25c",
+    "label": "Optional chaining",
+    "reference_only": false,
+    "source_revision": "623855adacbda86a76d78022ec3a5b2df8091c4d",
+    "recorded_utc": "2026-10-26T21:20:59.142205+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6bebe3ea865d78b101ac102733a23a3bf67e1716509caa9bdddcb6f4130096b2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-optional-chaining-final3",
+    "binary_sha256": "2f249556931913795ade2bb6e4b18ca1ca022253fa1cd1474371aeb688a3eb84",
+    "result_integrity": "sha256",
+    "files": 38,
+    "variants": 76,
+    "statuses": {
+      "pass": 62,
+      "unsupported-compiler": 12,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 38,
+      "runtime-failure": 2,
+      "unsupported-compiler": 12
+    },
+    "files_all_variants_pass": 31,
+    "introducing_commit": null,
+    "source_commit": "623855adacbda86a76d78022ec3a5b2df8091c4d"
+  },
+  {
+    "id": "ebe968f0d5642a5cc4cb3632edd19649adafd9e847e7d0fac6186288a2bbc89f",
+    "label": "Optional chaining integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T21:23:39.621819+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6bebe3ea865d78b101ac102733a23a3bf67e1716509caa9bdddcb6f4130096b2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-optional-chaining-integrated",
+    "binary_sha256": "57e6c565882b64538202fc4de57f271a0457b2b8ed0baea03eaee7d336be1050",
+    "result_integrity": "sha256",
+    "files": 38,
+    "variants": 76,
+    "statuses": {
+      "pass": 62,
+      "unsupported-compiler": 12,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 38,
+      "runtime-failure": 2,
+      "unsupported-compiler": 12
+    },
+    "files_all_variants_pass": 31,
     "introducing_commit": null,
     "source_commit": null
   }

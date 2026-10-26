@@ -3,7 +3,8 @@
 use boa_ast::{
     Script, Statement,
     expression::{
-        Call, Expression,
+        Call, Expression, OptionalOperationKind,
+        access::PropertyAccess,
         literal::PropertyDefinition,
         operator::binary::{ArithmeticOp, BinaryOp},
     },
@@ -22,7 +23,16 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 Expression::Spread(_) => Some("spread expressions"),
                 Expression::SuperCall(_) => Some("super constructor calls"),
                 Expression::ImportCall(_) => Some("dynamic import()"),
-                Expression::Optional(_) => Some("optional chaining"),
+                Expression::Optional(optional) => {
+                    let mut target = optional.target();
+                    while let Expression::Parenthesized(inner) = target { target = inner.expression(); }
+                    if optional.chain().iter().any(|op| matches!(op.kind(), OptionalOperationKind::PrivatePropertyAccess { .. }))
+                        || matches!(target, Expression::PropertyAccess(PropertyAccess::Private(_) | PropertyAccess::Super(_))) {
+                        Some("optional private or super references")
+                    } else if target.to_interned_string(self.0) == "eval" {
+                        Some("eval")
+                    } else { None }
+                }
                 Expression::TaggedTemplate(_) => Some("tagged templates"),
                 Expression::ImportMeta => Some("import.meta"),
                 Expression::BinaryInPrivate(_) => Some("private brand checks"),

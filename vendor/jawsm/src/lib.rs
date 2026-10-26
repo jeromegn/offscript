@@ -12,7 +12,7 @@ use boa_ast::{
             update::UpdateTarget,
             Assign, Binary, Conditional, Unary, Update,
         },
-        Await, Call, Expression, Identifier, New, Parenthesized, Yield,
+        Await, Call, Expression, Identifier, New, Optional, OptionalOperationKind, Parenthesized, Yield,
     },
     function::{
         ArrowFunction, AsyncArrowFunction, ClassElement, FormalParameterList, FunctionBody,
@@ -887,6 +887,10 @@ impl WasmTranslator {
                             }
                         }
                         call_this = W::local_get(&receiver);
+                    } else if let Expression::Optional(optional) = callee {
+                        let receiver = self.current_function().add_local("$optional_call_receiver", WasmType::Anyref);
+                        instructions.extend(self.translate_optional(optional, Some(&receiver), false));
+                        call_this = W::local_get(&receiver);
                     } else if let Expression::PropertyAccess(PropertyAccess::Private(access)) = callee {
                         let receiver = self.current_function().add_local("$call_receiver", WasmType::Anyref);
                         let offset = self.add_symbol(access.field().description());
@@ -1374,7 +1378,7 @@ impl WasmTranslator {
             ),
             Expression::SuperCall(_super_call) => todo!(),
             Expression::ImportCall(_import_call) => todo!(),
-            Expression::Optional(_optional) => todo!(),
+            Expression::Optional(optional) => self.translate_optional(optional, None, false),
             Expression::TaggedTemplate(_tagged_template) => todo!(),
             Expression::NewTarget => {
                 if will_use_return {
@@ -1397,6 +1401,110 @@ impl WasmTranslator {
             Expression::Parenthesized(parenthesized) => self.translate_parenthesized(parenthesized),
             _ => todo!(),
         }
+    }
+
+    /// Evaluate an optional chain without losing its Reference receiver. Each
+    /// guarded operation stays inside the branch that needs it, so neither a
+    /// computed key nor a call argument runs after an earlier short circuit.
+    fn translate_optional(&mut self, optional: &Optional, receiver_out: Option<&str>, deleting: bool) -> InstructionsList {
+        use boa_ast::expression::access::PropertyAccessField;
+
+        let value = self.current_function().add_local("$optional_value", WasmType::Anyref);
+        let receiver = self.current_function().add_local("$optional_receiver", WasmType::Anyref);
+        let done = self.current_function().add_local("$optional_done", WasmType::I32);
+        let mut instructions = vec![W::ref_null_any(), W::local_set(&receiver), W::i32_const(0), W::local_set(&done)];
+
+        // Parentheses preserve a Reference, so (obj.method)?.() must still
+        // call the method with obj as its receiver. Nested optional chains
+        // preserve that reference as well, e.g. (obj?.method)?.().
+        let mut target = optional.target();
+        while let Expression::Parenthesized(parenthesized) = target { target = parenthesized.expression(); }
+        match target {
+            Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+                instructions.extend(self.translate_expression(access.target(), true));
+                instructions.push(W::local_tee(&receiver));
+                match access.field() {
+                    PropertyAccessField::Const(symbol) => {
+                        let offset = self.add_symbol(*symbol);
+                        instructions.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                    }
+                    PropertyAccessField::Expr(key) => {
+                        instructions.extend(self.translate_expression(key, true));
+                        instructions.push(W::call("$fs_get_computed_call_property"));
+                    }
+                }
+            }
+            Expression::Optional(inner) => instructions.extend(self.translate_optional(inner, Some(&receiver), false)),
+            _ => instructions.extend(self.translate_expression(target, true)),
+        }
+        instructions.push(W::local_set(&value));
+
+        for (index, operation) in optional.chain().iter().enumerate() {
+            let mut step = Vec::new();
+            match operation.kind() {
+                OptionalOperationKind::SimplePropertyAccess { field } => {
+                    step.extend([W::local_get(&value), W::local_tee(&receiver)]);
+                    if deleting && index + 1 == optional.chain().len() {
+                        match field {
+                            PropertyAccessField::Const(symbol) => {
+                                let name = self.interner.resolve_expect(*symbol).to_string();
+                                let (offset, length) = self.insert_data_string(&name);
+                                step.extend([W::i32_const(offset), W::i32_const(length), W::call("$new_static_string")]);
+                            }
+                            PropertyAccessField::Expr(key) => step.extend(self.translate_expression(key, true)),
+                        }
+                        step.push(W::call("$fs_delete_property_value"));
+                    } else {
+                        match field {
+                            PropertyAccessField::Const(symbol) => {
+                                let offset = self.add_symbol(*symbol);
+                                step.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                            }
+                            PropertyAccessField::Expr(key) => {
+                                step.extend(self.translate_expression(key, true));
+                                step.push(W::call("$fs_get_computed_call_property"));
+                            }
+                        }
+                    }
+                    step.push(W::local_set(&value));
+                }
+                OptionalOperationKind::Call { args } => {
+                    let arguments = self.current_function().add_local("$optional_args", WasmType::Ref("$JSArgs".into(), Nullable::True));
+                    let argument = self.current_function().add_local("$optional_arg", WasmType::Anyref);
+                    step.extend([W::ref_null_any(), W::i32_const(args.len() as i32), W::array_new("$JSArgs"), W::local_set(&arguments)]);
+                    for (index, expression) in args.iter().enumerate() {
+                        step.extend(self.translate_expression(expression, true));
+                        step.extend([
+                            W::local_set(&argument), W::local_get(&arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                            W::i32_const(index as i32), W::local_get(&argument), W::array_set("$JSArgs"),
+                        ]);
+                    }
+                    step.extend([
+                        W::local_get(&value), W::local_get(&receiver), W::local_get(&arguments),
+                        W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function"), W::local_set(&value),
+                        W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&arguments),
+                        W::ref_null_any(), W::local_set(&argument),
+                        W::ref_null_any(), W::local_set(&receiver),
+                    ]);
+                }
+                OptionalOperationKind::PrivatePropertyAccess { .. } => unreachable!("private optional chains are rejected before lowering"),
+            }
+            if operation.shorted() {
+                let short_value = if deleting { vec![W::i32_const(1), W::ref_i31()] } else { vec![W::ref_null_any()] };
+                let short = vec![W::i32_const(1), W::local_set(&done), ..short_value, W::local_set(&value), W::ref_null_any(), W::local_set(&receiver)];
+                step = vec![W::local_get(&value), W::call("$is_null_or_undefined"), W::r#if(short, Some(step))];
+            }
+            instructions.extend([W::local_get(&done), W::I32Eqz, W::r#if(step, None)]);
+        }
+        if deleting && !matches!(optional.chain().last().map(|op| op.kind()), Some(OptionalOperationKind::SimplePropertyAccess { .. })) {
+            instructions.extend([W::i32_const(1), W::ref_i31(), W::local_set(&value)]);
+        }
+        if let Some(output) = receiver_out { instructions.extend([W::local_get(&receiver), W::local_set(output)]); }
+        instructions.push(W::local_get(&value));
+        // Keep only the expression result live on the operand stack; otherwise
+        // temporaries can retain receivers and returned objects until function exit.
+        instructions.extend([W::ref_null_any(), W::local_set(&value), W::ref_null_any(), W::local_set(&receiver)]);
+        instructions
     }
 
     fn translate_class(
@@ -2487,7 +2595,9 @@ impl WasmTranslator {
             while let Expression::Parenthesized(parenthesized) = target {
                 target = parenthesized.expression();
             }
-            if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = target {
+            if let Expression::Optional(optional) = target {
+                self.translate_optional(optional, None, true)
+            } else if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = target {
                 // Delete the reference without reading it or invoking getters.
                 let mut instructions = self.translate_expression(access.target(), true);
                 match access.field() {
