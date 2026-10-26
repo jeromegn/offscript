@@ -4567,6 +4567,18 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_endsWith, null), data!("endsWith"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("repeat"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_repeat, null), data!("repeat"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("padStart"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_padStart, null), data!("padStart"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("padEnd"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_padEnd, null), data!("padEnd"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("match"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_match, null), data!("match"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -4683,6 +4695,117 @@ pub fn generate_module() -> WatModule {
         fn String_endsWith(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return fs_string_predicate(this, arguments, 2);
+        }
+
+        // String.length is represented as a signed i32. Check that limit
+        // after required observable coercions and before allocating a result.
+        fn fs_generated_string_limit() {
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String result exceeds implementation limit")));
+        }
+
+        fn fs_string_copy_prefix(out: I32Array, offset: i32, value: anyref, length: i32) {
+            if ref_test!(value, String) {
+                let text: String = value as String;
+                array_copy(I32Array, I32Array, out, offset, text.data, 0, length);
+            } else {
+                let i: i32 = 0;
+                while i < length {
+                    out[offset + i] = fs_regex_string_code(value, i);
+                    i += 1;
+                }
+            }
+        }
+
+        // Seed once, then double from the already-written prefix using Wasm GC
+        // array.copy. A short filler is truncated by UTF-16 code unit.
+        fn fs_string_write_repeated(out: I32Array, offset: i32, value: anyref, value_length: i32, count: i32) {
+            if value_length == 1 {
+                array_fill(I32Array, out, offset, fs_regex_string_code(value, 0), count);
+                return;
+            }
+            let written: i32 = value_length;
+            if written > count { written = count; }
+            fs_string_copy_prefix(out, offset, value, written);
+            while written < count {
+                let amount: i32 = count - written;
+                if amount > written { amount = written; }
+                array_copy(I32Array, I32Array, out, offset + written, out, offset, amount);
+                written += amount;
+            }
+        }
+
+        fn String_repeat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let text: anyref = this;
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+            let count_arg: anyref = first_argument_or_null(arguments);
+            let count: f64 = 0.0;
+            // ToIntegerOrInfinity(undefined) is zero; avoid allocating the
+            // temporary NaN Number that ToNumber would otherwise create.
+            if !ref_test!(count_arg, null) { count = ToNumber(count_arg).value; }
+            if count != count { count = 0.0; }
+            count = trunc!(count);
+            if count < 0.0 || count == f64::INFINITY {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid repeat count")));
+            }
+            if count == 0.0 { return new_static_string(data!(""), 0); }
+            let length: i32 = fs_regex_string_length(text);
+            if length == 0 || count == 1.0 { return text; }
+            if count >= 2147483648.0 { fs_generated_string_limit(); }
+            let total: i64 = (length as i64) * ((count as i32) as i64);
+            if total > (2147483647 as i64) { fs_generated_string_limit(); }
+            let output_length: i32 = total as i32;
+            let output: I32Array = [0; output_length];
+            fs_string_write_repeated(output, 0, text, length, output_length);
+            return String { data: output, length: output_length };
+        }
+
+        fn fs_string_pad(this: anyref, arguments: JSArgs, prepend: i32) -> anyref {
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let text: anyref = this;
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+            let max_arg: anyref = first_argument_or_null(arguments);
+            let max_length: f64 = 0.0;
+            if !ref_test!(max_arg, null) { max_length = ToNumber(max_arg).value; }
+            if max_length != max_length || max_length <= 0.0 { max_length = 0.0; }
+            else { max_length = trunc!(max_length); }
+            let length: i32 = fs_regex_string_length(text);
+            if max_length <= (length as f64) { return text; }
+            let filler: anyref = null;
+            if len!(arguments) > 1 { filler = arguments[1]; }
+            let default_filler: i32 = ref_test!(filler, null);
+            let filler_length: i32 = 1;
+            if !default_filler {
+                if !ref_test!(filler, String) && !ref_test!(filler, StaticString) { filler = ToString(filler); }
+                filler_length = fs_regex_string_length(filler);
+                if filler_length == 0 { return text; }
+            }
+            if max_length >= 2147483648.0 { fs_generated_string_limit(); }
+            let output_length: i32 = max_length as i32;
+            let fill_length: i32 = output_length - length;
+            let output: I32Array = [0; output_length];
+            let text_start: i32 = 0;
+            let filler_start: i32 = length;
+            if prepend { text_start = fill_length; filler_start = 0; }
+            fs_string_copy_prefix(output, text_start, text, length);
+            if default_filler { array_fill(I32Array, output, filler_start, ' ', fill_length); }
+            else { fs_string_write_repeated(output, filler_start, filler, filler_length, fill_length); }
+            return String { data: output, length: output_length };
+        }
+
+        fn String_padStart(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_pad(this, arguments, 1);
+        }
+
+        fn String_padEnd(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_pad(this, arguments, 0);
         }
 
         fn fs_literal_regex_index(text: anyref, pattern: anyref) -> i32 {
