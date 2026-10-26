@@ -485,6 +485,87 @@
         "pass": 32
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "d8a1e68fe1511d5b9b13994c02689b0ac649621df509e5e41959dab5b8c6e5b6",
+      "label": "Own property checks before",
+      "reference_only": false,
+      "source_revision": "f4c93d2228e2f0b174b0fb43381fa1dd7a5a19ac",
+      "recorded_utc": "2026-10-26T20:09:45.222274+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c34d4833b7f2e703f6be42528bff61966fee4cfb2cffbb733e0b6e7e5eaccfee",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-has-own-before",
+      "binary_sha256": "2abb142dfef23bc19e240b4db563187e8a821d6b3b43958bca3504a6bece9291",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 22,
+        "runtime-failure": 8,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "pass": 22,
+        "runtime-crash": 2,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 11
+    },
+    {
+      "id": "46703496eba15a6a26689476ff307e5da680d580de97c0dc486f5a38374cba3d",
+      "label": "Own property key conversion",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:13:11.006611+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c34d4833b7f2e703f6be42528bff61966fee4cfb2cffbb733e0b6e7e5eaccfee",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-has-own-final",
+      "binary_sha256": "4bb283ba849fe0a8b4ba301256b192c74dcff214ebabbc902c4e241fb5921385",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 30,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "pass": 30,
+        "runtime-crash": 2
+      },
+      "files_all_variants_pass": 15
+    },
+    {
+      "id": "c04f352f7f3b5b241445de00e67c59233f1c7e4842c1927f607745a2fc709a64",
+      "label": "Property key ordering",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:13:11.038171+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e6ce0ae3ab13875c598f16c82302f067420825d3d2dfcd0729082714b4ac4b69",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-property-is-enumerable-final",
+      "binary_sha256": "4bb283ba849fe0a8b4ba301256b192c74dcff214ebabbc902c4e241fb5921385",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
     }
   ]
 }

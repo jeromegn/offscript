@@ -533,8 +533,10 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("constructor"),
                 create_property_function(global_scope as Scope, Object_constructor, null));
 
-            set_property(object, data!("hasOwnProperty"),
-                create_property_function(global_scope as Scope, Object_hasOwnProperty, null));
+            set_property(object, data!("hasOwnProperty"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwnProperty, null), data!("hasOwnProperty"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("propertyIsEnumerable"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_propertyIsEnumerable, null), data!("propertyIsEnumerable"), 1),
@@ -1618,9 +1620,6 @@ pub fn generate_module() -> WatModule {
 
         fn Object_propertyIsEnumerable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert null or undefined to object")));
-            }
             let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
             let target: anyref = ToObject(this);
             let property: Nullable<Property>;
@@ -1631,21 +1630,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let value: anyref = this;
-            let result: i31ref;
+            fs_require_call(meta);
+            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
+            let value: anyref = ToObject(this);
             let property: Nullable<Property>;
-
-            if is_primitive(value) {
-                result = 0 as i31ref;
-                return result;
-            }
-
-            let prop_name: anyref = first_argument_or_null(arguments);
-
-            if ref_test!(prop_name, Symbol) {
-                property = get_own_property_sym(value, prop_name as Symbol);
+            if ref_test!(key, Symbol) {
+                property = get_own_property_sym(value, key as Symbol);
             } else {
-                let text: String = ToString(prop_name);
+                let text: String = key as String;
                 if ref_test!(value, Object) {
                     let map: PropertyMap = (value as Object).properties;
                     if !ref_test!(map.shape, null) {
@@ -1655,13 +1647,7 @@ pub fn generate_module() -> WatModule {
                 property = get_own_property_str(value, text);
             }
 
-            if ref_test!(property, null) {
-                result = 0 as i31ref;
-                return result;
-            }
-
-            result = 1 as i31ref;
-            return result;
+            return new_boolean(!ref_test!(property, null));
         }
 
         fn create_error(constructor_offset: i32, message: String) -> Object {

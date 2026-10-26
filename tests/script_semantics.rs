@@ -1,6 +1,26 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn has_own_property_coerces_keys_and_rejects_null_receivers() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('hasOwnProperty');}
+      var f=Object.prototype.hasOwnProperty, key=Symbol(), object={}; object[key]=1;
+      var calls=0, converted={};
+      converted[Symbol.toPrimitive]=function(hint){calls++;check(hint==='string');return key;};
+      check(f.call(object,converted) && calls===1);
+      check(!f.call(4,'missing'));
+      try { f.call(null,converted); throw new Error('expected TypeError'); } catch(e) { check(e instanceof TypeError); }
+      check(calls===2 && f.length===1 && f.name==='hasOwnProperty');
+      var sentinel={}, badKey={toString:function(){throw sentinel;}};
+      try { f.call(null,badKey); throw new Error('expected key error'); } catch(e) { check(e===sentinel); }
+      try { Object.prototype.propertyIsEnumerable.call(null,badKey); throw new Error('expected key error'); } catch(e) { check(e===sentinel); }
+      try { new f(); throw new Error('expected TypeError'); } catch(e) { check(e instanceof TypeError); }
+      print('hasOwnProperty ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "hasOwnProperty ok\n");
+}
+
+#[test]
 fn property_is_enumerable_checks_own_string_and_symbol_descriptors() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('enumerability');}
