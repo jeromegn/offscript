@@ -100,7 +100,8 @@
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
         "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",
         "BigInt strict equality compares normalized sign and limbs as primitive values",
-        "Number toString receiver, radix validation and safe integer radix formatting"
+        "Number toString receiver, radix validation and safe integer radix formatting",
+        "BigInt zero is falsy and nonzero BigInts are truthy"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
@@ -131,12 +132,12 @@
       "implemented": [
         "Wasm GC-backed ArrayBuffer storage and initial DataView byte operations",
         "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks",
-        "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support"
+        "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support",
+        "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support"
       ],
       "remaining": [
         "typed arrays, buffer detachment and transfer",
         "ArrayBuffer slice and species",
-        "BigInt DataView operations",
         "large sparse buffers and remaining binary semantics"
       ]
     },

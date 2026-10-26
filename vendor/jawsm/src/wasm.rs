@@ -334,6 +334,8 @@ pub fn generate_module() -> WatModule {
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
+        // BigInt primitives are immutable and zero has no writable digits.
+        static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
             parent: null, key: 0, keys: [], id: 0
         };
@@ -2701,6 +2703,66 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // BigInt limbs are little-endian base 2^24. Only the lowest three
+        // limbs can contribute to the low 64 bits, independent of magnitude.
+        fn fs_dataview_bigint_bits(value: anyref) -> i64 {
+            let primitive: anyref = ToPrimitive(value, TO_PRIMITIVE_NUMBER);
+            if is_boolean(primitive) { if is_true(primitive) { return 1 as i64; } return 0 as i64; }
+            let bigint: Nullable<BigInt> = null;
+            if ref_test!(primitive, BigInt) { bigint = primitive as BigInt; }
+            else if ref_test!(primitive, String) || ref_test!(primitive, StaticString) { bigint = ToBigInt(primitive); }
+            else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert value to a BigInt"))); }
+            let number: BigInt = bigint as BigInt;
+            let digits: I32Array = number.digits;
+            let count: i32 = len!(digits);
+            let bits: i64 = 0 as i64;
+            if count > 0 { bits = digits[0] as i64; }
+            if count > 1 { bits = bits | ((digits[1] as i64) << (24 as i64)); }
+            if count > 2 { bits = bits | ((digits[2] as i64) << (48 as i64)); }
+            if number.negative != 0 { bits = (0 as i64) - bits; }
+            return bits;
+        }
+
+        fn fs_bigint_from_64_bits(bits: i64, signed: i32) -> BigInt {
+            if bits == (0 as i64) { return fs_zero_bigint; }
+            let negative: i32 = 0;
+            let magnitude: i64 = bits;
+            if signed && bits < (0 as i64) {
+                negative = 1;
+                // Wasm integer subtraction wraps for the signed minimum.
+                magnitude = (0 as i64) - bits;
+            }
+            let low: i32 = (magnitude & (0xffffff as i64)) as i32;
+            let middle: i32 = ((magnitude >> (24 as i64)) & (0xffffff as i64)) as i32;
+            let high: i32 = ((magnitude >> (48 as i64)) & (0xffff as i64)) as i32;
+            let count: i32 = 1;
+            if middle != 0 { count = 2; }
+            if high != 0 { count = 3; }
+            let digits: I32Array = [0; count];
+            digits[0] = low;
+            if count > 1 { digits[1] = middle; }
+            if count > 2 { digits[2] = high; }
+            return BigInt { negative: negative, digits: digits };
+        }
+        fn DataView_getBigInt64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, arguments, 8), 1);
+        }
+        fn DataView_getBigUint64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_bigint_from_64_bits(fs_dataview_get_integer(this, arguments, 8), 0);
+        }
+        fn DataView_setBigInt64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let bits: i64 = fs_dataview_bigint_bits(second_argument_or_null(arguments));
+            let little: i32 = 0;
+            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            fs_dataview_write_bits(view, index, 8, little, bits);
+            return null;
+        }
+
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
             set_property(target, name, Property {
                 value: AccessorMethod { get: getter, set: null },
@@ -2748,6 +2810,10 @@ pub fn generate_module() -> WatModule {
             set_property(dataview_prototype, data!("getFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat64, null), data!("getFloat64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setFloat32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat32, null), data!("setFloat32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat64, null), data!("setFloat64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getBigInt64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getBigInt64, null), data!("getBigInt64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getBigUint64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getBigUint64, null), data!("getBigUint64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setBigInt64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setBigInt64, null), data!("setBigInt64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setBigUint64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setBigInt64, null), data!("setBigUint64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(dataview_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("DataView"), 8), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
         }
@@ -5385,6 +5451,10 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg, StaticString) {
                 return (arg as StaticString).length != 0;
+            }
+            if ref_test!(arg, BigInt) {
+                let digits: I32Array = (arg as BigInt).digits;
+                return len!(digits) != 0;
             }
             return 1;
         }
