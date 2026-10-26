@@ -4413,5 +4413,69 @@
     "files_all_variants_pass": 7,
     "introducing_commit": "8bb44805dc3c8db52d9a431c5183db60cd6633dd",
     "source_commit": "5c7e423cb68606863d67f32a1106a8ae59ce2389"
+  },
+  {
+    "id": "ec672886e4506f621ccbbcc25dbf649d9cf39e197800f50dd20a98f144835106",
+    "label": "String search methods before",
+    "reference_only": false,
+    "source_revision": "9a1758781be7f7b8cf32da98cbfc887784308ba5",
+    "recorded_utc": "2026-10-26T23:23:12.588862+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "08f32e743b7e2a46f324246ca509c7b2e5c53e6fb9f24550c8f07440b90f3a1b",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-string-search-before",
+    "binary_sha256": "1362b599db85b15fbf161d5558a996867fab416282c5936b023386412d2ef66a",
+    "result_integrity": "sha256",
+    "files": 30,
+    "variants": 60,
+    "statuses": {
+      "runtime-failure": 36,
+      "pass": 18,
+      "unsupported-compiler": 6
+    },
+    "positive": {
+      "pass": 18,
+      "runtime-failure": 36,
+      "unsupported-compiler": 6
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "dc5d5c2cb1bf860b09d938b0181da792e06a8558",
+    "source_commit": "9a1758781be7f7b8cf32da98cbfc887784308ba5"
+  },
+  {
+    "id": "a8dc50a2fa82007b72fccf97daa371c97985fd6d1212d54760eeaea3b1c66bba",
+    "label": "String search methods isolated",
+    "reference_only": false,
+    "source_revision": "c489e600d638fefb7f69e2cca0a7d54757fd825a",
+    "recorded_utc": "2026-10-26T23:23:12.625264+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "08f32e743b7e2a46f324246ca509c7b2e5c53e6fb9f24550c8f07440b90f3a1b",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-string-search-final",
+    "binary_sha256": "bb5dd6215f2bd2c70c62fd469b56615584e2af3c8733eec7edf218ad16931df7",
+    "result_integrity": "sha256",
+    "files": 30,
+    "variants": 60,
+    "statuses": {
+      "pass": 54,
+      "unsupported-compiler": 6
+    },
+    "positive": {
+      "pass": 54,
+      "unsupported-compiler": 6
+    },
+    "files_all_variants_pass": 27,
+    "introducing_commit": "dc5d5c2cb1bf860b09d938b0181da792e06a8558",
+    "source_commit": "c489e600d638fefb7f69e2cca0a7d54757fd825a"
   }
 ]
