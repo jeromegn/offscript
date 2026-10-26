@@ -150,7 +150,15 @@
       "files": 2136,
       "title": "Regular expressions and string protocols",
       "variants": 4270,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "String.prototype.match and search well-known-symbol dispatch and limited literal pattern fallback"
+      ],
+      "remaining": [
+        "complete RegExp syntax, flags, execution, captures, Unicode and lastIndex semantics",
+        "RegExp literals and prototype methods",
+        "remaining string regexp protocols and metadata"
+      ]
     },
     "08-dynamic": {
       "files": 1613,

@@ -660,6 +660,7 @@ pub fn generate_module() -> WatModule {
             set_property(symbol_constructor, data!("toPrimitive"), create_bare_property(symbol_to_primitive));
             set_property(symbol_constructor, data!("hasInstance"), create_bare_property(symbol_has_instance));
             set_property(symbol_constructor, data!("isConcatSpreadable"), create_bare_property(symbol_is_concat_spreadable));
+            set_property(symbol_constructor, data!("match"), create_bare_property(symbol_match));
             set_property(symbol_constructor, data!("matchAll"), create_bare_property(symbol_match_all));
             set_property(symbol_constructor, data!("replace"), create_bare_property(symbol_replace));
             set_property(symbol_constructor, data!("search"), create_bare_property(symbol_search));
@@ -3590,6 +3591,14 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, String_charAt, null));
             set_property(object, data!("charCodeAt"),
                 create_property_function(global_scope as Scope, String_charCodeAt, null));
+            set_property(object, data!("match"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_match, null), data!("match"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("search"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             let length_getter: Function = new_function(global_scope as Scope, String_length, null);
             set_property(object, data!("length"),
@@ -3600,6 +3609,108 @@ pub fn generate_module() -> WatModule {
                 });
 
             return object;
+        }
+
+        // Temporary exact-literal fallback until a full RegExp engine exists.
+        // Never silently interpret metacharacters as plain text. Indices and
+        // comparisons use the runtime's UTF-16 code units directly.
+        fn fs_regex_string_length(value: anyref) -> i32 {
+            if ref_test!(value, StaticString) { return (value as StaticString).length; }
+            return (value as String).length;
+        }
+
+        fn fs_regex_string_code(value: anyref, index: i32) -> i32 {
+            if ref_test!(value, StaticString) {
+                let literal: StaticString = value as StaticString;
+                return memory::<u16>[literal.offset + index * 2];
+            }
+            let text: String = value as String;
+            let data: I32Array = text.data;
+            return data[index];
+        }
+
+        fn fs_literal_regex_index(text: anyref, pattern: anyref) -> i32 {
+            // An undefined argument creates an empty pattern; avoid even an
+            // empty String allocation when only a search index is requested.
+            if ref_test!(pattern, null) { return 0; }
+            let pattern_length: i32 = fs_regex_string_length(pattern);
+            let text_length: i32 = fs_regex_string_length(text);
+            let i: i32 = 0;
+            while i < pattern_length {
+                let c: i32 = fs_regex_string_code(pattern, i);
+                if c == 46 || c == 94 || c == 36 || c == 42 || c == 43 || c == 63 ||
+                   c == 40 || c == 41 || c == 91 || c == 93 || c == 123 || c == 125 ||
+                   c == 124 || c == 92 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp pattern requires unsupported regex engine")));
+                }
+                i += 1;
+            }
+            if pattern_length > text_length { return -1; }
+            i = 0;
+            while i <= text_length - pattern_length {
+                let j: i32 = 0;
+                while j < pattern_length {
+                    if fs_regex_string_code(text, i + j) != fs_regex_string_code(pattern, j) { break; }
+                    j += 1;
+                }
+                if j == pattern_length { return i; }
+                i += 1;
+            }
+            return -1;
+        }
+
+        fn fs_string_regex_protocol(this: anyref, pattern_arg: anyref, symbol: Symbol, match_result: i32) -> anyref {
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            // ES dispatches the well-known method only for an object argument;
+            // primitives proceed to RegExp creation without prototype lookup.
+            if is_object(pattern_arg) {
+                let method: anyref = get_property_value_sym(pattern_arg, symbol);
+                if !is_null_or_undefined(method) {
+                    if !ref_test!(method, Function) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Regex protocol method is not callable")));
+                    }
+                    return call_function(method, pattern_arg, create_arguments_1(this), null);
+                }
+            }
+            // Existing literal strings can be read directly from their static
+            // representation. Other values still undergo observable ToString
+            // in specification order, with no host boundary or per-unit copy.
+            let text: anyref = this;
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+            let pattern: anyref = pattern_arg;
+            if !ref_test!(pattern, null) && !ref_test!(pattern, String) && !ref_test!(pattern, StaticString) {
+                pattern = ToString(pattern);
+            }
+            let index: i32 = fs_literal_regex_index(text, pattern);
+            if match_result == 0 { return new_number(index as f64); }
+            if index < 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
+            // Match arrays expose ordinary strings. Materialize only after a
+            // successful match so searches and misses need no literal copies.
+            if ref_test!(pattern, null) { pattern = create_string_from_array(""); }
+            else { pattern = ToString(pattern); }
+            text = ToString(text);
+            let result: Array = create_array(1);
+            let elements: AnyrefArray = result.array;
+            elements[0] = pattern;
+            // RegExp match metadata is created as own data properties; it
+            // must not invoke a setter installed on Array.prototype.
+            let properties: PropertyMap = fs_array_properties(result);
+            propertymap_set(properties, data!("index"), create_property(new_number(index as f64)));
+            propertymap_set(properties, data!("input"), create_property(text));
+            propertymap_set(properties, data!("groups"), create_property(null));
+            return result;
+        }
+
+        fn String_match(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_regex_protocol(this, first_argument_or_null(arguments), symbol_match as Symbol, 1);
+        }
+
+        fn String_search(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_regex_protocol(this, first_argument_or_null(arguments), symbol_search as Symbol, 0);
         }
 
         fn create_boolean_prototype() -> Object {
