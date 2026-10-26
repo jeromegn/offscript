@@ -273,6 +273,33 @@
         "runtime-failure": 24
       },
       "files_all_variants_pass": 52
+    },
+    {
+      "id": "2ef2e48e4e1a84554f5163c069883897948660cc32ab91e3f46814a9f19d1ea0",
+      "label": "Property assignment descriptors",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:00:03.495482+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fe14d249b5252e3b3df71af66641ecc6723e485b4a2422871a01bfa280b1e023",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-predicates-property-assignment",
+      "binary_sha256": "34952ddf26dd5931dc6302e44bae61a1f9069a521318e797777d0e7ad08a4696",
+      "files": 64,
+      "variants": 128,
+      "statuses": {
+        "runtime-failure": 8,
+        "pass": 120
+      },
+      "positive": {
+        "pass": 120,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 60
     }
   ]
 }

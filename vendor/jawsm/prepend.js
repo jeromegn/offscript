@@ -29,10 +29,12 @@ Error.prototype.toString = function () {
   };
 
   Object.defineProperty(Array.prototype, Symbol.iterator, {
+    writable: true, configurable: true,
     value: iteratorFunction
   });
 
   Object.defineProperty(String.prototype, Symbol.iterator, {
+    writable: true, configurable: true,
     value: iteratorFunction
   });
 
@@ -292,6 +294,7 @@ Error.prototype.toString = function () {
 
   let includes = createIncludesMethod(true);
   Object.defineProperty(Array.prototype, "includes", {
+    writable: true, configurable: true,
     value: function(el /* , fromIndex = 0 */) {
       return includes(this, el, arguments.length > 1 ? arguments[1] : undefined);
     }
@@ -299,6 +302,7 @@ Error.prototype.toString = function () {
 
   let indexOf = createIncludesMethod(false);
   Object.defineProperty(Array.prototype, "indexOf", {
+    writable: true, configurable: true,
     value: function(searchElement /* , fromIndex = 0 */) {
       var fromIndex = arguments.length > 1 ? arguments[1] : undefined;
       return indexOf(this, searchElement, fromIndex);
@@ -307,6 +311,7 @@ Error.prototype.toString = function () {
 
   let findLast = createIterationFromLastMethod(0);
   Object.defineProperty(Array.prototype, "findLast", {
+    writable: true, configurable: true,
     value: function(callbackfn /* , that = undefined */) {
       return findLast(this, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
     }
@@ -314,6 +319,7 @@ Error.prototype.toString = function () {
 
   let findLastIndex = createIterationFromLastMethod(1);
   Object.defineProperty(Array.prototype, "findLastIndex", {
+    writable: true, configurable: true,
     value: function (callbackfn /* , that = undefined */) {
       return findLastIndex(this, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
     }
@@ -321,6 +327,7 @@ Error.prototype.toString = function () {
 
   let forEach = createIterationMethod(0);
   Object.defineProperty(Array.prototype, "forEach", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return forEach(this, callbackFn, thisArg);
     }
@@ -328,6 +335,7 @@ Error.prototype.toString = function () {
 
   let map = createIterationMethod(1);
   Object.defineProperty(Array.prototype, "map", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return map(this, callbackFn, thisArg);
     }
@@ -335,6 +343,7 @@ Error.prototype.toString = function () {
 
   let filter = createIterationMethod(2);
   Object.defineProperty(Array.prototype, "filter", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return filter(this, callbackFn, thisArg);
     }
@@ -342,6 +351,7 @@ Error.prototype.toString = function () {
 
   let some = createIterationMethod(3);
   Object.defineProperty(Array.prototype, "some", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return some(this, callbackFn, thisArg);
     }
@@ -349,6 +359,7 @@ Error.prototype.toString = function () {
 
   let every = createIterationMethod(4);
   Object.defineProperty(Array.prototype, "every", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return every(this, callbackFn, thisArg);
     }
@@ -356,6 +367,7 @@ Error.prototype.toString = function () {
 
   let find = createIterationMethod(5);
   Object.defineProperty(Array.prototype, "find", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return find(this, callbackFn, thisArg);
     }
@@ -363,6 +375,7 @@ Error.prototype.toString = function () {
 
   let findIndex = createIterationMethod(6);
   Object.defineProperty(Array.prototype, "findIndex", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return findIndex(this, callbackFn, thisArg);
     }
@@ -370,12 +383,14 @@ Error.prototype.toString = function () {
 
   let filterReject = createIterationMethod(7);
   Object.defineProperty(Array.prototype, "filterReject", {
+    writable: true, configurable: true,
     value: function(callbackFn, thisArg) {
       return filterReject(this, callbackFn, thisArg);
     }
   });
 
   Object.defineProperty(Array.prototype, "push", {
+    writable: true, configurable: true,
     value: function() {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -391,6 +406,7 @@ Error.prototype.toString = function () {
   });
 
   Object.defineProperty(Array.prototype, "pop", {
+    writable: true, configurable: true,
     value: function() {
       var O = this;
       var len = lengthOfArrayLike(O);
@@ -405,6 +421,7 @@ Error.prototype.toString = function () {
   });
 
   Object.defineProperty(Array.prototype, "concat", {
+    writable: true, configurable: true,
     value: function(arg) {
       var O = toObject(this);
       var A = arraySpeciesCreate(O, 0);
@@ -428,6 +445,7 @@ Error.prototype.toString = function () {
   });
 
   Object.defineProperty(Array.prototype, "copyWithin", {
+    writable: true, configurable: true,
     value: function(target /* = 0 */, start /* = 0, end = @length */) {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -452,18 +470,21 @@ Error.prototype.toString = function () {
   });
 
   Object.defineProperty(Array.prototype, "entries", {
+    writable: true, configurable: true,
     value: function() {
       return this[Symbol.iterator];
     }
   });
 
   Object.defineProperty(Array.prototype, "values", {
+    writable: true, configurable: true,
     value: function() {
       return this[Symbol.iterator];
     }
   });
 
   Object.defineProperty(Array.prototype, "fill", {
+    writable: true, configurable: true,
     value: function(value /* , start = 0, end = @length */) {
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
@@ -479,6 +500,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.flat` method
   // https://tc39.es/ecma262/#sec-array.prototype.flat
   Object.defineProperty(Array.prototype, "flat", {
+    writable: true, configurable: true,
     value: function(/* depthArg = 1 */) {
       var depthArg = arguments.length ? arguments[0] : undefined;
       var O = toObject(this);
@@ -492,6 +514,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.flatMap` method
   // https://tc39.es/ecma262/#sec-array.prototype.flatmap
   Object.defineProperty(Array.prototype, "flatMap", {
+    writable: true, configurable: true,
     value: function flatMap(callbackfn /* , thisArg */) {
       var O = toObject(this);
       var sourceLen = lengthOfArrayLike(O);
@@ -507,6 +530,7 @@ Error.prototype.toString = function () {
   // https://tc39.es/ecma262/#sec-array.prototype.reduce
   const leftReduce = createReduceMethod(false);
   Object.defineProperty(Array.prototype, "reduce", {
+    writable: true, configurable: true,
     value: function(callbackfn /* , initialValue */) {
       var length = arguments.length;
       return leftReduce(this, callbackfn, length, length > 1 ? arguments[1] : undefined);
@@ -517,6 +541,7 @@ Error.prototype.toString = function () {
   // https://tc39.es/ecma262/#sec-array.prototype.reduceright
   const rightReduce = createReduceMethod(true);
   Object.defineProperty(Array.prototype, "reduceRight", {
+    writable: true, configurable: true,
     value: function(callbackfn /* , initialValue */) {
       return rightReduce(this, callbackfn, arguments.length, arguments.length > 1 ? arguments[1] : undefined);
     }
@@ -525,6 +550,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.reverse` method
   // https://tc39.es/ecma262/#sec-array.prototype.reverse
   Object.defineProperty(Array.prototype, "reverse", {
+    writable: true, configurable: true,
     value: function() {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -546,6 +572,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.shift` method
   // https://tc39.es/ecma262/#sec-array.prototype.shift
   Object.defineProperty(Array.prototype, "shift", {
+    writable: true, configurable: true,
     value: function() {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -566,6 +593,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.unshift` method
   // https://tc39.es/ecma262/#sec-array.prototype.unshift
   Object.defineProperty(Array.prototype, "unshift", {
+    writable: true, configurable: true,
     value: function() {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -588,6 +616,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.slice` method
   // https://tc39.es/ecma262/#sec-array.prototype.slice
   Object.defineProperty(Array.prototype, "slice", {
+    writable: true, configurable: true,
     value: function slice(start, end) {
       var O = toIndexedObject(this);
       var length = lengthOfArrayLike(O);
@@ -612,6 +641,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.sort` method
   // https://tc39.es/ecma262/#sec-array.prototype.sort
   Object.defineProperty(Array.prototype, "sort", {
+    writable: true, configurable: true,
     value: function(comparefn) {
       if (comparefn !== undefined) aCallable(comparefn);
 
@@ -640,6 +670,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.splice` method
   // https://tc39.es/ecma262/#sec-array.prototype.splice
   Object.defineProperty(Array.prototype, "splice", {
+    writable: true, configurable: true,
     value: function splice(start, deleteCount /* , ...items */) {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -692,6 +723,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.toReversed` method
   // https://tc39.es/ecma262/#sec-array.prototype.toReversed
   Object.defineProperty(Array.prototype, "toReversed", {
+    writable: true, configurable: true,
     value: function() {
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -710,6 +742,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.toSorted` method
   // https://tc39.es/ecma262/#sec-array.prototype.toSorted
   Object.defineProperty(Array.prototype, "toSorted", {
+    writable: true, configurable: true,
     value: function toSorted(compareFn) {
       if (compareFn !== undefined) aCallable(compareFn);
       var O = toIndexedObject(this);
@@ -721,6 +754,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.toSpliced` method
   // https://tc39.es/ecma262/#sec-array.prototype.toSpliced
   Object.defineProperty(Array.prototype, "toSpliced", {
+    writable: true, configurable: true,
     value: function toSpliced(start, deleteCount /* , ...items */) {
       var O = toIndexedObject(this);
       var A = arrayFromConstructorAndList(Array, O);
@@ -732,6 +766,7 @@ Error.prototype.toString = function () {
   // `Array.prototype.with` method
   // https://tc39.es/ecma262/#sec-array.prototype.with
   Object.defineProperty(Array.prototype, "with", {
+    writable: true, configurable: true,
     value: function(index, value) {
       var O = toIndexedObject(this);
       var len = lengthOfArrayLike(O);

@@ -1,6 +1,34 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn assignments_respect_data_and_accessor_descriptors() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('property assignment');}
+      function strictWrite(o,k){'use strict'; o[k]=9;}
+      function rejected(o,k){try { strictWrite(o,k); } catch(e) { return e instanceof TypeError; } return false;}
+      var key=Symbol('key'), proto={}, child=Object.create(proto), got=0;
+      Object.defineProperty(proto,'fixed',{value:1});
+      Object.defineProperty(proto,key,{value:2});
+      child.fixed=3; child[key]=4;
+      check(child.fixed===1 && child[key]===2 && !child.hasOwnProperty('fixed') && !child.hasOwnProperty(key));
+      check(rejected(child,'fixed') && rejected(child,key));
+      Object.defineProperty(child,'own',{value:5});
+      check(rejected(child,'own') && child.own===5);
+      Object.defineProperty(proto,'getter',{get:function(){return 6;}});
+      check(rejected(child,'getter') && child.getter===6);
+      Object.defineProperty(proto,'setter',{set:function(v){got=v;}});
+      check(child.setter===undefined);
+      child.setter=7; check(got===7 && !child.hasOwnProperty('setter'));
+      var writable=Symbol('writable'); proto[writable]=1; child[writable]=8;
+      check(proto[writable]===1 && child[writable]===8 && child.hasOwnProperty(writable));
+      check(Array.prototype.push!==undefined);
+      var push=Array.prototype.push; Array.prototype.push=push; check(Array.prototype.push===push);
+      print('property assignments ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "property assignments ok\n");
+}
+
+#[test]
 fn numeric_predicates_distinguish_coercing_globals_from_number_methods() {
     let source = r#"
       var checks=0; function check(ok){checks++;if(!ok)throw new Error('numeric predicate '+checks);}

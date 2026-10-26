@@ -37,7 +37,7 @@
 <circle cx="560.0" cy="702.7272727272727" r="5" fill="#34d399"><title>Typed binding errors: 14/22; introducing commit 931fedf0fb; measured checkpoint</title></circle>
 <text x="560.0" y="690.7272727272727" font-size="13" text-anchor="middle">14</text>
 <text x="560.0" y="820" font-size="12" text-anchor="middle">Typed binding errors</text>
-<circle cx="1000.0" cy="682.9545454545455" r="5" fill="#34d399"><title>Captured assignment references: 17/22; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="682.9545454545455" r="5" fill="#34d399"><title>Captured assignment references: 17/22; introducing commit f747fa09c1; measured checkpoint</title></circle>
 <text x="1000.0" y="670.9545454545455" font-size="13" text-anchor="middle">17</text>
 <text x="1000.0" y="820" font-size="12" text-anchor="middle">Captured assignment references</text>
 <polyline points="120.0,715.9090909090909 560.0,702.7272727272727 1000.0,682.9545454545455" fill="none" stroke="#34d399" stroke-width="2"/>
@@ -45,12 +45,15 @@
 <path d="M 90 910 V 1055 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="1059.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="914.0" font-size="12" text-anchor="end">128</text>
-<circle cx="120.0" cy="1055.0" r="5" fill="#34d399"><title>Numeric predicates before: 0/128; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="1055.0" r="5" fill="#34d399"><title>Numeric predicates before: 0/128; introducing commit f747fa09c1; measured checkpoint</title></circle>
 <text x="120.0" y="1043.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="1080" font-size="12" text-anchor="middle">Numeric predicates before</text>
-<circle cx="1000.0" cy="937.1875" r="5" fill="#34d399"><title>Numeric predicates implemented: 104/128; introducing commit working tr; measured checkpoint</title></circle>
-<text x="1000.0" y="925.1875" font-size="13" text-anchor="middle">104</text>
-<text x="1000.0" y="1080" font-size="12" text-anchor="middle">Numeric predicates implemented</text>
-<polyline points="120.0,1055.0 1000.0,937.1875" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="560.0" cy="937.1875" r="5" fill="#34d399"><title>Numeric predicates implemented: 104/128; introducing commit f747fa09c1; measured checkpoint</title></circle>
+<text x="560.0" y="925.1875" font-size="13" text-anchor="middle">104</text>
+<text x="560.0" y="1080" font-size="12" text-anchor="middle">Numeric predicates implemented</text>
+<circle cx="1000.0" cy="919.0625" r="5" fill="#34d399"><title>Property assignment descriptors: 120/128; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="907.0625" font-size="13" text-anchor="middle">120</text>
+<text x="1000.0" y="1080" font-size="12" text-anchor="middle">Property assignment descriptors</text>
+<polyline points="120.0,1055.0 560.0,937.1875 1000.0,919.0625" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

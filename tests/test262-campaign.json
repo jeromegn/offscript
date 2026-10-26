@@ -46,7 +46,8 @@
         "strictness restoration across calls and guest exceptions",
         "independent REPL cell directives",
         "intrinsic ReferenceError/TypeError/SyntaxError objects for binding failures",
-        "identifier assignment resolves the binding reference before RHS evaluation"
+        "identifier assignment resolves the binding reference before RHS evaluation",
+        "ordinary string and symbol assignments honor writable and accessor descriptors on own and inherited properties"
       ],
       "remaining": [
         "global object/environment binding integration",

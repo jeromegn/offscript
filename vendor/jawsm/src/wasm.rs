@@ -4136,7 +4136,7 @@ pub fn generate_module() -> WatModule {
             callable.builtin = 1;
             return Property {
                 value: callable,
-                flags: 0,
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             };
         }
@@ -4921,8 +4921,9 @@ pub fn generate_module() -> WatModule {
         fn get_value_of_property(property_arg: anyref, target: anyref) -> anyref {
             if ref_test!(property_arg, Property) {
                 let property: Property = property_arg as Property;
-                if (property.flags & PROPERTY_IS_GETTER) != 0 {
+                if ref_test!(property.value, AccessorMethod) {
                     let accessor: AccessorMethod = property.value as AccessorMethod;
+                    if ref_test!(accessor.get, null) { return null; }
                     let function: Function = accessor.get as Function;
                     let value: anyref = call_function(function, target, create_arguments_0(), null);
                     return value;
@@ -4938,11 +4939,28 @@ pub fn generate_module() -> WatModule {
             return ToString(value);
         }
 
+        fn fs_assignment_rejected() {
+            if global_strict_mode != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to property")));
+            }
+        }
+
         fn set_property_value_sym(target: anyref, key: Symbol, value: anyref) {
             // TODO: this code is almost the same as set_property_value
-            let property: Nullable<Property> = get_property_sym(target, key);
+            let property: Nullable<Property> = get_own_property_sym(target, key);
             let value_property: Property;
             if ref_test!(property, null) {
+                let inherited: Nullable<Property> = get_property_sym(target, key);
+                if !ref_test!(inherited, null) {
+                    let inherited_property: Property = inherited as Property;
+                    if ref_test!(inherited_property.value, AccessorMethod) {
+                        let setter: Nullable<Function> = (inherited_property.value as AccessorMethod).set;
+                        if ref_test!(setter, null) { fs_assignment_rejected(); }
+                        else { call_function(setter as Function, target, create_arguments_1(value), null); }
+                        return;
+                    }
+                    if inherited_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                }
                 value_property = create_property(value);
                 if ref_test!(target, Object) {
                     propertymap_set_sym((target as Object).properties, key, value_property);
@@ -4984,12 +5002,12 @@ pub fn generate_module() -> WatModule {
                 }
             } else {
                 value_property = property as Property;
-                if value_property.flags & PROPERTY_IS_SETTER != 0 {
+                if ref_test!(value_property.value, AccessorMethod) {
                     let accessor: AccessorMethod = value_property.value as AccessorMethod;
-                    let function: Function = accessor.set as Function;
-                    let arguments: JSArgs = create_arguments_1(value);
-                    call_function(function, target, arguments, null);
+                    if ref_test!(accessor.set, null) { fs_assignment_rejected(); }
+                    else { call_function(accessor.set as Function, target, create_arguments_1(value), null); }
                 } else {
+                    if value_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                     value_property.value = value;
                 }
                 return;
@@ -5746,9 +5764,10 @@ pub fn generate_module() -> WatModule {
                         let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
                         if !ref_test!(setter, null) {
                             call_function(setter as Function, target, create_arguments_1(value), null);
-                        }
+                        } else { fs_assignment_rejected(); }
                         return;
                     }
+                    if (inherited as Property).flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                 }
                 current_string_lookup = lookup;
                 value_property = create_property(value);
@@ -5762,8 +5781,9 @@ pub fn generate_module() -> WatModule {
                         let function: Function = accessor.set as Function;
                         let arguments: JSArgs = create_arguments_1(value);
                         call_function(function, target, arguments, null);
-                    }
+                    } else { fs_assignment_rejected(); }
                 } else {
+                    if value_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                     value_property.value = value;
                 }
                 return;
@@ -5990,9 +6010,10 @@ pub fn generate_module() -> WatModule {
                         let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
                         if !ref_test!(setter, null) {
                             call_function(setter as Function, target, create_arguments_1(value), null);
-                        }
+                        } else { fs_assignment_rejected(); }
                         return 1;
                     }
+                    if (inherited as Property).flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return 1; }
                 }
             }
             current_string_lookup = lookup;
