@@ -753,7 +753,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        self.translate_function_generic(name, params, body)
+        self.translate_method_function(name, params, body)
     }
 
     fn translate_set_function(
@@ -762,7 +762,18 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        self.translate_function_generic(name, params, body)
+        self.translate_method_function(name, params, body)
+    }
+
+    fn translate_method_function(
+        &mut self,
+        name: Option<Identifier>,
+        params: &FormalParameterList,
+        body: &FunctionBody,
+    ) -> InstructionsList {
+        let mut result = self.translate_function_generic(name, params, body);
+        result.push(W::call("$fs_nonconstructible"));
+        result
     }
 
     fn translate_lexical(&mut self, decl: &LexicalDeclaration) -> InstructionsList {
@@ -1629,7 +1640,7 @@ impl WasmTranslator {
                                 class_method_definition.body(),
                             ),
                         boa_ast::property::MethodDefinitionKind::Ordinary => self
-                            .translate_function_generic(
+                            .translate_method_function(
                                 None,
                                 class_method_definition.parameters(),
                                 class_method_definition.body(),
@@ -2207,7 +2218,7 @@ impl WasmTranslator {
                                     vec![
                                         W::local_get(&new_instance),
                                         W::i32_const(offset),
-                                        ..self.translate_function_generic(
+                                        ..self.translate_method_function(
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
                                             method_definition.body(),
@@ -2220,7 +2231,7 @@ impl WasmTranslator {
                                         W::local_get(&new_instance),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
-                                        ..self.translate_function_generic(
+                                        ..self.translate_method_function(
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
