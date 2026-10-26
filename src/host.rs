@@ -259,3 +259,44 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     )?;
     Ok(linker)
 }
+
+#[cfg(test)]
+mod uint8_fallback_probe {
+    use super::*;
+
+    #[test]
+    #[ignore = "manual allocation and host-call profile"]
+    fn measure() {
+        for (label, key) in [
+            ("integer", "'0'"),
+            ("leading_zero", "'01'"),
+            ("fractional", "'1.5'"),
+            ("infinity", "'Infinity'"),
+        ] {
+            let source = format!(
+                "var a = new Uint8Array(2); var i=0; while(i<10) {{ var x=a[{key}]; i++; }}"
+            );
+            let artifact = crate::compile_javascript(&source).unwrap();
+            let engine = engine(false).unwrap();
+            let counted = crate::benchmark::instrument_allocations(&artifact.wat);
+            let module = Module::new(&engine, counted).unwrap();
+            let (mut store, instance) = initialize(&engine, &module, false).unwrap();
+            let allocations = instance
+                .get_global(&mut store, "ferroscript.allocations")
+                .unwrap()
+                .get(&mut store)
+                .i64()
+                .unwrap();
+            let numbers = instance
+                .get_global(&mut store, "ferroscript.number_allocations")
+                .unwrap()
+                .get(&mut store)
+                .i64()
+                .unwrap();
+            println!(
+                "uint8-probe {label}: calls={} gc_allocations={allocations} number_allocations={numbers}",
+                store.data().import_calls
+            );
+        }
+    }
+}

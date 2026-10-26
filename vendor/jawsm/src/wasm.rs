@@ -2957,6 +2957,19 @@ pub fn generate_module() -> WatModule {
             if key.length == 0 { return -1 as i64; }
             let data: I32Array = key.data;
             if key.length == 2 { if data[0] == 45 && data[1] == 48 { return -2 as i64; } }
+            // Decimal formatting never emits redundant leading zeroes, radix
+            // prefixes, or exponent notation for zero. These are ordinary keys
+            // and do not need number boxes, scratch or host formatting.
+            if key.length > 1 && data[0] == 48 {
+                let second: i32 = data[1];
+                if (second >= 48 && second <= 57) || second == 120 || second == 88 || second == 111 || second == 79 || second == 98 || second == 66 || second == 101 || second == 69 { return -1 as i64; }
+            }
+            if key.length > 2 {
+                if data[0] == 45 && data[1] == 48 {
+                    let third: i32 = data[2];
+                    if (third >= 48 && third <= 57) || third == 120 || third == 88 || third == 111 || third == 79 || third == 98 || third == 66 || third == 101 || third == 69 { return -1 as i64; }
+                }
+            }
             let first: i32 = data[0];
             if (first < 48 || first > 57) && first != 45 && first != 46 && first != 78 && first != 73 { return -1 as i64; }
             let offset: i32 = get_data_offset_str(data);
