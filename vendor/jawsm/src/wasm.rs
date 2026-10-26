@@ -1959,6 +1959,65 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_define_property(arguments));
         }
 
+        fn Reflect_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.get requires an object")));
+            }
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let receiver: anyref = target;
+            if len!(arguments) >= 3 { receiver = arguments[2]; }
+            let symbol: i32 = ref_test!(key, Symbol);
+            let index: i64 = -1 as i64;
+            let index_ready: i32 = 0;
+            let offset: i32 = 0;
+            if !symbol {
+                let text: String = key as String;
+                offset = get_data_offset_str(text.data);
+            }
+            let current: anyref = target;
+            while !ref_test!(current, null) {
+                if !symbol && ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    let inner: anyref = object.value;
+                    if ref_test!(inner, String) {
+                        let string: String = inner as String;
+                        if offset == data!("length") { return new_number(string.length as f64); }
+                        if !index_ready { index = fs_array_index_key(key as String); index_ready = 1; }
+                        if index >= (0 as i64) && index < (string.length as i64) {
+                            return get_string_character(string, index as i32);
+                        }
+                    }
+                    let map: PropertyMap = object.properties;
+                    if !ref_test!(map.shape, null) {
+                        let slot: i32 = fs_compact_slot(map, offset);
+                        if slot >= 0 { let values: PropertyValuesArray = map.values; return values[slot]; }
+                    }
+                }
+                if !symbol && ref_test!(current, Array) && offset == data!("length") {
+                    return new_number((current as Array).length as f64);
+                }
+                let property: Nullable<Property> = null;
+                if symbol { property = get_own_property_sym(current, key as Symbol); }
+                else { property = get_own_property_str(current, key); }
+                if !ref_test!(property, null) { return get_value_of_property(property, receiver); }
+                if !symbol && ref_test!(current, Array) {
+                    if !index_ready { index = fs_array_index_key(key as String); index_ready = 1; }
+                    let array: Array = current as Array;
+                    if index >= (0 as i64) && index < (2147483647 as i64) {
+                        if is_array_element_available(array, index as i32) {
+                            let values: AnyrefArray = array.array;
+                            return values[index as i32];
+                        }
+                    }
+                }
+                if ref_test!(current, Array) { current = (current as Array).own_prototype; }
+                else { current = get_own_prototype(current); }
+            }
+            return null;
+        }
+
         // Ordinary [[Set]] with an explicit receiver. Returning a status here
         // keeps Reflect.set independent of the caller's strict mode, while
         // setter and key-conversion exceptions propagate normally.
@@ -9629,6 +9688,11 @@ pub fn generate_module() -> WatModule {
             let reflect: Object = create_object();
             set_property(reflect, data!("defineProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_defineProperty, null), data!("defineProperty"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("get"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
