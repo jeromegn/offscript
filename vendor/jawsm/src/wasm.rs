@@ -6767,6 +6767,63 @@ pub fn generate_module() -> WatModule {
             variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
         }
 
+        // Script entry validates every lexical name before mutating the global
+        // record, including nonconfigurable object properties without reading
+        // their values or invoking accessors.
+        fn fs_validate_global_lexical(scope: Scope, name: i32) {
+            let existing: i32 = variablemap_get(scope, name);
+            if existing >= 0 {
+                let flags: i32 = fs_scope_flags(scope, existing);
+                if flags & VARIABLE_GLOBAL_OBJECT == 0 || flags & VARIABLE_GLOBAL_DECLARED != 0 {
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate global declaration")));
+                }
+            }
+            if !ref_test!(global_this, null) {
+                let property: Nullable<Property> = get_own_property(global_this, name);
+                if !ref_test!(property, null) {
+                    if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                        throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Restricted global property")));
+                    }
+                }
+            }
+        }
+
+        // A var/function declaration cannot replace an existing global
+        // lexical. The filter is conservative and avoids a scope lookup for
+        // names which cannot collide.
+        fn fs_validate_global_var(scope: Scope, name: i32) {
+            let possible: i64 = fs_global_lexical_filter & fs_property_key_bit(name);
+            if possible == (0 as i64) { return; }
+            let existing: i32 = variablemap_get(scope, name);
+            if existing >= 0 {
+                if fs_scope_flags(scope, existing) & (VARIABLE_LET | VARIABLE_CONST) != 0 {
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate global declaration")));
+                }
+            }
+        }
+
+        fn fs_validate_global_function(name: i32) {
+            if ref_test!(global_this, null) { return; }
+            let property: Nullable<Property> = get_own_property(global_this, name);
+            if ref_test!(property, null) { return; }
+            let descriptor: Property = property as Property;
+            if descriptor.flags & PROPERTY_CONFIGURABLE != 0 { return; }
+            if (ref_test!(descriptor.value, null) || !ref_test!(descriptor.value, AccessorMethod))
+                && descriptor.flags & PROPERTY_WRITABLE != 0
+                && descriptor.flags & PROPERTY_ENUMERABLE != 0 { return; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot declare global function")));
+        }
+
+        fn fs_predeclare_global_lexical(scope: Scope, name: i32, var_flag: i32) {
+            let uninitialized: i31ref = 4 as i31ref;
+            // All names were validated before any of them were installed, so
+            // avoid repeating global lookup and descriptor checks here.
+            variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
+            fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
+        }
+
+        fn fs_script_lexicals_instantiated() {}
+
         fn fs_predeclare_parameter(scope: Scope, name: i32) {
             let uninitialized: i31ref = 4 as i31ref;
             variablemap_set(scope, fs_binding_metadata(name, VARIABLE_PARAM), uninitialized);
@@ -6808,6 +6865,17 @@ pub fn generate_module() -> WatModule {
         fn fs_declare_binding(scope: Scope, name: i32, value: anyref, var_flag: i32, metadata: anyref) {
             let existing: i32 = variablemap_get(scope, name);
             let flags: i32;
+            // A source declaration initializes the binding established at
+            // script/block/function entry. Script prevalidation separately
+            // rejects an uninitialized binding left by an earlier script.
+            if existing >= 0 {
+                flags = fs_scope_flags(scope, existing);
+                if flags == var_flag && flags & (VARIABLE_LET | VARIABLE_CONST | VARIABLE_PARAM) != 0 && fs_scope_uninitialized(scope, existing) {
+                    let entries: EntriesArray = scope.entries;
+                    entries[existing * 2 + 1] = value;
+                    return;
+                }
+            }
             if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_LET | VARIABLE_CONST) != 0 {
                 if existing >= 0 {
                     flags = fs_scope_flags(scope, existing);
@@ -6855,11 +6923,6 @@ pub fn generate_module() -> WatModule {
                 }
             } else {
                 flags = fs_scope_flags(scope, existing);
-                if flags == var_flag && flags & (VARIABLE_LET | VARIABLE_CONST | VARIABLE_PARAM) != 0 && fs_scope_uninitialized(scope, existing) {
-                    let entries: EntriesArray = scope.entries;
-                    entries[existing * 2 + 1] = value;
-                    return;
-                }
                 if flags & VARIABLE_PARAM != 0 || flags & VARIABLE_VAR != 0 || flags & VARIABLE_FUNC != 0 {
                     if scope == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 && !ref_test!(global_this, null) {
                         let entries: EntriesArray = scope.entries;

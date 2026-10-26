@@ -150,7 +150,7 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
             // Predeclared lexical bindings may hold a private uninitialized
             // sentinel. Keep this function and its captures on checked scope
             // access paths until the optimizer models lexical initialization.
-            if name == "$fs_predeclare_lexical" || name == "$fs_predeclare_parameter" {
+            if name == "$fs_predeclare_lexical" || name == "$fs_predeclare_parameter" || name == "$fs_predeclare_global_lexical" {
                 info.eligible = false;
                 info.opaque = true;
                 return;

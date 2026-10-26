@@ -145,7 +145,11 @@ fn gather_declarations(cursor: &mut InstructionsCursor) -> Vec<InstructionsList>
                 cursor.exit_block();
                 let (mut variables, functions) = partition_declarations(declarations);
                 variables.extend(functions);
-                instructions.borrow_mut().splice(2..2, variables);
+                let mut block = instructions.borrow_mut();
+                let insertion = block.iter()
+                    .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
+                    .map_or(2, |index| index + 1);
+                block.splice(insertion..insertion, variables);
                 continue;
             }
         }

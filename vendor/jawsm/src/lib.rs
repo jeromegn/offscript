@@ -161,6 +161,66 @@ impl WasmTranslator {
         self.current_function().add_instructions(vec![
             W::i32_const(strict), W::global_set("$global_strict_mode"),
         ]);
+        let mut lexical_names = Vec::new();
+        let mut function_names = Vec::new();
+        for statement in script.statements().statements() {
+            let declaration = match statement {
+                StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) => declaration,
+                StatementListItem::Declaration(declaration @ (
+                    Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                    | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
+                )) => {
+                    function_names.extend(boa_ast::operations::bound_names(declaration));
+                    continue;
+                }
+                _ => continue,
+            };
+            let var_type = match declaration {
+                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                _ => VarType::Let,
+            };
+            for name in boa_ast::operations::bound_names(declaration) {
+                lexical_names.push((self.add_identifier(&name), var_type.to_i32()));
+            }
+        }
+        let mut var_names: Vec<_> = boa_ast::operations::var_declared_names(script).into_iter().collect();
+        var_names.sort_by_key(|name| name.to_interned_string(&self.interner));
+        if !lexical_names.is_empty() || !var_names.is_empty() {
+            // Validate all names before changing the global environment.
+            for (name, _) in &lexical_names {
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::i32_const(*name), W::call("$fs_validate_global_lexical"),
+                ]);
+            }
+            let mut var_validation = vec![];
+            for name in var_names {
+                let offset = self.add_identifier(&name);
+                var_validation.extend([
+                    W::local_get("$scope"), W::i32_const(offset), W::call("$fs_validate_global_var"),
+                ]);
+            }
+            if !var_validation.is_empty() {
+                self.current_function().add_instructions(vec![
+                    W::global_get("$fs_global_lexical_filter"), W::I64Const(0), W::I64Ne,
+                    W::r#if(var_validation, None),
+                ]);
+            }
+            function_names.sort_by_key(|name| name.to_interned_string(&self.interner));
+            function_names.dedup();
+            for name in function_names {
+                let offset = self.add_identifier(&name);
+                self.current_function().add_instructions(vec![
+                    W::i32_const(offset), W::call("$fs_validate_global_function"),
+                ]);
+            }
+            for (name, var_type) in &lexical_names {
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::i32_const(*name), W::i32_const(*var_type),
+                    W::call("$fs_predeclare_global_lexical"),
+                ]);
+            }
+            self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
+        }
         let _ = script.visit_with(self);
         let instructions = body.borrow_mut().split_off(start);
         body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
