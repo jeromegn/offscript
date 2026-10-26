@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+  "scopes": [
+    "core",
+    "annexB"
+  ],
+  "files": 47792,
+  "variants": 91698,
+  "quickjs_conformance": false,
+  "performance_benchmarks": "deferred by user; debug correctness loop",
+  "initial_sample": "target/test262-shared-builtins-complete/report.json",
+  "full_initial_run": "target/test262-full-initial/report.json",
+  "groups": {
+    "00-measurement": {
+      "files": 0,
+      "title": "Harness and structured outcomes",
+      "variants": 0,
+      "status": "in-progress",
+      "implemented": [
+        "stable file sharding",
+        "bounded executor queue",
+        "ownership and dependency inventory",
+        "hash-checked disjoint shard merge",
+        "atomic reports",
+        "structured script/parse/harness outcomes",
+        "raw negative source parsing",
+        "known unsupported AST preflight"
+      ],
+      "remaining": [
+        "complete full initial execution",
+        "complete host hooks with owning feature groups",
+        "fixture-preserving module adapter",
+        "exhaustive panic-site elimination",
+        "durable full-run ledger generation"
+      ]
+    },
+    "01-environment": {
+      "files": 3767,
+      "title": "Environments, objects and abstract operations",
+      "variants": 7479,
+      "status": "in-progress",
+      "implemented": [
+        "independent runtime/user source parsing",
+        "lexical function strictness",
+        "strictness restoration across calls and guest exceptions",
+        "independent REPL cell directives"
+      ],
+      "remaining": [
+        "global object/environment binding integration",
+        "TDZ and environment records",
+        "descriptor and prototype correctness",
+        "complete intrinsic errors and coercions",
+        "realm ownership interfaces"
+      ]
+    },
+    "02-language": {
+      "files": 17499,
+      "title": "Functions, classes, grammar and lowering",
+      "variants": 33320,
+      "status": "pending"
+    },
+    "03-scalars": {
+      "files": 3385,
+      "title": "Scalar builtins, strings, JSON and Date",
+      "variants": 6754,
+      "status": "pending"
+    },
+    "04-iteration": {
+      "files": 5846,
+      "title": "Arrays, collections, iterators and generators",
+      "variants": 11512,
+      "status": "pending"
+    },
+    "05-binary": {
+      "files": 2991,
+      "title": "ArrayBuffer, DataView and typed arrays",
+      "variants": 5936,
+      "status": "pending"
+    },
+    "06-async": {
+      "files": 3650,
+      "title": "Promises, async iteration and resource cleanup",
+      "variants": 7146,
+      "status": "pending"
+    },
+    "07-regexp": {
+      "files": 2136,
+      "title": "Regular expressions and string protocols",
+      "variants": 4270,
+      "status": "pending"
+    },
+    "08-dynamic": {
+      "files": 1613,
+      "title": "Modules, realms and dynamic compilation",
+      "variants": 2282,
+      "status": "pending"
+    },
+    "09-reflection": {
+      "files": 766,
+      "title": "Proxy, Reflect and weak ownership",
+      "variants": 1516,
+      "status": "pending"
+    },
+    "10-agents": {
+      "files": 484,
+      "title": "Shared memory, Atomics and agents",
+      "variants": 968,
+      "status": "pending"
+    },
+    "11-temporal": {
+      "files": 4595,
+      "title": "Temporal",
+      "variants": 9190,
+      "status": "pending"
+    },
+    "12-annex-b": {
+      "files": 1060,
+      "title": "Legacy grammar and builtins",
+      "variants": 1325,
+      "status": "pending"
+    }
+  }
+}

@@ -1,0 +1,119 @@
+// Hash buckets give expected constant-time lookup. Ordered slots have monotonic
+// sequence numbers; iterators survive compaction without retaining deleted keys.
+var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
+var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
+function __fsCollection(self, kind) {
+  var state = __fsCollectionState(self);
+  if (!state || state.kind !== kind) throw new TypeError('Incompatible collection receiver');
+  return state;
+}
+function __fsCollectionNew(self, kind) {
+  return __fsCollectionBind(self, {kind:kind, buckets:new Array(16), mask:15, entries:[], size:0, sequence:0});
+}
+function __fsCollectionFind(state, key, hash) {
+  var node = state.buckets[hash & state.mask];
+  while (node) { if (node.hash === hash && __fsCollectionEqual(node.key, key)) return node; node = node.next; }
+  return undefined;
+}
+function __fsCollectionRehash(state, capacity) {
+  var buckets = new Array(capacity), entries = [], mask = capacity - 1;
+  for (var i = 0; i < state.entries.length; i++) {
+    var node = state.entries[i];
+    if (node.alive) { node.next = buckets[node.hash & mask]; buckets[node.hash & mask] = node; entries.push(node); }
+  }
+  state.entries = entries; state.buckets = buckets; state.mask = mask;
+}
+function __fsCollectionPut(state, key, value) {
+  if (key === 0) key = 0; // Canonicalize negative zero without coercing keys.
+  var hash = __fsCollectionHash(key), node = __fsCollectionFind(state,key,hash);
+  if (node) { node.value = value; return; }
+  if ((state.size + 1) * 4 > (state.mask + 1) * 3) __fsCollectionRehash(state,(state.mask + 1) * 2);
+  if (state.sequence >= 9007199254740991) throw new RangeError('Collection insertion sequence exhausted');
+  node = {key:key,value:value,hash:hash,sequence:++state.sequence,alive:true,next:state.buckets[hash & state.mask]};
+  state.buckets[hash & state.mask] = node; state.entries.push(node); state.size++;
+}
+function __fsCollectionDelete(state, key) {
+  var hash = __fsCollectionHash(key), slot = hash & state.mask, node = state.buckets[slot], previous;
+  while (node) {
+    if (node.hash === hash && __fsCollectionEqual(node.key,key)) {
+      if (previous) previous.next = node.next; else state.buckets[slot] = node.next;
+      node.alive = false; node.key = undefined; node.value = undefined; node.next = undefined; state.size--;
+      if (state.entries.length > state.size * 2 + 32) {
+        var capacity = state.mask + 1; while (capacity > 16 && state.size * 4 < capacity) capacity /= 2;
+        __fsCollectionRehash(state,capacity);
+      }
+      return true;
+    }
+    previous = node; node = node.next;
+  }
+  return false;
+}
+function __fsCollectionClear(state) { state.entries = []; state.buckets = new Array(16); state.mask = 15; state.size = 0; }
+function __fsCollectionNext(state, sequence) {
+  var lo = 0, hi = state.entries.length;
+  while (lo < hi) { var mid = (lo + hi) >>> 1; if (state.entries[mid].sequence <= sequence) lo = mid + 1; else hi = mid; }
+  while (lo < state.entries.length) { var node = state.entries[lo++]; if (node.alive) return node; }
+  return undefined;
+}
+function __fsCollectionIterator(state, kind) {
+  var sequence = 0, done = false;
+  return __fsIterator(function () {
+    if (done) return {value:undefined,done:true};
+    var node = __fsCollectionNext(state,sequence);
+    if (!node) { done = true; state = undefined; return {value:undefined,done:true}; }
+    sequence = node.sequence;
+    return {value:kind === 0 ? node.key : kind === 1 ? node.value : [node.key,node.value],done:false};
+  });
+}
+function Map(iterable) {
+  if (!new.target) throw new TypeError('Map requires new');
+  __fsCollectionNew(this,0);
+  if (iterable !== undefined && iterable !== null) {
+    var self = this, add = self.set; if (typeof add !== 'function') throw new TypeError('Invalid Map.set');
+    __fsEach(iterable,function(entry){if(!__fsObject(entry))throw new TypeError('Map entry must be an object');add.call(self,entry[0],entry[1]);});
+  }
+}
+Map.prototype.set = function (key,value) { __fsCollectionPut(__fsCollection(this,0),key,value); return this; };
+Map.prototype.get = function (key) { var state=__fsCollection(this,0),node=__fsCollectionFind(state,key,__fsCollectionHash(key));return node?node.value:undefined; };
+Map.prototype.has = function (key) { var state=__fsCollection(this,0);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined; };
+Map.prototype.delete = function (key) { return __fsCollectionDelete(__fsCollection(this,0),key); };
+Map.prototype.clear = function () { __fsCollectionClear(__fsCollection(this,0)); };
+Map.prototype.keys = function () { return __fsCollectionIterator(__fsCollection(this,0),0); };
+Map.prototype.values = function () { return __fsCollectionIterator(__fsCollection(this,0),1); };
+Map.prototype.entries = function () { return __fsCollectionIterator(__fsCollection(this,0),2); };
+Map.prototype[Symbol.iterator] = Map.prototype.entries;
+Map.prototype.forEach = function (callback,thisArg) {
+  var state=__fsCollection(this,0);if(typeof callback!=='function')throw new TypeError('Callback required');
+  var sequence=0,node;
+  while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.value,node.key,this);}
+};
+Object.defineProperty(Map.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,0).size;}});
+Object.defineProperty(Map.prototype,Symbol.toStringTag,{value:'Map',configurable:true});
+function Set(iterable) {
+  if (!new.target) throw new TypeError('Set requires new');
+  __fsCollectionNew(this,1);
+  if (iterable !== undefined && iterable !== null) { var self=this,add=self.add;if(typeof add!=='function')throw new TypeError('Invalid Set.add');__fsEach(iterable,function(value){add.call(self,value);}); }
+}
+Set.prototype.add = function (value) {if(value===0)value=0;__fsCollectionPut(__fsCollection(this,1),value,value);return this;};
+Set.prototype.has = function (key) {var state=__fsCollection(this,1);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined;};
+Set.prototype.delete = function (key) {return __fsCollectionDelete(__fsCollection(this,1),key);};
+Set.prototype.clear = function () {__fsCollectionClear(__fsCollection(this,1));};
+Set.prototype.values = function () {return __fsCollectionIterator(__fsCollection(this,1),1);};
+Set.prototype.keys = Set.prototype.values;
+Set.prototype.entries = function () {return __fsCollectionIterator(__fsCollection(this,1),2);};
+Set.prototype[Symbol.iterator] = Set.prototype.values;
+Set.prototype.forEach = function (callback,thisArg) {
+  var state=__fsCollection(this,1);if(typeof callback!=='function')throw new TypeError('Callback required');
+  var sequence=0,node;while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.key,node.key,this);}
+};
+Object.defineProperty(Set.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,1).size;}});
+Object.defineProperty(Set.prototype,Symbol.toStringTag,{value:'Set',configurable:true});
+
+// Standard method descriptors; state remains an internal GC slot.
+function __fsCollectionMethods(constructor, names) {
+  for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
+  Object.defineProperty(constructor.prototype,Symbol.iterator,{value:constructor.prototype[Symbol.iterator],writable:true,configurable:true,enumerable:false});
+  Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
+}
+__fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach']);

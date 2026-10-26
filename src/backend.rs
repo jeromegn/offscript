@@ -1,0 +1,388 @@
+use anyhow::{Result, anyhow, ensure};
+use boa_ast::{scope::Scope, visitor::VisitWith};
+use boa_interner::Interner;
+use boa_parser::{Parser, Source};
+use jawsm::{
+    WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
+    async_generator_functions_transformer::AsyncGeneratorFunctionsTransformer,
+    await_keyword_transformer::AwaitKeywordTransformer,
+    generator_functions_transformer::GeneratorFunctionsTransformer,
+    hoisting_transformer::HoistingTransformer,
+};
+use tarnik_ast::{Global, Nullable, WasmType, WatFunction, WatInstruction as W};
+
+pub fn export_stateful(
+    translator: &mut WasmTranslator,
+    program: &crate::ir::Program,
+    entries: crate::StatefulEntrypoints<'_>,
+) -> Result<()> {
+    let index = |name| {
+        program
+            .functions
+            .iter()
+            .position(|f| f.name == name)
+            .unwrap()
+    };
+    let setup = index(entries.setup);
+    let step = index(entries.step);
+    let inspect = index(entries.inspect);
+    let state = crate::lower::wasm_type(
+        program.functions[setup].return_type.as_ref().unwrap(),
+        program,
+    );
+    let WasmType::Ref(name, _) = &state else {
+        anyhow::bail!("state must remain a native record");
+    };
+    let nullable = WasmType::Ref(name.clone(), Nullable::True);
+    translator.module.globals.insert(
+        "$fs_benchmark_state".into(),
+        Global {
+            name: "$fs_benchmark_state".into(),
+            ty: nullable.clone(),
+            init: vec![W::ref_null(nullable)],
+            mutable: true,
+        },
+    );
+    let mut reset = WatFunction::new("fs_setup");
+    reset.add_instructions(vec![
+        W::call(format!("$typed_fn_{setup}")),
+        W::global_set("$fs_benchmark_state"),
+    ]);
+    translator.module.add_function(reset);
+    translator
+        .module
+        .add_export("ferroscript.setup", "func", "$fs_setup");
+    for (name, export, target, argument) in [
+        ("fs_step", "ferroscript.benchmark", step, false),
+        ("fs_inspect", "ferroscript.inspect", inspect, true),
+    ] {
+        let mut function = WatFunction::new(name);
+        function.add_param("$argument", &WasmType::F64);
+        function.add_result(WasmType::F64);
+        function.add_instructions(vec![
+            W::global_get("$fs_benchmark_state"),
+            W::ref_cast(state.clone()),
+        ]);
+        if argument {
+            function.add_instruction(W::local_get("$argument"));
+        }
+        function.add_instruction(W::call(format!("$typed_fn_{target}")));
+        translator.module.add_function(function);
+        translator
+            .module
+            .add_export(export, "func", format!("${name}"));
+    }
+    Ok(())
+}
+
+pub fn export_benchmark(translator: &mut WasmTranslator, name: &str, boxed: bool) -> Result<()> {
+    if !boxed {
+        let function = translator.module.get_function(name).unwrap();
+        ensure!(
+            function.params.len() == 1
+                && function.params[0].1 == WasmType::F64
+                && function.results == vec![WasmType::F64],
+            "benchmark function must take and return exactly one number"
+        );
+        translator
+            .module
+            .add_export("ferroscript.benchmark", "func", format!("${name}"));
+        return Ok(());
+    }
+    // Call the original JAWSM function with its unchanged JS calling convention.
+    // The wrapper boxes the Rust argument and unboxes the result. It bypasses
+    // dynamic name lookup for the selected entry only; calls inside stay intact.
+    let mut wrapper = WatFunction::new("ferroscript_benchmark_entry");
+    wrapper.add_param("$argument", &WasmType::F64);
+    wrapper.add_result(WasmType::F64);
+    wrapper.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(WasmType::Ref("$Scope".into(), Nullable::False)),
+        W::ref_null(WasmType::Anyref),
+        W::local_get("$argument"),
+        W::call("$new_number"),
+        W::call("$create_arguments_1"),
+        W::ref_null(WasmType::Anyref),
+        W::call(format!("${name}")),
+        W::ref_cast(WasmType::Ref("$Number".into(), Nullable::False)),
+        W::struct_get("$Number", "$value"),
+    ]);
+    translator.module.add_function(wrapper);
+    translator.module.add_export(
+        "ferroscript.benchmark",
+        "func",
+        "$ferroscript_benchmark_entry",
+    );
+    Ok(())
+}
+
+pub fn start(js: &str) -> Result<WasmTranslator> {
+    start_with_forwarding(js, false)
+}
+
+pub fn start_with_forwarding(js: &str, forwarding: bool) -> Result<WasmTranslator> {
+    start_configured(js, forwarding, true, false)
+}
+
+pub fn start_with_call_options(
+    js: &str,
+    forwarding: bool,
+    scalar_arguments: bool,
+) -> Result<WasmTranslator> {
+    start_configured(js, forwarding, true, scalar_arguments)
+}
+
+#[cfg(feature = "http")]
+pub fn start_http(js: &str) -> Result<WasmTranslator> {
+    start_configured(js, true, false, true)
+}
+
+fn start_configured(
+    js: &str,
+    forwarding: bool,
+    legacy_timers: bool,
+    scalar_arguments: bool,
+) -> Result<WasmTranslator> {
+    start_scripts(&[js], forwarding, scalar_arguments, legacy_timers)
+}
+
+/// Parse source units independently: runtime declarations must not consume a
+/// user's directive prologue or hide script-level early errors.
+pub(crate) fn start_scripts(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+) -> Result<WasmTranslator> {
+    start_scripts_with_hook(
+        sources,
+        forwarding,
+        scalar_arguments,
+        legacy_timers,
+        |_, _| {},
+    )
+}
+
+pub(crate) fn start_scripts_with_hook(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    mut before_script: impl FnMut(&mut WasmTranslator, usize),
+) -> Result<WasmTranslator> {
+    let mut interner = Interner::default();
+    let mut scripts = Vec::new();
+    for source in
+        std::iter::once(include_str!("../vendor/jawsm/prepend.js")).chain(sources.iter().copied())
+    {
+        scripts.push(
+            Parser::new(Source::from_bytes(source))
+                .parse_script(&Scope::default(), &mut interner)
+                .map_err(|e| anyhow!("JAWSM parse: {e}"))?,
+        );
+    }
+    for script in &scripts {
+        crate::syntax_support::check(script, &interner)?;
+    }
+    let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
+    translator.optimize_argument_forwarding = forwarding;
+    translator.optimize_scalar_arguments = scalar_arguments;
+    if scalar_arguments {
+        crate::call_arguments::install_stub(&mut translator.module);
+    }
+    translator.legacy_timers = legacy_timers;
+    for (index, script) in scripts.into_iter().enumerate() {
+        before_script(&mut translator, index);
+        translator.translate_script(&script);
+    }
+    Ok(translator)
+}
+
+/// Match upstream main.rs, followed by the shared legacy-EH compatibility pass.
+pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
+    finish_javascript(
+        translator,
+        crate::JavascriptOptions {
+            optimize_bindings: false,
+            optimize_numbers: false,
+            optimize_additions: false,
+            optimize_lookups: false,
+            optimize_forwarding: false,
+            optimize_constants: false,
+            optimize_empty_arguments: false,
+            optimize_strings: false,
+            optimize_function_tables: false,
+            optimize_call_arguments: false,
+            optimize_properties: false,
+        },
+    )
+}
+
+pub fn finish_javascript(
+    translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+) -> Result<crate::Artifact> {
+    finish_with_module(translator, options, |_| Ok(()))
+}
+
+pub(crate) fn finish_with_module(
+    mut translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+) -> Result<crate::Artifact> {
+    translator.exit_function();
+    let scope_type = WasmType::Ref("$Scope".into(), Nullable::False);
+    let init = translator.module.get_function_mut("init").unwrap();
+    init.add_local_exact("$scope", scope_type.clone());
+    init.prepend_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope_type),
+        W::local_set("$scope"),
+    ]);
+    let mut module = translator.module.clone();
+    crate::allocator::install(&mut module);
+    HoistingTransformer::new(&mut module).transform();
+    let binding_stats = options.optimize_bindings.then(|| {
+        // Native HTTP continuations spill Wasm locals into their GC frame.
+        // Legacy async/generator lowering still requires lexical-scope storage.
+        let native_async = module.get_function("fs_http_async_start").is_some();
+        let suspended = translator
+            .async_functions
+            .iter()
+            .filter(|_| !native_async)
+            .chain(&translator.generator_functions)
+            .chain(&translator.async_generator_functions)
+            .cloned()
+            .collect();
+        crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended)
+    });
+    GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
+    AsyncGeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
+    if module.get_function("fs_http_async_start").is_some() {
+        crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
+        translator.async_functions.clear();
+    }
+    AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
+    AwaitKeywordTransformer::new(&mut module).transform();
+    let number_stats = options
+        .optimize_numbers
+        .then(|| {
+            crate::numeric_locals::optimize(
+                &mut module,
+                &translator.translated_functions,
+                options.optimize_additions,
+            )
+        })
+        .transpose()?;
+    let numeric_stats = crate::numeric_helpers::inline(&mut module)?;
+    let constant_stats = options
+        .optimize_constants
+        .then(|| crate::constant_numbers::pool(&mut module))
+        .transpose()?;
+    let empty_arguments = options
+        .optimize_empty_arguments
+        .then(|| crate::empty_arguments::share(&mut module))
+        .transpose()?;
+    if options.optimize_bindings {
+        crate::scope_storage::pool_declarations(&mut module)?;
+    }
+    if options.optimize_strings {
+        crate::constant_strings::install(&mut module)?;
+        crate::string_lengths::install(&mut module)?;
+    }
+    let small_indices = options
+        .optimize_lookups
+        .then(|| crate::lookups::small_index_names(&mut module))
+        .transpose()?;
+    let data = if options.optimize_lookups {
+        crate::lookups::ordered_names(&module.data)?
+    } else {
+        jawsm::generate_data_string(&module.data)
+    };
+    let name_index = options
+        .optimize_lookups
+        .then(|| crate::lookups::string_index(&module.data))
+        .transpose()?;
+    let (offset, _) = module.add_data(data);
+    module.globals.insert(
+        "$data_offsets_offset".into(),
+        Global {
+            name: "$data_offsets_offset".into(),
+            ty: WasmType::I32,
+            init: vec![W::I32Const(offset as i32)],
+            mutable: false,
+        },
+    );
+    if let Some(index) = name_index {
+        crate::lookups::install(&mut module, index, small_indices.unwrap())?;
+    }
+    crate::scope_storage::install_decoder(&mut module);
+    module
+        .globals
+        .get_mut("$fs_string_concat_enabled")
+        .unwrap()
+        .init = vec![W::I32Const(i32::from(options.optimize_strings))];
+    module
+        .globals
+        .get_mut("$fs_compact_properties_enabled")
+        .unwrap()
+        .init = vec![W::I32Const(i32::from(options.optimize_properties))];
+    crate::lookups::reserve_scratch(&mut module)?;
+    crate::lookups::specialize_configuration(&mut module)?;
+    let function_table_stats = options
+        .optimize_function_tables
+        .then(|| crate::function_tables::lower(&mut module))
+        .transpose()?;
+    let call_argument_stats = (options.optimize_call_arguments
+        && options.optimize_function_tables
+        && module.get_function("fs_call_scalar").is_some())
+    .then(|| crate::call_arguments::lower(&mut module))
+    .transpose()?;
+    finish(&mut module)?;
+    let legacy_wat = module.to_string();
+    let mut wat = crate::exceptions::modernize(&legacy_wat)?;
+    wat.insert_str(
+        0,
+        &format!(
+            ";; JS argument forwarding: {} functions\n",
+            translator.forwarded_functions.len()
+        ),
+    );
+    wat.insert_str(
+        0,
+        &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
+    );
+    if let Some(stats) = binding_stats {
+        wat.insert_str(0, &format!(";; JS binding pass: {stats:?}\n"));
+    }
+    if let Some(stats) = number_stats {
+        wat.insert_str(0, &format!(";; JS numeric locals: {stats:?}\n"));
+    }
+    if let Some(stats) = constant_stats {
+        wat.insert_str(
+            0,
+            &format!(
+                ";; JS constant numbers: {} constants, {} sites\n",
+                stats.constants, stats.sites
+            ),
+        );
+    }
+    if let Some(sites) = empty_arguments {
+        wat.insert_str(
+            0,
+            &format!(";; JS shared empty argument buffers: {sites} sites\n"),
+        );
+    }
+    if let Some(stats) = function_table_stats {
+        wat.insert_str(0, &format!(";; JS function table: {stats:?}\n"));
+    }
+    if let Some(stats) = call_argument_stats {
+        wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
+    }
+    let wasm = wat::parse_str(&wat)?;
+    Ok(crate::Artifact {
+        legacy_wat,
+        wat,
+        wasm,
+    })
+}

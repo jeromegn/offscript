@@ -1,0 +1,261 @@
+use wasmtime::error::Context;
+use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Result, Store, bail, ensure};
+
+pub(crate) const FUEL_LIMIT: u64 = 100_000_000;
+
+#[derive(Debug)]
+pub struct Execution {
+    pub stdout: String,
+    pub fuel: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub stdout: Vec<u8>,
+    pub stream_output: bool,
+    pub import_calls: u64,
+    pub setup_time: std::time::Duration,
+}
+
+/// Options for running an application, independent of the comparison harness.
+#[derive(Default)]
+pub struct RunOptions {
+    pub initial_heap_bytes: Option<u64>,
+    pub fuel: Option<u64>,
+    pub stream_output: bool,
+}
+
+/// Validate, compile and execute a Ferroscript core Wasm artifact.
+pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let mut config = runtime_config();
+        config.consume_fuel(options.fuel.is_some());
+        if let Some(bytes) = options.initial_heap_bytes {
+            config.gc_heap_initial_size(bytes);
+        }
+        let engine = Engine::new(&config)?;
+        let module = Module::new(&engine, wasm).context("Wasmtime validation/compilation")?;
+        ensure!(
+            module
+                .exports()
+                .all(|e| e.name() != "ferroscript.http.dispatch"),
+            "HTTP programs must be run with `ferroscript serve`"
+        );
+        let mut store = Store::new(
+            &engine,
+            Host {
+                stream_output: options.stream_output,
+                ..Host::default()
+            },
+        );
+        if let Some(fuel) = options.fuel {
+            store.set_fuel(fuel)?;
+        }
+        let instance = linker(&engine)?.instantiate(&mut store, &module)?;
+        let run = instance
+            .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+            .context("expected a Ferroscript core Wasm artifact")?;
+        let code = run.call(&mut store, ()).with_context(|| {
+            format!(
+                "guest execution; output: {}",
+                String::from_utf8_lossy(&store.data().stdout)
+            )
+        })?;
+        ensure!(code == 0, "guest returned exit code {code}");
+        Ok(String::from_utf8(store.into_data().stdout)?)
+    })()
+    .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+pub fn execute(wasm: &[u8]) -> anyhow::Result<Execution> {
+    execute_inner(wasm).map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+/// Execute a complete script without fuel instrumentation, for guest-timed benchmarks.
+pub fn execute_javascript(wasm: &[u8]) -> anyhow::Result<String> {
+    let module = (|| -> Result<_> {
+        let engine = engine(false)?;
+        Module::new(&engine, wasm).context("Wasmtime validation/compilation")
+    })()
+    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    execute_javascript_module(&module)
+}
+
+/// Execute a previously compiled module in a fresh store. Its engine must have
+/// fuel metering disabled. Reusing the module avoids recompilation while each
+/// invocation retains independent guest state.
+pub fn execute_javascript_module(module: &Module) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        !module.engine().get_consume_fuel(),
+        "prepared JavaScript execution requires fuel metering to be disabled"
+    );
+    let (store, _) =
+        initialize(module.engine(), module, false).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    Ok(String::from_utf8(store.into_data().stdout)?)
+}
+
+fn execute_inner(wasm: &[u8]) -> Result<Execution> {
+    let engine = engine(true)?;
+    let module = Module::new(&engine, wasm).context("Wasmtime validation/compilation")?;
+    let (store, _) = initialize(&engine, &module, true)?;
+    let fuel = FUEL_LIMIT - store.get_fuel()?;
+    Ok(Execution {
+        stdout: String::from_utf8(store.into_data().stdout)?,
+        fuel,
+    })
+}
+
+/// Ferroscript's default Wasmtime configuration, without fuel metering.
+///
+/// The 8 MiB initial GC heap capacity amortizes collection for allocation-heavy
+/// scripts with small live sets. Pages are committed on access, and the heap
+/// can still grow. Embedders can override this with `gc_heap_initial_size`
+/// before constructing an engine and using `execute_javascript_module`.
+pub fn runtime_config() -> Config {
+    let mut config = Config::new();
+    config
+        .wasm_gc(true)
+        .wasm_function_references(true)
+        .wasm_exceptions(true)
+        .compiler_inlining(wasmtime::Inlining::Yes)
+        .gc_heap_initial_size(8 * 1024 * 1024);
+    config
+}
+
+pub(crate) fn engine(metered: bool) -> Result<Engine> {
+    let mut config = runtime_config();
+    config.consume_fuel(metered);
+    Engine::new(&config)
+}
+
+pub(crate) fn initialize(
+    engine: &Engine,
+    module: &Module,
+    metered: bool,
+) -> Result<(Store<Host>, Instance)> {
+    initialize_with_deadline(engine, module, metered, 1)
+}
+
+pub(crate) fn initialize_with_deadline(
+    engine: &Engine,
+    module: &Module,
+    metered: bool,
+    epoch_deadline: u64,
+) -> Result<(Store<Host>, Instance)> {
+    let linker = linker(engine)?;
+    let mut store = Store::new(engine, Host::default());
+    // Profiling advances epochs only after startup. Other engines ignore this.
+    store.set_epoch_deadline(epoch_deadline);
+    if metered {
+        store.set_fuel(FUEL_LIMIT)?;
+    }
+    let instance = linker.instantiate(&mut store, module)?;
+    let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
+    let code = run.call(&mut store, ()).with_context(|| {
+        format!(
+            "guest execution; output: {}",
+            String::from_utf8_lossy(&store.data().stdout)
+        )
+    })?;
+    ensure!(code == 0, "guest returned exit code {code}");
+    if let Some(setup) = instance.get_func(&mut store, "ferroscript.setup") {
+        let setup = setup.typed::<(), ()>(&store)?;
+        let start = std::time::Instant::now();
+        setup.call(&mut store, ())?;
+        store.data_mut().setup_time = start.elapsed();
+    }
+    Ok((store, instance))
+}
+
+pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
+    let mut linker = Linker::new(engine);
+    crate::javascript::link_host(&mut linker)?;
+    crate::ecmascript::numbers::link(&mut linker)?;
+    linker.func_wrap(
+        "wasi_snapshot_preview1",
+        "fd_write",
+        |mut caller: Caller<'_, Host>,
+         fd: i32,
+         iovs: i32,
+         count: i32,
+         written: i32|
+         -> Result<i32> {
+            caller.data_mut().import_calls += 1;
+            ensure!(fd == 1 || fd == 2, "unsupported file descriptor {fd}");
+            ensure!(
+                iovs >= 0 && count >= 0 && written >= 0,
+                "invalid fd_write arguments"
+            );
+            let memory = caller
+                .get_export("memory")
+                .and_then(|e| e.into_memory())
+                .context("missing guest memory")?;
+            let data = memory.data(&caller);
+            let read_u32 = |offset: usize| -> Result<usize> {
+                let bytes = data
+                    .get(offset..offset.checked_add(4).context("pointer overflow")?)
+                    .context("out-of-bounds iovec")?;
+                Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
+            };
+            let mut bytes = Vec::new();
+            for index in 0..count as usize {
+                let iovec = (iovs as usize)
+                    .checked_add(index.checked_mul(8).context("iovec overflow")?)
+                    .context("iovec overflow")?;
+                let start = read_u32(iovec)?;
+                let len = read_u32(iovec + 4)?;
+                let end = start.checked_add(len).context("buffer overflow")?;
+                bytes.extend_from_slice(data.get(start..end).context("out-of-bounds write")?);
+            }
+            memory.write(
+                &mut caller,
+                written as usize,
+                &(u32::try_from(bytes.len())?).to_le_bytes(),
+            )?;
+            if caller.data().stream_output {
+                use std::io::Write;
+                if fd == 1 {
+                    let mut output = std::io::stdout().lock();
+                    output.write_all(&bytes)?;
+                    output.flush()?;
+                } else {
+                    let mut output = std::io::stderr().lock();
+                    output.write_all(&bytes)?;
+                    output.flush()?;
+                }
+            } else {
+                caller.data_mut().stdout.extend(bytes);
+            }
+            Ok(0)
+        },
+    )?;
+    linker.func_wrap(
+        "wasi_snapshot_preview1",
+        "proc_exit",
+        |mut caller: Caller<'_, Host>, code: i32| -> Result<()> {
+            caller.data_mut().import_calls += 1;
+            bail!("unexpected proc_exit({code}); the host calls the run export")
+        },
+    )?;
+    linker.func_wrap(
+        "wasi:io/poll@0.2.1",
+        "poll",
+        |mut caller: Caller<'_, Host>, _ptr: i32, len: i32, _out: i32| -> Result<()> {
+            caller.data_mut().import_calls += 1;
+            ensure!(
+                len == 0,
+                "asynchronous polling unsupported in the demo host"
+            );
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "wasi:clocks/monotonic-clock@0.2.1",
+        "subscribe-duration",
+        |mut caller: Caller<'_, Host>, _duration: i64| -> Result<i32> {
+            caller.data_mut().import_calls += 1;
+            bail!("timers unsupported in the demo host")
+        },
+    )?;
+    Ok(linker)
+}

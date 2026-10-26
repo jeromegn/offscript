@@ -1,0 +1,106 @@
+[
+  [
+    6,
+    "1",
+    [
+      "1",
+      "2"
+    ],
+    null,
+    "hello world",
+    "�%ZZ",
+    "﻿",
+    "😀",
+    "a=1&a=2&space=hello+world&bad=%EF%BF%BD%25ZZ&bom=%EF%BB%BF&emoji=%F0%9F%98%80"
+  ],
+  [
+    [
+      "4"
+    ],
+    true,
+    true
+  ],
+  "a=first&a=second&b=1&%F0%9F%98%80=x&%EF%BF%BD=y",
+  [
+    "a1",
+    "c3"
+  ],
+  {
+    "value": [
+      "a",
+      "1"
+    ],
+    "done": false
+  },
+  {
+    "value": [
+      "c",
+      "3"
+    ],
+    "done": false
+  },
+  {
+    "value": [
+      "d",
+      "4"
+    ],
+    "done": false
+  },
+  {
+    "done": true
+  },
+  {
+    "value": [
+      "e",
+      "5"
+    ],
+    "done": false
+  },
+  "a=%EF%BF%BD&b=%EF%BF%BD&c=%21%7E%28%29*+-._&d=%EF%BB%BF",
+  [
+    "https://user:pw@example.com/a/item?q=a+b%7E#frag",
+    "https://example.com",
+    "/a/item",
+    "?q=a+b%7E",
+    true
+  ],
+  [
+    [
+      "1",
+      "2"
+    ],
+    true
+  ],
+  [
+    0,
+    true
+  ],
+  "http://a%3Ab:p%40ss@example.org/b%3Fc%23d?x=%E9%9B%AA#a%20b",
+  "https://a%3Ab:p%40ss@localhost:8080/b%3Fc%23d?x=%E9%9B%AA#a%20b",
+  "8080",
+  [
+    "https://a%3Ab:p%40ss@localhost:8080/b%3Fc%23d?#",
+    "",
+    ""
+  ],
+  "https://a%3Ab:p%40ss@localhost:8080/b%3Fc%23d#",
+  [
+    "127.0.0.1",
+    "[::ffff:c000:201]"
+  ],
+  [
+    true,
+    false,
+    null
+  ],
+  4,
+  [
+    "",
+    "0="
+  ],
+  "http://example.com/",
+  [
+    "a=b",
+    1
+  ]
+]

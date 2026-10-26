@@ -1,0 +1,273 @@
+use std::{
+    fs,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ferroscript-cli-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn call(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn source_compiled_wasm_and_type_modes() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.ts"),
+        "function add(x:number):number{return x+1;} console.log(add(41));",
+    )
+    .unwrap();
+    assert_eq!(success(dir.call(&["run", "app.ts"])), "42\n");
+    assert_eq!(
+        success(dir.call(&["compile", "app.ts", "-o", "out.wasm"])),
+        ""
+    );
+    assert_eq!(success(dir.call(&["run", "out.wasm"])), "42\n");
+    assert_eq!(
+        success(dir.call(&["run", "app.ts", "--mode", "js"])),
+        "42\n"
+    );
+    fs::write(
+        dir.0.join("dynamic.ts"),
+        "const m = new Map<string,number>(); m.set('answer',42); console.log(m.get('answer'));",
+    )
+    .unwrap();
+    assert!(!dir.call(&["run", "dynamic.ts"]).status.success());
+    assert_eq!(
+        success(dir.call(&["run", "dynamic.ts", "--mode", "js"])),
+        "42\n"
+    );
+    fs::write(
+        dir.0.join("bad.ts"),
+        "const n:number='wrong'; console.log(n);",
+    )
+    .unwrap();
+    let previous = fs::read(dir.0.join("out.wasm")).unwrap();
+    for mode in ["native", "js"] {
+        assert!(
+            !dir.call(&["compile", "bad.ts", "--mode", mode, "-o", "out.wasm"])
+                .status
+                .success()
+        );
+    }
+    assert_eq!(fs::read(dir.0.join("out.wasm")).unwrap(), previous);
+    assert!(
+        !dir.call(&["compile", "app.ts", "-o", "app.ts"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn compile_does_not_execute_and_runtime_failure_preserves_output() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("throw.js"),
+        "console.log('before'); throw new Error('intentional');",
+    )
+    .unwrap();
+    assert_eq!(success(dir.call(&["compile", "throw.js"])), "");
+    let output = dir.call(&["run", "throw.wasm"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("before\n"));
+    fs::write(dir.0.join("loop.js"), "while(true){}").unwrap();
+    assert!(
+        !dir.call(&["run", "loop.js", "--fuel", "1000"])
+            .status
+            .success()
+    );
+    fs::write(dir.0.join("bad.wasm"), b"not wasm").unwrap();
+    assert!(!dir.call(&["run", "bad.wasm"]).status.success());
+}
+
+#[test]
+fn checked_typescript_repl_retains_state_and_recovers_after_a_type_error() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+        .args(["repl", "--lang", "ts", "--mode", "js"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"let n: number = 40;\nn += 2;\nlet bad: number = 'no';\nn;\n.exit\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success()); // Batch input reports that a cell failed.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "42\n42\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not assignable"));
+}
+
+#[test]
+fn checked_http_declarations_accept_an_async_handler_and_reject_bad_calls() {
+    ferroscript::checked_javascript("serve(async (request: Request): Promise<Response> => { const url = new URL(request.url); await new Promise<void>(resolve => setTimeout(resolve, 1)); return Response.json({path:url.pathname}); });",true).unwrap();
+    assert!(ferroscript::checked_javascript("serve(() => 42);", true).is_err());
+}
+
+#[cfg(feature = "http")]
+#[test]
+fn serve_checked_typescript_and_precompiled_http_wasm() {
+    use std::{
+        io::{BufRead, BufReader, Read},
+        net::TcpStream,
+        time::Duration,
+    };
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("http.ts"),
+        include_str!("../examples/http/modules/main.ts"),
+    )
+    .unwrap();
+    for (path, source) in [
+        (
+            "handler.ts",
+            include_str!("../examples/http/modules/handler.ts"),
+        ),
+        (
+            "response.ts",
+            include_str!("../examples/http/modules/response.ts"),
+        ),
+        (
+            "timing.ts",
+            include_str!("../examples/http/modules/timing.ts"),
+        ),
+    ] {
+        fs::write(dir.0.join(path), source).unwrap();
+    }
+    assert!(!dir.call(&["serve", "http.ts"]).status.success()); // No silent native fallback.
+    assert_eq!(
+        success(dir.call(&["compile", "http.ts", "--mode", "js", "--runtime", "http"])),
+        ""
+    );
+    assert!(!dir.call(&["run", "http.wasm"]).status.success());
+    for args in [
+        vec!["serve", "http.ts", "--mode", "js"],
+        vec!["serve", "http.wasm"],
+    ] {
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+                .current_dir(&dir.0)
+                .args(args)
+                .args(["--listen", "127.0.0.1:0", "--workers", "2"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stderr = server.0.stderr.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut errors = String::new();
+            for line in BufReader::new(stderr).lines() {
+                let line = line.unwrap();
+                if let Some(rest) = line.strip_prefix("Listening on http://") {
+                    send.send(Ok(rest.split_whitespace().next().unwrap().to_owned()))
+                        .unwrap();
+                    return;
+                }
+                errors.push_str(&line);
+            }
+            let _ = send.send(Err(errors));
+        });
+        let address = receive
+            .recv_timeout(Duration::from_secs(60))
+            .expect("server startup timeout")
+            .unwrap();
+        reader.join().unwrap();
+        for path in ["/first", "/second"] {
+            let mut socket = TcpStream::connect(&address).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                socket,
+                "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert!(
+                response.contains(&format!("{{\"hello\":\"world\",\"path\":\"{path}\"}}")),
+                "{response}"
+            );
+        }
+    }
+}
+
+#[test]
+fn modules_compile_to_self_contained_wasm_and_cannot_overwrite_dependencies() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("main.ts"),
+        "import {answer} from './answer.ts'; console.log(answer);",
+    )
+    .unwrap();
+    let dependency = "export const answer:number=42;";
+    fs::write(dir.0.join("answer.ts"), dependency).unwrap();
+    let rejected = dir.call(&["run", "main.ts"]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--mode js"));
+    assert!(
+        !dir.call(&["compile", "main.ts", "--mode", "js", "-o", "answer.ts"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("answer.ts")).unwrap(),
+        dependency
+    );
+    assert_eq!(
+        success(dir.call(&["compile", "main.ts", "--mode", "js"])),
+        ""
+    );
+    fs::remove_file(dir.0.join("main.ts")).unwrap();
+    fs::remove_file(dir.0.join("answer.ts")).unwrap();
+    assert_eq!(success(dir.call(&["run", "main.wasm"])), "42\n");
+}

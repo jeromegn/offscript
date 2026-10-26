@@ -1,0 +1,109 @@
+var __fsOwner = 0, __fsJobs = [], __fsJobIndex = 0;
+// Flat records avoid an Array/property map for each microtask. Reactions use
+// a shared runner instead of allocating a new closure around each record.
+function __fsQueue(fn, value, owner) { __fsJobs.push(owner === undefined ? __fsOwner : owner, fn, value); }
+function __fsDrain() {
+  var turns = 0;
+  while (true) {
+    __es.await_jobs();
+    if (__fsJobIndex === __fsJobs.length) break;
+    if (++turns > 100000) throw new Error('Microtask budget exceeded');
+    var at = __fsJobIndex, owner = __fsJobs[at], fn = __fsJobs[at + 1], value = __fsJobs[at + 2];
+    __fsJobIndex += 3;
+    __fsJobs[at] = null; __fsJobs[at + 1] = null; __fsJobs[at + 2] = null;
+    __fsOwner = owner; fn(value);
+  }
+  __fsJobs = []; __fsJobIndex = 0; __fsOwner = 0;
+}
+// Promise reactions always run at a microtask checkpoint, including adoption.
+function Promise(executor) {
+  if (!(this instanceof Promise)) throw new TypeError('Promise constructor requires new');
+  if (typeof executor !== 'function') throw new TypeError('Promise executor');
+  this._state = 0; this._value = undefined; this._reactions = null;
+  var self = this, called = false;
+  function resolve(value) { if (!called) { called = true; __fsAdopt(self, value); } }
+  function reject(error) { if (!called) { called = true; __fsSettle(self, 2, error); } }
+  try { executor(resolve, reject); } catch (e) { reject(e); }
+}
+// Internal capabilities do not need an executor or two resolver closures.
+// Allocate reaction storage only when a pending promise actually gets a subscriber.
+function __fsNewPromise() {
+  var p = Object.create(Promise.prototype);
+  p._state = 0; p._value = undefined; p._reactions = null;
+  return p;
+}
+function __fsSettle(p, state, value) {
+  if (p._state) return;
+  p._state = state; p._value = value;
+  var reactions = p._reactions; p._reactions = null;
+  if (reactions) for (var i = 0; i < reactions.length; i++) __fsReaction(p, reactions[i]);
+}
+function __fsAdopt(p, value) {
+  if (p === value) { __fsSettle(p, 2, new TypeError('Promise cycle')); return; }
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+    var then;
+    try { then = value.then; } catch (e) { __fsSettle(p, 2, e); return; }
+    if (typeof then === 'function') {
+      __fsQueue(function () {
+        var called = false;
+        try { then.call(value, function (v) { if (!called) { called = true; __fsAdopt(p, v); } },
+          function (e) { if (!called) { called = true; __fsSettle(p, 2, e); } });
+        } catch (e) { if (!called) __fsSettle(p, 2, e); }
+      }); return;
+    }
+  }
+  __fsSettle(p, 1, value);
+}
+function __fsReaction(p, r) {
+  r[4] = p;
+  __fsQueue(__fsRunReaction, r, r[3]);
+}
+function __fsRunReaction(r) {
+  var p = r[4], child = r[2], fn = p._state === 1 ? r[0] : r[1];
+  if (typeof fn !== 'function') {
+    if (p._state === 1) __fsAdopt(child, p._value); else __fsSettle(child, 2, p._value);
+    return;
+  }
+  try { __fsAdopt(child, fn(p._value)); } catch (e) { __fsSettle(child, 2, e); }
+}
+Promise.prototype.then = function (ok, bad) {
+  var child = __fsNewPromise(), r = [ok, bad, child, __fsOwner];
+  if (this._state) __fsReaction(this, r);
+  else { if (!this._reactions) this._reactions = []; this._reactions.push(r); }
+  return child;
+};
+Promise.prototype.catch = function (bad) { return this.then(undefined, bad); };
+Promise.prototype.finally = function (fn) {
+  if (typeof fn !== 'function') return this.then(fn, fn);
+  return this.then(function (v) { return Promise.resolve(fn()).then(function () { return v; }); },
+    function (e) { return Promise.resolve(fn()).then(function () { throw e; }); });
+};
+Promise.resolve = function (v) { if (v instanceof Promise) return v; var p = __fsNewPromise(); __fsAdopt(p, v); return p; };
+Promise.reject = function (v) { var p = __fsNewPromise(); __fsSettle(p, 2, v); return p; };
+Promise.all = function (values) {
+  return new Promise(function (resolve, reject) {
+    if (!Array.isArray(values)) throw new TypeError('Promise.all requires an array');
+    var result = [], remaining = values.length;
+    if (!remaining) { resolve(result); return; }
+    function watch(i) { Promise.resolve(values[i]).then(function (v) { result[i] = v; if (--remaining === 0) resolve(result); }, reject); }
+    for (var i = 0; i < values.length; i++) watch(i);
+  });
+};
+__es.promise_prototype(Promise.prototype);
+
+// Compiler continuations use the same guest microtask queue as explicit chains.
+// Registering reactions here captures the incoming request's owner, including
+// when a different request later settles the awaited promise.
+function __fsAsyncStart(executor, constructing) {
+  if (constructing) throw new TypeError('Async functions are not constructors');
+  var p = __fsNewPromise();
+  try { executor(p); } catch (e) { __fsSettle(p, 2, e); }
+  return p;
+}
+function __fsAsyncSettle(p, fulfilled, value) {
+  if (fulfilled) __fsAdopt(p, value); else __fsSettle(p, 2, value);
+}
+function __fsAsyncAwait(value, fulfilled, rejected) {
+  Promise.resolve(value).then(fulfilled, rejected);
+}
+

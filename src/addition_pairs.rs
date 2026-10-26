@@ -1,0 +1,213 @@
+//! Internal, non-escaping representation for a dynamic addition result.
+//!
+//! `(number, null)` is a Number; `(0, string)` is a String. Only the current
+//! runtime's checked Number-or-String addition contract permits this encoding.
+//! Unknown input values (including JS undefined/null) retain their boxed ABI.
+//! Each addition still executes before later operands are evaluated; only its
+//! result allocation is removed. Helpers materialize values on slow paths.
+use anyhow::{Result, bail, ensure};
+use tarnik_ast::{InstructionsList, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Repr {
+    Boxed,
+    Number,
+    Sum,
+}
+
+impl Repr {
+    fn code(self) -> char {
+        match self {
+            Self::Boxed => 'r',
+            Self::Number => 'n',
+            Self::Sum => 's',
+        }
+    }
+
+    fn add_params(self, function: &mut WatFunction, name: &str) {
+        function.add_param(
+            name,
+            &if self == Self::Boxed {
+                T::Anyref
+            } else {
+                T::F64
+            },
+        );
+        if self == Self::Sum {
+            function.add_param(format!("{name}_other"), &T::Anyref);
+        }
+    }
+
+    fn check(self, name: &str) -> InstructionsList {
+        match self {
+            Self::Boxed => vec![W::local_get(name), W::ref_test(T::r#ref("$Number"))],
+            Self::Number => vec![W::I32Const(1)],
+            Self::Sum => vec![
+                W::local_get(format!("{name}_other")),
+                W::ref_test(T::NullRef),
+            ],
+        }
+    }
+
+    fn number(self, name: &str) -> InstructionsList {
+        let mut code = vec![W::local_get(name)];
+        if self == Self::Boxed {
+            code.extend([
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+            ]);
+        }
+        code
+    }
+
+    fn boxed(self, name: &str) -> InstructionsList {
+        match self {
+            Self::Boxed => vec![W::local_get(name)],
+            Self::Number => vec![W::local_get(name), W::call("$new_number")],
+            Self::Sum => {
+                let mut code = self.check(name);
+                code.push(W::r#if(
+                    vec![
+                        W::local_get(name),
+                        W::call("$new_number"),
+                        W::local_set("$boxed"),
+                    ],
+                    Some(vec![
+                        W::local_get(format!("{name}_other")),
+                        W::local_set("$boxed"),
+                    ]),
+                ));
+                code.push(W::local_get("$boxed"));
+                code
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Helper {
+    pub operation: String,
+    pub inputs: [Repr; 2],
+    pub split_result: bool,
+}
+
+impl Helper {
+    pub fn name(&self) -> String {
+        format!(
+            "$fs_pair_{}_{}{}_{}",
+            self.operation.trim_start_matches('$'),
+            self.inputs[0].code(),
+            self.inputs[1].code(),
+            if self.split_result { "split" } else { "value" }
+        )
+    }
+
+    pub fn function(&self) -> WatFunction {
+        let mut function = WatFunction::new(self.name().trim_start_matches('$'));
+        for (repr, name) in self.inputs.into_iter().zip(["$a", "$b"]) {
+            repr.add_params(&mut function, name);
+        }
+        let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
+        let add = self.operation == "$add";
+        assert!(!self.split_result || add);
+        function.results = if self.split_result {
+            vec![T::F64, T::Anyref]
+        } else if numeric {
+            vec![T::F64]
+        } else if add {
+            vec![T::Anyref]
+        } else {
+            vec![T::I31Ref]
+        };
+        function.add_local_exact("$boxed", T::Anyref);
+        function.add_local_exact("$result", T::Anyref);
+        let mut condition = self.inputs[0].check("$a");
+        condition.extend(self.inputs[1].check("$b"));
+        condition.push(W::I32And);
+        let mut fast = self.inputs[0].number("$a");
+        fast.extend(self.inputs[1].number("$b"));
+        fast.push(crate::numeric_locals::operation(&self.operation).unwrap());
+        if self.split_result {
+            fast.push(W::ref_null_any());
+        } else if add {
+            fast.push(W::call("$new_number"));
+        } else if !numeric {
+            fast.push(W::RefI31);
+        }
+        fast.push(W::Return);
+        function.add_instructions(condition);
+        function.add_instruction(W::r#if(fast, None));
+
+        // Materializing a Number has no JS effects. The original helper still
+        // performs all observable conversions in its original order.
+        function.add_instructions(self.inputs[0].boxed("$a"));
+        function.add_instructions(self.inputs[1].boxed("$b"));
+        function.add_instruction(W::call(&self.operation));
+        if self.split_result {
+            function.add_instructions(vec![
+                W::local_tee("$result"),
+                W::ref_test(T::r#ref("$Number")),
+                W::r#if(
+                    vec![
+                        W::local_get("$result"),
+                        W::ref_cast(T::r#ref("$Number")),
+                        W::struct_get("$Number", "$value"),
+                        W::ref_null_any(),
+                        W::Return,
+                    ],
+                    None,
+                ),
+                W::F64Const(0.0),
+                W::local_get("$result"),
+            ]);
+        } else if numeric {
+            function.add_instructions(vec![
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+            ]);
+        }
+        function.add_instruction(W::Return);
+        function
+    }
+}
+
+pub(crate) fn check_runtime(module: &WatModule) -> Result<()> {
+    fn returns(input: &[W]) -> Result<()> {
+        for (index, w) in input.iter().enumerate() {
+            match w {
+                W::Return => ensure!(
+                    index > 0
+                        && matches!(&input[index - 1], W::Call(name) if name == "$new_number" || name == "$fs_concat_string_values"),
+                    "addition result contract changed"
+                ),
+                W::If { then, r#else } => {
+                    returns(&then.borrow())?;
+                    if let Some(other) = r#else {
+                        returns(&other.borrow())?;
+                    }
+                }
+                W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::ReturnCall(_) => {
+                    bail!("addition control flow changed")
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let add = module.get_function("add").unwrap();
+    returns(&add.body.borrow())?;
+    ensure!(
+        matches!(add.body.borrow().last(), Some(W::Throw(_))),
+        "addition fallthrough changed"
+    );
+    for (name, ty) in [
+        ("new_number", "$Number"),
+        ("fs_concat_string_values", "$String"),
+    ] {
+        ensure!(
+            module.get_function(name).unwrap().results == vec![T::r#ref(ty)],
+            "addition must return a nonnull Number or String"
+        );
+    }
+    Ok(())
+}

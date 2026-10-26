@@ -1,0 +1,21 @@
+{
+  "commit": "ffe56d4420d270941329689aff42d925f615d0b4",
+  "repository": "https://github.com/web-platform-tests/wpt",
+  "files": {
+    "http-url-wpt.json": {
+      "upstream": "url/resources/urltestdata.json",
+      "sha256": "06ab6762e1fd55678fdf0fe5576d92355b69a76d79459c0195c61d0e2970fccf",
+      "cases": 236
+    },
+    "http-url-setters-wpt.json": {
+      "upstream": "url/resources/setters_tests.json",
+      "sha256": "c2e1a0f20320e2be5572b4de4bb75b61a9cd3c02d34bf211b2167f394d73edd9",
+      "cases": 145
+    },
+    "http-url-invalid-wpt.json": {
+      "upstream": "url/resources/urltestdata.json",
+      "cases": 201,
+      "sha256": "c2b66156d610560b979f579f8ca57d52116db52bc06eb27e582a2fd551dc9dab"
+    }
+  }
+}

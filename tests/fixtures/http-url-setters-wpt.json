@@ -1,0 +1,1518 @@
+[
+  {
+    "comment": "Can\u2019t switch from URL containing username/password/port to file",
+    "href": "http://test@example.net",
+    "new_value": "file",
+    "expected": {
+      "href": "http://test@example.net/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "https://example.net:1234",
+    "new_value": "file",
+    "expected": {
+      "href": "https://example.net:1234/",
+      "protocol": "https:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "comment": "Can\u2019t switch from special scheme to non-special",
+    "href": "http://example.net",
+    "new_value": "b",
+    "expected": {
+      "href": "http://example.net/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "https://example.net",
+    "new_value": "s",
+    "expected": {
+      "href": "https://example.net/",
+      "protocol": "https:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "comment": "Stuff after the first ':' is ignored",
+    "href": "http://example.net",
+    "new_value": "https:foo : bar",
+    "expected": {
+      "href": "https://example.net/",
+      "protocol": "https:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "comment": "Port is set to null if it is the default for new scheme.",
+    "href": "http://foo.com:443/",
+    "new_value": "https",
+    "expected": {
+      "href": "https://foo.com/",
+      "protocol": "https:",
+      "port": ""
+    },
+    "attribute": "protocol"
+  },
+  {
+    "comment": "Tab and newline are stripped",
+    "href": "http://test/",
+    "new_value": "h\r\ntt\tps",
+    "expected": {
+      "href": "https://test/",
+      "protocol": "https:",
+      "port": ""
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "http://test/",
+    "new_value": "https\r",
+    "expected": {
+      "href": "https://test/",
+      "protocol": "https:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "comment": "Non-tab/newline C0 controls result in no-op",
+    "href": "http://test/",
+    "new_value": "https\u0000",
+    "expected": {
+      "href": "http://test/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "http://test/",
+    "new_value": "https\f",
+    "expected": {
+      "href": "http://test/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "http://test/",
+    "new_value": "https\u000e",
+    "expected": {
+      "href": "http://test/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "http://test/",
+    "new_value": "https ",
+    "expected": {
+      "href": "http://test/",
+      "protocol": "http:"
+    },
+    "attribute": "protocol"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "me",
+    "expected": {
+      "href": "http://me@example.net/",
+      "username": "me"
+    },
+    "attribute": "username"
+  },
+  {
+    "href": "http://:secret@example.net",
+    "new_value": "me",
+    "expected": {
+      "href": "http://me:secret@example.net/",
+      "username": "me"
+    },
+    "attribute": "username"
+  },
+  {
+    "href": "http://me@example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://example.net/",
+      "username": ""
+    },
+    "attribute": "username"
+  },
+  {
+    "href": "http://me:secret@example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://:secret@example.net/",
+      "username": ""
+    },
+    "attribute": "username"
+  },
+  {
+    "comment": "UTF-8 percent encoding with the userinfo encode set.",
+    "href": "http://example.net",
+    "new_value": "\u0000\u0001\t\n\r\u001f !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\u007f\u0080\u0081\u00c9\u00e9",
+    "expected": {
+      "href": "http://%00%01%09%0A%0D%1F%20!%22%23$%&'()*+,-.%2F09%3A%3B%3C%3D%3E%3F%40AZ%5B%5C%5D%5E_%60az%7B%7C%7D~%7F%C2%80%C2%81%C3%89%C3%A9@example.net/",
+      "username": "%00%01%09%0A%0D%1F%20!%22%23$%&'()*+,-.%2F09%3A%3B%3C%3D%3E%3F%40AZ%5B%5C%5D%5E_%60az%7B%7C%7D~%7F%C2%80%C2%81%C3%89%C3%A9"
+    },
+    "attribute": "username"
+  },
+  {
+    "comment": "Bytes already percent-encoded are left as-is.",
+    "href": "http://example.net",
+    "new_value": "%c3%89t\u00e9",
+    "expected": {
+      "href": "http://%c3%89t%C3%A9@example.net/",
+      "username": "%c3%89t%C3%A9"
+    },
+    "attribute": "username"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "secret",
+    "expected": {
+      "href": "http://:secret@example.net/",
+      "password": "secret"
+    },
+    "attribute": "password"
+  },
+  {
+    "href": "http://me@example.net",
+    "new_value": "secret",
+    "expected": {
+      "href": "http://me:secret@example.net/",
+      "password": "secret"
+    },
+    "attribute": "password"
+  },
+  {
+    "href": "http://:secret@example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://example.net/",
+      "password": ""
+    },
+    "attribute": "password"
+  },
+  {
+    "href": "http://me:secret@example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://me@example.net/",
+      "password": ""
+    },
+    "attribute": "password"
+  },
+  {
+    "comment": "UTF-8 percent encoding with the userinfo encode set.",
+    "href": "http://example.net",
+    "new_value": "\u0000\u0001\t\n\r\u001f !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~\u007f\u0080\u0081\u00c9\u00e9",
+    "expected": {
+      "href": "http://:%00%01%09%0A%0D%1F%20!%22%23$%&'()*+,-.%2F09%3A%3B%3C%3D%3E%3F%40AZ%5B%5C%5D%5E_%60az%7B%7C%7D~%7F%C2%80%C2%81%C3%89%C3%A9@example.net/",
+      "password": "%00%01%09%0A%0D%1F%20!%22%23$%&'()*+,-.%2F09%3A%3B%3C%3D%3E%3F%40AZ%5B%5C%5D%5E_%60az%7B%7C%7D~%7F%C2%80%C2%81%C3%89%C3%A9"
+    },
+    "attribute": "password"
+  },
+  {
+    "comment": "Bytes already percent-encoded are left as-is.",
+    "href": "http://example.net",
+    "new_value": "%c3%89t\u00e9",
+    "expected": {
+      "href": "http://:%c3%89t%C3%A9@example.net/",
+      "password": "%c3%89t%C3%A9"
+    },
+    "attribute": "password"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "example.com:8080",
+    "expected": {
+      "href": "http://example.com:8080/",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Port number is unchanged if not specified in the new value",
+    "href": "http://example.net:8080",
+    "new_value": "example.com",
+    "expected": {
+      "href": "http://example.com:8080/",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Port number is unchanged if not specified",
+    "href": "http://example.net:8080",
+    "new_value": "example.com:",
+    "expected": {
+      "href": "http://example.com:8080/",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "The empty host is not valid for special schemes",
+    "href": "http://example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "IPv4 address syntax is normalized",
+    "href": "http://example.net",
+    "new_value": "0x7F000001:8080",
+    "expected": {
+      "href": "http://127.0.0.1:8080/",
+      "host": "127.0.0.1:8080",
+      "hostname": "127.0.0.1",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "IPv6 address syntax is normalized",
+    "href": "http://example.net",
+    "new_value": "[::0:01]:2",
+    "expected": {
+      "href": "http://[::1]:2/",
+      "host": "[::1]:2",
+      "hostname": "[::1]",
+      "port": "2"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "IPv6 literal address with port, crbug.com/1012416",
+    "href": "http://example.net",
+    "new_value": "[2001:db8::2]:4002",
+    "expected": {
+      "href": "http://[2001:db8::2]:4002/",
+      "host": "[2001:db8::2]:4002",
+      "hostname": "[2001:db8::2]",
+      "port": "4002"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Default port number is removed",
+    "href": "http://example.net",
+    "new_value": "example.com:80",
+    "expected": {
+      "href": "http://example.com/",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Default port number is removed",
+    "href": "https://example.net",
+    "new_value": "example.com:443",
+    "expected": {
+      "href": "https://example.com/",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Default port number is only removed for the relevant scheme",
+    "href": "https://example.net",
+    "new_value": "example.com:80",
+    "expected": {
+      "href": "https://example.com:80/",
+      "host": "example.com:80",
+      "hostname": "example.com",
+      "port": "80"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Port number is removed if new port is scheme default and existing URL has a non-default port",
+    "href": "http://example.net:8080",
+    "new_value": "example.com:80",
+    "expected": {
+      "href": "http://example.com/",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a / delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com/stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a / delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080/stuff",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a ? delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com?stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a ? delimiter is ignored, trailing 'port'",
+    "href": "http://example.net/path",
+    "new_value": "example.com?stuff:8080",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a ? delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080?stuff",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a # delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com#stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a # delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080#stuff",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a \\ delimiter is ignored for special schemes",
+    "href": "http://example.net/path",
+    "new_value": "example.com\\stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Stuff after a \\ delimiter is ignored for special schemes",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080\\stuff",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080stuff2",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080+2",
+    "expected": {
+      "href": "http://example.com:8080/path",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net:8080",
+    "new_value": "example.com:invalid",
+    "expected": {
+      "href": "http://example.com:8080/",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net:8080/test",
+    "new_value": "[::1]:invalid",
+    "expected": {
+      "href": "http://[::1]:8080/test",
+      "host": "[::1]:8080",
+      "hostname": "[::1]",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "IPv6 without port",
+    "href": "http://example.net:8080/test",
+    "new_value": "[::1]",
+    "expected": {
+      "href": "http://[::1]:8080/test",
+      "host": "[::1]:8080",
+      "hostname": "[::1]",
+      "port": "8080"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Port numbers are 16 bit integers",
+    "href": "http://example.net/path",
+    "new_value": "example.com:65535",
+    "expected": {
+      "href": "http://example.com:65535/path",
+      "host": "example.com:65535",
+      "hostname": "example.com",
+      "port": "65535"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Port numbers are 16 bit integers, overflowing is an error. Hostname is still set, though.",
+    "href": "http://example.net/path",
+    "new_value": "example.com:65536",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Broken IPv6",
+    "href": "http://example.net/",
+    "new_value": "[google.com]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.3.4x]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.3.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "host"
+  },
+  {
+    "comment": "Leading / is not stripped",
+    "href": "http://example.com/",
+    "new_value": "///bad.com",
+    "expected": {
+      "href": "http://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "a%C2%ADb",
+    "expected": {
+      "href": "https://ab/",
+      "host": "ab",
+      "hostname": "ab"
+    },
+    "attribute": "host",
+    "ferroscriptUnsupported": "IDNA"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "\u00ad",
+    "expected": {
+      "href": "https://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "%C2%AD",
+    "expected": {
+      "href": "https://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "*",
+    "expected": {
+      "href": "https://*/",
+      "host": "*",
+      "hostname": "*"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "x@x",
+    "expected": {
+      "href": "https://test.invalid/",
+      "host": "test.invalid",
+      "hostname": "test.invalid"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "foo\t\r\nbar",
+    "expected": {
+      "href": "https://foobar/",
+      "host": "foobar",
+      "hostname": "foobar"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "><",
+    "expected": {
+      "href": "https://test.invalid/",
+      "host": "test.invalid",
+      "hostname": "test.invalid"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "test/@aaa",
+    "expected": {
+      "href": "https://test/",
+      "host": "test",
+      "hostname": "test"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "test/:aaa",
+    "expected": {
+      "href": "https://test/",
+      "host": "test",
+      "hostname": "test"
+    },
+    "attribute": "host"
+  },
+  {
+    "href": "http://example.net:8080",
+    "new_value": "example.com",
+    "expected": {
+      "href": "http://example.com:8080/",
+      "host": "example.com:8080",
+      "hostname": "example.com",
+      "port": "8080"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "The empty host is not valid for special schemes",
+    "href": "http://example.net",
+    "new_value": "",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "IPv4 address syntax is normalized",
+    "href": "http://example.net:8080",
+    "new_value": "0x7F000001",
+    "expected": {
+      "href": "http://127.0.0.1:8080/",
+      "host": "127.0.0.1:8080",
+      "hostname": "127.0.0.1",
+      "port": "8080"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "IPv6 address syntax is normalized",
+    "href": "http://example.net",
+    "new_value": "[::0:01]",
+    "expected": {
+      "href": "http://[::1]/",
+      "host": "[::1]",
+      "hostname": "[::1]",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": ": delimiter invalidates entire value",
+    "href": "http://example.net/path",
+    "new_value": "example.com:8080",
+    "expected": {
+      "href": "http://example.net/path",
+      "host": "example.net",
+      "hostname": "example.net",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": ": delimiter invalidates entire value",
+    "href": "http://example.net:8080/path",
+    "new_value": "example.com:",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Stuff after a / delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com/stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Stuff after a ? delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com?stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Stuff after a # delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "example.com#stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Stuff after a \\ delimiter is ignored for special schemes",
+    "href": "http://example.net/path",
+    "new_value": "example.com\\stuff",
+    "expected": {
+      "href": "http://example.com/path",
+      "host": "example.com",
+      "hostname": "example.com",
+      "port": ""
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Broken IPv6",
+    "href": "http://example.net/",
+    "new_value": "[google.com]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.3.4x]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.3.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.2.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "http://example.net/",
+    "new_value": "[::1.]",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "comment": "Leading / is not stripped",
+    "href": "http://example.com/",
+    "new_value": "///bad.com",
+    "expected": {
+      "href": "http://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "a%C2%ADb",
+    "expected": {
+      "href": "https://ab/",
+      "host": "ab",
+      "hostname": "ab"
+    },
+    "attribute": "hostname",
+    "ferroscriptUnsupported": "IDNA"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "\u00ad",
+    "expected": {
+      "href": "https://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://example.com/",
+    "new_value": "%C2%AD",
+    "expected": {
+      "href": "https://example.com/",
+      "host": "example.com",
+      "hostname": "example.com"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "*",
+    "expected": {
+      "href": "https://*/",
+      "host": "*",
+      "hostname": "*"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "x@x",
+    "expected": {
+      "href": "https://test.invalid/",
+      "host": "test.invalid",
+      "hostname": "test.invalid"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "foo\t\r\nbar",
+    "expected": {
+      "href": "https://foobar/",
+      "host": "foobar",
+      "hostname": "foobar"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "><",
+    "expected": {
+      "href": "https://test.invalid/",
+      "host": "test.invalid",
+      "hostname": "test.invalid"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "test/@aaa",
+    "expected": {
+      "href": "https://test/",
+      "host": "test",
+      "hostname": "test"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "https://test.invalid/",
+    "new_value": "test/:aaa",
+    "expected": {
+      "href": "https://test/",
+      "host": "test",
+      "hostname": "test"
+    },
+    "attribute": "hostname"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "8080",
+    "expected": {
+      "href": "http://example.net:8080/",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Port number is removed if empty is the new value",
+    "href": "http://example.net:8080",
+    "new_value": "",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net",
+      "port": ""
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Default port number is removed",
+    "href": "http://example.net:8080",
+    "new_value": "80",
+    "expected": {
+      "href": "http://example.net/",
+      "host": "example.net",
+      "hostname": "example.net",
+      "port": ""
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Default port number is removed",
+    "href": "https://example.net:4433",
+    "new_value": "443",
+    "expected": {
+      "href": "https://example.net/",
+      "host": "example.net",
+      "hostname": "example.net",
+      "port": ""
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Default port number is only removed for the relevant scheme",
+    "href": "https://example.net",
+    "new_value": "80",
+    "expected": {
+      "href": "https://example.net:80/",
+      "host": "example.net:80",
+      "hostname": "example.net",
+      "port": "80"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Stuff after a / delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "8080/stuff",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Stuff after a ? delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "8080?stuff",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Stuff after a # delimiter is ignored",
+    "href": "http://example.net/path",
+    "new_value": "8080#stuff",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Stuff after a \\ delimiter is ignored for special schemes",
+    "href": "http://example.net/path",
+    "new_value": "8080\\stuff",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net/path",
+    "new_value": "8080stuff2",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Anything other than ASCII digit stops the port parser in a setter but is not an error",
+    "href": "http://example.net/path",
+    "new_value": "8080+2",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Port numbers are 16 bit integers",
+    "href": "http://example.net/path",
+    "new_value": "65535",
+    "expected": {
+      "href": "http://example.net:65535/path",
+      "host": "example.net:65535",
+      "hostname": "example.net",
+      "port": "65535"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Port numbers are 16 bit integers, overflowing is an error",
+    "href": "http://example.net:8080/path",
+    "new_value": "65536",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Setting port to a string that doesn't parse as a number",
+    "href": "http://example.net:8080/path",
+    "new_value": "randomstring",
+    "expected": {
+      "href": "http://example.net:8080/path",
+      "host": "example.net:8080",
+      "hostname": "example.net",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Leading u0009 on special scheme",
+    "href": "https://domain.com:443",
+    "new_value": "\t8080",
+    "expected": {
+      "href": "https://domain.com:8080/",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "comment": "Should use all ascii prefixed characters as port",
+    "href": "https://www.google.com:4343",
+    "new_value": "4wpt",
+    "expected": {
+      "href": "https://www.google.com:4/",
+      "port": "4"
+    },
+    "attribute": "port"
+  },
+  {
+    "href": "https://domain.com:3000",
+    "new_value": "\n\t80\n\t80\n\t",
+    "expected": {
+      "href": "https://domain.com:8080/",
+      "port": "8080"
+    },
+    "attribute": "port"
+  },
+  {
+    "href": "https://domain.com:3000",
+    "new_value": "\n\n\t\t",
+    "expected": {
+      "href": "https://domain.com:3000/",
+      "port": "3000"
+    },
+    "attribute": "port"
+  },
+  {
+    "href": "https://example.net#nav",
+    "new_value": "home",
+    "expected": {
+      "href": "https://example.net/home#nav",
+      "pathname": "/home"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "href": "https://example.net#nav",
+    "new_value": "../home",
+    "expected": {
+      "href": "https://example.net/home#nav",
+      "pathname": "/home"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "\\ is a segment delimiter for 'special' URLs",
+    "href": "http://example.net/home?lang=fr#nav",
+    "new_value": "\\a\\%2E\\b\\%2e.\\c",
+    "expected": {
+      "href": "http://example.net/a/c?lang=fr#nav",
+      "pathname": "/a/c"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "Bytes already percent-encoded are left as-is, including %2E outside dotted segments.",
+    "href": "http://example.net",
+    "new_value": "%2e%2E%c3%89t\u00e9",
+    "expected": {
+      "href": "http://example.net/%2e%2E%c3%89t%C3%A9",
+      "pathname": "/%2e%2E%c3%89t%C3%A9"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "? needs to be encoded",
+    "href": "http://example.net",
+    "new_value": "?",
+    "expected": {
+      "href": "http://example.net/%3F",
+      "pathname": "/%3F"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "# needs to be encoded",
+    "href": "http://example.net",
+    "new_value": "#",
+    "expected": {
+      "href": "http://example.net/%23",
+      "pathname": "/%23"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "? doesn't mess up encoding",
+    "href": "http://example.net",
+    "new_value": "/?\u00e9",
+    "expected": {
+      "href": "http://example.net/%3F%C3%A9",
+      "pathname": "/%3F%C3%A9"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "# doesn't mess up encoding",
+    "href": "http://example.net",
+    "new_value": "/#\u00e9",
+    "expected": {
+      "href": "http://example.net/%23%C3%A9",
+      "pathname": "/%23%C3%A9"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "Trailing space should be encoded",
+    "href": "http://example.net",
+    "new_value": " ",
+    "expected": {
+      "href": "http://example.net/%20",
+      "pathname": "/%20"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "comment": "Trailing C0 control should be encoded",
+    "href": "http://example.net",
+    "new_value": "\u0000",
+    "expected": {
+      "href": "http://example.net/%00",
+      "pathname": "/%00"
+    },
+    "attribute": "pathname"
+  },
+  {
+    "href": "https://example.net#nav",
+    "new_value": "lang=fr",
+    "expected": {
+      "href": "https://example.net/?lang=fr#nav",
+      "search": "?lang=fr"
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "lang=fr",
+    "expected": {
+      "href": "https://example.net/?lang=fr#nav",
+      "search": "?lang=fr"
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "?lang=fr",
+    "expected": {
+      "href": "https://example.net/?lang=fr#nav",
+      "search": "?lang=fr"
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "??lang=fr",
+    "expected": {
+      "href": "https://example.net/??lang=fr#nav",
+      "search": "??lang=fr"
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "?",
+    "expected": {
+      "href": "https://example.net/?#nav",
+      "search": ""
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "",
+    "expected": {
+      "href": "https://example.net/#nav",
+      "search": ""
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net?lang=en-US",
+    "new_value": "",
+    "expected": {
+      "href": "https://example.net/",
+      "search": ""
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net",
+    "new_value": "",
+    "expected": {
+      "href": "https://example.net/",
+      "search": ""
+    },
+    "attribute": "search"
+  },
+  {
+    "comment": "Bytes already percent-encoded are left as-is",
+    "href": "http://example.net",
+    "new_value": "%c3%89t\u00e9",
+    "expected": {
+      "href": "http://example.net/?%c3%89t%C3%A9",
+      "search": "?%c3%89t%C3%A9"
+    },
+    "attribute": "search"
+  },
+  {
+    "comment": "Trailing space should be encoded",
+    "href": "http://example.net",
+    "new_value": " ",
+    "expected": {
+      "href": "http://example.net/?%20",
+      "search": "?%20"
+    },
+    "attribute": "search"
+  },
+  {
+    "comment": "Trailing C0 control should be encoded",
+    "href": "http://example.net",
+    "new_value": "\u0000",
+    "expected": {
+      "href": "http://example.net/?%00",
+      "search": "?%00"
+    },
+    "attribute": "search"
+  },
+  {
+    "href": "https://example.net",
+    "new_value": "main",
+    "expected": {
+      "href": "https://example.net/#main",
+      "hash": "#main"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "https://example.net#nav",
+    "new_value": "main",
+    "expected": {
+      "href": "https://example.net/#main",
+      "hash": "#main"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "https://example.net?lang=en-US",
+    "new_value": "##nav",
+    "expected": {
+      "href": "https://example.net/?lang=en-US##nav",
+      "hash": "##nav"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "#main",
+    "expected": {
+      "href": "https://example.net/?lang=en-US#main",
+      "hash": "#main"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "#",
+    "expected": {
+      "href": "https://example.net/?lang=en-US#",
+      "hash": ""
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "https://example.net?lang=en-US#nav",
+    "new_value": "",
+    "expected": {
+      "href": "https://example.net/?lang=en-US",
+      "hash": ""
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "#foo bar",
+    "expected": {
+      "href": "http://example.net/#foo%20bar",
+      "hash": "#foo%20bar"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "#foo\"bar",
+    "expected": {
+      "href": "http://example.net/#foo%22bar",
+      "hash": "#foo%22bar"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "#foo<bar",
+    "expected": {
+      "href": "http://example.net/#foo%3Cbar",
+      "hash": "#foo%3Cbar"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "#foo>bar",
+    "expected": {
+      "href": "http://example.net/#foo%3Ebar",
+      "hash": "#foo%3Ebar"
+    },
+    "attribute": "hash"
+  },
+  {
+    "href": "http://example.net",
+    "new_value": "#foo`bar",
+    "expected": {
+      "href": "http://example.net/#foo%60bar",
+      "hash": "#foo%60bar"
+    },
+    "attribute": "hash"
+  },
+  {
+    "comment": "Percent-encode NULLs in fragment",
+    "href": "http://example.net",
+    "new_value": "a\u0000b",
+    "expected": {
+      "href": "http://example.net/#a%00b",
+      "hash": "#a%00b"
+    },
+    "attribute": "hash"
+  },
+  {
+    "comment": "Bytes already percent-encoded are left as-is",
+    "href": "http://example.net",
+    "new_value": "%c3%89t\u00e9",
+    "expected": {
+      "href": "http://example.net/#%c3%89t%C3%A9",
+      "hash": "#%c3%89t%C3%A9"
+    },
+    "attribute": "hash"
+  },
+  {
+    "comment": "Trailing space should be encoded",
+    "href": "http://example.net",
+    "new_value": " ",
+    "expected": {
+      "href": "http://example.net/#%20",
+      "hash": "#%20"
+    },
+    "attribute": "hash"
+  },
+  {
+    "comment": "Trailing C0 control should be encoded",
+    "href": "http://example.net",
+    "new_value": "\u0000",
+    "expected": {
+      "href": "http://example.net/#%00",
+      "hash": "#%00"
+    },
+    "attribute": "hash"
+  }
+]

@@ -1,0 +1,267 @@
+//! Structured, isolated script execution for conformance accounting.
+//! This path never guesses an exception's type from its text or mutable name.
+use anyhow::{Context, Result};
+use boa_ast::scope::Scope;
+use boa_interner::Interner;
+use boa_parser::{Parser, Source};
+use serde::{Deserialize, Serialize};
+use tarnik_ast::{Global, WasmType as T, WatInstruction as W};
+
+#[derive(Deserialize)]
+pub struct Request {
+    pub source: String,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub raw: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Outcome {
+    pub protocol: u32,
+    pub phase: String,
+    pub status: String,
+    pub error_type: Option<String>,
+    pub diagnostic: Option<String>,
+    pub stdout: String,
+}
+
+impl Outcome {
+    fn new(phase: &str, status: &str) -> Self {
+        Self {
+            protocol: 1,
+            phase: phase.into(),
+            status: status.into(),
+            error_type: None,
+            diagnostic: None,
+            stdout: String::new(),
+        }
+    }
+}
+
+/// Parse user input separately before compiling any runtime or harness code.
+/// Expected syntax errors cannot be satisfied by failures in those other units.
+pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact, Outcome>> {
+    let source = if request.strict && !request.raw {
+        format!("\"use strict\";\n{}", request.source)
+    } else {
+        request.source.clone()
+    };
+    for (phase, text) in [
+        ("parse", source.as_str()),
+        ("harness", request.harness.as_str()),
+    ] {
+        if let Err(error) = Parser::new(Source::from_bytes(text))
+            .parse_script(&Scope::default(), &mut Interner::default())
+        {
+            let mut result = Outcome::new(phase, "throw");
+            result.error_type = Some("SyntaxError".into());
+            result.diagnostic = Some(error.to_string());
+            return Ok(Err(result));
+        }
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let sources = [
+                    include_str!("javascript.js"),
+                    crate::ecmascript::SOURCE,
+                    include_str!("iterables.js"),
+                    include_str!("collections.js"),
+                    request.harness.as_str(),
+                    source.as_str(),
+                    "__fsDrain();",
+                ];
+                let mut translator = crate::backend::start_scripts_with_hook(
+                    &sources,
+                    true,
+                    true,
+                    true,
+                    |translator, index| {
+                        // Index zero is the backend's own prelude.
+                        let phase = if index < 5 {
+                            0
+                        } else if index == 5 {
+                            1
+                        } else {
+                            2
+                        };
+                        translator
+                            .function_stack
+                            .last_mut()
+                            .unwrap()
+                            .add_instructions(vec![
+                                W::i32_const(phase),
+                                W::global_set("$fs_test_phase"),
+                            ]);
+                    },
+                )?;
+                crate::javascript::install(&mut translator)?;
+                crate::ecmascript::install(&mut translator, false)?;
+                instrument(&mut translator.module)?;
+                crate::backend::finish_javascript(translator, Default::default()).map(Ok)
+            })?
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
+    })
+}
+
+fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
+    for name in ["fs_test_phase", "fs_test_exception"] {
+        module.globals.insert(
+            format!("${name}"),
+            Global {
+                name: format!("${name}"),
+                ty: T::I32,
+                mutable: true,
+                init: vec![W::i32_const(0)],
+            },
+        );
+        module.add_export(
+            format!("ferroscript.test.{name}"),
+            "global",
+            format!("${name}"),
+        );
+    }
+    let mut cases = String::new();
+    // Capture intrinsic prototype identity before the harness/test can replace
+    // globals or mutate Error.name. Unknown thrown values remain unclassified.
+    for (index, name) in [
+        "error",
+        "type_error",
+        "reference_error",
+        "range_error",
+        "syntax_error",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let global = format!("$fs_test_{name}");
+        module.globals.insert(
+            global.clone(),
+            Global {
+                name: global.clone(),
+                ty: T::Anyref,
+                mutable: true,
+                init: vec![W::ref_null_any()],
+            },
+        );
+        let local = if *name == "syntax_error" {
+            None
+        } else {
+            Some(format!("${name}_prototype"))
+        };
+        let capture = if let Some(local) = local {
+            vec![W::local_get(local)]
+        } else {
+            let (key, _) = module.add_data(
+                "prototype"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect(),
+            );
+            vec![
+                W::local_get("$syntax_error_constructor"),
+                W::i32_const(key as i32),
+                W::call("$get_property_value"),
+            ]
+        };
+        let init = module
+            .get_function_mut("install_globals")
+            .context("global initializer")?;
+        init.add_instructions(capture);
+        init.add_instruction(W::global_set(&global));
+        cases.push_str(&format!("local.get $error ref.cast (ref $Object) struct.get $Object $own_prototype ref.cast (ref null eq) global.get {global} ref.cast (ref null eq) ref.eq if i32.const {} return end\n", index + 1));
+    }
+    crate::ecmascript::raw(
+        module,
+        "fs_test_error_kind",
+        &[("$error", T::Anyref)],
+        Some(T::I32),
+        &[],
+        &format!("local.get $error ref.test (ref $Object) if {cases} end i32.const -1"),
+    );
+    let outer = module
+        .get_function_mut("outer_init")
+        .context("script entry")?;
+    let mut found = false;
+    for instruction in outer.body.borrow_mut().iter_mut() {
+        if let W::Try { catches, .. } = instruction {
+            for (tag, body) in catches {
+                if tag == "$JSException" {
+                    *body.borrow_mut() = vec![
+                        W::call("$fs_test_error_kind"),
+                        W::global_set("$fs_test_exception"),
+                        W::i32_const(1),
+                        W::r#return(),
+                    ];
+                    found = true;
+                }
+            }
+        }
+    }
+    anyhow::ensure!(found, "script exception boundary missing");
+    Ok(())
+}
+
+pub fn execute(wasm: &[u8]) -> Result<Outcome> {
+    use wasmtime::{Engine, Module, Store};
+    let mut config = crate::runtime_config();
+    config.gc_heap_initial_size(2 * 1024 * 1024);
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let engine = Engine::new(&config).map_err(convert)?;
+    let module = Module::new(&engine, wasm).map_err(convert)?;
+    let mut store = Store::new(&engine, crate::host::Host::default());
+    let instance = crate::host::linker(&engine)
+        .map_err(convert)?
+        .instantiate(&mut store, &module)
+        .map_err(convert)?;
+    let run = instance
+        .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+        .map_err(convert)?;
+    let call = run.call(&mut store, ());
+    let mut integer = |name| -> Result<i32> {
+        Ok(instance
+            .get_global(&mut store, name)
+            .context("conformance artifact required")?
+            .get(&mut store)
+            .i32()
+            .context("invalid conformance global")?)
+    };
+    let phase = match integer("ferroscript.test.fs_test_phase")? {
+        0 => "initialization",
+        1 => "harness",
+        _ => "runtime",
+    };
+    let kind = integer("ferroscript.test.fs_test_exception")?;
+    let mut outcome = Outcome::new(
+        phase,
+        if kind != 0 {
+            "throw"
+        } else if call.is_err() {
+            "trap"
+        } else {
+            "pass"
+        },
+    );
+    if kind > 0 {
+        outcome.error_type = Some(
+            [
+                "Error",
+                "TypeError",
+                "ReferenceError",
+                "RangeError",
+                "SyntaxError",
+            ][kind as usize - 1]
+                .into(),
+        );
+    }
+    if let Err(error) = call {
+        outcome.diagnostic = Some(error.to_string());
+    }
+    outcome.stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    Ok(outcome)
+}

@@ -1,0 +1,766 @@
+--- a/src/runtime/gc/enabled/arrayref.rs
++++ b/src/runtime/gc/enabled/arrayref.rs
+@@ -595,6 +595,34 @@
+         ))
+     }
+ 
++    /// Synchronously allocate an `i8` array from concatenated byte slices.
++    ///
++    /// Each slice is copied directly into its final position, without an
++    /// intermediate contiguous host buffer or zero-filling the element body.
++    /// Empty slices are allowed. The combined length must fit in a `u32`.
++    /// Collection, allocation errors, resource limiter requirements and store
++    /// ownership follow [`ArrayRef::new_from_i8_slice`].
++    pub fn new_from_i8_slices(
++        mut store: impl AsContextMut,
++        allocator: &ArrayRefPre,
++        parts: &[&[u8]],
++    ) -> Result<Rooted<ArrayRef>> {
++        let len = parts.iter().try_fold(0u32, |len, bytes| {
++            let count = u32::try_from(bytes.len())?;
++            len.checked_add(count).context("i8 array length overflow")
++        })?;
++        let (mut limiter, store) = store
++            .as_context_mut()
++            .0
++            .validate_sync_resource_limiter_and_store_opaque()?;
++        vm::assert_ready(store.retry_after_gc_async(
++            limiter.as_mut(),
++            (),
++            Asyncness::No,
++            |store, ()| Self::new_from_i8_slices_inner(store, allocator, parts, len),
++        ))
++    }
++
+     /// Asynchronously allocate a new `i8` array initialized from the given
+     /// bytes.
+     ///
+@@ -658,6 +686,17 @@
+         allocator: &ArrayRefPre,
+         elems: &[u8],
+     ) -> Result<Rooted<ArrayRef>> {
++        Self::new_from_i8_slices_inner(store, allocator, &[elems], u32::try_from(elems.len())?)
++    }
++
++    /// `len` is the checked sum of the slice lengths. Initialization cannot
++    /// collect: the new array stays unrooted only inside this no-GC guard.
++    fn new_from_i8_slices_inner(
++        store: &mut StoreOpaque,
++        allocator: &ArrayRefPre,
++        parts: &[&[u8]],
++        len: u32,
++    ) -> Result<Rooted<ArrayRef>> {
+         assert_eq!(
+             store.id(),
+             allocator.store_id,
+@@ -670,7 +709,6 @@
+             "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
+         );
+ 
+-        let len = u32::try_from(elems.len())?;
+         let layout = allocator.layout();
+ 
+         let arrayref = store
+@@ -683,7 +721,16 @@
+         let data = store
+             .require_gc_store_mut()?
+             .gc_object_data(arrayref.as_gc_ref())?;
+-        let copied = data.copy_from_slice(layout.base_size, elems);
++        let copied: Result<()> = (|| {
++            let mut destination = data.slice_mut(layout.base_size, len)?;
++            for part in parts {
++                let (chunk, rest) = destination.split_at_mut(part.len());
++                chunk.copy_from_slice(part);
++                destination = rest;
++            }
++            debug_assert!(destination.is_empty());
++            Ok(())
++        })();
+ 
+         // If the copy failed then the array is not fully initialized, so we
+         // must eagerly deallocate it before the next GC.
+@@ -746,6 +793,45 @@
+         let bytes = data.slice(layout.base_size, len)?;
+         dst.copy_from_slice(bytes);
+         Ok(())
++    }
++
++    /// Copy this `i8` array into a newly allocated host vector, without first
++    /// zero-filling a destination that will immediately be overwritten.
++    ///
++    /// As with [`ArrayRef::copy_to_i8_slice`], this checks the element type and
++    /// rooting, and panics for a different store. The GC cannot move the array
++    /// while its bytes are borrowed. The returned vector owns independent data.
++    pub fn to_i8_vec(&self, mut store: impl AsContextMut) -> Result<Vec<u8>> {
++        let len = self.len(&store)?;
++        self.to_i8_vec_range(store.as_context_mut(), 0..len)
++    }
++
++    /// Copy a checked range of an `i8` array into independent owned bytes.
++    ///
++    /// Empty ranges at the end of the array are allowed. Reversed or out-of-bounds
++    /// ranges, non-`i8` arrays, and unrooted references return errors. Panics if
++    /// this reference belongs to another store. No GC borrow escapes this call.
++    pub fn to_i8_vec_range(
++        &self,
++        mut store: impl AsContextMut,
++        range: core::ops::Range<u32>,
++    ) -> Result<Vec<u8>> {
++        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
++        assert!(
++            self.comes_from_same_store(&store),
++            "attempted to use an array with the wrong store"
++        );
++        let field_ty = self.field_ty(&store)?;
++        ensure!(field_ty.element_type().is_i8(), "expected an i8 array");
++        let layout = self.layout(&store)?;
++        let arrayref = self.arrayref(&store)?.unchecked_copy();
++        let len = arrayref.len(&store)?;
++        ensure!(range.start <= range.end && range.end <= len, "i8 array range out of bounds");
++        let start = layout.base_size.checked_add(range.start).context("i8 array offset overflow")?;
++        let data = store
++            .require_gc_store_mut()?
++            .gc_object_data(arrayref.as_gc_ref())?;
++        Ok(data.slice(start, range.end - range.start)?.to_vec())
+     }
+ 
+     #[inline]
+--- a/src/runtime/store/gc.rs
++++ b/src/runtime/store/gc.rs
+@@ -16,6 +16,7 @@
+     Engine, ExnRef, GcHeapOutOfMemory, Result, Rooted, Store, StoreContextMut, Tag,
+     ThrownException, bail,
+ };
++use alloc::vec::Vec;
+ use core::fmt;
+ use core::mem::ManuallyDrop;
+ use core::num::NonZeroU32;
+@@ -26,6 +27,11 @@
+ 
+ #[derive(Default)]
+ pub(crate) struct StoreGcData {
++    diagnostics: Option<GcDiagnostics>,
++    target_utilization_percent: Option<u8>,
++    target_utilization_min_capacity: usize,
++    #[cfg(feature = "std")]
++    trace_context: Option<(usize, usize)>,
+     gc_roots: RootSet,
+     gc_roots_list: GcRootsList,
+     // Types for which the embedder has created an allocator for.
+@@ -67,7 +73,66 @@
+     subtype_check_cache: HashMap<u64, bool, NopHasher>,
+ }
+ 
++// Event-level accounting only: no instrumentation in the allocation fast path.
++#[derive(Default)]
++struct GcDiagnostics {
++    collections: u64,
++    reclaimed_bytes: u64,
++    last_before_bytes: u64,
++    peak_after_bytes: u64,
++    growths: u64,
++    grown_bytes: u64,
++    #[cfg(feature = "std")]
++    collection_ns: u64,
++    #[cfg(feature = "std")]
++    max_collection_ns: u64,
++    #[cfg(feature = "std")]
++    growth_ns: u64,
++}
++
+ impl<T> Store<T> {
++    /// Enable/reset event counters. Counters exclude work before this call and
++    /// failed collections/growth. No object census or collection is performed.
++    pub fn enable_gc_diagnostics(&mut self) {
++        self.inner.gc_data.diagnostics = Some(GcDiagnostics::default());
++    }
++
++    /// Read event counters and the most recent post-collection occupancy.
++    /// Reclaimed bytes are an occupancy delta (including allocator padding),
++    /// not OS page reclamation. Timings include root tracing; growth timing
++    /// excludes any prerequisite collection. Last-live is historical, not a
++    /// measurement of the current live set. This performs no GC or heap walk.
++    pub fn gc_heap_diagnostics(&self) -> Vec<(&'static str, u64)> {
++        let mut result = Vec::new();
++        if let Some(gc) = &self.inner.gc_store {
++            if let Some(live) = gc.last_post_gc_allocated_bytes {
++                result.push(("last_post_gc_occupied_bytes", live as u64));
++            }
++        }
++        if let Some(d) = &self.inner.gc_data.diagnostics {
++            result.extend([
++                ("collections", d.collections),
++                ("reclaimed_occupancy_bytes", d.reclaimed_bytes),
++                ("last_pre_gc_occupied_bytes", d.last_before_bytes),
++                ("peak_post_gc_occupied_bytes", d.peak_after_bytes),
++                ("growths", d.growths),
++                ("grown_bytes", d.grown_bytes),
++            ]);
++            #[cfg(feature = "std")]
++            result.extend([
++                ("collection_nanoseconds", d.collection_ns),
++                ("max_collection_nanoseconds", d.max_collection_ns),
++                ("growth_nanoseconds", d.growth_ns),
++            ]);
++        }
++        result
++    }
++
++    /// Active and reserve semi-space (offset, length), for collectors exposing
++    /// this layout. Offsets can change at every collection; these are capacities.
++    pub fn gc_heap_space_ranges(&self) -> Option<[(usize, usize); 2]> {
++        self.inner.gc_store.as_ref()?.gc_heap.space_ranges()
++    }
+     /// Perform garbage collection.
+     ///
+     /// Note that it is not required to actively call this function. GC will
+@@ -93,6 +158,89 @@
+     /// heap has not been initialized yet.
+     pub fn gc_heap_capacity(&self) -> usize {
+         self.inner.gc_heap_capacity()
++    }
++
++    /// Base virtual address for diagnostic attribution of resident GC pages.
++    /// This does not grant access to the memory. The address can change on growth.
++    pub fn gc_heap_base_address(&self) -> usize {
++        self.inner
++            .gc_store
++            .as_ref()
++            .map_or(0, |gc| gc.vmmemory_definition().base.as_ptr() as usize)
++    }
++
++    /// Diagnostic counts and sizes by engine-local GC type id. Only a census
++    /// immediately after `gc` describes live objects. Other collectors may return no data.
++    pub fn gc_heap_object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
++        match &self.inner.gc_store {
++            Some(gc) => gc.gc_heap.object_statistics(),
++            None => Ok(Vec::new()),
++        }
++    }
++
++    /// Diagnostic engine-local id for a concrete GC type from this Store's engine.
++    pub fn gc_heap_type_id(&self, ty: &crate::HeapType) -> Option<u32> {
++        match ty {
++            crate::HeapType::ConcreteStruct(ty) => Some(ty.type_index().bits()),
++            crate::HeapType::ConcreteArray(ty) => Some(ty.type_index().bits()),
++            _ => None,
++        }
++    }
++
++    /// Bytes allocated in the active GC heap space. Before a collection this
++    /// includes garbage; immediately after `gc(None)` it measures the live set.
++    /// Excludes the copying collector's inactive space and host allocations.
++    pub fn gc_heap_allocated_bytes(&self) -> usize {
++        self.inner
++            .gc_store
++            .as_ref()
++            .map_or(0, |gc| gc.gc_heap.allocated_bytes())
++    }
++
++    /// Set the live-capacity utilization at which growth is preferred to GC.
++    /// Includes collector reserves (both semi-spaces for copying). Defaults to
++    /// 50. Higher values trade more frequent collection for lower capacity.
++    /// This is a heuristic, not a memory limit. Accepts 1 through 99.
++    pub fn set_gc_heap_target_utilization(&mut self, percent: u8) -> Result<()> {
++        self.set_gc_heap_target_utilization_above(percent, 0)
++    }
++
++    /// Use `percent` once the heap has reached `minimum_capacity` bytes, and
++    /// the default 50% target below it. This allows an embedder to preserve
++    /// allocation headroom in small heaps while favoring utilization in larger
++    /// heaps. The threshold is logical capacity, including collector reserves.
++    pub fn set_gc_heap_target_utilization_above(
++        &mut self,
++        percent: u8,
++        minimum_capacity: usize,
++    ) -> Result<()> {
++        ensure!(
++            (1..=99).contains(&percent),
++            "GC target must be 1..=99 percent"
++        );
++        self.inner.gc_data.target_utilization_percent = Some(percent);
++        self.inner.gc_data.target_utilization_min_capacity = minimum_capacity;
++        Ok(())
++    }
++
++    /// Discard unused GC backing pages while retaining logical capacity.
++    /// Call `gc(None)` first to reclaim unreachable objects. This operation
++    /// preserves all allocated objects and roots. It is intended for idle
++    /// periods: subsequent allocation may incur page faults.
++    /// Returns bytes submitted for discard, not necessarily resident bytes.
++    /// Unsupported collectors/platforms return zero.
++    pub fn reclaim_gc_heap_pages(&mut self, keep_bytes: usize) -> Result<usize> {
++        match &mut self.inner.gc_store {
++            Some(gc) => gc.gc_heap.reclaim_unused_pages(keep_bytes),
++            None => Ok(0),
++        }
++    }
++
++    /// Enable diagnostic GC/growth records with the embedder's current
++    /// in-flight request/fetch counts. None disables recording (the default).
++    #[cfg(feature = "std")]
++    pub fn set_gc_trace_context(&mut self, context: Option<(usize, usize)>) {
++        self.inner.gc_data.trace_context = context;
+     }
+ 
+     /// Manually grow the GC heap by at least `bytes` bytes.
+@@ -293,7 +441,7 @@
+         if let Some(n) = bytes_needed
+             && n > u64::try_from(self.gc_heap_capacity())?.saturating_sub(
+                 self.gc_store.as_ref().map_or(0, |gc| {
+-                    u64::try_from(gc.last_post_gc_allocated_bytes.unwrap_or(0)).unwrap()
++                    u64::try_from(gc.last_post_gc_capacity_required()).unwrap()
+                 }),
+             )
+         {
+@@ -323,6 +471,7 @@
+             return Ok(());
+         }
+ 
++        self.trace_gc_event("grow-start", bytes_needed, self.gc_heap_capacity());
+         // If the GC heap needs a collection before growth (e.g. the copying
+         // collector's active space is the second half), do a GC first.
+         if self
+@@ -344,6 +493,12 @@
+         self.ensure_gc_store(limiter.as_deref_mut()).await?;
+ 
+         let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
++        #[cfg(feature = "std")]
++        let diagnostic_start = self
++            .gc_data
++            .diagnostics
++            .as_ref()
++            .map(|_| std::time::Instant::now());
+ 
+         // Take the GC heap's underlying memory out of the GC heap, attempt to
+         // grow it, then replace it.
+@@ -403,6 +558,16 @@
+             "  -> grew GC heap by {:#x} bytes: new size is {new_size_in_bytes:#x} bytes",
+             heap.delta_bytes_grown
+         );
++        drop(heap);
++        if let Some(d) = &mut self.gc_data.diagnostics {
++            d.growths += 1;
++            d.grown_bytes += new_size_in_bytes - current_size_in_bytes;
++            #[cfg(feature = "std")]
++            {
++                d.growth_ns += diagnostic_start.unwrap().elapsed().as_nanos() as u64;
++            }
++        }
++        self.trace_gc_event("grow-end", bytes_needed, current_size_in_bytes as usize);
+         return Ok(());
+ 
+         struct TakenGcHeap<'a> {
+@@ -453,10 +618,12 @@
+     /// grow-or-collect heuristic and retry.
+     ///
+     /// The heuristic is:
+-    /// - If the last post-collection heap usage is less than half the current
+-    ///   capacity, collect first, then retry. If that still fails, grow and
++    /// - If the last post-collection heap usage is below the configured target
++    ///   utilization (50% by default), collect first, then retry. If that still fails, grow and
+     ///   retry one final time.
+     /// - Otherwise, grow first and retry.
++    /// If growth itself requires a collection, refresh the heuristic after that
++    /// collection before committing to growth.
+     pub(crate) async fn retry_after_gc_async<T, U>(
+         &mut self,
+         mut limiter: Option<&mut StoreResourceLimiter<'_>>,
+@@ -484,18 +651,56 @@
+                         .gc_store
+                         .as_ref()
+                         .map_or(0, |gc_store| gc_store.gc_heap_capacity());
+-                    let last_gc_heap_usage = store.gc_store.as_ref().map_or(0, |gc_store| {
+-                        gc_store.last_post_gc_allocated_bytes.unwrap_or(0)
+-                    });
+-
+-                    if should_collect_first(bytes_needed, gc_heap_capacity, last_gc_heap_usage) {
++                    let mut last_gc_heap_usage = store
++                        .gc_store
++                        .as_ref()
++                        .map_or(0, |gc_store| gc_store.last_post_gc_capacity_required());
++                    let target = if gc_heap_capacity < store.gc_data.target_utilization_min_capacity
++                    {
++                        50
++                    } else {
++                        store.gc_data.target_utilization_percent.unwrap_or(50)
++                    };
++
++                    // Copying may already require a collection before growing.
++                    // Reconsider the growth decision using that fresh live set:
++                    // a previous busy collection can substantially overestimate
++                    // retention after requests/continuations have completed.
++                    let collected = !should_collect_first(
++                        bytes_needed,
++                        gc_heap_capacity,
++                        last_gc_heap_usage,
++                        target,
++                    ) && store
++                        .gc_store
++                        .as_ref()
++                        .is_some_and(|gc| gc.gc_heap.needs_gc_before_next_growth());
++                    if collected {
++                        store
++                            .gc(limiter.as_deref_mut(), None, None, asyncness)
++                            .await?;
++                        last_gc_heap_usage = store
++                            .gc_store
++                            .as_ref()
++                            .map_or(0, |gc| gc.last_post_gc_capacity_required());
++                        store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
++                    }
++
++                    if should_collect_first(
++                        bytes_needed,
++                        gc_heap_capacity,
++                        last_gc_heap_usage,
++                        target,
++                    ) {
+                         log::trace!(
+                             "Collecting first, then retrying; growing GC heap if collecting didn't \
+                              free up enough space, then retrying again"
+                         );
+-                        store
+-                            .gc(limiter.as_deref_mut(), None, None, asyncness)
+-                            .await?;
++                        if !collected {
++                            store
++                                .gc(limiter.as_deref_mut(), None, None, asyncness)
++                                .await?;
++                        }
+ 
+                         match alloc_func(&mut store, value) {
+                             Ok(x) => Ok(x),
+@@ -659,11 +864,48 @@
+         }
+     }
+ 
++    fn trace_gc_event(&self, event: &str, requested: u64, old_capacity: usize) {
++        #[cfg(feature = "std")]
++        if let Some((requests, fetches)) = self.gc_data.trace_context {
++            if let Some(gc) = &self.gc_store {
++                std::eprintln!(
++                    "FERROSCRIPT_GC {{\"event\":\"{event}\",\"thread\":\"{:?}\",\"old_capacity\":{old_capacity},\"capacity\":{},\"allocated\":{},\"last_live\":{},\"requested\":{requested},\"requests\":{requests},\"fetches\":{fetches}}}",
++                    std::thread::current().id(),
++                    gc.gc_heap_capacity(),
++                    gc.gc_heap.allocated_bytes(),
++                    gc.last_post_gc_allocated_bytes.unwrap_or(0)
++                );
++                if event == "gc" && std::env::var_os("FERROSCRIPT_HTTP_GC_CENSUS").is_some() {
++                    if let Ok(rows) = gc.gc_heap.object_statistics() {
++                        let rows = rows
++                            .iter()
++                            .map(|(ty, n, b)| format!("[{ty},{n},{b}]"))
++                            .collect::<Vec<_>>()
++                            .join(",");
++                        std::eprintln!(
++                            "FERROSCRIPT_GC_CENSUS {{\"thread\":\"{:?}\",\"live\":{},\"requests\":{requests},\"fetches\":{fetches},\"types\":[{rows}]}}",
++                            std::thread::current().id(),
++                            gc.gc_heap.allocated_bytes()
++                        );
++                    }
++                }
++            }
++        }
++        let _ = (event, requested, old_capacity);
++    }
++
+     async fn do_gc(&mut self, asyncness: Asyncness) -> Result<()> {
+         // If the GC heap hasn't been initialized, there is nothing to collect.
+         if self.gc_store.is_none() {
+             return Ok(());
+         }
++        let diagnostic_before = self
++            .gc_data
++            .diagnostics
++            .as_ref()
++            .map(|_| self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64);
++        #[cfg(feature = "std")]
++        let diagnostic_start = diagnostic_before.map(|_| std::time::Instant::now());
+ 
+         if log::log_enabled!(log::Level::Trace) {
+             let gc_store = self.gc_store.as_ref().unwrap();
+@@ -702,6 +944,19 @@
+         // Restore the GC roots for the next GC.
+         roots.clear();
+         self.gc_data.gc_roots_list = roots;
++        if let Some(d) = &mut self.gc_data.diagnostics {
++            let after = self.gc_store.as_ref().unwrap().gc_heap.allocated_bytes() as u64;
++            d.collections += 1;
++            d.last_before_bytes = diagnostic_before.unwrap();
++            d.reclaimed_bytes += d.last_before_bytes.saturating_sub(after);
++            d.peak_after_bytes = d.peak_after_bytes.max(after);
++            #[cfg(feature = "std")]
++            {
++                let ns = diagnostic_start.unwrap().elapsed().as_nanos() as u64;
++                d.collection_ns += ns;
++                d.max_collection_ns = d.max_collection_ns.max(ns);
++            }
++        }
+ 
+         if log::log_enabled!(log::Level::Trace) {
+             let gc_store = self.gc_store.as_ref().unwrap();
+@@ -715,6 +970,7 @@
+                  \t  GC heap utilization = {utilization:.02}%",
+             );
+         }
++        self.trace_gc_event("gc", 0, self.gc_heap_capacity());
+         Ok(())
+     }
+ 
+@@ -1153,6 +1409,7 @@
+     bytes_needed: u64,
+     gc_heap_capacity: usize,
+     last_gc_heap_usage: usize,
++    target_percent: u8,
+ ) -> bool {
+     debug_assert!(last_gc_heap_usage <= gc_heap_capacity);
+ 
+@@ -1194,14 +1451,17 @@
+ 
+     // Common case: to balance collection frequency (and its time overhead) with
+     // GC heap growth (and its space overhead), only prefer growing first if the
+-    // predicted GC heap utilization is greater than half the GC heap's
+-    // capacity.
+-    predicted_usage < gc_heap_capacity / 2
++    // predicted GC heap utilization exceeds the configured target.
++    let target = gc_heap_capacity / 100 * usize::from(target_percent)
++        + (gc_heap_capacity % 100) * usize::from(target_percent) / 100;
++    predicted_usage < target
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::should_collect_first;
++    fn should_collect_first(bytes: u64, capacity: usize, live: usize) -> bool {
++        super::should_collect_first(bytes, capacity, live, 50)
++    }
+     use crate::{AsContextMut, Config, Engine, ExternRef, Result, Store};
+ 
+     #[test]
+--- a/src/runtime/vm/gc/enabled/copying.rs
++++ b/src/runtime/vm/gc/enabled/copying.rs
+@@ -941,6 +941,79 @@
+ 
+     fn allocated_bytes(&self) -> usize {
+         usize::try_from(self.bump_ptr() - self.active_space_start).unwrap()
++    }
++
++    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
++        Some([
++            (
++                self.active_space_start as usize,
++                (self.active_space_end() - self.active_space_start) as usize,
++            ),
++            (
++                self.idle_space_start as usize,
++                (self.idle_space_end - self.idle_space_start) as usize,
++            ),
++        ])
++    }
++
++    fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
++        let mut counts = crate::hash_map::HashMap::<u32, (u64, u64)>::new();
++        if !self.is_attached() {
++            return Ok(Vec::new());
++        }
++        let end = self.bump_ptr();
++        let mut at = self.active_space_start.saturating_add(ALIGN);
++        while at < end {
++            let index =
++                NonZeroU32::new(at).ok_or_else(|| crate::format_err!("null census cursor"))?;
++            let reference = VMGcRef::from_heap_index(index)
++                .ok_or_else(|| crate::format_err!("invalid census cursor"))?;
++            let header = self.index(copying_ref(&reference))?;
++            let size = header.object_size();
++            if size == 0 || !size.is_multiple_of(ALIGN) || size > end - at {
++                bail_bug!("corrupt census object size");
++            }
++            let ty = header.header.ty().map_or(u32::MAX, |ty| ty.bits());
++            let entry = counts.entry(ty).or_default();
++            entry.0 += 1;
++            entry.1 += u64::from(size);
++            at += size;
++        }
++        let mut result: Vec<_> = counts
++            .into_iter()
++            .map(|(ty, (count, bytes))| (ty, count, bytes))
++            .collect();
++        result.sort_unstable();
++        Ok(result)
++    }
++
++    fn reclaim_unused_pages(&mut self, keep_bytes: usize) -> Result<usize> {
++        assert_eq!(self.no_gc_count, 0);
++        // Zeal builds validate the poison pattern in unallocated memory.
++        // Discarding would replace it with zero pages and break that invariant.
++        if cfg!(gc_zeal) {
++            return Ok(0);
++        }
++        // Never discard object bytes, the null guard, or a partially live page.
++        // The other semi-space is unused between completed collections.
++        let active = (self.bump_ptr() as usize)
++            .saturating_add(keep_bytes)
++            .min(self.active_space_end() as usize)
++            ..self.active_space_end() as usize;
++        let idle = (self.idle_space_start as usize)
++            .saturating_add(keep_bytes.max(ALIGN as usize))
++            .min(self.idle_space_end as usize)..self.idle_space_end as usize;
++        let Some(memory) = &mut self.memory else {
++            return Ok(0);
++        };
++        let active_bytes = memory.discard_unused_pages(active)?;
++        Ok(active_bytes + memory.discard_unused_pages(idle)?)
++    }
++
++    fn capacity_required_for_live_bytes(&self, allocated_bytes: usize) -> usize {
++        // Every live byte also needs room in the other semi-space. Match the
++        // units used by alloc_raw's bytes_needed and the physical heap capacity.
++        allocated_bytes.saturating_mul(2)
+     }
+ 
+     fn gc<'a, 'b>(
+--- a/src/runtime/vm/gc/gc_ref.rs
++++ b/src/runtime/vm/gc/gc_ref.rs
+@@ -44,6 +44,7 @@
+     ///
+     /// Returns `None` if this header does not name a valid kind, since headers
+     /// come out of the untrusted GC heap.
++    #[inline]
+     pub fn kind(&self) -> Option<VMGcKind> {
+         VMGcKind::from_high_bits_of_u32(self.kind)
+     }
+--- a/src/runtime/vm/gc/gc_runtime.rs
++++ b/src/runtime/vm/gc/gc_runtime.rs
+@@ -364,6 +364,34 @@
+     ///
+     /// This is distinct from the heap capacity.
+     fn allocated_bytes(&self) -> usize;
++
++    /// Optional active/reserve semi-space offsets and capacities for diagnostics.
++    fn space_ranges(&self) -> Option<[(usize, usize); 2]> {
++        None
++    }
++
++    /// Diagnostic census of active-space objects: (type id, count, bytes).
++    /// Only a census immediately after collection describes live objects.
++    fn object_statistics(&self) -> Result<Vec<(u32, u64, u64)>> {
++        Ok(Vec::new())
++    }
++
++    /// Release backing pages that contain no allocated objects, retaining at
++    /// least `keep_bytes` of allocation headroom per space. Does not change
++    /// logical capacity. Unsupported collectors/platforms return zero.
++    fn reclaim_unused_pages(&mut self, _keep_bytes: usize) -> Result<usize> {
++        Ok(0)
++    }
++
++    /// Convert allocated object bytes to the total heap capacity they require.
++    ///
++    /// Some collectors reserve space that cannot be used for allocation. The
++    /// growth heuristic must account for that reserve when comparing a live
++    /// set with the physical capacity, just as allocation failures account for
++    /// it in the requested growth size.
++    fn capacity_required_for_live_bytes(&self, allocated_bytes: usize) -> usize {
++        allocated_bytes
++    }
+ 
+     /// Whether a GC should be performed before the next heap growth.
+     ///
+--- a/src/runtime/vm/gc.rs
++++ b/src/runtime/vm/gc.rs
+@@ -133,6 +133,12 @@
+     /// Get the current capacity (in bytes) of this GC heap.
+     pub fn gc_heap_capacity(&self) -> usize {
+         self.gc_heap.heap_slice().len()
++    }
++
++    /// Capacity needed by the last live set, including collector reserves.
++    pub fn last_post_gc_capacity_required(&self) -> usize {
++        self.gc_heap
++            .capacity_required_for_live_bytes(self.last_post_gc_allocated_bytes.unwrap_or(0))
+     }
+ 
+     /// Asynchronously perform garbage collection within this heap.
+--- a/src/runtime/vm/memory.rs
++++ b/src/runtime/vm/memory.rs
+@@ -427,6 +427,61 @@
+         }
+     }
+ 
++    /// Discard whole unused pages without changing the mapping or logical size.
++    /// Returns bytes submitted for discard, not a measurement of resident pages.
++    /// Raw/custom allocations and unsupported platforms are left untouched.
++    pub(crate) fn discard_unused_pages(&mut self, range: Range<usize>) -> Result<usize> {
++        #[cfg(all(target_os = "linux", has_virtual_memory))]
++        {
++            let Self::Local(memory) = self else {
++                return Ok(0);
++            };
++            let MemoryBase::Mmap(base) = memory.alloc.base() else {
++                return Ok(0);
++            };
++            // MADV_DONTNEED restores a file mapping's original contents. Only
++            // anonymous heaps with no initialization image are eligible here.
++            if memory
++                .memory_image
++                .as_ref()
++                .is_some_and(|image| image.has_image())
++            {
++                return Ok(0);
++            }
++            ensure!(
++                range.start <= range.end && range.end <= memory.byte_size(),
++                "discard range outside memory"
++            );
++            let page = crate::runtime::vm::host_page_size();
++            let start = range.start.div_ceil(page) * page;
++            let end = range.end / page * page;
++            if start >= end {
++                return Ok(0);
++            }
++            ensure!(
++                base.as_mut_ptr() as usize % page == 0,
++                "unaligned memory mapping"
++            );
++            // SAFETY: the unique memory borrow excludes accesses while discarding.
++            // The checked, page-aligned range is wholly inside this mmap and
++            // the caller has designated its contents as unused. The mapping
++            // stays readable/writable and future accesses receive zero pages.
++            unsafe {
++                rustix::mm::madvise(
++                    base.as_mut_ptr().add(start).cast(),
++                    end - start,
++                    rustix::mm::Advice::LinuxDontNeed,
++                )?;
++            }
++            return Ok(end - start);
++        }
++        #[cfg(not(all(target_os = "linux", has_virtual_memory)))]
++        {
++            let _ = range;
++            Ok(0)
++        }
++    }
++
+     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
+     pub fn vmmemory(&self) -> VMMemoryDefinition {
+         match self {
+--- a/src/compile.rs
++++ b/src/compile.rs
+@@ -938,8 +938,13 @@
+             return true;
+         }
+ 
+-        log::trace!("  --> inlining: did not find a reason we should not");
+-        true
++        // Ferroscript: a combined caller/callee budget alone can duplicate
++        // large helpers into many small callers. Keep those helpers shared,
++        // while preserving small-callee inlining and the existing total budget.
++        // This also bounds expansion through nested helper calls.
++        let inline = callee_size <= 250;
++        log::trace!("  --> inlining = {inline}: callee-size ceiling of 250");
++        inline
+     }
+ }
+ 

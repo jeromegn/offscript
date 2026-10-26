@@ -1,0 +1,328 @@
+//! Additional host capabilities used by classic JavaScript benchmarks.
+use anyhow::{Context, Result};
+use jawsm::WasmTranslator;
+use num_bigint::BigUint;
+use tarnik_ast::{Nullable, Signature, WasmType as T, WatFunction, WatInstruction as W};
+use wasmtime::{Caller, Linker};
+
+pub fn install(translator: &mut WasmTranslator) -> Result<()> {
+    crate::collections::install(translator)?;
+    let scope = T::Ref("$Scope".into(), Nullable::False);
+    let args = T::Ref("$JSArgs".into(), Nullable::False);
+    let mut setup = WatFunction::new("fs_js_install");
+    let (namespace, _) = translator.module.add_data(utf16("JAWSM"));
+    for (name, property, parameters, result) in [
+        ("now", "hostNow", vec![], T::F64),
+        ("random", "hostRandom", vec![], T::F64),
+        ("log", "hostLog", vec![T::F64], T::F64),
+        ("sqrt", "hostSqrt", vec![T::F64], T::F64),
+        ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
+        (
+            "format",
+            "hostFormat",
+            vec![T::F64, T::F64, T::F64, T::I32],
+            T::I32,
+        ),
+    ] {
+        translator.module.add_import(
+            "ferroscript:js",
+            name,
+            T::Func {
+                name: Some(format!("$fs_js_host_{name}")),
+                signature: Box::new(Signature {
+                    params: parameters.iter().cloned().map(|ty| (None, ty)).collect(),
+                    result: Some(result),
+                }),
+            },
+        );
+        let function_name = format!("fs_js_{name}");
+        let mut function = WatFunction::new(&function_name);
+        for (name, ty) in [
+            ("$scope", scope.clone()),
+            ("$this", T::Anyref),
+            ("$arguments", args.clone()),
+            ("$meta", T::Anyref),
+        ] {
+            function.add_param(name, &ty);
+        }
+        function.add_result(T::Anyref);
+        for (index, ty) in parameters.iter().enumerate() {
+            if *ty == T::I32 {
+                function.add_instruction(W::global_get("$free_memory_offset"));
+            } else {
+                function.add_instructions(vec![
+                    W::local_get("$arguments"),
+                    W::i32_const(index as i32),
+                    W::call("$get_arguments_element"),
+                    W::call("$ToNumber"),
+                    W::struct_get("$Number", "$value"),
+                ]);
+            }
+        }
+        function.add_instruction(W::call(format!("$fs_js_host_{name}")));
+        if name == "format" {
+            function.add_local_exact("$length", T::I32);
+            function.add_instructions(vec![
+                W::local_set("$length"),
+                W::global_get("$free_memory_offset"),
+                W::local_get("$length"),
+                W::call("$memory_to_string"),
+            ]);
+        } else {
+            function.add_instruction(W::call("$new_number"));
+        }
+        translator.module.add_function(function);
+        let (key, _) = translator.module.add_data(utf16(property));
+        setup.add_instructions(vec![
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::i32_const(namespace as i32),
+            W::call("$get_variable"),
+            W::i32_const(key as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::ref_func(format!("${function_name}")),
+            W::ref_null_any(),
+            W::call("$create_property_function"),
+            W::call("$set_property"),
+        ]);
+    }
+    // Bulk numeric builtins stay in Wasm. Fold in source order and coerce every
+    // argument, including those after NaN; f64.min/max preserve signed zero.
+    for (name, property, initial, operation) in [
+        ("min", "mathMin", "inf", "min"),
+        ("max", "mathMax", "-inf", "max"),
+    ] {
+        let function_name = format!("fs_js_math_{name}");
+        let mut function = WatFunction::new(&function_name);
+        for (name, ty) in [
+            ("$scope", scope.clone()),
+            ("$this", T::Anyref),
+            ("$arguments", args.clone()),
+            ("$meta", T::Anyref),
+        ] {
+            function.add_param(name, &ty);
+        }
+        function.add_result(T::Anyref);
+        function.add_local_exact("$i", T::I32);
+        function.add_local_exact("$length", T::I32);
+        function.add_local_exact("$result", T::F64);
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+            r#"
+            local.get $arguments array.len local.set $length
+            f64.const {initial} local.set $result
+            block $done loop $values
+                local.get $i local.get $length i32.ge_u br_if $done
+                local.get $result
+                local.get $arguments local.get $i array.get $JSArgs
+                call $ToNumber struct.get $Number $value
+                f64.{operation} local.set $result
+                local.get $i i32.const 1 i32.add local.set $i br $values
+            end end
+            local.get $result call $new_number
+            "#
+        ))));
+        translator.module.add_function(function);
+        let (key, _) = translator.module.add_data(utf16(property));
+        setup.add_instructions(vec![
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::i32_const(namespace as i32),
+            W::call("$get_variable"),
+            W::i32_const(key as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::ref_func(format!("${function_name}")),
+            W::ref_null_any(),
+            W::call("$create_property_function"),
+            W::call("$set_property"),
+        ]);
+    }
+    translator.module.add_function(setup);
+    translator
+        .function_stack
+        .last_mut()
+        .context("missing script body")?
+        .prepend_instructions(vec![W::call("$fs_js_install")]);
+    Ok(())
+}
+
+pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()> {
+    linker.func_wrap(
+        "ferroscript:js",
+        "random",
+        |mut caller: Caller<'_, crate::host::Host>| {
+            caller.data_mut().import_calls += 1;
+            rand::random::<f64>()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "now",
+        |mut caller: Caller<'_, crate::host::Host>| -> f64 {
+            caller.data_mut().import_calls += 1;
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock before Unix epoch")
+                .as_millis() as f64
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "log",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.ln()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "sqrt",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.sqrt()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "pow",
+        |mut caller: Caller<'_, crate::host::Host>, base: f64, exponent: f64| {
+            caller.data_mut().import_calls += 1;
+            if exponent == 0.0 {
+                1.0
+            } else if base.abs() == 1.0 && exponent.is_infinite() {
+                f64::NAN
+            } else {
+                base.powf(exponent)
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "format",
+        |mut caller: Caller<'_, crate::host::Host>,
+         value: f64,
+         digits: f64,
+         precision: f64,
+         pointer: i32|
+         -> wasmtime::Result<i32> {
+            caller.data_mut().import_calls += 1;
+            let text = format_number(value, digits, precision != 0.0)
+                .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
+            let memory = caller
+                .get_export("memory")
+                .and_then(|e| e.into_memory())
+                .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
+            let start = usize::try_from(pointer)
+                .map_err(|_| wasmtime::Error::msg("invalid format pointer"))?;
+            let end = start
+                .checked_add(text.len())
+                .ok_or_else(|| wasmtime::Error::msg("format pointer overflow"))?;
+            if end > memory.data_size(&caller) {
+                let pages = (end - memory.data_size(&caller)).div_ceil(65536);
+                memory.grow(&mut caller, pages as u64)?;
+            }
+            memory.write(&mut caller, start, text.as_bytes())?;
+            Ok(text.len() as i32)
+        },
+    )?;
+    Ok(())
+}
+
+// Exact binary64 -> decimal rounding. ECMAScript breaks ties toward the larger
+// magnitude here; Rust's default formatting uses ties to even.
+fn rounded_decimal(value: f64, scale: i32) -> String {
+    let bits = value.abs().to_bits();
+    let exponent = ((bits >> 52) & 2047) as i32;
+    let mantissa = (bits & ((1_u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1_u64 << 52 };
+    let shift = if exponent == 0 {
+        -1074
+    } else {
+        exponent - 1023 - 52
+    };
+    let mut numerator = BigUint::from(mantissa);
+    let mut denominator = BigUint::from(1_u8);
+    if shift >= 0 {
+        numerator <<= shift as usize;
+    } else {
+        denominator <<= (-shift) as usize;
+    }
+    let factor = BigUint::from(10_u8).pow(scale.unsigned_abs());
+    if scale >= 0 {
+        numerator *= factor;
+    } else {
+        denominator *= factor;
+    }
+    ((&numerator * 2_u8 + &denominator) / (denominator * 2_u8)).to_string()
+}
+
+fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
+    let digits = if digits.is_nan() { 0 } else { digits as i32 };
+    anyhow::ensure!(
+        (if precision { 1 } else { 0 }..=100).contains(&digits),
+        "invalid formatting digits"
+    );
+    if !value.is_finite() {
+        return Ok(if value.is_nan() {
+            "NaN"
+        } else if value < 0.0 {
+            "-Infinity"
+        } else {
+            "Infinity"
+        }
+        .into());
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    if precision {
+        let mut exponent = if value == 0.0 {
+            0
+        } else {
+            value.abs().log10().floor() as i32
+        };
+        let mut rounded = rounded_decimal(value, digits - 1 - exponent);
+        if rounded.len() > digits as usize {
+            exponent += 1;
+            rounded = rounded_decimal(value, digits - 1 - exponent);
+        }
+        while rounded.len() < digits as usize {
+            rounded.insert(0, '0');
+        }
+        if exponent < -6 || exponent >= digits {
+            let fraction = if digits > 1 {
+                format!(".{}", &rounded[1..])
+            } else {
+                String::new()
+            };
+            return Ok(format!("{sign}{}{fraction}e{exponent:+}", &rounded[..1]));
+        }
+        return Ok(format!(
+            "{sign}{}",
+            decimal_point(rounded, digits - 1 - exponent)
+        ));
+    }
+    if value.abs() >= 1e21 {
+        let text = format!("{value:e}");
+        let (mantissa, exponent) = text.split_once('e').context("missing decimal exponent")?;
+        return Ok(format!("{mantissa}e{:+}", exponent.parse::<i32>()?));
+    }
+    Ok(format!(
+        "{sign}{}",
+        decimal_point(rounded_decimal(value, digits), digits)
+    ))
+}
+
+fn decimal_point(mut digits: String, scale: i32) -> String {
+    if scale <= 0 {
+        digits.extend(std::iter::repeat_n('0', (-scale) as usize));
+    } else {
+        while digits.len() <= scale as usize {
+            digits.insert(0, '0');
+        }
+        digits.insert(digits.len() - scale as usize, '.');
+    }
+    digits
+}
+
+fn utf16(value: &str) -> Vec<u8> {
+    value.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}

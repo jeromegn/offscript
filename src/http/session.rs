@@ -1,0 +1,735 @@
+use super::{
+    guest,
+    protocol::{BULK_THRESHOLD, Packet},
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, AsContext, AsContextMut, Global, Memory, Module, RootScope, Rooted,
+    Store, TypedFunc, Val,
+};
+
+#[derive(Default, Debug, Clone, serde::Serialize)]
+pub struct SessionMetrics {
+    pub dispatches: u64,
+    pub guest_nanoseconds: u64,
+    pub host_calls: u64,
+    pub application_host_calls: u64,
+    pub boundary_bytes: u64,
+    pub guest_copy_bytes: u64,
+    pub gc_allocations: u64,
+    pub number_allocations: u64,
+    pub bulk_input_packets: u64,
+    pub bulk_output_bodies: u64,
+    pub bulk_copy_bytes: u64,
+}
+struct BulkTransfer {
+    version: i32,
+    dispatch: TypedFunc<Rooted<ArrayRef>, i32>,
+    allocator: ArrayRefPre,
+    head: Global,
+    count: Global,
+}
+pub struct Session {
+    store: Store<crate::host::Host>,
+    memory: Memory,
+    dispatch: TypedFunc<i32, i32>,
+    input: usize,
+    output: usize,
+    epoch_ticks: u64,
+    calls: Arc<AtomicU64>,
+    compact_packets: bool,
+    copy_counter: Global,
+    allocation_counter: Option<Global>,
+    number_counter: Option<Global>,
+    allocation_sites: Vec<(String, Global)>,
+    allocation_factory_calls: Vec<(String, Global)>,
+    allocation_type_names: std::collections::BTreeMap<u32, Vec<String>>,
+    host_input_allocation_bytes: u64,
+    input_packet: Vec<u8>,
+    output_packet: Vec<u8>,
+    bulk: Option<BulkTransfer>,
+    pub metrics: SessionMetrics,
+    pub(crate) idle_reclaims: u64,
+    pub(crate) idle_discard_bytes: u64,
+    pub(crate) idle_gc_ns: u64,
+}
+impl Session {
+    pub(crate) fn enable_memory_details(&mut self) {
+        self.store.enable_gc_diagnostics();
+    }
+
+    /// Read between dispatches. No guest execution, collection or heap walk.
+    pub(crate) fn memory_details(&self) -> serde_json::Value {
+        serde_json::json!({
+            "engine": "wasm", "collector": "copying",
+            "gc_heap_base": self.store.gc_heap_base_address(),
+            "gc_heap_capacity_bytes": self.store.gc_heap_capacity(),
+            "gc_occupied_bytes": self.store.gc_heap_allocated_bytes(),
+            "gc_space_ranges": self.store.gc_heap_space_ranges(),
+            "gc_events": self.store.gc_heap_diagnostics().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "linear_memory_base": self.memory.data_ptr(&self.store) as usize,
+            "linear_memory_bytes": self.memory.data_size(&self.store),
+            "input_packet_length_bytes": self.input_packet.len(),
+            "input_packet_capacity_bytes": self.input_packet.capacity(),
+            "output_packet_length_bytes": self.output_packet.len(),
+            "output_packet_capacity_bytes": self.output_packet.capacity(),
+            "host_input_allocation_bytes": self.host_input_allocation_bytes,
+            "host_input_allocations": self.metrics.bulk_input_packets,
+        })
+    }
+
+    pub(crate) fn set_gc_target_percent(&mut self, percent: Option<u8>) -> Result<()> {
+        match percent {
+            Some(percent) => self.store.set_gc_heap_target_utilization(percent),
+            None => self
+                .store
+                .set_gc_heap_target_utilization_above(65, 8 * 1024 * 1024),
+        }
+        .map_err(|e| anyhow::anyhow!("{e:#}"))
+    }
+
+    pub(crate) fn reclaim_idle_memory(&mut self) -> Result<()> {
+        let start = Instant::now();
+        self.store
+            .gc(None)
+            .map_err(|e| anyhow::anyhow!("idle GC: {e:#}"))?;
+        // Keep 64 KiB of allocation headroom in each semi-space. Retain the
+        // logical heap capacity so the next burst does not repeat heap growth.
+        let discarded = self
+            .store
+            .reclaim_gc_heap_pages(64 * 1024)
+            .map_err(|e| anyhow::anyhow!("idle GC discard: {e:#}"))?;
+        self.idle_reclaims += 1;
+        self.idle_discard_bytes += discarded as u64;
+        self.idle_gc_ns += start.elapsed().as_nanos() as u64;
+        Ok(())
+    }
+    pub(crate) fn trace_gc_context(&mut self, requests: usize, fetches: usize) {
+        self.store.set_gc_trace_context(Some((requests, fetches)));
+    }
+    pub(crate) fn collect_memory(&mut self) -> Result<serde_json::Value> {
+        let before = self.store.gc_heap_allocated_bytes();
+        let start = Instant::now();
+        self.store
+            .gc(None)
+            .map_err(|e| anyhow::anyhow!("diagnostic GC: {e:#}"))?;
+        let live = self.store.gc_heap_allocated_bytes();
+        Ok(serde_json::json!({
+            "allocated_before_gc_bytes": before,
+            "live_after_gc_bytes": live,
+            "gc_heap_capacity_bytes": self.store.gc_heap_capacity(),
+            "linear_memory_bytes": self.memory.data_size(&self.store),
+            "input_packet_capacity_bytes": self.input_packet.capacity(),
+            "output_packet_capacity_bytes": self.output_packet.capacity(),
+            "gc_microseconds": start.elapsed().as_micros() as u64,
+            "gc_heap_base": self.store.gc_heap_base_address(),
+            "linear_memory_base": self.memory.data_ptr(&self.store) as usize,
+            "gc_type_names": self.allocation_type_names,
+            "live_objects_by_type": self.store.gc_heap_object_statistics().map_err(|e| anyhow::anyhow!("{e:#}"))?,
+            "host_input_allocation_bytes": self.host_input_allocation_bytes,
+            "host_input_allocations": self.metrics.bulk_input_packets,
+            "allocation_sites": self.allocation_sites.iter().map(|(name, global)|
+                (name.clone(), global.get(&mut self.store).i64().unwrap() as u64)
+            ).collect::<std::collections::BTreeMap<_, _>>(),
+            "allocation_factory_calls": self.allocation_factory_calls.iter().map(|(name, global)|
+                (name.clone(), global.get(&mut self.store).i64().unwrap() as u64)
+            ).collect::<std::collections::BTreeMap<_, _>>(),
+        }))
+    }
+
+    /// Allocated capacities, not live object bytes or resident OS pages.
+    pub fn memory_capacities(&self) -> (u64, u64) {
+        (
+            self.store.gc_heap_capacity() as u64,
+            self.memory.data_size(&self.store) as u64,
+        )
+    }
+
+    pub fn new(module: &Module) -> Result<Self> {
+        Self::with_timeout(module, std::time::Duration::from_secs(30))
+    }
+    pub(crate) fn with_timeout(module: &Module, timeout: std::time::Duration) -> Result<Self> {
+        Self::with_copy_mode(module, timeout, true)
+    }
+    fn with_copy_mode(
+        module: &Module,
+        timeout: std::time::Duration,
+        bulk_enabled: bool,
+    ) -> Result<Self> {
+        let epoch_ticks = (timeout.as_millis() / 10).max(1) as u64;
+        let (mut store, instance) =
+            crate::host::initialize_with_deadline(module.engine(), module, false, epoch_ticks)
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        flush_logs(&mut store);
+        let ready = instance
+            .get_typed_func::<(), i32>(&mut store, "ferroscript.http.ready")
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+            .call(&mut store, ())
+            .map_err(|e| anyhow::anyhow!("HTTP startup: {e:#}"))?;
+        ensure!(
+            ready == 1,
+            "serve() must register a handler before startup completes"
+        );
+        store.data_mut().import_calls = 0;
+        let memory = instance
+            .get_memory(&mut store, "memory")
+            .context("HTTP guest memory")?;
+        let input = memory.data_size(&store);
+        let output = input + guest::FRAME_CAPACITY;
+        memory
+            .grow(&mut store, (2 * guest::FRAME_CAPACITY / 65536) as u64)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        for (name, value) in [("fs_http_in", input), ("fs_http_out", output)] {
+            instance
+                .get_global(&mut store, name)
+                .context("HTTP global")?
+                .set(&mut store, Val::I32(i32::try_from(value)?))
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        }
+        let dispatch = instance
+            .get_typed_func(&mut store, "ferroscript.http.dispatch")
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let calls = Arc::new(AtomicU64::new(0));
+        let compact_packets = instance
+            .get_global(&mut store, "ferroscript.http.packet_version")
+            .is_some_and(|g| g.get(&mut store).i32() == Some(2));
+        let bulk_version = instance
+            .get_global(&mut store, "fs_http_bulk_version")
+            .and_then(|g| g.get(&mut store).i32());
+        let bulk = if bulk_enabled && compact_packets && matches!(bulk_version, Some(1 | 2)) {
+            let func = instance
+                .get_func(&mut store, "ferroscript.http.dispatch_ref")
+                .context("bulk HTTP dispatch")?;
+            let ty = func
+                .ty(&store)
+                .params()
+                .next()
+                .context("bulk HTTP input type")?;
+            let ty = ty
+                .as_ref()
+                .and_then(|r| r.heap_type().as_concrete_array())
+                .context("bulk HTTP input must be a concrete GC array")?
+                .clone();
+            let transfer = BulkTransfer {
+                version: bulk_version.unwrap(),
+                dispatch: func.typed(&store).map_err(|e| anyhow::anyhow!("{e:#}"))?,
+                allocator: ArrayRefPre::new(&mut store, ty),
+                head: instance
+                    .get_global(&mut store, "fs_http_bulk_head")
+                    .context("bulk HTTP output roots")?,
+                count: instance
+                    .get_global(&mut store, "fs_http_bulk_count")
+                    .context("bulk HTTP output count")?,
+            };
+            instance
+                .get_global(&mut store, "fs_http_bulk_enabled")
+                .context("bulk HTTP negotiation")?
+                .set(&mut store, Val::I32(1))
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            Some(transfer)
+        } else {
+            None
+        };
+        let copy_counter = instance
+            .get_global(&mut store, "fs_http_guest_copies")
+            .context("HTTP copy counter")?;
+        let allocation_counter = instance.get_global(&mut store, "ferroscript.allocations");
+        let number_counter = instance.get_global(&mut store, "ferroscript.number_allocations");
+        let allocation_sites = module
+            .exports()
+            .filter(|e| e.name().starts_with("ferroscript.allocsite|"))
+            .map(|e| {
+                (
+                    e.name().to_owned(),
+                    instance.get_global(&mut store, e.name()).unwrap(),
+                )
+            })
+            .collect();
+        let mut allocation_type_names = std::collections::BTreeMap::<u32, Vec<String>>::new();
+        let allocation_factory_calls = module
+            .exports()
+            .filter(|e| e.name().starts_with("ferroscript.factorycall|"))
+            .map(|e| {
+                (
+                    e.name().to_owned(),
+                    instance.get_global(&mut store, e.name()).unwrap(),
+                )
+            })
+            .collect();
+        for export in module
+            .exports()
+            .filter(|e| e.name().starts_with("ferroscript.alloctype|"))
+        {
+            let ty = instance
+                .get_global(&mut store, export.name())
+                .unwrap()
+                .ty(&store);
+            let id = store
+                .gc_heap_type_id(ty.content().as_ref().unwrap().heap_type())
+                .unwrap();
+            allocation_type_names.entry(id).or_default().push(
+                export
+                    .name()
+                    .trim_start_matches("ferroscript.alloctype|")
+                    .into(),
+            );
+        }
+        if std::env::var_os("FERROSCRIPT_HTTP_GC_CENSUS").is_some() {
+            eprintln!(
+                "FERROSCRIPT_GC_TYPE_NAMES {}",
+                serde_json::to_string(&allocation_type_names)?
+            );
+        }
+        let hook_calls = calls.clone();
+        store.call_hook(move |_, event| {
+            if matches!(event, wasmtime::CallHook::CallingHost) {
+                hook_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(())
+        });
+        Ok(Self {
+            store,
+            memory,
+            dispatch,
+            input,
+            output,
+            epoch_ticks,
+            calls,
+            compact_packets,
+            copy_counter,
+            allocation_counter,
+            number_counter,
+            allocation_sites,
+            allocation_factory_calls,
+            allocation_type_names,
+            host_input_allocation_bytes: 0,
+            input_packet: Vec::new(),
+            output_packet: Vec::new(),
+            bulk,
+            metrics: SessionMetrics::default(),
+            idle_reclaims: 0,
+            idle_discard_bytes: 0,
+            idle_gc_ns: 0,
+        })
+    }
+    pub fn dispatch(&mut self, packet: &Packet) -> Result<Vec<Packet>> {
+        let separate_body = if self.bulk.is_some() {
+            packet.encode_compact_header_into(&mut self.input_packet)?;
+            if self.input_packet.len() + packet.body.len() >= BULK_THRESHOLD {
+                true
+            } else {
+                self.input_packet.extend_from_slice(&packet.body);
+                false
+            }
+        } else if self.compact_packets {
+            packet.encode_compact_into(&mut self.input_packet)?;
+            false
+        } else {
+            self.input_packet = packet.encode()?;
+            false
+        };
+        let result = self.dispatch_encoded(if separate_body { &packet.body } else { &[] });
+        // Both guest and temporary host roots must end at this boundary, even
+        // after a trap or malformed output. Keeping them in Store's default
+        // root scope would retain every request's buffers indefinitely.
+        if let Some(bulk) = &self.bulk {
+            bulk.head
+                .set(&mut self.store, Val::AnyRef(None))
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            bulk.count
+                .set(&mut self.store, Val::I32(0))
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        }
+        flush_logs(&mut self.store);
+        self.metrics.application_host_calls = self.store.data().import_calls;
+        self.metrics.host_calls = self.calls.load(Ordering::Relaxed);
+        self.metrics.guest_copy_bytes =
+            self.copy_counter.get(&mut self.store).i64().unwrap() as u64;
+        if let Some(counter) = self.allocation_counter {
+            // Host-created input arrays replace the Wasm allocation and must
+            // remain visible in instrumented totals.
+            self.metrics.gc_allocations = counter.get(&mut self.store).i64().unwrap() as u64
+                + self.metrics.bulk_input_packets;
+        }
+        if let Some(counter) = self.number_counter {
+            self.metrics.number_allocations = counter.get(&mut self.store).i64().unwrap() as u64;
+        }
+        result
+    }
+    fn dispatch_encoded(&mut self, body: &[u8]) -> Result<Vec<Packet>> {
+        let bytes = &self.input_packet;
+        let input_length = bytes.len() + body.len();
+        let mut scope = RootScope::new(&mut self.store);
+        let input = if let Some(bulk) = self
+            .bulk
+            .as_ref()
+            .filter(|_| input_length >= BULK_THRESHOLD)
+        {
+            let array = ArrayRef::new_from_i8_slices(&mut scope, &bulk.allocator, &[bytes, body])
+                .map_err(|e| anyhow::anyhow!("bulk HTTP input: {e:#}"))?;
+            self.metrics.bulk_input_packets += 1;
+            self.host_input_allocation_bytes += (input_length as u64 + 20 + 15) & !15;
+            self.metrics.bulk_copy_bytes += input_length as u64;
+            Some(array)
+        } else {
+            self.memory.write(&mut scope, self.input, bytes)?;
+            None
+        };
+        scope.as_context_mut().set_epoch_deadline(self.epoch_ticks);
+        let start = Instant::now();
+        let result = match input {
+            Some(input) => self.bulk.as_ref().unwrap().dispatch.call(&mut scope, input),
+            None => self.dispatch.call(&mut scope, bytes.len() as i32),
+        };
+        self.metrics.guest_nanoseconds += start.elapsed().as_nanos() as u64;
+        self.metrics.dispatches += 1;
+        let size = usize::try_from(result.map_err(|e| {
+            anyhow::anyhow!(
+                "HTTP guest: {e:#}; {}",
+                String::from_utf8_lossy(&scope.as_context().data().stdout)
+            )
+        })?)?;
+        ensure!(size <= guest::FRAME_CAPACITY, "HTTP output size");
+        let count = if let Some(bulk) = &self.bulk {
+            usize::try_from(
+                bulk.count
+                    .get(&mut scope)
+                    .i32()
+                    .context("bulk HTTP count type")?,
+            )?
+        } else {
+            0
+        };
+        ensure!(count <= 1024, "HTTP command count limit");
+        let mut copied = 0usize;
+        let packets = if count == 0 {
+            Packet::decode_all(&self.memory.data(&scope)[self.output..self.output + size])?
+        } else {
+            // Only the small envelope needs staging: borrowing linear memory
+            // and mutably accessing Store's GC APIs cannot overlap in Rust.
+            self.output_packet.clear();
+            self.output_packet
+                .extend_from_slice(&self.memory.data(&scope)[self.output..self.output + size]);
+            let bulk = self.bulk.as_ref().unwrap();
+            let mut head = bulk
+                .head
+                .get(&mut scope)
+                .anyref()
+                .context("bulk HTTP root type")?
+                .copied();
+            let mut bodies = Vec::with_capacity(count);
+            while let Some(root) = head {
+                ensure!(bodies.len() < count, "Invalid bulk HTTP body list");
+                let node = root
+                    .as_struct(&scope)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .context("bulk HTTP body node")?;
+                let value = node
+                    .field(&mut scope, 0)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+                let array = value
+                    .anyref()
+                    .flatten()
+                    .context("bulk HTTP body reference")?
+                    .as_array(&scope)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .context("bulk HTTP body array")?;
+                let range = if bulk.version == 1 {
+                    0..array.len(&scope).map_err(|e| anyhow::anyhow!("{e:#}"))?
+                } else {
+                    let offset = node
+                        .field(&mut scope, 2)
+                        .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                        .i32()
+                        .context("bulk HTTP offset type")? as u32;
+                    let length = node
+                        .field(&mut scope, 3)
+                        .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                        .i32()
+                        .context("bulk HTTP length type")? as u32;
+                    offset
+                        ..offset
+                            .checked_add(length)
+                            .context("bulk HTTP range overflow")?
+                };
+                bodies.push((array, range));
+                head = node
+                    .field(&mut scope, 1)
+                    .map_err(|e| anyhow::anyhow!("{e:#}"))?
+                    .anyref()
+                    .context("bulk HTTP next type")?
+                    .copied();
+            }
+            ensure!(bodies.len() == count, "Missing bulk HTTP bodies");
+            bodies.reverse();
+            let mut used = 0usize;
+            let packets = Packet::decode_with_bulk(&self.output_packet, |slot, length| {
+                ensure!(
+                    slot as usize == used && used < bodies.len(),
+                    "Invalid bulk HTTP body index"
+                );
+                let (array, range) = &bodies[used];
+                ensure!(
+                    (range.end - range.start) as usize == length,
+                    "Bulk HTTP body length mismatch"
+                );
+                let body = array
+                    .to_i8_vec_range(&mut scope, range.clone())
+                    .map_err(|e| anyhow::anyhow!("bulk HTTP output: {e:#}"))?;
+                used += 1;
+                copied += length;
+                Ok(body)
+            })?;
+            ensure!(used == count, "Unused bulk HTTP bodies");
+            self.metrics.bulk_output_bodies += count as u64;
+            self.metrics.bulk_copy_bytes += copied as u64;
+            packets
+        };
+        self.metrics.boundary_bytes += (input_length + size - count * 4 + copied) as u64;
+        Ok(packets)
+    }
+}
+
+fn flush_logs(store: &mut Store<crate::host::Host>) {
+    if !store.data().stdout.is_empty() {
+        eprint!("{}", String::from_utf8_lossy(&store.data().stdout));
+        store.data_mut().stdout.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn packet(action: u32, body: Vec<u8>) -> Packet {
+        Packet::new(1, action, 0, json!({}), body)
+    }
+
+    #[test]
+    fn bulk_packets_preserve_snapshots_retention_limits_and_root_cleanup() {
+        let module = super::super::prepared::compile_application_with_gc_heap(
+            r#"
+            serve(function () { return new Response('unused'); });
+            var kept = null;
+            function emitBytes(kind, bytes) {
+                __fsEmit(kind, 7, 0, undefined, bytes);
+            }
+            __fsEvent = function (data) {
+                var action = __native.u32(data, 4);
+                if (action === 2) { emitBytes(102, kept); return; }
+                if (action === 3) { kept = null; return; }
+                var n = __native.bytes_length(data) - 24;
+                var bytes = __fsView(data, 24, n);
+                if (action === 5) {
+                    for (var i=0; i<3; i++) emitBytes(105, bytes);
+                    return;
+                }
+                var part = n > 8 ? bytes.slice(3, n - 5) : bytes;
+                if (action === 6) {
+                    var alias = part.slice(1, part.byteLength - 1);
+                    emitBytes(106, part);
+                    __native.bytes_copy(part._data, part._offset + 1, part._data, part._offset, part.byteLength - 1);
+                    emitBytes(107, part);
+                    alias.set(0, 99);
+                    emitBytes(108, part);
+                    kept = alias;
+                    return;
+                }
+                kept = part;
+                emitBytes(100, part);
+                if (part.byteLength) part.set(0, part.get(0) ^ 255);
+                emitBytes(101, part);
+                if (action === 4) __native.bytes_get(data, 2147483647);
+            };
+        "#,
+            false,
+            Some(2 * 1024 * 1024),
+        )
+        .unwrap()
+        .module;
+        for bulk in [false, true] {
+            let mut session =
+                Session::with_copy_mode(&module, Duration::from_secs(30), bulk).unwrap();
+            let initial = session.collect_memory().unwrap()["live_after_gc_bytes"]
+                .as_u64()
+                .unwrap();
+            for size in [0, 1, 7, 8, 4095, 4096, 4104, 65537, 262145] {
+                let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+                let mut expected = if size > 8 {
+                    data[3..size - 5].to_vec()
+                } else {
+                    data.clone()
+                };
+                let replies = session.dispatch(&packet(1, data)).unwrap();
+                assert_eq!(replies.len(), 2);
+                assert_eq!(replies[0].kind, 100);
+                assert_eq!(replies[0].body, expected, "bulk={bulk}, size={size}");
+                if !expected.is_empty() {
+                    expected[0] ^= 255;
+                }
+                assert_eq!(replies[1].kind, 101);
+                assert_eq!(replies[1].body, expected);
+                session.collect_memory().unwrap();
+                assert_eq!(
+                    session.dispatch(&packet(2, vec![])).unwrap()[0].body,
+                    expected
+                );
+                session.dispatch(&packet(3, vec![])).unwrap();
+            }
+            let data: Vec<u8> = (0..8192).map(|i| (i % 251) as u8).collect();
+            let mut expected = data[3..data.len() - 5].to_vec();
+            let replies = session.dispatch(&packet(6, data)).unwrap();
+            assert_eq!(replies.len(), 3);
+            assert_eq!(replies[0].body, expected);
+            let last = expected.len() - 1;
+            expected.copy_within(..last, 1);
+            assert_eq!(replies[1].body, expected);
+            expected[1] = 99;
+            assert_eq!(replies[2].body, expected);
+            session.collect_memory().unwrap();
+            assert_eq!(
+                session.dispatch(&packet(2, vec![])).unwrap()[0].body,
+                expected[1..expected.len() - 1]
+            );
+            session.dispatch(&packet(3, vec![])).unwrap();
+            // Churn enough large inputs/outputs to expose accidentally retained
+            // Store roots or the guest's output list, including trap cleanup.
+            let data: Vec<u8> = (0..65547).map(|i| (i % 253) as u8).collect();
+            for i in 0..80 {
+                let result =
+                    session.dispatch(&packet(if i % 4 == 0 { 4 } else { 1 }, data.clone()));
+                assert_eq!(result.is_err(), i % 4 == 0);
+                session.dispatch(&packet(3, vec![])).unwrap();
+            }
+            let settled = session.collect_memory().unwrap()["live_after_gc_bytes"]
+                .as_u64()
+                .unwrap();
+            assert!(
+                settled < initial + 65536,
+                "bulk={bulk}: initial {initial}, settled {settled}"
+            );
+            for _ in 0..3 {
+                assert_eq!(
+                    session.collect_memory().unwrap()["live_after_gc_bytes"]
+                        .as_u64()
+                        .unwrap(),
+                    settled
+                );
+            }
+            // Descriptor frames must still enforce the original logical 2 MiB
+            // output limit, even though the physical frame is only a few bytes.
+            assert!(session.dispatch(&packet(5, vec![17; 1024 * 1024])).is_err());
+            session.dispatch(&packet(3, vec![])).unwrap();
+            assert!(
+                session.collect_memory().unwrap()["live_after_gc_bytes"]
+                    .as_u64()
+                    .unwrap()
+                    < initial + 65536
+            );
+            let replies = session.dispatch(&packet(1, vec![1; 32])).unwrap();
+            assert_eq!(replies[0].body, vec![1; 24]);
+            assert_eq!(session.metrics.bulk_input_packets > 0, bulk);
+            assert_eq!(session.metrics.bulk_output_bodies > 0, bulk);
+            assert_eq!(session.metrics.application_host_calls, 0);
+        }
+    }
+
+    #[test]
+    fn bulk_version_one_compiled_modules_keep_working() {
+        // Recreate the original ABI (whole copied array, two-field list node)
+        // without committing a generated module or depending on an old binary.
+        fn replace_form(wat: &mut String, prefix: &str, replacement: &str) {
+            let start = wat.find(prefix).unwrap();
+            let mut depth = 0;
+            let end = wat[start..]
+                .char_indices()
+                .find_map(|(at, c)| {
+                    if c == '(' {
+                        depth += 1;
+                    }
+                    if c == ')' {
+                        depth -= 1;
+                    }
+                    (depth == 0).then_some(start + at + 1)
+                })
+                .unwrap();
+            wat.replace_range(start..end, replacement);
+        }
+        let artifact = super::super::guest::compile(
+            r#"
+            serve(function () { return new Response('unused'); });
+            __fsEvent = function (data) {
+                var n = __native.bytes_length(data) - 24;
+                __fsEmit(100, 7, 0, undefined, __fsView(data, 24, n));
+            };
+        "#,
+        )
+        .unwrap();
+        let mut wat = artifact.wat;
+        replace_form(
+            &mut wat,
+            "(type $fs_http_bulk_body",
+            "(type $fs_http_bulk_body (struct (field $bytes (ref $fs_http_bytes)) (field $next (ref null $fs_http_bulk_body))))",
+        );
+        replace_form(
+            &mut wat,
+            "(global $fs_http_bulk_version",
+            "(global $fs_http_bulk_version i32 (i32.const 1))",
+        );
+        replace_form(
+            &mut wat,
+            "(func $fs_http_bulk_snapshot",
+            r#"
+            (func $fs_http_bulk_snapshot (param $source anyref) (param $offset i32) (param $length i32) (result i32)
+                (local $bytes (ref null $fs_http_bytes)) (local $copy (ref null $fs_http_bytes)) (local $slot i32)
+                global.get $fs_http_bulk_count local.set $slot
+                local.get $source call $fs_http_bytes_read local.set $bytes
+                local.get $length array.new_default $fs_http_bytes local.set $copy
+                local.get $copy ref.as_non_null i32.const 0 local.get $bytes ref.as_non_null local.get $offset local.get $length array.copy $fs_http_bytes $fs_http_bytes
+                local.get $copy ref.as_non_null global.get $fs_http_bulk_head struct.new $fs_http_bulk_body global.set $fs_http_bulk_head
+                local.get $slot i32.const 1 i32.add global.set $fs_http_bulk_count
+                local.get $slot)
+        "#,
+        );
+        let module = wasmtime::Module::new(
+            &super::super::prepared::engine().unwrap(),
+            wat::parse_str(wat).unwrap(),
+        )
+        .unwrap();
+        let mut session = Session::with_copy_mode(&module, Duration::from_secs(30), true).unwrap();
+        assert_eq!(session.bulk.as_ref().unwrap().version, 1);
+        let input = vec![173; 8193];
+        let replies = session.dispatch(&packet(1, input.clone())).unwrap();
+        assert_eq!(replies[0].body, input);
+        assert_eq!(session.metrics.bulk_output_bodies, 1);
+    }
+
+    #[test]
+    fn bulk_input_allocations_remain_in_diagnostic_totals() {
+        let module = super::super::prepared::compile_application(
+            "serve(function () { return new Response('unused'); }); __fsEvent = function (data) {};", true
+        ).unwrap().module;
+        let mut totals = Vec::new();
+        for bulk in [false, true] {
+            let mut session =
+                Session::with_copy_mode(&module, Duration::from_secs(30), bulk).unwrap();
+            let input = packet(1, vec![35; 8192]);
+            session.dispatch(&input).unwrap();
+            let before = session.metrics.gc_allocations;
+            session.dispatch(&input).unwrap();
+            totals.push(session.metrics.gc_allocations - before);
+            assert_eq!(session.metrics.bulk_input_packets, if bulk { 2 } else { 0 });
+        }
+        assert_eq!(totals[0], totals[1]);
+        assert!(totals[0] > 0);
+    }
+}

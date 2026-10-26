@@ -1,0 +1,577 @@
+//! Pass small argument lists in Wasm parameters when their storage cannot escape.
+//!
+//! A parallel code table shares one adapter for all ineligible callees. Function
+//! objects do not grow. Eligible functions keep one body: their original ABI is
+//! a small adapter, which also handles calls with more than four arguments.
+use anyhow::{Result, ensure};
+use tarnik_ast::{
+    Signature, StaticFunctionTable, WasmType as T, WatFunction, WatInstruction as W, WatModule,
+    cursor::InstructionsCursor,
+};
+
+const WIDTH: usize = 4;
+const COUNT: &str = "$fs_scalar_count";
+const CODE: &str = "$fs_scalar_code";
+const TABLE: &str = "$fs_scalar_code_table";
+const SIGNATURE: &str = "$fs_scalar_signature";
+const FALLBACK: &str = "$fs_scalar_fallback";
+
+#[derive(Default, Debug)]
+pub(crate) struct Stats {
+    pub eligible: usize,
+    pub fallback: usize,
+    pub reads: usize,
+}
+
+fn arg(index: usize) -> String {
+    format!("$fs_scalar_arg{index}")
+}
+
+fn values() -> Vec<W> {
+    (0..WIDTH).map(|i| W::local_get(arg(i))).collect()
+}
+
+fn scalar_params(function: &mut WatFunction) {
+    for i in 0..WIDTH {
+        function.add_param(arg(i), &T::Anyref);
+    }
+    function.add_param(COUNT, &T::I32);
+}
+
+/// Only the fallback needs storage. Zero-argument calls retain the existing
+/// shared-empty-buffer optimization instead of allocating another empty array.
+fn buffer(function: &mut WatFunction) -> Vec<W> {
+    let array = "$fs_scalar_buffer";
+    function.add_local_exact(array, T::ref_null("$JSArgs"));
+    let mut body = vec![
+        W::local_get(COUNT),
+        W::I32Eqz,
+        W::r#if(
+            vec![W::call("$create_arguments_0"), W::local_set(array)],
+            Some(vec![
+                W::ref_null_any(),
+                W::local_get(COUNT),
+                W::ArrayNew("$JSArgs".into()),
+                W::local_set(array),
+            ]),
+        ),
+    ];
+    for i in 0..WIDTH {
+        body.extend([
+            W::local_get(COUNT),
+            W::i32_const(i as i32),
+            W::I32GtU,
+            W::r#if(
+                vec![
+                    W::local_get(array),
+                    W::i32_const(i as i32),
+                    W::local_get(arg(i)),
+                    W::ArraySet("$JSArgs".into()),
+                ],
+                None,
+            ),
+        ]);
+    }
+    body
+}
+
+/// Declare the frontend call signature before async/hoisting passes need it.
+/// Its complete fallback keeps intermediate modules executable as well.
+pub(crate) fn install_stub(module: &mut WatModule) {
+    let mut function = WatFunction::new("fs_call_scalar");
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    let mut body = buffer(&mut function);
+    body.extend([
+        W::local_get("$func"),
+        W::local_get("$this"),
+        W::local_get("$fs_scalar_buffer"),
+        W::ref_cast(T::r#ref("$JSArgs")),
+        W::local_get("$meta"),
+        W::call("$call_function"),
+    ]);
+    function.set_body(body);
+    module.add_function(function);
+}
+
+/// Prove every use of the argument parameter is a recognized read. Writes,
+/// aliases, raw instruction fragments and passing the array elsewhere reject
+/// specialization. This includes observable arguments and suspension frames.
+fn reads(
+    cursor: &mut InstructionsCursor<'_>,
+    parameter: &str,
+    apply: bool,
+    used: &mut u8,
+) -> Option<usize> {
+    let mut count = 0;
+    while let Some(instruction) = cursor.next() {
+        match &instruction {
+            W::LocalSet(name) | W::LocalTee(name) if name == parameter => return None,
+            W::Identifier(_) => return None,
+            W::LocalGet(name) if name == parameter => {
+                let position = cursor.current_position();
+                let list = cursor.current_instructions_list();
+                let list = list.borrow();
+                let following = &list[position + 1..];
+                let (end, code) = match following {
+                    [W::ArrayLen, ..] => (position + 1, vec![W::local_get(COUNT)]),
+                    [W::Call(name), ..] if name == "$first_argument_or_null" => {
+                        (position + 1, vec![W::local_get(arg(0))])
+                    }
+                    [W::Call(name), ..] if name == "$second_argument_or_null" => {
+                        (position + 1, vec![W::local_get(arg(1))])
+                    }
+                    [W::I32Const(index), W::Call(name), ..]
+                        if name == "$get_arguments_element"
+                            && (0..WIDTH as i32).contains(index) =>
+                    {
+                        (position + 2, vec![W::local_get(arg(*index as usize))])
+                    }
+                    [W::I32Const(index), W::ArrayGet(name), ..]
+                        if name == "$JSArgs" && (0..WIDTH as i32).contains(index) =>
+                    {
+                        // Raw array.get traps when missing; do not turn it
+                        // into the undefined-producing JS parameter helper.
+                        (
+                            position + 2,
+                            vec![
+                                W::local_get(COUNT),
+                                W::i32_const(*index),
+                                W::I32LeU,
+                                W::r#if(vec![W::Identifier("unreachable\n".into())], None),
+                                W::local_get(arg(*index as usize)),
+                            ],
+                        )
+                    }
+                    _ => return None,
+                };
+                for i in 0..WIDTH {
+                    if code
+                        .iter()
+                        .any(|instruction| *instruction == W::local_get(arg(i)))
+                    {
+                        *used |= 1 << i;
+                    }
+                }
+                drop(list);
+                if apply {
+                    let last = position + code.len() - 1;
+                    cursor.replace_range(position, end, code);
+                    // Replacements contain no argument-array reference. Skip
+                    // the generated trap guard rather than re-analyzing it.
+                    cursor.set_position(last);
+                } else {
+                    cursor.set_position(end);
+                }
+                count += 1;
+            }
+            _ => {}
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                count += reads(cursor, parameter, apply, used)?;
+            }
+            cursor.exit_block();
+        }
+    }
+    Some(count)
+}
+
+fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
+    while let Some(instruction) = cursor.next() {
+        match &instruction {
+            W::LocalGet(name) if name == "$arguments" => {
+                let mut code = values();
+                code.push(W::local_get(COUNT));
+                cursor.replace_current(code);
+            }
+            W::Call(name) if name == "$fs_call_explicit" => {
+                cursor.replace_current(vec![W::call("$fs_call_scalar_explicit")]);
+            }
+            W::CallIndirect { table, .. } if explicit && table == "$fs_js_code_table" => {
+                // The original code index becomes a normal parameter for the
+                // shared fallback, followed by the scalar table's dispatch index.
+                cursor.replace_current(vec![
+                    W::local_get("$js_func"),
+                    W::CallIndirect {
+                        table: TABLE.into(),
+                        signature: SIGNATURE.into(),
+                    },
+                ]);
+            }
+            _ => {}
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                replace_dispatch(cursor, explicit);
+            }
+            cursor.exit_block();
+        }
+    }
+}
+
+fn change_params(function: &mut WatFunction, code: bool) {
+    let meta = function.params.pop().unwrap();
+    function.params.pop(); // arguments
+    scalar_params(function);
+    function.params.push(meta);
+    if code {
+        function.add_param(CODE, &T::I32);
+    }
+}
+
+pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
+    let entries = module
+        .function_tables
+        .get("$fs_js_code_table")
+        .ok_or_else(|| anyhow::anyhow!("scalar arguments require indexed JS functions"))?
+        .functions
+        .clone();
+    ensure!(
+        module.get_function("fs_call_scalar").is_some(),
+        "missing scalar frontend stub"
+    );
+    let mut candidates = Vec::new();
+    let mut stats = Stats::default();
+    for name in &entries {
+        let function = module.get_function(name).unwrap();
+        let parameter = function.params[2].0.clone().unwrap();
+        let reserved = [
+            COUNT.to_owned(),
+            CODE.to_owned(),
+            arg(0),
+            arg(1),
+            arg(2),
+            arg(3),
+        ];
+        ensure!(
+            reserved
+                .iter()
+                .all(|name| !function.locals.contains_key(name)
+                    && !function
+                        .params
+                        .iter()
+                        .any(|(param, _)| param.as_ref() == Some(name))),
+            "scalar argument local collision"
+        );
+        let mut used = 0;
+        let eligible = {
+            let mut cursor = module.cursor();
+            cursor.set_current_function(name)?;
+            reads(&mut cursor, &parameter, false, &mut used)
+        };
+        candidates.push((name.clone(), parameter, eligible, used));
+    }
+    let mut table = Vec::new();
+    for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
+        let Some(read_count) = eligible else {
+            stats.fallback += 1;
+            table.push(FALLBACK.into());
+            continue;
+        };
+        let mut scalar = module.get_function(&name).unwrap().clone();
+        let scalar_name = format!("fs_scalar_body_{}", scalar.name);
+        scalar.name = scalar_name.clone();
+        change_params(&mut scalar, true);
+        // Move the sole implementation to the scalar entry. The generic entry
+        // now reads the first four elements (missing => undefined) and length.
+        let original = module.get_function_mut(&name).unwrap();
+        let mut adapter = vec![
+            W::local_get(original.params[0].0.as_ref().unwrap()),
+            W::local_get(original.params[1].0.as_ref().unwrap()),
+        ];
+        for i in 0..WIDTH {
+            if used & (1 << i) != 0 {
+                adapter.extend([
+                    W::local_get(&parameter),
+                    W::i32_const(i as i32),
+                    W::call("$get_arguments_element"),
+                ]);
+            } else {
+                adapter.push(W::ref_null_any());
+            }
+        }
+        adapter.extend([
+            W::local_get(&parameter),
+            W::ArrayLen,
+            W::local_get(original.params[3].0.as_ref().unwrap()),
+            W::i32_const(index as i32),
+            W::i32_const(index as i32),
+            // Keep one machine-code implementation too: a direct adapter call
+            // lets Wasmtime inline the whole scalar body into the legacy entry.
+            W::CallIndirect {
+                table: TABLE.into(),
+                signature: SIGNATURE.into(),
+            },
+        ]);
+        original.set_body(adapter);
+        original.locals.clear();
+        original.locals_counters.clear();
+        module.add_function(scalar);
+        let mut cursor = module.cursor();
+        cursor.set_current_function(&scalar_name)?;
+        let mut actual_used = 0;
+        ensure!(
+            reads(&mut cursor, &parameter, true, &mut actual_used) == Some(read_count)
+                && actual_used == used,
+            "scalar argument proof changed"
+        );
+        stats.eligible += 1;
+        stats.reads += read_count;
+        table.push(format!("${scalar_name}"));
+    }
+    let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
+    fallback.add_param("$scope", &T::r#ref("$Scope"));
+    fallback.add_param("$this", &T::Anyref);
+    scalar_params(&mut fallback);
+    fallback.add_param("$meta", &T::Anyref);
+    fallback.add_param(CODE, &T::I32);
+    fallback.add_result(T::Anyref);
+    module.add_type(
+        SIGNATURE,
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: fallback.params.clone(),
+                result: Some(T::Anyref),
+            }),
+        },
+    );
+    let mut body = buffer(&mut fallback);
+    body.extend([
+        W::local_get("$scope"),
+        W::local_get("$this"),
+        W::local_get("$fs_scalar_buffer"),
+        W::ref_cast(T::r#ref("$JSArgs")),
+        W::local_get("$meta"),
+        W::local_get(CODE),
+        W::CallIndirect {
+            table: "$fs_js_code_table".into(),
+            signature: "$JSFunc".into(),
+        },
+    ]);
+    fallback.set_body(body);
+    module.add_function(fallback);
+    module.function_tables.insert(
+        TABLE.into(),
+        StaticFunctionTable {
+            signature: SIGNATURE.into(),
+            functions: table,
+        },
+    );
+    for (old, new, explicit) in [
+        ("call_function", "fs_call_scalar", false),
+        ("fs_call_explicit", "fs_call_scalar_explicit", true),
+    ] {
+        let mut function = module.get_function(old).unwrap().clone();
+        function.name = new.into();
+        // Deep-copy blocks through the module's textual converter would lose
+        // some modern instructions. Instead detach each block recursively.
+        let body = detach(&function.body.borrow());
+        function.set_body(body);
+        change_params(&mut function, false);
+        if let Some(existing) = module.get_function_mut(new) {
+            existing.replace(function);
+        } else {
+            module.add_function(function);
+        }
+        let mut cursor = module.cursor();
+        cursor.set_current_function(new)?;
+        replace_dispatch(&mut cursor, explicit);
+    }
+    Ok(stats)
+}
+
+fn detach(body: &[W]) -> Vec<W> {
+    use std::{cell::RefCell, rc::Rc};
+    let copy =
+        |body: &tarnik_ast::InstructionsListWrapped| Rc::new(RefCell::new(detach(&body.borrow())));
+    body.iter()
+        .map(|instruction| match instruction {
+            W::Block {
+                label,
+                signature,
+                instructions,
+            } => W::Block {
+                label: label.clone(),
+                signature: signature.clone(),
+                instructions: copy(instructions),
+            },
+            W::Loop {
+                label,
+                instructions,
+            } => W::Loop {
+                label: label.clone(),
+                instructions: copy(instructions),
+            },
+            W::If { then, r#else } => W::If {
+                then: copy(then),
+                r#else: r#else.as_ref().map(copy),
+            },
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => W::Try {
+                try_block: copy(try_block),
+                catches: catches
+                    .iter()
+                    .map(|(tag, body)| (tag.clone(), copy(body)))
+                    .collect(),
+                catch_all: catch_all.as_ref().map(copy),
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn argument_escape_proof_rejects_aliases_writes_raw_code_and_unknown_uses() {
+        for body in [
+            vec![W::local_get("$args"), W::local_set("$alias")],
+            vec![W::local_get("$args"), W::call("$retain")],
+            vec![W::local_get("$other"), W::local_set("$args")],
+            vec![W::local_get("$other"), W::local_tee("$args")],
+            vec![W::Identifier("local.get $args\n".into())],
+            vec![
+                W::local_get("$args"),
+                W::i32_const(4),
+                W::call("$get_arguments_element"),
+            ],
+            vec![
+                W::local_get("$args"),
+                W::i32_const(-1),
+                W::call("$get_arguments_element"),
+            ],
+        ] {
+            let mut module = WatModule::default();
+            let mut function = WatFunction::new("probe");
+            function.set_body(body);
+            module.add_function(function);
+            let mut cursor = module.cursor();
+            cursor.set_current_function("probe").unwrap();
+            assert_eq!(reads(&mut cursor, "$args", false, &mut 0), None);
+        }
+    }
+
+    #[test]
+    fn scalar_and_fallback_calls_preserve_evaluation_receivers_escape_and_extra_arguments() {
+        let source = r#"
+            function eq(a,b) {if(a!==b)throw new Error('scalar arguments: '+a+' != '+b);}
+            var order='', saved;
+            function mark(x){order+=x;return x;}
+            function four(a,b,c,d){return ''+a+b+c+d;}
+            eq(four(1,2,3,4),'1234'); eq(four(1),'1undefinedundefinedundefined');
+            eq(four.apply(null,[1,2,3,4,5,6]),'1234');
+            eq(four(1,2,3,4,mark('x')),'1234'); eq(order,'x');
+            function retain(a){saved=arguments;return a;}
+            eq(retain(7,8),7);eq(saved.length,2);saved[0]=9;
+            four(1,2,3,4);eq(saved[0],9);eq(saved[1],8);
+            function many(a,b,c,d,e,f){return a+f;}
+            eq(many(1,2,3,4,5,6),7);eq(many.apply(null,[2,3,4,5,6,7]),9);
+            var receiver={value:10,method:function(a){return this.value+a;}};
+            eq(receiver.method(3),13);eq(receiver.method.call({value:20},4),24);
+            var bound=receiver.method.bind({value:30});eq(bound(5),35);
+            var getter={};Object.defineProperty(getter,'method',{get:function(){order+='g';return receiver.method;}});
+            getter.value=40;order='';eq(getter.method((mark('a'),2)),42);eq(order,'ga');
+            var bad={};order='';try{bad(mark('b'));}catch(e){eq(order,'b');}
+            function reentrant(a,b){return a+b;}
+            eq(reentrant(mark('c'),reentrant('d','e')),'cde');
+            function make(a){return function(b){return a+b;};}var closure=make(8);
+            for(var i=0;i<1000;i++)four({value:i},i,'a','b');
+            eq(closure(9),17);
+            function C(a,b){this.value=a+b;}var instance=new C(3,4);eq(instance.value,7);
+            function caught(a){try{if(a)throw a;return 'zero';}catch(e){return e;}}
+            eq(caught(12),12);eq(caught(0),'zero');
+            eq(Array.isArray([]),true);eq(Array.isArray(),false);
+            eq(String.fromCharCode(65,66,67,68,69),'ABCDE');
+            console.log('scalar calls ok');
+        "#;
+        for optimize_call_arguments in [false, true] {
+            let artifact = crate::compile_javascript_with_options(
+                source,
+                crate::JavascriptOptions {
+                    optimize_call_arguments,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                crate::run_program(
+                    &artifact.wasm,
+                    crate::RunOptions {
+                        initial_heap_bytes: Some(256 * 1024),
+                        ..Default::default()
+                    }
+                )
+                .unwrap_or_else(|error| panic!("scalar={optimize_call_arguments}: {error:#}")),
+                "scalar calls ok\n"
+            );
+            assert_eq!(
+                artifact.wat.contains(";; JS scalar argument ABI:"),
+                optimize_call_arguments
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_small_dynamic_calls_eliminate_per_call_argument_allocations() {
+        let source = r#"
+            function scalarArgumentIdentity(value){return value;}
+            function scalarArgumentAllocationRun(){
+                var value=0;for(var i=0;i<1000;i++)value=scalarArgumentIdentity(42);return value;
+            }
+        "#;
+        let mut counts = Vec::new();
+        for optimize_call_arguments in [false, true] {
+            let mut artifact = crate::compile_javascript_with_options(
+                source,
+                crate::JavascriptOptions {
+                    optimize_call_arguments,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            artifact.wat.insert_str(
+                artifact.wat.rfind(')').unwrap(),
+                r#"
+                (func (export "exercise")
+                    global.get $global_scope ref.as_non_null ref.null any
+                    call $create_arguments_0 ref.null any
+                    call $scalarArgumentAllocationRun-1 drop)
+            "#,
+            );
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(
+                &engine,
+                crate::benchmark::instrument_allocations(&artifact.wat),
+            )
+            .unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            store.gc(None).unwrap();
+            let counter = instance
+                .get_global(&mut store, "ferroscript.allocations")
+                .unwrap();
+            let before = counter.get(&mut store).i64().unwrap();
+            instance
+                .get_typed_func::<(), ()>(&mut store, "exercise")
+                .unwrap()
+                .call(&mut store, ())
+                .unwrap();
+            counts.push(counter.get(&mut store).i64().unwrap() - before);
+        }
+        assert!(
+            counts[0] - counts[1] >= 1000,
+            "allocation counts: {counts:?}"
+        );
+    }
+}

@@ -1,0 +1,91 @@
+--- a/quickjs/quickjs.c
++++ b/quickjs/quickjs.c
+@@ -21471,11 +21471,19 @@
+     return 0;
+ }
+ 
++/* Borrow the result promise from a native promise capability. */
++static JSValue js_promise_from_resolver(JSValueConst resolver);
++
+ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
+ {
+     bool is_success = true;
+     JSValue func_ret, ret2;
+-
++    JSRuntime *rt = ctx->rt;
++    JSValue hook_promise = js_dup(js_promise_from_resolver(s->resolving_funcs[0]));
++
++    if (rt->promise_hook)
++        rt->promise_hook(ctx, JS_PROMISE_HOOK_BEFORE, hook_promise,
++                         JS_UNDEFINED, rt->promise_hook_opaque);
+     func_ret = async_func_resume(ctx, &s->func_state);
+     if (JS_IsException(func_ret)) {
+     fail:
+@@ -21537,6 +21545,10 @@
+                 goto fail;
+         }
+     }
++    if (rt->promise_hook)
++        rt->promise_hook(ctx, JS_PROMISE_HOOK_AFTER, hook_promise,
++                         JS_UNDEFINED, rt->promise_hook_opaque);
++    JS_FreeValue(ctx, hook_promise);
+     return is_success;
+ }
+ 
+@@ -55471,6 +55483,12 @@
+     JSPromiseFunctionDataResolved *presolved;
+ } JSPromiseFunctionData;
+ 
++static JSValue js_promise_from_resolver(JSValueConst resolver)
++{
++    JSPromiseFunctionData *s = JS_GetOpaque(resolver, JS_CLASS_PROMISE_RESOLVE_FUNCTION);
++    return s ? s->promise : JS_UNDEFINED;
++}
++
+ typedef struct JSPromiseReactionData {
+     struct list_head link; /* not used in promise_reaction_job */
+     JSValue resolving_funcs[2];
+@@ -55562,6 +55580,9 @@
+     JSValue res, res2;
+     JSValueConst arg;
+     bool is_reject;
++    JSRuntime *rt = ctx->rt;
++    JSValueConst hook_promise = js_promise_from_resolver(argv[0]);
++    bool hook = rt->promise_hook && !JS_IsUndefined(hook_promise);
+ 
+     assert(argc == 5);
+     handler = argv[2];
+@@ -55570,6 +55591,9 @@
+ 
+     promise_trace(ctx, "promise_reaction_job: is_reject=%d\n", is_reject);
+ 
++    if (hook)
++        rt->promise_hook(ctx, JS_PROMISE_HOOK_BEFORE, hook_promise,
++                         JS_UNDEFINED, rt->promise_hook_opaque);
+     if (JS_IsUndefined(handler)) {
+         if (is_reject) {
+             res = JS_Throw(ctx, js_dup(arg));
+@@ -55581,8 +55605,10 @@
+     }
+     is_reject = JS_IsException(res);
+     if (is_reject) {
+-        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception)))
+-            return JS_EXCEPTION;
++        if (unlikely(JS_IsUncatchableError(ctx->rt->current_exception))) {
++            res2 = JS_EXCEPTION;
++            goto done;
++        }
+         res = JS_GetException(ctx);
+     }
+     func = argv[is_reject];
+@@ -55596,6 +55622,10 @@
+     }
+     JS_FreeValue(ctx, res);
+ 
++done:
++    if (hook)
++        rt->promise_hook(ctx, JS_PROMISE_HOOK_AFTER, hook_promise,
++                         JS_UNDEFINED, rt->promise_hook_opaque);
+     return res2;
+ }
+ 

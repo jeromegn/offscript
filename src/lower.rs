@@ -1,0 +1,493 @@
+//! Wasm emission from the owned, checked IR. Number values are f64; closed
+//! records have immutable GC fields. Escaping records use JAWSM from creation.
+use anyhow::{Result, ensure};
+use jawsm::WasmTranslator;
+use tarnik_ast::{Nullable, StructField, WasmType, WatFunction, WatInstruction as W};
+
+use crate::ir::{self, BinaryOp, CompareOp, Expression, ExpressionKind, Program, Statement, Type};
+
+pub fn lower(program: &Program, translator: &mut WasmTranslator) -> Result<Vec<(String, String)>> {
+    crate::buffers::emit(translator, !program.buffers.is_empty());
+    for (site, record) in program.records.iter().enumerate() {
+        if record.escapes || record.scalar_replaced || record.group != site {
+            continue;
+        }
+        let fields = program.shapes[record.shape]
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| StructField {
+                name: Some(field_name(index)),
+                ty: wasm_type(
+                    &record.fields.iter().find(|(n, _)| n == name).unwrap().1,
+                    program,
+                ),
+                mutable: false,
+            })
+            .collect();
+        translator
+            .module
+            .add_type(record_name(site), WasmType::Struct(fields));
+    }
+    crate::arrays::emit_types_and_helpers(program, translator);
+    let mut listings = Vec::new();
+    for (index, function) in program.functions.iter().enumerate() {
+        let function_wat =
+            emit_function(program, function, &format!("typed_fn_{index}"), translator)?;
+        listings.push((function.name.clone(), function_wat.to_string()));
+        translator.module.add_function(function_wat);
+    }
+    let main = emit_function(program, &program.main, "typed_main", translator)?;
+    translator.module.add_function(main);
+    translator
+        .function_stack
+        .last_mut()
+        .unwrap()
+        .add_instruction(W::call("$typed_main"));
+    Ok(listings)
+}
+
+fn record_name(site: usize) -> String {
+    format!("$fs_record_{site}")
+}
+fn field_name(index: usize) -> String {
+    format!("$field_{index}")
+}
+
+pub(crate) fn wasm_type(ty: &Type, program: &Program) -> WasmType {
+    match ty {
+        Type::Void => unreachable!("void is not a value representation"),
+        Type::Number => WasmType::F64,
+        Type::Buffer(_) => WasmType::Ref("$fs_buffer".into(), Nullable::False),
+        Type::Record(site) if !program.records[*site].escapes => {
+            WasmType::Ref(record_name(program.records[*site].group), Nullable::False)
+        }
+        Type::Array { id, .. } => WasmType::Ref(
+            crate::arrays::name(program.arrays[*id].group),
+            Nullable::False,
+        ),
+        Type::String | Type::Record(_) => WasmType::Anyref,
+    }
+}
+
+fn local_name(function: &ir::Function, id: usize) -> String {
+    let name: String = function.locals[id]
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("$local_{id}_{name}")
+}
+
+fn emit_function(
+    program: &Program,
+    source: &ir::Function,
+    name: &str,
+    translator: &mut WasmTranslator,
+) -> Result<WatFunction> {
+    let mut function = WatFunction::new(name);
+    if let Some(result) = &source.return_type
+        && *result != Type::Void
+    {
+        function.add_result(wasm_type(result, program));
+    }
+    for (id, local) in source.locals.iter().enumerate() {
+        let name = local_name(source, id);
+        if id < source.parameters {
+            function.add_param(name, &wasm_type(&local.ty, program));
+        } else {
+            function.add_local_exact(name, wasm_type(&local.ty, program));
+        }
+    }
+    let mut emitter = Emitter {
+        program,
+        source,
+        translator,
+        function: &mut function,
+        next_loop: 0,
+    };
+    emitter.statements(&source.body)?;
+    Ok(function)
+}
+
+struct Emitter<'a> {
+    program: &'a Program,
+    source: &'a ir::Function,
+    translator: &'a mut WasmTranslator,
+    function: &'a mut WatFunction,
+    next_loop: usize,
+}
+
+impl Emitter<'_> {
+    fn emit(&mut self, instruction: W) {
+        self.function.add_instruction(instruction);
+    }
+
+    fn box_value(&mut self, ty: &Type) -> Result<()> {
+        match ty {
+            Type::Void | Type::Buffer(_) => {
+                anyhow::bail!("native buffer or void at generic boundary")
+            }
+            Type::Number => self.emit(W::call("$new_number")),
+            Type::Record(site) => ensure!(
+                self.program.records[*site].escapes,
+                "internal error: a native record reached a generic boundary"
+            ),
+            Type::String => {}
+            Type::Array { .. } => {
+                anyhow::bail!("internal error: native collection at generic boundary")
+            }
+        }
+        Ok(())
+    }
+
+    fn statements(&mut self, statements: &[Statement]) -> Result<()> {
+        for statement in statements {
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<()> {
+        match statement {
+            Statement::If {
+                condition,
+                then_body,
+                else_body,
+            } => {
+                self.condition(condition)?;
+                let start = self.function.body.borrow().len();
+                self.statements(then_body)?;
+                let yes = self.function.body.borrow_mut().split_off(start);
+                self.statements(else_body)?;
+                let no = self.function.body.borrow_mut().split_off(start);
+                self.emit(W::r#if(yes, Some(no)));
+            }
+            Statement::BufferWrite {
+                buffer,
+                index,
+                value,
+            } => {
+                self.expression(buffer)?;
+                self.expression(index)?;
+                self.emit(W::I32TruncF64U);
+                self.expression(value)?;
+                self.emit(W::ArraySet("$fs_buffer".into()));
+            }
+            Statement::Bind(id, value) | Statement::Assign(id, value) => {
+                self.expression(value)?;
+                self.emit(W::local_set(local_name(self.source, *id)));
+            }
+            Statement::Evaluate(value) => {
+                self.expression(value)?;
+                if value.ty != Type::Void {
+                    self.emit(W::Drop);
+                }
+            }
+            Statement::Log(value) => {
+                self.expression(value)?;
+                self.box_value(&value.ty)?;
+                self.emit(W::call("$create_arguments_1"));
+                self.emit(W::call("$log"));
+            }
+            Statement::Return(value) => {
+                self.expression(value)?;
+                self.emit(W::Return);
+            }
+            Statement::Block(body) => self.statements(body)?,
+            Statement::Push { array, value } => {
+                let Type::Array { id, .. } = array.ty else {
+                    unreachable!()
+                };
+                self.expression(array)?;
+                self.expression(value)?;
+                self.emit(W::call(crate::arrays::push_name(
+                    self.program.arrays[id].group,
+                )));
+            }
+            Statement::ForEach {
+                array,
+                binding,
+                body,
+            } => {
+                let Type::Array { id, .. } = array.ty else {
+                    unreachable!()
+                };
+                let group = self.program.arrays[id].group;
+                let data_type = crate::arrays::data_name(group);
+                let data = self.function.add_local(
+                    "$iteration_data",
+                    WasmType::Ref(data_type.clone(), Nullable::False),
+                );
+                let length = self.function.add_local("$iteration_length", WasmType::I32);
+                let index = self.function.add_local("$iteration_index", WasmType::I32);
+                let receiver = self
+                    .function
+                    .add_local("$iteration_array", wasm_type(&array.ty, self.program));
+                self.expression(array)?;
+                self.emit(W::local_set(&receiver));
+                self.emit(W::local_get(&receiver));
+                self.emit(W::struct_get(crate::arrays::name(group), "$data"));
+                self.emit(W::local_set(&data));
+                self.emit(W::local_get(&receiver));
+                self.emit(W::struct_get(crate::arrays::name(group), "$length"));
+                self.emit(W::local_set(&length));
+                self.emit(W::i32_const(0));
+                self.emit(W::local_set(&index));
+                let loop_id = self.next_loop;
+                self.next_loop += 1;
+                let done = format!("$each_done_{loop_id}");
+                let again = format!("$each_loop_{loop_id}");
+                let start = self.function.body.borrow().len();
+                self.emit(W::local_get(&index));
+                self.emit(W::local_get(&length));
+                self.emit(W::I32GeU);
+                self.emit(W::br_if(&done));
+                self.emit(W::local_get(&data));
+                self.emit(W::local_get(&index));
+                self.emit(W::ArrayGet(data_type));
+                let element = &self.program.arrays[id].element;
+                if let WasmType::Ref(_, Nullable::False) = wasm_type(element, self.program) {
+                    // Only the initialized prefix can be read, and push accepts
+                    // exactly this nonnull element type. The cast only removes
+                    // the nullability needed for spare capacity initialization.
+                    self.emit(W::ref_cast(wasm_type(element, self.program)));
+                }
+                self.emit(W::local_set(local_name(self.source, *binding)));
+                self.statements(body)?;
+                self.emit(W::local_get(&index));
+                self.emit(W::i32_const(1));
+                self.emit(W::I32Add);
+                self.emit(W::local_set(&index));
+                self.emit(W::br(&again));
+                let body = self.function.body.borrow_mut().split_off(start);
+                self.emit(W::block(
+                    done,
+                    Default::default(),
+                    vec![W::r#loop(again, body)],
+                ));
+            }
+            Statement::For {
+                initializer,
+                condition,
+                update,
+                body,
+            } => {
+                self.statements(initializer)?;
+                let id = self.next_loop;
+                self.next_loop += 1;
+                let done = format!("$typed_loop_done_{id}");
+                let again = format!("$typed_loop_{id}");
+                let start = self.function.body.borrow().len();
+                self.condition(condition)?;
+                self.emit(W::I32Eqz);
+                self.emit(W::br_if(&done));
+                self.statements(body)?;
+                self.statement(update)?;
+                self.emit(W::br(&again));
+                let body = self.function.body.borrow_mut().split_off(start);
+                self.emit(W::block(
+                    done,
+                    Default::default(),
+                    vec![W::r#loop(again, body)],
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn expression(&mut self, expression: &Expression) -> Result<()> {
+        match &expression.kind {
+            ExpressionKind::NewBuffer { length, .. } => {
+                self.emit(W::f64_const(0.0));
+                self.emit(W::i32_const(*length as i32));
+                self.emit(W::ArrayNew("$fs_buffer".into()));
+            }
+            ExpressionKind::BufferRead { buffer, index } => {
+                self.expression(buffer)?;
+                self.expression(index)?;
+                self.emit(W::I32TruncF64U);
+                self.emit(W::ArrayGet("$fs_buffer".into()));
+            }
+            ExpressionKind::BufferLength(buffer) => {
+                self.expression(buffer)?;
+                self.emit(W::ArrayLen);
+                self.emit(W::F64ConvertI32U);
+            }
+            ExpressionKind::ToInt32(value) => {
+                self.expression(value)?;
+                self.emit(W::call("$fs_to_int32"));
+            }
+            ExpressionKind::Sqrt(value) => {
+                self.expression(value)?;
+                self.emit(W::Identifier("f64.sqrt\n".into()));
+            }
+            ExpressionKind::Sequence { statements, value } => {
+                self.statements(statements)?;
+                self.expression(value)?;
+            }
+            ExpressionKind::Number(number) => self.emit(W::f64_const(*number)),
+            ExpressionKind::NewArray { id } => self.emit(W::call(crate::arrays::new_name(
+                self.program.arrays[*id].group,
+            ))),
+            ExpressionKind::ArrayLength(array) => {
+                let Type::Array { id, .. } = array.ty else {
+                    unreachable!()
+                };
+                self.expression(array)?;
+                self.emit(W::struct_get(
+                    crate::arrays::name(self.program.arrays[id].group),
+                    "$length",
+                ));
+                self.emit(W::F64ConvertI32U);
+            }
+            ExpressionKind::String(string) => {
+                let (offset, length) = self.translator.insert_data_string(string);
+                self.emit(W::i32_const(offset));
+                self.emit(W::i32_const(length));
+                self.emit(W::call("$new_static_string"));
+            }
+            ExpressionKind::Local(id) => self.emit(W::local_get(local_name(self.source, *id))),
+            ExpressionKind::Negate(value) => {
+                self.expression(value)?;
+                self.emit(W::F64Neg);
+            }
+            ExpressionKind::Binary(op, left, right) => {
+                self.expression(left)?;
+                if expression.ty == Type::String {
+                    self.box_value(&left.ty)?;
+                }
+                self.expression(right)?;
+                if expression.ty == Type::String {
+                    self.box_value(&right.ty)?;
+                    self.emit(W::call("$add"));
+                } else {
+                    self.emit(match op {
+                        BinaryOp::Add => W::F64Add,
+                        BinaryOp::Subtract => W::F64Sub,
+                        BinaryOp::Multiply => W::F64Mul,
+                        BinaryOp::Divide => W::F64Div,
+                    });
+                }
+            }
+            ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
+                for argument in arguments {
+                    self.expression(argument)?;
+                }
+                self.emit(W::call(format!("$typed_fn_{function}")));
+            }
+            ExpressionKind::NewRecord { site, values } => {
+                let record = &self.program.records[*site];
+                if !record.escapes {
+                    let layout = &self.program.shapes[record.shape];
+                    if record
+                        .fields
+                        .iter()
+                        .map(|(n, _)| n)
+                        .eq(layout.fields.iter().map(|(n, _)| n))
+                    {
+                        for value in values {
+                            self.expression(value)?;
+                        }
+                    } else {
+                        let mut temps = Vec::new();
+                        for value in values {
+                            self.expression(value)?;
+                            let temp = self.function.add_local(
+                                "$field_initializer",
+                                wasm_type(&value.ty, self.program),
+                            );
+                            self.emit(W::local_set(&temp));
+                            temps.push(temp);
+                        }
+                        for (name, _) in &layout.fields {
+                            let index = record.fields.iter().position(|(n, _)| n == name).unwrap();
+                            self.emit(W::local_get(&temps[index]));
+                        }
+                    }
+                    self.emit(W::StructNew(record_name(record.group)));
+                } else {
+                    self.emit(W::call("$create_object"));
+                    let object = self.function.add_local("$object", WasmType::Anyref);
+                    self.emit(W::local_set(&object));
+                    for (index, value) in values.iter().enumerate() {
+                        let (offset, _) =
+                            self.translator.insert_data_string(&record.fields[index].0);
+                        self.emit(W::local_get(&object));
+                        self.emit(W::i32_const(offset));
+                        self.expression(value)?;
+                        self.box_value(&value.ty)?;
+                        self.emit(W::call("$set_property_value"));
+                    }
+                    self.emit(W::local_get(object));
+                }
+            }
+            ExpressionKind::Field { object, index } => {
+                let Type::Record(site) = object.ty else {
+                    unreachable!("IR fields have record receivers");
+                };
+                self.expression(object)?;
+                let record = &self.program.records[site];
+                if !record.escapes {
+                    let name = &record.fields[*index].0;
+                    let index = self.program.shapes[record.shape]
+                        .fields
+                        .iter()
+                        .position(|(n, _)| n == name)
+                        .unwrap();
+                    self.emit(W::struct_get(record_name(record.group), field_name(index)));
+                } else {
+                    let (offset, _) = self.translator.insert_data_string(&record.fields[*index].0);
+                    self.emit(W::i32_const(offset));
+                    self.emit(W::call("$get_property_value"));
+                    // The IR's closed-record provenance justifies this cast;
+                    // the field cannot be changed or populated by unknown code.
+                    if expression.ty == Type::Number {
+                        self.emit(W::ref_cast(WasmType::Ref(
+                            "$Number".into(),
+                            Nullable::False,
+                        )));
+                        self.emit(W::struct_get("$Number", "$value"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self, condition: &ir::Condition) -> Result<()> {
+        match condition {
+            ir::Condition::Compare { op, left, right } => {
+                self.expression(left)?;
+                self.expression(right)?;
+                self.emit(match op {
+                    CompareOp::Less => W::F64Lt,
+                    CompareOp::LessEqual => W::F64Le,
+                    CompareOp::Greater => W::F64Gt,
+                    CompareOp::GreaterEqual => W::F64Ge,
+                    CompareOp::Equal => W::F64Eq,
+                    CompareOp::NotEqual => W::F64Ne,
+                });
+            }
+            ir::Condition::And(a, b) | ir::Condition::Or(a, b) => {
+                let temp = self.function.add_local("$condition", WasmType::I32);
+                self.condition(a)?;
+                self.emit(W::local_set(&temp));
+                self.emit(W::local_get(&temp));
+                if matches!(condition, ir::Condition::Or(..)) {
+                    self.emit(W::I32Eqz);
+                }
+                let start = self.function.body.borrow().len();
+                self.condition(b)?;
+                self.emit(W::local_set(&temp));
+                let rhs = self.function.body.borrow_mut().split_off(start);
+                self.emit(W::r#if(rhs, None));
+                self.emit(W::local_get(&temp));
+            }
+        }
+        Ok(())
+    }
+}

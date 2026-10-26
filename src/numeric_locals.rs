@@ -1,0 +1,698 @@
+//! Keep proven JS Numbers in f64 locals and on the operand stack.
+//!
+//! This is a representation pass, not a change to JS coercion. Captured cells,
+//! parameters, arrays and unknown calls retain the generic ABI. A greatest
+//! fixed point proves that every write to a promoted local is numeric; a
+//! separate, conservative definite-assignment check preserves `undefined` on
+//! paths that read a var before initializing it. No facts flow out of blocks.
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+use crate::addition_pairs::{Helper as PairHelper, Repr};
+use anyhow::{Result, bail, ensure};
+use tarnik_ast::{
+    InstructionsList, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule,
+};
+
+#[derive(Default, Debug)]
+pub(crate) struct Stats {
+    pub functions: usize,
+    pub skipped: usize,
+    pub skipped_reasons: BTreeMap<String, usize>,
+    pub locals: usize,
+    pub shared_box_locals: usize,
+    pub arithmetic: usize,
+    pub comparisons: usize,
+    pub indices: usize,
+    pub integer_conversions: usize,
+    pub removed_boxes: usize,
+    pub unboxed_sums: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Value {
+    number: bool,
+    producer: usize,
+    addition: Option<[Repr; 2]>,
+}
+
+struct Pass<'a> {
+    calls: &'a BTreeMap<String, (usize, usize)>,
+    structs: &'a BTreeMap<String, usize>,
+    numbers: &'a BTreeSet<String>,
+    unboxed: &'a BTreeSet<String>,
+    bad: BTreeSet<String>,
+    rewrite: bool,
+    needed: BTreeSet<(String, u8)>,
+    needed_pairs: BTreeSet<PairHelper>,
+    additions: bool,
+    stats: Stats,
+    returns: usize,
+    sharing: Sharing,
+}
+
+#[derive(Default)]
+struct Sharing {
+    property_values: BTreeSet<String>,
+    copies: BTreeSet<(String, String)>,
+}
+
+impl Sharing {
+    fn connected(mut self) -> BTreeSet<String> {
+        loop {
+            let previous = self.property_values.len();
+            for (a, b) in &self.copies {
+                if self.property_values.contains(a) || self.property_values.contains(b) {
+                    self.property_values.extend([a.clone(), b.clone()]);
+                }
+            }
+            if previous == self.property_values.len() {
+                return self.property_values;
+            }
+        }
+    }
+}
+
+pub(crate) fn operation(name: &str) -> Option<W> {
+    Some(match name {
+        "$add" => W::F64Add,
+        "$sub" => W::F64Sub,
+        "$mul" => W::F64Mul,
+        "$div" => W::F64Div,
+        "$less_than" => W::F64Lt,
+        "$less_than_or_equal" => W::F64Le,
+        "$greater_than" => W::F64Gt,
+        "$greater_than_or_equal" => W::F64Ge,
+        "$strict_equal" => W::F64Eq,
+        "$strict_not_equal" => W::F64Ne,
+        _ => return None,
+    })
+}
+
+fn numeric_result(name: &str) -> bool {
+    matches!(name, "$sub" | "$mul" | "$div")
+}
+
+fn arithmetic(name: &str) -> bool {
+    numeric_result(name) || name == "$add"
+}
+
+fn helper_name(name: &str, mask: u8) -> String {
+    format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
+}
+
+impl Pass<'_> {
+    // Deliberately whitelist the instructions understood by the analysis.
+    // Unsupported control flow (including exception/suspension machinery)
+    // leaves the entire function on its existing path.
+    fn arity(&self, w: &W) -> Result<(usize, usize)> {
+        Ok(match w {
+            W::Call(n) => *self
+                .calls
+                .get(n)
+                .ok_or_else(|| anyhow::anyhow!("unknown call {n}"))?,
+            W::StructNew(n) => (
+                *self
+                    .structs
+                    .get(n)
+                    .ok_or_else(|| anyhow::anyhow!("unknown struct {n}"))?,
+                1,
+            ),
+            W::LocalGet(_)
+            | W::GlobalGet(_)
+            | W::RefNull(_)
+            | W::RefFunc(_)
+            | W::I32Const(_)
+            | W::I64Const(_)
+            | W::F32Const(_)
+            | W::F64Const(_)
+            | W::F64Inf
+            | W::F64NegInf
+            | W::F64Nan => (0, 1),
+            W::LocalSet(_) | W::GlobalSet(_) | W::Drop | W::BrIf(_) | W::Throw(_) => (1, 0),
+            W::Return => (self.returns, 0),
+            W::LocalTee(_)
+            | W::RefCast(_)
+            | W::RefTest(_)
+            | W::StructGet(_, _)
+            | W::ArrayLen
+            | W::RefI31
+            | W::I31GetS
+            | W::I31GetU
+            | W::I32Eqz
+            | W::F64Neg
+            | W::F64Floor
+            | W::F64Trunc
+            | W::I64ExtendI32S
+            | W::I32WrapI64
+            | W::F64ConvertI32S
+            | W::F64ConvertI32U
+            | W::F64ConvertI64S
+            | W::F64ConvertI64U
+            | W::I32TruncF64S
+            | W::I32TruncF64U
+            | W::I64TruncF64S
+            | W::I64TruncF64U => (1, 1),
+            W::StructSet(_, _) => (2, 0),
+            W::ArrayNew(_)
+            | W::ArrayGet(_)
+            | W::ArrayGetU(_)
+            | W::RefEq
+            | W::I32Eq
+            | W::I32Ne
+            | W::I32And
+            | W::I32Or
+            | W::I32Xor
+            | W::I32Shl
+            | W::I32ShrS
+            | W::I32ShrU
+            | W::I32Add
+            | W::I32Sub
+            | W::I32Mul
+            | W::F64Add
+            | W::F64Sub
+            | W::F64Mul
+            | W::F64Div
+            | W::F64Eq
+            | W::F64Ne
+            | W::F64Lt
+            | W::F64Le
+            | W::F64Gt
+            | W::F64Ge => (2, 1),
+            W::ArrayNewFixed(_, n) => (*n as usize, 1),
+            W::ArraySet(_) => (3, 0),
+            W::Nop | W::Empty | W::Br(_) => (0, 0),
+            W::Try { .. } => bail!("exception handling"),
+            _ => bail!(
+                "unsupported {}",
+                format!("{w:?}").split(['(', ' ', '{']).next().unwrap()
+            ),
+        })
+    }
+
+    fn unbox(&mut self, value: Value, groups: &mut [InstructionsList]) {
+        assert!(value.number);
+        let producer = &mut groups[value.producer];
+        if producer.last() == Some(&W::call("$new_number")) {
+            producer.pop();
+            self.stats.removed_boxes += 1;
+        } else {
+            producer.extend([
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+            ]);
+        }
+    }
+
+    fn representation(&mut self, value: Value, groups: &mut [InstructionsList]) -> Repr {
+        if value.number {
+            self.unbox(value, groups);
+            Repr::Number
+        } else if let Some(inputs) = value.addition {
+            // This value has one stack consumer, which accepts the pair. No
+            // actual operation or operand evaluation moves from its old site.
+            let helper = PairHelper {
+                operation: "$add".into(),
+                inputs,
+                split_result: true,
+            };
+            assert!(matches!(groups[value.producer].as_slice(), [W::Call(_)]));
+            groups[value.producer] = vec![W::call(helper.name())];
+            self.needed_pairs.insert(helper);
+            self.stats.unboxed_sums += 1;
+            Repr::Sum
+        } else {
+            Repr::Boxed
+        }
+    }
+
+    fn list(&mut self, input: &[W], mut assigned: BTreeSet<String>) -> Result<InstructionsList> {
+        let mut stack = Vec::<Value>::new();
+        // Keep each producer's output together. A later numeric consumer can
+        // remove its box without moving operands, calls, tees or side effects.
+        let mut groups = Vec::<InstructionsList>::new();
+        for w in input {
+            let block = match w {
+                W::Block {
+                    label,
+                    signature,
+                    instructions,
+                } => {
+                    ensure!(
+                        signature.params.is_empty() && signature.result.is_none(),
+                        "block values"
+                    );
+                    ensure!(stack.is_empty(), "live stack across block");
+                    Some(W::Block {
+                        label: label.clone(),
+                        signature: signature.clone(),
+                        instructions: Rc::new(RefCell::new(
+                            self.list(&instructions.borrow(), assigned.clone())?,
+                        )),
+                    })
+                }
+                W::Loop {
+                    label,
+                    instructions,
+                } => {
+                    ensure!(stack.is_empty(), "live stack across loop");
+                    Some(W::Loop {
+                        label: label.clone(),
+                        instructions: Rc::new(RefCell::new(
+                            self.list(&instructions.borrow(), assigned.clone())?,
+                        )),
+                    })
+                }
+                W::If { then, r#else } => {
+                    ensure!(stack.len() == 1, "live stack across if");
+                    stack.pop();
+                    Some(W::r#if(
+                        self.list(&then.borrow(), assigned.clone())?,
+                        r#else
+                            .as_ref()
+                            .map(|list| self.list(&list.borrow(), assigned.clone()))
+                            .transpose()?,
+                    ))
+                }
+                _ => None,
+            };
+            if let Some(block) = block {
+                groups.push(vec![block]);
+                continue;
+            }
+            let (takes, produces) = self.arity(w)?;
+            ensure!(
+                stack.len() >= takes && produces <= 1,
+                "unsupported operand stack"
+            );
+            let args = stack.split_off(stack.len() - takes);
+            if !self.rewrite {
+                let assignment = |value: &Value| match groups[value.producer].first() {
+                    Some(W::LocalGet(name)) if name.starts_with("$assigned-") => Some(name.clone()),
+                    _ => None,
+                };
+                match w {
+                    W::Call(name)
+                        if matches!(
+                            name.as_str(),
+                            "$set_property_or_array_value"
+                                | "$set_property"
+                                | "$set_property_value"
+                        ) =>
+                    {
+                        if let Some(name) = args.last().and_then(assignment) {
+                            self.sharing.property_values.insert(name);
+                        }
+                    }
+                    W::LocalSet(name) | W::LocalTee(name) if name.starts_with("$assigned-") => {
+                        if let Some(source) = assignment(&args[0]) {
+                            self.sharing.copies.insert((source, name.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut code = vec![w.clone()];
+            let mut number = false;
+            let mut addition = None;
+            match w {
+                W::LocalGet(name) => {
+                    number = self.numbers.contains(name);
+                    if number && !assigned.contains(name) {
+                        self.bad.insert(name.clone());
+                    }
+                    if self.rewrite && self.unboxed.contains(name) {
+                        code.push(W::call("$new_number"));
+                    }
+                }
+                W::LocalSet(name) | W::LocalTee(name) => {
+                    if !args[0].number {
+                        self.bad.insert(name.clone());
+                    }
+                    assigned.insert(name.clone());
+                    number = args[0].number;
+                    if self.rewrite && self.unboxed.contains(name) {
+                        self.unbox(args[0], &mut groups);
+                        if matches!(w, W::LocalTee(_)) {
+                            code.push(W::call("$new_number"));
+                        }
+                    }
+                }
+                W::Call(name) => {
+                    number = matches!(name.as_str(), "$new_number" | "$ToNumber")
+                        || numeric_result(name)
+                        || (name == "$add" && args.iter().all(|v| v.number))
+                        || (matches!(name.as_str(), "$increment_number" | "$decrement_number")
+                            && args[0].number);
+                    if self.rewrite && name == "$ToInt32" && args[0].number {
+                        // The proof already establishes a JS Number, so ToNumber
+                        // cannot invoke user code. Retain the exact integer
+                        // conversion while eliminating its input box.
+                        self.unbox(args[0], &mut groups);
+                        code = vec![W::call("$fs_number_to_int32")];
+                        self.stats.integer_conversions += 1;
+                    } else if self.rewrite && operation(name).is_some() {
+                        let representations = [
+                            self.representation(args[0], &mut groups),
+                            self.representation(args[1], &mut groups),
+                        ];
+                        let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
+                        if representations.contains(&Repr::Sum) || mask != 0 || numeric_result(name)
+                        {
+                            if representations.contains(&Repr::Sum) {
+                                let helper = PairHelper {
+                                    operation: name.clone(),
+                                    inputs: representations,
+                                    split_result: false,
+                                };
+                                code = vec![W::call(helper.name())];
+                                self.needed_pairs.insert(helper);
+                            } else if mask == 3 {
+                                code = vec![operation(name).unwrap()];
+                                if !arithmetic(name) {
+                                    code.push(W::RefI31);
+                                }
+                            } else {
+                                self.needed.insert((name.clone(), mask));
+                                code = vec![W::call(helper_name(name, mask))];
+                            }
+                            if number {
+                                code.push(W::call("$new_number"));
+                            }
+                            if arithmetic(name) {
+                                self.stats.arithmetic += 1;
+                            } else {
+                                self.stats.comparisons += 1;
+                            }
+                        }
+                        if self.additions && name == "$add" && !number {
+                            addition = Some(representations);
+                        }
+                    } else if self.rewrite
+                        && number
+                        && matches!(name.as_str(), "$increment_number" | "$decrement_number")
+                    {
+                        self.unbox(args[0], &mut groups);
+                        code = vec![
+                            W::F64Const(1.0),
+                            if name == "$increment_number" {
+                                W::F64Add
+                            } else {
+                                W::F64Sub
+                            },
+                            W::call("$new_number"),
+                        ];
+                        self.stats.arithmetic += 1;
+                    } else if self.rewrite
+                        && matches!(
+                            name.as_str(),
+                            "$get_property_or_array_value" | "$set_property_or_array_value"
+                        )
+                        && args[1].number
+                    {
+                        self.unbox(args[1], &mut groups);
+                        code = vec![W::call(if name == "$get_property_or_array_value" {
+                            "$fs_get_numeric_index"
+                        } else {
+                            "$fs_set_numeric_index"
+                        })];
+                        self.stats.indices += 1;
+                    }
+                }
+                W::Drop if self.rewrite && args[0].number => self.unbox(args[0], &mut groups),
+                _ => {}
+            }
+            let producer = groups.len();
+            groups.push(code);
+            if produces == 1 {
+                stack.push(Value {
+                    number,
+                    producer,
+                    addition,
+                });
+            }
+            // Do not derive initialization facts from unreachable instructions.
+            // Blocks never export facts, so conditional branches need no merge.
+            if matches!(w, W::Br(_) | W::Return | W::Throw(_)) {
+                ensure!(stack.is_empty(), "branch with live values");
+                assigned.clear();
+            }
+        }
+        ensure!(stack.is_empty(), "implicit result");
+        Ok(groups.into_iter().flatten().collect())
+    }
+}
+
+fn helper(name: &str, mask: u8) -> WatFunction {
+    let mut function = WatFunction::new(helper_name(name, mask).trim_start_matches('$'));
+    for (i, arg) in ["$a", "$b"].iter().enumerate() {
+        function.add_param(
+            *arg,
+            &if mask & (1 << i) != 0 {
+                T::F64
+            } else {
+                T::Anyref
+            },
+        );
+    }
+    let numeric = numeric_result(name);
+    function.add_result(if numeric {
+        T::F64
+    } else if name == "$add" {
+        T::Anyref
+    } else {
+        T::I31Ref
+    });
+    let mut checks = Vec::new();
+    let mut fast = Vec::new();
+    let mut slow = Vec::new();
+    for (i, arg) in ["$a", "$b"].iter().enumerate() {
+        fast.push(W::local_get(*arg));
+        slow.push(W::local_get(*arg));
+        if mask & (1 << i) == 0 {
+            if !checks.is_empty() {
+                checks.extend([
+                    W::local_get(*arg),
+                    W::ref_test(T::r#ref("$Number")),
+                    W::I32And,
+                ]);
+            } else {
+                checks.extend([W::local_get(*arg), W::ref_test(T::r#ref("$Number"))]);
+            }
+            fast.extend([
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+            ]);
+        } else {
+            slow.push(W::call("$new_number"));
+        }
+    }
+    fast.push(operation(name).unwrap());
+    if name == "$add" {
+        fast.push(W::call("$new_number"));
+    } else if !numeric {
+        fast.push(W::RefI31);
+    }
+    fast.push(W::Return);
+    slow.push(W::call(name));
+    if numeric {
+        slow.extend([
+            W::ref_cast(T::r#ref("$Number")),
+            W::struct_get("$Number", "$value"),
+        ]);
+    }
+    slow.push(W::Return);
+    function.add_instructions(checks);
+    function.add_instruction(W::r#if(fast, None));
+    function.add_instructions(slow);
+    function
+}
+
+fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
+    let original = module.get_function("ToInt32").unwrap();
+    let body = original.body.borrow();
+    let prefix = [
+        W::local_get("$target"),
+        W::call("$ToNumber"),
+        W::struct_get("$Number", "$value"),
+        W::local_set("$value"),
+    ];
+    ensure!(
+        original.params == [(Some("$target".into()), T::Anyref)]
+            && original.results == [T::I32]
+            && original.locals.get("$value") == Some(&T::F64)
+            && body.starts_with(&prefix),
+        "ToInt32 conversion contract changed"
+    );
+    // Derive the helper from the actual runtime conversion instead of maintaining
+    // another copy of its modulo, truncation, and nonfinite-value logic. The
+    // generic helper remains unchanged, with no extra call on its slow path.
+    let mut helper = WatFunction::new("fs_number_to_int32");
+    helper.add_param("$value", &T::F64);
+    helper.add_result(T::I32);
+    for (name, ty) in &original.locals {
+        if name != "$value" {
+            helper.add_local_exact(name, ty.clone());
+        }
+    }
+    helper.add_instructions(body[prefix.len()..].to_vec());
+    Ok(helper)
+}
+
+// Fail closed if these runtime helpers acquire a non-Number result (e.g.
+// future BigInt support). The current bodies return fresh Numbers or throw.
+fn check_numeric_returns(input: &[W]) -> Result<()> {
+    for (i, w) in input.iter().enumerate() {
+        match w {
+            W::Return => ensure!(
+                i > 0 && input[i - 1] == W::call("$new_number"),
+                "numeric runtime result changed"
+            ),
+            W::If { then, r#else } => {
+                check_numeric_returns(&then.borrow())?;
+                if let Some(other) = r#else {
+                    check_numeric_returns(&other.borrow())?;
+                }
+            }
+            W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::ReturnCall(_) => {
+                bail!("numeric runtime control flow changed")
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool) -> Result<Stats> {
+    if additions {
+        crate::addition_pairs::check_runtime(module)?;
+    }
+    for name in ["sub", "mul", "div"] {
+        let f = module.get_function(name).unwrap();
+        check_numeric_returns(&f.body.borrow())?;
+        ensure!(
+            matches!(f.body.borrow().last(), Some(W::Throw(_))),
+            "numeric runtime fallthrough changed"
+        );
+    }
+    let calls = module
+        .functions()
+        .iter()
+        .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
+        .collect();
+    let mut structs = BTreeMap::new();
+    for definition in &module.types {
+        let types = match definition {
+            TypeDefinition::Type(n, t) => vec![(n, t)],
+            TypeDefinition::Rec(ts) => ts.iter().map(|(n, t)| (n, t)).collect(),
+        };
+        for (name, ty) in types {
+            if let T::Struct(fields) = ty {
+                structs.insert(name.clone(), fields.len());
+            }
+        }
+    }
+    let mut stats = Stats::default();
+    let mut needed = BTreeSet::new();
+    let mut needed_pairs = BTreeSet::new();
+    for name in names {
+        let Some(function) = module.get_function_mut(name) else {
+            continue;
+        };
+        let mut numbers: BTreeSet<_> = function
+            .locals
+            .iter()
+            .filter(|(_, ty)| **ty == T::Anyref)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let input = function.body.borrow().clone();
+        let mut supported = true;
+        let mut sharing = Sharing::default();
+        loop {
+            let mut pass = Pass {
+                calls: &calls,
+                structs: &structs,
+                numbers: &numbers,
+                unboxed: &numbers,
+                bad: BTreeSet::new(),
+                rewrite: false,
+                needed: BTreeSet::new(),
+                needed_pairs: BTreeSet::new(),
+                additions,
+                stats: Stats::default(),
+                returns: function.results.len(),
+                sharing: Sharing::default(),
+            };
+            if let Err(error) = pass.list(&input, BTreeSet::new()) {
+                *stats.skipped_reasons.entry(error.to_string()).or_default() += 1;
+                supported = false;
+                break;
+            }
+            let previous = numbers.len();
+            let bad = pass.bad;
+            let iteration_sharing = pass.sharing;
+            numbers.retain(|n| !bad.contains(n));
+            if numbers.len() == previous {
+                sharing = iteration_sharing;
+                break;
+            }
+        }
+        if !supported {
+            stats.skipped += 1;
+            continue;
+        }
+        // JAWSM's assignment-result temporaries feeding property stores need
+        // a box anyway. Preserve it along their copy chain so the expression
+        // result can share it. Purely numeric compound assignments still use
+        // f64 storage. Numeric facts are independent of this storage choice.
+        let shared = sharing.connected();
+        let unboxed: BTreeSet<_> = numbers
+            .iter()
+            .filter(|name| !shared.contains(*name))
+            .cloned()
+            .collect();
+        let mut pass = Pass {
+            calls: &calls,
+            structs: &structs,
+            numbers: &numbers,
+            unboxed: &unboxed,
+            bad: BTreeSet::new(),
+            rewrite: true,
+            needed: BTreeSet::new(),
+            needed_pairs: BTreeSet::new(),
+            additions,
+            stats: Stats::default(),
+            returns: function.results.len(),
+            sharing: Sharing::default(),
+        };
+        let output = pass.list(&input, BTreeSet::new())?;
+        function.set_body(output);
+        for name in &unboxed {
+            function.locals.insert(name.clone(), T::F64);
+        }
+        stats.functions += 1;
+        stats.locals += unboxed.len();
+        stats.shared_box_locals += numbers.len() - unboxed.len();
+        stats.arithmetic += pass.stats.arithmetic;
+        stats.comparisons += pass.stats.comparisons;
+        stats.indices += pass.stats.indices;
+        stats.integer_conversions += pass.stats.integer_conversions;
+        stats.removed_boxes += pass.stats.removed_boxes;
+        stats.unboxed_sums += pass.stats.unboxed_sums;
+        needed.extend(pass.needed);
+        needed_pairs.extend(pass.needed_pairs);
+    }
+    for (name, mask) in needed {
+        module.add_function(helper(&name, mask));
+    }
+    for helper in needed_pairs {
+        module.add_function(helper.function());
+    }
+    if stats.integer_conversions != 0 {
+        module.add_function(integer_conversion_helper(module)?);
+    }
+    Ok(stats)
+}

@@ -1,0 +1,642 @@
+//! A closed graph of local ES modules, checked/emitted by TS7 and linked at build time.
+//! No filesystem access or module loader is needed by the resulting Wasm program.
+use anyhow::{Context as _, Result, bail, ensure};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tsrs_ast::{Diagnostic, Kind, Node, SourceFile, SourceFileParseOptions};
+use tsrs_compiler::{Context, EmitOptions, ProgramOptions, new_compiler_host, new_program};
+use tsrs_core::{
+    CompilerOptions, ModuleDetectionKind, ModuleKind, P, ScriptKind, ScriptTarget, Tristate,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    TypeScript,
+    JavaScript,
+}
+
+pub struct Bundle {
+    pub javascript: String,
+    /// Canonical paths of all inputs, including type-only dependencies.
+    pub sources: Vec<PathBuf>,
+    pub runtime_modules: usize,
+}
+
+pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-modules".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _region = region.enter();
+                build(path, language, http)
+            })?
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+struct File {
+    path: PathBuf,
+    source: String,
+    virtual_path: String,
+    dependencies: Vec<(String, usize)>,
+}
+
+#[derive(Default)]
+struct Graph {
+    files: Vec<File>,
+    identities: HashMap<PathBuf, usize>,
+}
+
+fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
+    let file = tsrs_parser::parse_source_file_owned(
+        SourceFileParseOptions {
+            file_name: path.into(),
+            ..Default::default()
+        },
+        source.to_owned(),
+        if language == Language::TypeScript {
+            ScriptKind::TS
+        } else {
+            ScriptKind::JS
+        },
+    );
+    diagnostics(file.diagnostics(), &[])?;
+    if language == Language::JavaScript {
+        diagnostics(file.js_diagnostics(), &[])?;
+    }
+    Ok(file)
+}
+
+#[derive(Clone, Copy, Default)]
+struct Scope {
+    functions: usize,
+    arguments: usize,
+    parent: Option<P<Node>>,
+}
+
+fn walk(
+    node: P<Node>,
+    scope: Scope,
+    visit: &mut impl FnMut(P<Node>, Scope) -> Result<()>,
+) -> Result<()> {
+    visit(node, scope)?;
+    let function = tsrs_ast::is_function_like(node);
+    let depth = Scope {
+        functions: scope.functions + usize::from(function),
+        arguments: scope.arguments + usize::from(function && node.kind() != Kind::ArrowFunction),
+        parent: Some(node),
+    };
+    let mut result = Ok(());
+    node.for_each_child(&mut |child| {
+        result = walk(child, depth, visit);
+        result.is_err()
+    });
+    result
+}
+
+fn diagnostics(items: &[P<Diagnostic>], files: &[File]) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let messages = items
+        .iter()
+        .map(|d| {
+            let location = d
+                .file()
+                .map(|file| {
+                    let path = files
+                        .iter()
+                        .find(|f| f.virtual_path == file.file_name())
+                        .map(|f| f.path.display().to_string())
+                        .unwrap_or_else(|| file.file_name().into());
+                    let pos = d.pos().unwrap_or(0) as usize;
+                    let line = file
+                        .text()
+                        .as_bytes()
+                        .get(..pos)
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count()
+                        + 1;
+                    format!("{path}:{line}: ")
+                })
+                .unwrap_or_default();
+            let mut message = tsrs_compiler::diagnosticwriter::flatten_diagnostic_message(*d, "\n");
+            for (id, file) in files.iter().enumerate().rev() {
+                let path = file.path.to_string_lossy();
+                message = message
+                    .replace(&file.virtual_path, &path)
+                    .replace(&format!("./module_{id}"), &path);
+            }
+            format!("{location}{message}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    bail!(
+        "TypeScript {} rejected the module graph:\n{messages}",
+        crate::typescript_version()
+    )
+}
+
+fn property_name(node: P<Node>, parent: Option<P<Node>>) -> bool {
+    parent.is_some_and(|p| match p.kind() {
+        Kind::PropertyAccessExpression
+        | Kind::PropertyAssignment
+        | Kind::PropertyDeclaration
+        | Kind::PropertySignature
+        | Kind::MethodDeclaration
+        | Kind::MethodSignature
+        | Kind::GetAccessor
+        | Kind::SetAccessor => p.name() == Some(node),
+        Kind::ImportSpecifier => p.as_import_specifier().property_name() == Some(node),
+        Kind::ExportSpecifier => p.as_export_specifier().name == node,
+        _ => false,
+    })
+}
+
+impl Graph {
+    fn load(&mut self, path: &Path, language: Language) -> Result<usize> {
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("reading module {}", path.display()))?;
+        if let Some(&id) = self.identities.get(&path) {
+            return Ok(id);
+        }
+        let source = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        for directive in ["@ts-ignore", "@ts-nocheck", "@ts-expect-error"] {
+            ensure!(
+                !source.contains(directive),
+                "{}: diagnostic suppression {directive} is unsupported",
+                path.display()
+            );
+        }
+        let ast = parse(&path.to_string_lossy(), &source, language)?;
+        ensure!(
+            ast.referenced_files().is_empty()
+                && ast.type_reference_directives().is_empty()
+                && ast.lib_reference_directives.get().is_empty(),
+            "{}: triple-slash references are unsupported; use local import type declarations",
+            path.display()
+        );
+        let mut specifiers = vec![];
+        walk(ast.as_node(), Scope::default(), &mut |node, depth| {
+            match node.kind() {
+                Kind::ImportDeclaration => {
+                    let import = node.as_import_declaration();
+                    ensure!(
+                        import.attributes().is_none(),
+                        "import attributes are unsupported"
+                    );
+                    if let Some(clause) = import.import_clause {
+                        let clause = clause.as_import_clause();
+                        ensure!(
+                            clause.phase_modifier.get() != Kind::DeferKeyword,
+                            "deferred imports are unsupported"
+                        );
+                        ensure!(
+                            !clause
+                                .named_bindings
+                                .is_some_and(|n| n.kind() == Kind::NamespaceImport),
+                            "namespace imports are not yet supported; use named imports"
+                        );
+                    }
+                    specifiers.push(import.module_specifier);
+                }
+                Kind::ExportDeclaration => {
+                    let export = node.as_export_declaration();
+                    ensure!(
+                        export.attributes.is_none(),
+                        "export attributes are unsupported"
+                    );
+                    ensure!(
+                        !export
+                            .export_clause
+                            .is_some_and(|n| n.kind() == Kind::NamespaceExport),
+                        "namespace re-exports are not yet supported; use named re-exports"
+                    );
+                    if let Some(specifier) = export.module_specifier {
+                        specifiers.push(specifier);
+                    }
+                }
+                Kind::ImportEqualsDeclaration => {
+                    bail!("import = require is unsupported; use ES import declarations")
+                }
+                Kind::ExportAssignment if node.as_export_assignment().is_export_equals => {
+                    bail!("export = is unsupported; use ES exports")
+                }
+                Kind::ImportType => bail!(
+                    "import() type queries are not yet supported; use import type declarations"
+                ),
+                Kind::MetaProperty
+                    if node.as_meta_property().keyword_token == Kind::ImportKeyword =>
+                {
+                    bail!("import.meta is not yet supported")
+                }
+                Kind::ModuleDeclaration => {
+                    bail!("namespace declarations and module augmentation are not yet supported")
+                }
+                Kind::AwaitExpression if depth.functions == 0 => {
+                    bail!("top-level await is not yet supported; use an async function")
+                }
+                Kind::CallExpression
+                    if node.as_call_expression().expression.kind() == Kind::ImportKeyword =>
+                {
+                    bail!("dynamic import() is not yet supported; use static local imports")
+                }
+                Kind::Identifier
+                    if !property_name(node, depth.parent)
+                        && (matches!(
+                            node.text(),
+                            "require" | "exports" | "eval" | "__createBinding" | "__exportStar"
+                        ) || node.text().starts_with("__ferroscript_bundle_")) =>
+                {
+                    bail!(
+                        "identifier {:?} is reserved in the module subset",
+                        node.text()
+                    )
+                }
+                Kind::Identifier
+                    if node.text() == "arguments"
+                        && depth.arguments == 0
+                        && !property_name(node, depth.parent) =>
+                {
+                    bail!("module-level arguments is unavailable")
+                }
+                Kind::ForOfStatement
+                    if depth.functions == 0
+                        && node.as_for_in_or_of_statement().await_modifier.is_some() =>
+                {
+                    bail!("top-level for-await is not yet supported")
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+        .with_context(|| format!("module {}", path.display()))?;
+        let id = self.files.len();
+        self.identities.insert(path.clone(), id);
+        let suffix = if path.to_string_lossy().ends_with(".d.ts") {
+            "d.ts"
+        } else if language == Language::TypeScript {
+            "ts"
+        } else {
+            "js"
+        };
+        self.files.push(File {
+            path: path.clone(),
+            source: source.clone(),
+            virtual_path: format!("/ferroscript/module_{id}.{suffix}"),
+            dependencies: vec![],
+        });
+        let mut replacements = vec![];
+        for specifier in specifiers {
+            ensure!(
+                specifier.kind() == Kind::StringLiteral,
+                "module specifier must be a string literal"
+            );
+            let target = resolve(&path, specifier.text())?;
+            let language = if target.extension().is_some_and(|e| e == "ts") {
+                Language::TypeScript
+            } else {
+                Language::JavaScript
+            };
+            let dependency = self.load(&target, language)?;
+            let name = format!("./module_{dependency}");
+            self.files[id].dependencies.push((name.clone(), dependency));
+            replacements.push((
+                tsrs_scanner::skip_trivia(
+                    &source,
+                    specifier.pos().expect_source("parsed specifier"),
+                ) as usize,
+                specifier.end().expect_source("parsed specifier") as usize,
+                serde_json::to_string(&name)?,
+            ));
+        }
+        // Resolve once, then give the checker and emitter the exact same graph.
+        // Virtual IDs also collapse symlink aliases and disambiguate foo.ts/foo.js.
+        replacements.sort_by_key(|r| std::cmp::Reverse(r.0));
+        for (start, end, replacement) in replacements {
+            ensure!(
+                self.files[id].source.get(start..end).is_some(),
+                "invalid module specifier span"
+            );
+            self.files[id]
+                .source
+                .replace_range(start..end, &replacement);
+        }
+        Ok(id)
+    }
+}
+
+fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
+    ensure!(
+        specifier.starts_with("./") || specifier.starts_with("../"),
+        "{}: only local relative imports are supported, got {specifier:?}",
+        importer.display()
+    );
+    ensure!(
+        !specifier.contains(['?', '#', '\\']),
+        "unsupported module specifier {specifier:?}"
+    );
+    let path = importer.parent().unwrap().join(specifier);
+    if path.extension().is_some() {
+        ensure!(
+            path.extension().is_some_and(|e| e == "ts" || e == "js"),
+            "unsupported module extension: {specifier}"
+        );
+        if path.is_file() {
+            return Ok(path);
+        }
+        // TS projects often spell imports with the emitted .js extension.
+        if path.extension().is_some_and(|e| e == "js") && path.with_extension("ts").is_file() {
+            return Ok(path.with_extension("ts"));
+        }
+        bail!(
+            "{}: module {specifier:?} does not exist",
+            importer.display()
+        );
+    }
+    let candidates = [
+        path.with_extension("ts"),
+        path.with_extension("js"),
+        path.join("index.ts"),
+        path.join("index.js"),
+    ];
+    let matches: Vec<_> = candidates.into_iter().filter(|p| p.is_file()).collect();
+    ensure!(
+        matches.len() == 1,
+        "{}: module {specifier:?} is {} (use an explicit .ts or .js path)",
+        importer.display(),
+        if matches.is_empty() {
+            "missing"
+        } else {
+            "ambiguous"
+        }
+    );
+    Ok(matches.into_iter().next().unwrap())
+}
+
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "CompilerOptions has private fields"
+)]
+fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("reading {}", path.display()))?;
+    let path = canonical.as_path();
+    let source =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let ast = parse(&path.to_string_lossy(), &source, language)?;
+    walk(ast.as_node(), Scope::default(), &mut |node, _| {
+        ensure!(
+            !(node.kind() == Kind::CallExpression
+                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
+            "dynamic import() is not yet supported; use static local imports"
+        );
+        Ok(())
+    })?;
+    if !tsrs_ast::is_external_module(ast) {
+        return Ok(Bundle {
+            javascript: if language == Language::TypeScript {
+                crate::checked_javascript(&source, http)?
+            } else {
+                source
+            },
+            sources: vec![path.canonicalize()?],
+            runtime_modules: 0,
+        });
+    }
+    let mut graph = Graph::default();
+    graph.load(path, language)?;
+    let host_types = if http {
+        format!(
+            "{}\n{}",
+            include_str!("script.d.ts"),
+            include_str!("http/host.d.ts")
+        )
+    } else {
+        include_str!("script.d.ts").into()
+    };
+    let fs = tsrs_vfs::vfstest::from_map(
+        graph
+            .files
+            .iter()
+            .map(|f| (f.virtual_path.as_str(), f.source.as_str()))
+            .chain(std::iter::once((
+                "/ferroscript/host.d.ts",
+                host_types.as_str(),
+            ))),
+        true,
+    );
+    let host = new_compiler_host(
+        "/ferroscript",
+        Arc::new(tsrs_vfs::bundled::wrap_fs(fs)),
+        &tsrs_vfs::bundled::lib_path(),
+        None,
+        None,
+        None,
+    );
+    let mut options = CompilerOptions::default();
+    options.strict = Tristate::True;
+    options.no_unchecked_indexed_access = Tristate::True;
+    options.exact_optional_property_types = Tristate::True;
+    options.no_emit_on_error = Tristate::True;
+    options.allow_js = Tristate::True;
+    options.module = ModuleKind::COMMON_JS;
+    options.module_detection = ModuleDetectionKind::Force;
+    options.target = ScriptTarget::ES2024;
+    options.lib = Some(vec!["lib.es2024.d.ts".into()]);
+    options.out_dir = "/ferroscript/output".into();
+    let config = tsrs_tsoptions::new_parsed_command_line(
+        P::new(options),
+        vec![
+            graph.files[0].virtual_path.clone(),
+            "/ferroscript/host.d.ts".into(),
+        ],
+        vec![],
+        Default::default(),
+    );
+    let mut options = ProgramOptions::new(P::new(config), host);
+    options.single_threaded = Tristate::True;
+    let program = new_program(options);
+    let context = Context::default();
+    let checked = crate::frontend::Checked {
+        program,
+        context,
+        file: program
+            .get_source_file(&graph.files[0].virtual_path)
+            .context("missing entry module")?,
+    };
+    let mut errors = program.get_syntactic_diagnostics(&checked.context, None);
+    errors.extend(program.get_program_diagnostics());
+    errors.extend(program.get_global_diagnostics(&checked.context));
+    errors.extend(program.get_semantic_diagnostics(&checked.context, None));
+    // Plain JS is not subjected to TS's type rules, but its import/export links
+    // and attempts to assign imported bindings must still be checked statically.
+    for file in program
+        .get_source_files()
+        .iter()
+        .copied()
+        .filter(|f| f.script_kind.get() == ScriptKind::JS)
+    {
+        let spans: Vec<_> = file
+            .statements
+            .nodes()
+            .iter()
+            .filter(|s| matches!(s.kind(), Kind::ImportDeclaration | Kind::ExportDeclaration))
+            .map(|s| {
+                (
+                    s.pos().expect_source("parsed declaration"),
+                    s.end().expect_source("parsed declaration"),
+                )
+            })
+            .collect();
+        let mut checker = program.get_type_checker_for_file(&checked.context, file);
+        errors.extend(
+            checker
+                .get_diagnostics_exported(&checked.context, file)
+                .into_iter()
+                .filter(|d| {
+                    d.code() == 2632
+                        || d.pos().is_some_and(|p| {
+                            spans.iter().any(|&(start, end)| p >= start && p < end)
+                        })
+                }),
+        );
+    }
+    diagnostics(&errors, &graph.files)?;
+    // Emit the checked graph once, rather than repeating compiler work for each file.
+    let outputs = Mutex::new(HashMap::new());
+    let write = |name: &str, text: &str, data: &mut tsrs_compiler::WriteFileData| {
+        if name.ends_with(".js") {
+            let file = data
+                .source_file
+                .ok_or_else(|| "missing emitted source identity".to_owned())?;
+            outputs
+                .lock()
+                .unwrap()
+                .insert(file.file_name().to_owned(), text.to_owned());
+        }
+        Ok(())
+    };
+    let result = program.emit(
+        &checked.context,
+        &EmitOptions {
+            write_file: Some(&write),
+            ..Default::default()
+        },
+    );
+    diagnostics(&result.diagnostics, &graph.files)?;
+    ensure!(!result.emit_skipped, "module emission skipped");
+    let mut outputs = outputs.into_inner().unwrap();
+    let mut javascript = vec![None; graph.files.len()];
+    let mut edges = vec![vec![]; graph.files.len()];
+    for (id, file) in graph.files.iter().enumerate() {
+        let Some(emitted) = outputs.remove(&file.virtual_path) else {
+            continue;
+        };
+        let ast = parse("/ferroscript/emitted.js", &emitted, Language::JavaScript)?;
+        walk(ast.as_node(), Scope::default(), &mut |node, _| {
+            if node.kind() == Kind::CallExpression {
+                let call = node.as_call_expression();
+                if call.expression.kind() == Kind::Identifier && call.expression.text() == "require"
+                {
+                    let args = call.arguments.nodes();
+                    ensure!(
+                        args.len() == 1 && args[0].kind() == Kind::StringLiteral,
+                        "unexpected dynamic require in emitted module"
+                    );
+                    let dependency = file
+                        .dependencies
+                        .iter()
+                        .find(|(name, _)| name == args[0].text())
+                        .map(|&(_, id)| id)
+                        .context("emitter introduced an unknown dependency")?;
+                    if !edges[id].contains(&dependency) {
+                        edges[id].push(dependency);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        javascript[id] = Some(emitted);
+    }
+    let mut order = vec![];
+    let mut state = vec![0; graph.files.len()];
+    let mut stack = vec![];
+    order_modules(0, &graph.files, &edges, &mut state, &mut stack, &mut order)?;
+    let mut output = String::from("\"use strict\";\n(function () {\n");
+    for &id in &order {
+        ensure!(
+            javascript[id].is_some(),
+            "{} is a declaration-only module used at runtime",
+            graph.files[id].path.display()
+        );
+        output.push_str(&format!(
+            "var __ferroscript_bundle_{id} = Object.create(null);\n"
+        ));
+    }
+    for &id in &order {
+        output.push_str("(function (require, exports) {\n\"use strict\";\n");
+        output.push_str(javascript[id].as_ref().unwrap());
+        output.push_str("\n})(function (name) {\n");
+        for (name, dependency) in &graph.files[id].dependencies {
+            if edges[id].contains(dependency) {
+                output.push_str(&format!(
+                    "if (name === {}) return __ferroscript_bundle_{dependency};\n",
+                    serde_json::to_string(name)?
+                ));
+            }
+        }
+        output.push_str(&format!(
+            "throw new Error('Unknown bundled module');\n}}, __ferroscript_bundle_{id});\n"
+        ));
+    }
+    output.push_str("})();\n");
+    Ok(Bundle {
+        javascript: output,
+        sources: graph.files.into_iter().map(|f| f.path).collect(),
+        runtime_modules: order.len(),
+    })
+}
+
+fn order_modules(
+    id: usize,
+    files: &[File],
+    edges: &[Vec<usize>],
+    state: &mut [u8],
+    stack: &mut Vec<usize>,
+    order: &mut Vec<usize>,
+) -> Result<()> {
+    if state[id] == 2 {
+        return Ok(());
+    }
+    if state[id] == 1 {
+        let cycle = stack
+            .iter()
+            .copied()
+            .chain(std::iter::once(id))
+            .map(|id| files[id].path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        bail!("runtime module cycle is not yet supported: {cycle}");
+    }
+    state[id] = 1;
+    stack.push(id);
+    for &dependency in &edges[id] {
+        order_modules(dependency, files, edges, state, stack, order)?;
+    }
+    stack.pop();
+    state[id] = 2;
+    order.push(id);
+    Ok(())
+}

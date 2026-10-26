@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/tc39/test262",
+  "revision": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+  "archive_sha256": "6db8566044d1a3f5a68aac87806e09b2fe5d21f5869f3a74cfd8b7236ebaf5c8",
+  "parseTestRecord_sha256": "d8c2e68f0dc49991cf1f01151b3c0c0975a292ff595390dfc972f05157a94bf7",
+  "monkeyYaml_sha256": "7a694159fd84ec3e88660d6a3f0d7d3330274c1c3d3d0737e7f42c911a83bce3"
+}

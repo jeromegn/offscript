@@ -1,0 +1,327 @@
+function __fsLower(text) {
+  if (__native.ascii_lower) return __native.ascii_lower(text);
+  var parts=[],start=0;
+  for(var i=0;i<text.length;i++){var c=text.charCodeAt(i);if(c>=65&&c<=90){parts.push(text.slice(start,i));parts.push(String.fromCharCode(c+32));start=i+1;}}
+  if(!parts.length)return text;parts.push(text.slice(start));return parts.join('');
+}
+function __fsHeaderName(name) {
+  name = __fsLower('' + name); if (!name.length) throw new TypeError('Empty header name');
+  var extra = "!#$%&'*+-.^_`|~";
+  for (var i = 0; i < name.length; i++) { var c = name.charCodeAt(i); if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || extra.indexOf(name[i]) >= 0)) throw new TypeError('Invalid header name'); }
+  return name;
+}
+function __fsHeaderValue(value) {
+  value = '' + value;
+  for (var i = 0; i < value.length; i++) { var c = value.charCodeAt(i); if (c === 0 || c === 10 || c === 13 || c > 255) throw new TypeError('Invalid header value'); }
+  var start = 0, end = value.length;
+  while (start < end && (value[start] === ' ' || value[start] === '\t')) start++;
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--;
+  if (start === 0 && end === value.length) return value;
+  return value.slice(start, end);
+}
+// Choose the Wasm primitives once; coercion and user-visible errors stay in JS.
+if (__native.header_name) {
+  var __fsNativeHeaderName = __native.header_name;
+  __fsHeaderName = function (name) {
+    var result = __fsNativeHeaderName(typeof name === 'string' ? name : '' + name);
+    if (result === undefined) throw new TypeError('Invalid header name');
+    if (!result.length) throw new TypeError('Empty header name');
+    return result;
+  };
+}
+if (__native.header_value) {
+  var __fsNativeHeaderValue = __native.header_value;
+  __fsHeaderValue = function (value) {
+    var result = __fsNativeHeaderValue(typeof value === 'string' ? value : '' + value);
+    if (result === undefined) throw new TypeError('Invalid header value');
+    return result;
+  };
+}
+function Headers(init) {
+  this._pairs = [];
+  if (init instanceof Headers) init = init._pairs;
+  if (Array.isArray(init)) for (var i = 0; i < init.length; i++) { if (init[i].length !== 2) throw new TypeError('Header pair'); this.append(init[i][0], init[i][1]); }
+  else if (init !== undefined && init !== null) { var keys = Object.keys(init); for (var j = 0; j < keys.length; j++) this.append(keys[j], init[keys[j]]); }
+}
+// Transport metadata is freshly owned, never shared with another Headers.
+// It still goes through normalization (including trimming), without repeating
+// public constructor coercion and allocating a second set of pair arrays.
+function __fsIncomingHeaders(pairs) {
+  var headers = Object.create(Headers.prototype);
+  for (var i = 0; i < pairs.length; i++) {
+    pairs[i][0] = __fsHeaderName(pairs[i][0]); pairs[i][1] = __fsHeaderValue(pairs[i][1]);
+  }
+  headers._pairs = pairs; return headers;
+}
+Headers.prototype.append = function (name, value) { this._pairs.push([__fsHeaderName(name), __fsHeaderValue(value)]); };
+Headers.prototype.get = function (name) { name = __fsHeaderName(name); var value = null; for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] === name) value = value === null ? this._pairs[i][1] : value + ', ' + this._pairs[i][1]; return value; };
+Headers.prototype.has = function (name) { return this.get(name) !== null; };
+Headers.prototype.delete = function (name) { name = __fsHeaderName(name); var next = []; for (var i = 0; i < this._pairs.length; i++) if (this._pairs[i][0] !== name) next.push(this._pairs[i]); this._pairs = next; };
+Headers.prototype.set = function (name, value) { name = __fsHeaderName(name); value = __fsHeaderValue(value); this.delete(name); this._pairs.push([name, value]); };
+Headers.prototype.forEach = function (fn) { var seen = {}; for (var i = 0; i < this._pairs.length; i++) { var key = this._pairs[i][0]; if (!seen['$' + key]) { seen['$' + key] = true; fn(this.get(key), key, this); } } };
+function AbortSignal() { this._aborted = false; this._reason = undefined; this._listeners = []; this._algorithms = []; this.onabort = null; }
+Object.defineProperty(AbortSignal.prototype, 'aborted', { get: function () { return this._aborted; } });
+Object.defineProperty(AbortSignal.prototype, 'reason', { get: function () { return this._reason; } });
+AbortSignal.prototype.addEventListener = function (type, fn, options) {
+  if (type !== 'abort' || fn === null || fn === undefined) return;
+  for (var i = 0; i < this._listeners.length; i++) if (this._listeners[i].callback === fn) return;
+  this._listeners.push({callback: fn, once: !!(options && options.once)});
+};
+AbortSignal.prototype.removeEventListener = function (type, fn) { if (type !== 'abort') return; var next = []; for (var i = 0; i < this._listeners.length; i++) if (this._listeners[i].callback !== fn) next.push(this._listeners[i]); this._listeners = next; };
+AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
+function AbortController() { this.signal = new AbortSignal(); }
+function __fsAbortEvent(s) {
+  var listeners = s._listeners.slice(), event = {type:'abort', target:s, currentTarget:s};
+  for (var i = 0; i < listeners.length; i++) {
+    var listener = listeners[i]; if (s._listeners.indexOf(listener) < 0) continue;
+    if (listener.once) s.removeEventListener('abort',listener.callback);
+    try { if (typeof listener.callback === 'function') listener.callback.call(s,event); else if (listener.callback && typeof listener.callback.handleEvent === 'function') listener.callback.handleEvent(event); } catch (error) {}
+  }
+  if (typeof s.onabort === 'function') { try { s.onabort.call(s,event); } catch (error) {} }
+}
+AbortController.prototype.abort = function (reason) {
+  var s = this.signal; if (s.aborted) return;
+  reason = reason === undefined ? new DOMException('The operation was aborted', 'AbortError') : reason;
+  s._aborted = true; s._reason = reason;
+  var dependents = s._algorithms.slice(); s._algorithms = [];
+  // Mark every dependent before dispatching any abort event. Source listeners
+  // see the final state, and source events precede dependent events (DOM).
+  var pending = [];
+  for (var a=0;a<dependents.length;a++) {
+    var dependent=dependents[a];
+    if (!dependent.aborted) { dependent._aborted=true;dependent._reason=reason;pending.push(dependent);if(dependent._cleanup)dependent._cleanup(); }
+  }
+  if(s._cleanup)s._cleanup();
+  __fsAbortEvent(s);
+  for(var n=0;n<pending.length;n++)__fsAbortEvent(pending[n]);
+};
+function __fsBody(id, initial, done) { this._id = id; this._owner = __fsOwner; this._queue = []; if (initial && initial.byteLength) this._queue.push(initial); this._done = done; this._error = null; this._errored = false; this._cleanup = null; this._waiting = null; this._disturbed = false; this.locked = false; }
+__fsBody.prototype.getReader = function (options) {
+  if (options !== undefined) throw new TypeError('Reader options unsupported');
+  if (this.locked) throw new TypeError('Body locked'); this.locked = true; var self = this, released = false;
+  return {
+    read: function () { return released ? Promise.reject(new TypeError('Reader released')) : self._read(); },
+    cancel: function (reason) { return released ? Promise.reject(new TypeError('Reader released')) : self.cancel(reason); },
+    releaseLock: function () { if (self._waiting) throw new TypeError('Read pending'); if (!released) { self.locked = false; released = true; } }
+  };
+};
+function __fsTakeChunk(body) {
+  var chunk = body._queue[0];
+  if (chunk.byteLength > 65536) { body._queue[0] = chunk.slice(65536); return chunk.slice(0, 65536); }
+  body._queue.shift(); return chunk;
+}
+__fsBody.prototype._read = function () {
+  var self = this; self._disturbed = true;
+  if (self._errored) return Promise.reject(self._error);
+  if (self._queue.length) return Promise.resolve({ value: __fsTakeChunk(self), done: false });
+  if (self._done) return Promise.resolve({ value: undefined, done: true });
+  if (self._waiting) return Promise.reject(new TypeError('Concurrent body read'));
+  return new Promise(function (resolve, reject) {
+    self._waiting = [resolve, reject];
+    if (self._source) __fsSourcePull(self); else __fsEmit(3, self._id, 0, null, null);
+  });
+};
+function __fsBodyCleanup(body) { if (body._cleanup) { var cleanup = body._cleanup; body._cleanup = null; cleanup(); } }
+__fsBody.prototype.cancel = function (reason) {
+  __fsBodyCleanup(this); this._disturbed = true; this._done = true; this._queue = [];
+  if (this._waiting) { this._waiting[0]({ done: true }); this._waiting = null; }
+  if (this._id) { __fsEmit(4, this._id, 0, null, null); delete __fsBodies[this._id]; }
+  var source = this._source;
+  return Promise.resolve().then(function () { if (source && source.cancel) return source.cancel(reason); });
+};
+function __fsSourceDeliver(body) {
+  var waiting = body._waiting;
+  if (!waiting) return;
+  if (body._errored) { body._waiting = null; waiting[1](body._error); }
+  else if (body._queue.length) { body._waiting = null; waiting[0]({ value: __fsTakeChunk(body), done: false }); }
+  else if (body._done) { body._waiting = null; waiting[0]({ done: true }); }
+}
+function __fsSourcePull(body) {
+  if (!body._started || body._done || body._errored || !body._waiting) return;
+  if (body._pulling) { body._pullAgain = true; return; }
+  if (!body._source.pull) return;
+  body._pulling = true;
+  Promise.resolve().then(function () { return body._source.pull(body._controller); }).then(function () {
+    body._pulling = false;
+    if (body._pullAgain) { body._pullAgain = false; __fsSourcePull(body); }
+  }, function (error) { body._pulling = false; body._controller.error(error); });
+}
+// Deliberately bounded byte-stream subset: one queued ByteBuffer, default reader,
+// start/pull/cancel, and controller enqueue/close/error. No BYOB or custom strategy.
+function ReadableStream(source, strategy) {
+  source = source || {};
+  if (strategy !== undefined || source.type !== undefined) throw new TypeError('Stream strategy/type unsupported');
+  __fsBody.call(this, 0, null, false); var self = this;
+  self._source = source; self._started = false; self._pulling = false; self._pullAgain = false;
+  var controller = {
+    enqueue: function (bytes) {
+      if (self._done || self._errored) throw new TypeError('Stream closed');
+      if (!(bytes instanceof ByteBuffer)) throw new TypeError('Stream chunks must be ByteBuffer');
+      if (self._queue.length) throw new RangeError('Stream producer exceeded backpressure');
+      self._queue.push(bytes); __fsSourceDeliver(self);
+    },
+    close: function () { if (self._done) throw new TypeError('Stream closed'); self._done = true; __fsSourceDeliver(self); },
+    error: function (error) { self._errored = true; self._error = error; self._queue = []; __fsSourceDeliver(self); }
+  };
+  Object.defineProperty(controller, 'desiredSize', { get: function () { return self._done ? 0 : 1 - self._queue.length; } });
+  self._controller = controller;
+  Promise.resolve(source.start ? source.start(controller) : undefined).then(function () { self._started = true; __fsSourcePull(self); }, controller.error);
+}
+ReadableStream.prototype = Object.create(__fsBody.prototype);
+function __fsConsume(object) {
+  if (object.bodyUsed || object.body.locked) return Promise.reject(new TypeError('Body already consumed'));
+  var reader = object.body.getReader(), parts = [], length = 0;
+  function next() { return reader.read().then(function (chunk) { if (chunk.done) return ByteBuffer.concat(parts); length += chunk.value.byteLength; if (length > 16777216) { reader.cancel(); throw new RangeError('Buffered body limit'); } parts.push(chunk.value); return next(); }); }
+  return next();
+}
+function Request(url, init) {
+  init = init || {}; this.url = '' + url; this.method = init.method || 'GET'; this.headers = new Headers(init.headers); this.signal = init.signal || new AbortSignal();
+  this.body = __fsMakeBody(init.body);
+}
+function __fsIncomingRequest(url, method, headers, body) {
+  var request = Object.create(Request.prototype);
+  request.url = url; request.method = method; request.headers = __fsIncomingHeaders(headers);
+  request.signal = new AbortSignal(); request.body = body; return request;
+}
+function __fsIncomingResponse(status, headers, body) {
+  var response = Object.create(Response.prototype);
+  response.status = status; response.ok = status >= 200 && status < 300;
+  response.headers = __fsIncomingHeaders(headers); response.body = body; return response;
+}
+function __fsMakeBody(value) {
+  if (value instanceof __fsBody) return value;
+  if (value === undefined || value === null) return new __fsBody(0, null, true);
+  if (!(value instanceof ByteBuffer)) value = __fsEncoder.encode('' + value);
+  return new __fsBody(0, value, true);
+}
+Request.prototype.bytes = function () { return __fsConsume(this); };
+Request.prototype.text = function () { return this.bytes().then(function (b) { return __fsDecoder.decode(b); }); };
+Request.prototype.json = function () { return this.text().then(function (text) { return JSON.parse(text); }); };
+function Response(body, init) {
+  init = init || {}; this.status = init.status === undefined ? 200 : init.status;
+  if (this.status < 200 || this.status > 599 || this.status !== Math.floor(this.status)) throw new RangeError('Response status');
+  if ((this.status === 204 || this.status === 205 || this.status === 304) && body !== undefined && body !== null) throw new TypeError('Status forbids a response body');
+  this.headers = new Headers(init.headers); this.body = __fsMakeBody(body); this.ok = this.status >= 200 && this.status < 300;
+  if (typeof body === 'string' && !this.headers.has('content-type')) this.headers.set('content-type', 'text/plain;charset=UTF-8');
+}
+Object.defineProperty(Request.prototype, 'bodyUsed', { get: function () { return this.body._disturbed; } });
+Object.defineProperty(Response.prototype, 'bodyUsed', { get: function () { return this.body._disturbed; } });
+Response.prototype.bytes = Request.prototype.bytes;
+Response.prototype.text = Request.prototype.text;
+Response.prototype.json = Request.prototype.json;
+Response.json = function (value, init) { var text = JSON.stringify(value); if (text === undefined) throw new TypeError('Value is not JSON serializable'); var r = new Response(text, init); if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json'); return r; };
+function serve(handler) { if (typeof handler !== 'function' || __fsHandler !== null) throw new TypeError('One handler required'); __fsHandler = handler; }
+function __fsReady() { return typeof __fsHandler === 'function'; }
+function __fsBufferedChunk(body) {
+  // The emit operation immediately copies into transport-owned storage, so
+  // a sole chunk needs no intermediate concatenation or exposed alias.
+  var chunks = body._queue;
+  return chunks.length === 0 ? null : chunks.length === 1 ? chunks[0] : ByteBuffer.concat(chunks);
+}
+var __fsEmptyPacketMetadata;
+function __fsEmit(kind, id, aux, meta, body) {
+  if (__native.emit_compact) {
+    var url, method, headers, complete = -1, error, delay;
+    if (kind === 1 || kind === 2) { headers = meta.headers; complete = meta.complete ? 1 : 0; }
+    if (kind === 2) { url = meta.url; method = meta.method; }
+    if (kind === 6) error = meta.error;
+    if (kind === 9) delay = meta.delay;
+    __native.emit_compact(kind, id, aux, url, method, headers, complete, error, delay,
+      body ? body._data : undefined, body ? body._offset : 0, body ? body.byteLength : 0);
+    return;
+  }
+  if (!meta && !__fsEmptyPacketMetadata) __fsEmptyPacketMetadata = __fsEncoder.encode('{}');
+  var metadata = meta ? __fsEncoder.encode(JSON.stringify(meta)) : __fsEmptyPacketMetadata;
+  __native.emit(kind, id, aux, metadata._data, metadata._offset, metadata.byteLength,
+    body ? body._data : metadata._data, body ? body._offset : 0, body ? body.byteLength : 0);
+}
+function fetch(url, init) {
+  var request = url instanceof Request ? url : new Request(url, init), owner = __fsOwner;
+  if (!owner || !__fsRequests[owner]) return Promise.reject(new Error('fetch requires an active HTTP request'));
+  if (request.signal.aborted) return Promise.reject(request.signal.reason);
+  if (request.bodyUsed || request.body.locked) return Promise.reject(new TypeError('Body already consumed'));
+  var id;
+  do { id = __fsNextId; __fsNextId += 2; if (__fsNextId >= 2147483647) __fsNextId = 1; }
+  while (__fsPending[id] || __fsBodies[id] || __fsResponses[id]);
+  request.body._disturbed = true;
+  return new Promise(function (resolve, reject) {
+    function cleanup() { request.signal.removeEventListener('abort', abort); }
+    __fsPending[id] = [resolve, reject, owner, cleanup];
+    function abort() {
+      if (__fsPending[id]) { delete __fsPending[id]; reject(request.signal.reason); }
+      var body = __fsBodies[id];
+      if (body) { body._errored = true; body._error = request.signal.reason; if (body._waiting) { body._waiting[1](body._error); body._waiting = null; } delete __fsBodies[id]; }
+      var upload = __fsResponses[id]; delete __fsResponses[id]; if (upload) upload.cancel();
+      __fsEmit(4, id, 0, null, null); cleanup();
+    }
+    request.signal.addEventListener('abort', abort);
+    var size = 0, input = request.body;
+    for (var i = 0; i < input._queue.length; i++) size += input._queue[i].byteLength;
+    var complete = input._done && size <= 65536, bytes = null;
+    if (complete) { bytes = __fsBufferedChunk(input); input._queue = []; }
+    else { var reader = input.getReader(); reader._owner = owner; __fsResponses[id] = reader; }
+    __fsEmit(2, id, owner, { url: request.url, method: request.method, headers: request.headers._pairs, complete: complete }, bytes);
+  });
+}
+function __fsSendResponse(id, response) {
+  if (!(response instanceof Response)) throw new TypeError('Handler must return Response');
+  if (response.bodyUsed || response.body.locked) throw new TypeError('Response body consumed');
+  var body = response.body; if (body._errored) throw body._error;
+  var size = 0; for (var i = 0; i < body._queue.length; i++) size += body._queue[i].byteLength;
+  if (body._done && size <= 65536) { var bytes = __fsBufferedChunk(body); body._disturbed = true; body._queue = []; delete __fsRequests[id]; __fsEmit(1, id, response.status, { headers: response.headers._pairs, complete: true }, bytes); }
+  else { var reader = body.getReader(); reader._owner = id; __fsResponses[id] = reader; __fsEmit(1, id, response.status, { headers: response.headers._pairs, complete: false }, null); }
+}
+function __fsFail(id, error) {
+  delete __fsRequests[id];
+  var message = 'Guest error';
+  if (error !== null && error !== undefined && typeof error.message === 'string') message = error.message;
+  else if (typeof error === 'string' || typeof error === 'number' || typeof error === 'boolean') message = '' + error;
+  __fsEmit(6, id, 0, { error: message }, null);
+}
+function __fsEvent(data) {
+  __fsTimerNesting = 0;
+  var wireKind = __native.u32(data, 0), kind = wireKind & 2147483647, id = __native.u32(data, 4), aux = __native.u32(data, 8);
+  var ml = __native.u32(data, 12), bl = __native.u32(data, 16);
+  var meta;
+  if (__native.packet_meta && wireKind > 2147483647) meta = __native.packet_meta(data);
+  else { var json = JSON.parse(__fsDecoder.decode(__fsView(data, 20, ml))); meta = [json.url,json.method,json.headers,json.complete,json.error,json.delay]; }
+  var bytes = bl ? __fsView(data, 20 + ml, bl) : null;
+  if (kind === 9) { __fsStartTimers(); }
+  else if (kind === 8) { __fsFireTimer(id); }
+  else if (kind === 1) {
+    __fsOwner = id;
+    var request = __fsIncomingRequest(meta[0], meta[1], meta[2], new __fsBody(id, bytes, !!aux));
+    __fsRequests[id] = request; if (!aux) __fsBodies[id] = request.body;
+    try { Promise.resolve(__fsHandler(request)).then(function (response) { try { __fsSendResponse(id, response); } catch (e) { __fsFail(id, e); } }, function (e) { __fsFail(id, e); }); }
+    catch (e) { __fsFail(id, e); }
+  } else if (kind === 2) {
+    var pending = __fsPending[id]; delete __fsPending[id];
+    if (pending) { __fsOwner = pending[2]; var response = __fsIncomingResponse(aux, meta[2], new __fsBody(id, bytes, !!meta[3])); if (!meta[3]) { __fsBodies[id] = response.body; response.body._cleanup = pending[3]; } else pending[3](); pending[0](response); }
+  } else if (kind === 3 || kind === 4 || kind === 5) {
+    var body = __fsBodies[id];
+    if (body) {
+      if (kind === 4) { body._done = true; __fsBodyCleanup(body); delete __fsBodies[id]; }
+      else if (kind === 5) { body._errored = true; body._error = new Error(meta[4]); __fsBodyCleanup(body); delete __fsBodies[id]; }
+      else if (bytes && bytes.byteLength) body._queue.push(bytes);
+      var waiting = body._waiting; body._waiting = null;
+      if (waiting) { if (body._errored) waiting[1](body._error); else waiting[0](body._queue.length ? { value: body._queue.shift(), done: false } : { done: body._done }); }
+    }
+    var rejected = __fsPending[id];
+    if (kind === 5 && rejected) { delete __fsPending[id]; __fsOwner = rejected[2]; rejected[3](); rejected[1](new Error(meta[4])); }
+  } else if (kind === 6) {
+    var reader = __fsResponses[id];
+    if (reader) { __fsOwner = reader._owner; reader.read().then(function (chunk) { if (chunk.done) { delete __fsRequests[id]; delete __fsResponses[id]; __fsEmit(8, id, 0, null, null); } else __fsEmit(7, id, 0, null, chunk.value); }, function (e) { delete __fsResponses[id]; __fsFail(id, e); }); }
+  } else if (kind === 7) {
+    var abandoned = __fsRequests[id]; delete __fsRequests[id];
+    if (abandoned) AbortController.prototype.abort.call({ signal: abandoned.signal }, new Error('Request cancelled'));
+    var responseReader = __fsResponses[id]; delete __fsResponses[id]; if (responseReader) responseReader.cancel();
+    var uploadIds = Object.keys(__fsResponses);
+    for (var u = 0; u < uploadIds.length; u++) { var upload = __fsResponses[uploadIds[u]]; if (upload._owner === id) { delete __fsResponses[uploadIds[u]]; upload.cancel(); } }
+    var bodyIds = Object.keys(__fsBodies);
+    for (var b = 0; b < bodyIds.length; b++) { var inputBody = __fsBodies[bodyIds[b]]; if (inputBody._owner === id) inputBody.cancel(); }
+    var ids = Object.keys(__fsPending);
+    for (var i = 0; i < ids.length; i++) { var p = __fsPending[ids[i]]; if (p[2] === id) { delete __fsPending[ids[i]]; p[3](); p[1](new Error('Request cancelled')); __fsEmit(4, +ids[i], 0, null, null); } }
+  }
+  __fsDrain();
+  __fsTimerNesting = 0;
+}

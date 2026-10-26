@@ -1,0 +1,1347 @@
+//! Owned typed IR: checking/provenance precede representation selection and Wasm
+//! emission. Record IDs identify provenance nodes (literal sites or signature
+//! origins), never shared object instances. Structural shapes are separate.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::shapes::{Array, Buffer, Facts, Shape};
+use anyhow::{Context, Result, bail, ensure};
+use tsrs_ast::{Kind, Node, NodeFlags, SourceFile};
+use tsrs_checker::{Checker, TypeFlags};
+use tsrs_core::P;
+
+pub type LocalId = usize;
+pub type RecordId = usize;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Type {
+    Void,
+    Number,
+    String,
+    Buffer(usize),
+    Record(RecordId),
+    Array { id: usize, readonly: bool },
+}
+
+#[derive(Debug)]
+pub struct Program {
+    pub functions: Vec<Function>,
+    pub main: Function,
+    pub records: Vec<Record>,
+    pub shapes: Vec<Shape>,
+    pub arrays: Vec<Array>,
+    pub buffers: Vec<Buffer>,
+}
+
+impl Program {
+    pub fn record_report(&self) -> String {
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.allocation)
+            .map(|(site, record)| {
+                format!(
+                    "record {site} at byte {}: {}; shape {}; layout group {}; retained {}; fields {:?}\n",
+                    record.source_byte,
+                    if record.escapes {
+                        "generic (reaches runtime through an alias or containing record)"
+                    } else if record.scalar_replaced {
+                        "scalar replaced (fields held in locals)"
+                    } else {
+                        "native immutable Wasm GC struct"
+                    },
+                    record.shape, record.group, record.materialized,
+                    record.fields
+                )
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Record {
+    pub source_byte: String,
+    /// Source order is retained, including evaluation order of initializers.
+    pub fields: Vec<(String, Type)>,
+    pub shape: usize,
+    pub group: usize,
+    pub allocation: bool,
+    pub materialized: bool,
+    /// If true, every instance from this site is generic from its creation.
+    pub escapes: bool,
+    /// Optimization decision; these sites have no runtime record value.
+    pub scalar_replaced: bool,
+}
+
+#[derive(Debug)]
+pub struct Function {
+    pub name: String,
+    pub parameters: usize,
+    pub return_type: Option<Type>,
+    pub locals: Vec<Local>,
+    pub body: Vec<Statement>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Local {
+    pub name: String,
+    pub ty: Type,
+    pub mutable: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CompareOp {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    Equal,
+    NotEqual,
+}
+
+#[derive(Clone, Debug)]
+pub struct Expression {
+    pub ty: Type,
+    pub kind: ExpressionKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExpressionKind {
+    Number(f64),
+    String(String),
+    Local(LocalId),
+    Negate(Box<Expression>),
+    ToInt32(Box<Expression>),
+    Sqrt(Box<Expression>),
+    NewBuffer {
+        id: usize,
+        length: u32,
+    },
+    BufferLength(Box<Expression>),
+    BufferRead {
+        buffer: Box<Expression>,
+        index: Box<Expression>,
+    },
+    Binary(BinaryOp, Box<Expression>, Box<Expression>),
+    Call {
+        function: usize,
+        arguments: Vec<Expression>,
+    },
+    NewRecord {
+        site: RecordId,
+        values: Vec<Expression>,
+    },
+    Field {
+        object: Box<Expression>,
+        index: usize,
+    },
+    NewArray {
+        id: usize,
+    },
+    ArrayLength(Box<Expression>),
+    /// Evaluate effects at this exact expression position, then yield a value.
+    Sequence {
+        statements: Vec<Statement>,
+        value: Box<Expression>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum Condition {
+    Compare {
+        op: CompareOp,
+        left: Expression,
+        right: Expression,
+    },
+    And(Box<Condition>, Box<Condition>),
+    Or(Box<Condition>, Box<Condition>),
+}
+
+#[derive(Clone, Debug)]
+pub enum Statement {
+    If {
+        condition: Condition,
+        then_body: Vec<Statement>,
+        else_body: Vec<Statement>,
+    },
+    BufferWrite {
+        buffer: Expression,
+        index: Expression,
+        value: Expression,
+    },
+    Bind(LocalId, Expression),
+    Assign(LocalId, Expression),
+    Evaluate(Expression),
+    Log(Expression),
+    Return(Expression),
+    Block(Vec<Statement>),
+    Push {
+        array: Expression,
+        value: Expression,
+    },
+    ForEach {
+        array: Expression,
+        binding: LocalId,
+        body: Vec<Statement>,
+    },
+    For {
+        initializer: Vec<Statement>,
+        condition: Condition,
+        update: Box<Statement>,
+        body: Vec<Statement>,
+    },
+}
+
+#[derive(Clone)]
+struct Signature {
+    id: usize,
+    parameters: Vec<Type>,
+    result: Type,
+}
+
+// Only an effect-free prefix of top-level numeric const declarations can be
+// read from native functions. Stop at the first executable/unknown initializer
+// so a call before a later const's initialization cannot bypass its TDZ.
+fn global_constants(statements: &[P<Node>]) -> BTreeMap<String, f64> {
+    fn evaluate(node: P<Node>, values: &BTreeMap<String, f64>) -> Option<f64> {
+        let value = match node.kind() {
+            Kind::NumericLiteral => node.text().parse().ok()?,
+            Kind::Identifier => *values.get(node.text())?,
+            Kind::ParenthesizedExpression => evaluate(node.expression()?, values)?,
+            Kind::PrefixUnaryExpression => {
+                let unary = node.as_prefix_unary_expression();
+                let value = evaluate(unary.operand(), values)?;
+                match unary.operator() {
+                    Kind::PlusToken => value,
+                    Kind::MinusToken => -value,
+                    _ => return None,
+                }
+            }
+            Kind::BinaryExpression => {
+                let binary = node.as_binary_expression();
+                let a = evaluate(binary.left(), values)?;
+                let b = evaluate(binary.right(), values)?;
+                match binary.operator_token().kind() {
+                    Kind::PlusToken => a + b,
+                    Kind::MinusToken => a - b,
+                    Kind::AsteriskToken => a * b,
+                    Kind::SlashToken => a / b,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        value.is_finite().then_some(value)
+    }
+    let mut values = BTreeMap::new();
+    'prefix: for &node in statements {
+        match node.kind() {
+            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration => continue,
+            Kind::VariableStatement => {
+                let list = node.as_variable_statement().declaration_list();
+                if !list.flags().contains(NodeFlags::Const) {
+                    break;
+                }
+                for &node in list
+                    .as_variable_declaration_list()
+                    .declarations()
+                    .get()
+                    .nodes()
+                {
+                    let declaration = node.as_variable_declaration();
+                    let Some(initializer) = declaration.initializer() else {
+                        break 'prefix;
+                    };
+                    let Some(value) = evaluate(initializer, &values) else {
+                        break 'prefix;
+                    };
+                    let Ok(name) = identifier(declaration.name()) else {
+                        break 'prefix;
+                    };
+                    if values.insert(name.into(), value).is_some() {
+                        break 'prefix;
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    values
+}
+
+fn numeric_constant(value: &Expression, locals: &BTreeMap<LocalId, f64>) -> Option<f64> {
+    let value = match &value.kind {
+        ExpressionKind::Number(n) => *n,
+        ExpressionKind::Local(id) => *locals.get(id)?,
+        ExpressionKind::Negate(value) => -numeric_constant(value, locals)?,
+        ExpressionKind::Binary(op, left, right) => {
+            let a = numeric_constant(left, locals)?;
+            let b = numeric_constant(right, locals)?;
+            match op {
+                BinaryOp::Add => a + b,
+                BinaryOp::Subtract => a - b,
+                BinaryOp::Multiply => a * b,
+                BinaryOp::Divide => a / b,
+            }
+        }
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
+pub fn build(file: P<SourceFile>, checker: &mut Checker) -> Result<Program> {
+    build_with_state(file, checker, None)
+}
+
+pub fn build_with_state(
+    file: P<SourceFile>,
+    checker: &mut Checker,
+    entries: Option<crate::StatefulEntrypoints<'_>>,
+) -> Result<Program> {
+    let statements = file.get().statements().get().nodes();
+    let constants = global_constants(statements);
+    let mut facts = Facts::default();
+    for &node in statements {
+        if node.kind() == Kind::TypeAliasDeclaration {
+            let alias = node.as_type_alias_declaration();
+            ensure!(
+                alias.modifiers().is_none() && alias.type_parameters().is_none(),
+                "exported/generic aliases unsupported"
+            );
+            let name = identifier(alias.name())?;
+            ensure!(!reserved(name), "reserved builtin name");
+            ensure!(
+                facts
+                    .aliases
+                    .insert(name.into(), alias.type_().context("alias requires a type")?)
+                    .is_none(),
+                "duplicate alias"
+            );
+        }
+    }
+    facts.validate_aliases()?;
+    let mut signatures = BTreeMap::new();
+    for &node in statements {
+        if node.kind() != Kind::FunctionDeclaration {
+            continue;
+        }
+        let function = node.as_function_declaration();
+        let name = identifier(
+            function
+                .name()
+                .context("anonymous declaration unsupported")?,
+        )?;
+        ensure!(!reserved(name), "reserved builtin name");
+        ensure!(
+            function.modifiers().is_none()
+                && function.type_parameters().is_none()
+                && function.asterisk_token().is_none(),
+            "function modifiers, generics and generators unsupported"
+        );
+        let result = facts.annotation(
+            function
+                .type_()
+                .context("function requires an explicit return type")?,
+        )?;
+        ensure!(
+            !matches!(result, Type::Array { .. }),
+            "collection return types unsupported"
+        );
+        facts.connect(&result, &result, true)?;
+        let parameters = function
+            .parameters()
+            .map(|p| p.get().nodes())
+            .unwrap_or_default();
+        let mut parameter_types = Vec::new();
+        for &parameter in parameters {
+            let p = parameter.as_parameter_declaration();
+            identifier(p.name())?;
+            let ty = facts.annotation(p.type_().context("parameter requires an explicit type")?)?;
+            ensure!(ty != Type::Void, "void parameters unsupported");
+            ensure!(
+                !matches!(
+                    ty,
+                    Type::Array {
+                        readonly: false,
+                        ..
+                    }
+                ),
+                "collection parameters must be readonly"
+            );
+            facts.connect(&ty, &ty, true)?;
+            parameter_types.push(ty);
+            ensure!(
+                p.initializer().is_none()
+                    && p.question_token().is_none()
+                    && p.dot_dot_dot_token().is_none()
+                    && p.modifiers().is_none(),
+                "default, optional, rest and modified parameters unsupported"
+            );
+        }
+        let signature = Signature {
+            id: signatures.len(),
+            parameters: parameter_types,
+            result,
+        };
+        ensure!(
+            signatures.insert(name.to_owned(), signature).is_none(),
+            "function overloads unsupported"
+        );
+    }
+    let mut functions = Vec::new();
+    for &node in statements {
+        if node.kind() != Kind::FunctionDeclaration {
+            continue;
+        }
+        let declaration = node.as_function_declaration();
+        let name = identifier(declaration.name().unwrap())?;
+        let signature = &signatures[name];
+        let mut builder = Builder::new(name, checker, &signatures, &mut facts, &constants);
+        builder.function.return_type = Some(signature.result.clone());
+        for (&parameter, ty) in declaration
+            .parameters()
+            .map(|p| p.get().nodes())
+            .unwrap_or_default()
+            .iter()
+            .zip(&signature.parameters)
+        {
+            let name = identifier(parameter.as_parameter_declaration().name())?;
+            builder.bind_name(
+                name,
+                ty.clone(),
+                matches!(ty, Type::Number | Type::Buffer(_)),
+            )?;
+        }
+        builder.function.parameters = builder.function.locals.len();
+        let body = declaration.body().context("function must have a body")?;
+        ensure!(
+            body.kind() == Kind::Block,
+            "function must have a block body"
+        );
+        let statements = body.statements();
+        ensure!(
+            signature.result == Type::Void
+                || statements
+                    .last()
+                    .is_some_and(|n| n.kind() == Kind::ReturnStatement),
+            "function must end with return"
+        );
+        for (index, &statement) in statements.iter().enumerate() {
+            let statement = if statement.kind() == Kind::ReturnStatement {
+                ensure!(
+                    index + 1 == statements.len(),
+                    "only a final return is supported"
+                );
+                let value = builder
+                    .expression(statement.expression().context("return requires a number")?)?;
+                builder.facts.connect(&signature.result, &value.ty, true)?;
+                Statement::Return(value)
+            } else {
+                builder.statement(statement)?
+            };
+            builder.function.body.push(statement);
+        }
+        functions.push(builder.function);
+    }
+    // Main still evaluates declarations in source order and uses local values.
+    let no_globals = BTreeMap::new();
+    let mut builder = Builder::new("main", checker, &signatures, &mut facts, &no_globals);
+    for &node in statements {
+        if !matches!(
+            node.kind(),
+            Kind::FunctionDeclaration | Kind::TypeAliasDeclaration
+        ) {
+            let statement = builder.statement(node)?;
+            builder.function.body.push(statement);
+        }
+    }
+    let main = builder.function;
+    if let Some(entries) = entries {
+        let setup = signatures
+            .get(entries.setup)
+            .context("unknown state setup function")?;
+        let step = signatures
+            .get(entries.step)
+            .context("unknown state step function")?;
+        let inspect = signatures
+            .get(entries.inspect)
+            .context("unknown state inspection function")?;
+        ensure!(
+            setup.parameters.is_empty() && matches!(setup.result, Type::Record(_)),
+            "setup must have signature () -> record"
+        );
+        ensure!(
+            step.parameters.len() == 1 && step.result == Type::Number,
+            "step must have signature (state) -> number"
+        );
+        ensure!(
+            inspect.parameters.len() == 2
+                && inspect.parameters[1] == Type::Number
+                && inspect.result == Type::Number,
+            "inspect must have signature (state, number) -> number"
+        );
+        facts.connect(&step.parameters[0], &setup.result, true)?;
+        facts.connect(&inspect.parameters[0], &setup.result, true)?;
+    }
+    facts.finish();
+    let program = Program {
+        functions,
+        main,
+        records: facts.records,
+        shapes: facts.shapes,
+        arrays: facts.arrays,
+        buffers: facts.buffers,
+    };
+    crate::bounds::validate(&program)?;
+    Ok(program)
+}
+
+fn reserved(name: &str) -> bool {
+    matches!(name, "console" | "Math" | "Float64Array")
+}
+
+fn identifier(node: P<Node>) -> Result<&'static str> {
+    ensure!(
+        node.kind() == Kind::Identifier,
+        "only simple identifiers are supported"
+    );
+    Ok(node.text())
+}
+
+fn require_number(expression: &Expression) -> Result<()> {
+    ensure!(
+        expression.ty == Type::Number,
+        "a proven numeric value is required"
+    );
+    Ok(())
+}
+
+struct Builder<'a> {
+    checker: &'a mut Checker,
+    signatures: &'a BTreeMap<String, Signature>,
+    facts: &'a mut Facts,
+    globals: &'a BTreeMap<String, f64>,
+    constants: BTreeMap<LocalId, f64>,
+    iteration_depth: usize,
+    bindings: BTreeMap<String, LocalId>,
+    function: Function,
+}
+
+impl<'a> Builder<'a> {
+    fn new(
+        name: &str,
+        checker: &'a mut Checker,
+        signatures: &'a BTreeMap<String, Signature>,
+        facts: &'a mut Facts,
+        globals: &'a BTreeMap<String, f64>,
+    ) -> Self {
+        Self {
+            checker,
+            signatures,
+            facts,
+            globals,
+            constants: BTreeMap::new(),
+            iteration_depth: 0,
+            bindings: BTreeMap::new(),
+            function: Function {
+                name: name.into(),
+                parameters: 0,
+                return_type: None,
+                locals: Vec::new(),
+                body: Vec::new(),
+            },
+        }
+    }
+
+    fn bind_name(&mut self, name: &str, ty: Type, mutable: bool) -> Result<LocalId> {
+        ensure!(
+            !reserved(name)
+                && !self.signatures.contains_key(name)
+                && !self.globals.contains_key(name)
+                && !self.bindings.contains_key(name),
+            "shadowing or redeclaring {name} unsupported"
+        );
+        let id = self.function.locals.len();
+        self.function.locals.push(Local {
+            name: name.into(),
+            ty,
+            mutable,
+        });
+        self.bindings.insert(name.into(), id);
+        Ok(id)
+    }
+
+    fn declarations(&mut self, list: P<Node>) -> Result<Vec<Statement>> {
+        ensure!(
+            list.kind() == Kind::VariableDeclarationList,
+            "declaration list required"
+        );
+        let mutable = list.flags().contains(NodeFlags::Let);
+        ensure!(
+            mutable || list.flags().contains(NodeFlags::Const),
+            "only const and numeric/buffer let declarations are supported"
+        );
+        let mut statements = Vec::new();
+        for &node in list
+            .as_variable_declaration_list()
+            .declarations()
+            .get()
+            .nodes()
+        {
+            let declaration = node.as_variable_declaration();
+            let name = identifier(declaration.name())?;
+            let annotation = declaration
+                .type_()
+                .map(|a| self.facts.annotation(a))
+                .transpose()?;
+            let initializer = declaration
+                .initializer()
+                .context("binding requires an initializer")?;
+            let mut value = if initializer.kind() == Kind::ArrayLiteralExpression {
+                ensure!(
+                    initializer
+                        .as_array_literal_expression()
+                        .elements()
+                        .get()
+                        .nodes()
+                        .is_empty(),
+                    "only explicitly typed empty collection literals supported"
+                );
+                let Some(Type::Array { id, readonly }) = annotation else {
+                    bail!("empty collection requires an explicit element type");
+                };
+                Expression {
+                    ty: Type::Array { id, readonly },
+                    kind: ExpressionKind::NewArray { id },
+                }
+            } else {
+                self.expression(initializer)?
+            };
+            if let Some(annotation) = &annotation {
+                self.facts.connect(annotation, &value.ty, false)?;
+                if matches!(annotation, Type::Array { .. }) {
+                    value.ty = annotation.clone();
+                }
+            }
+            if mutable {
+                ensure!(
+                    matches!(value.ty, Type::Number | Type::Buffer(_)),
+                    "let bindings must remain numeric or fixed buffers"
+                );
+            }
+            ensure!(
+                value.ty != Type::Void,
+                "void calls may only be used as statements"
+            );
+            let local = self.bind_name(name, value.ty.clone(), mutable)?;
+            if !mutable && let Some(n) = numeric_constant(&value, &self.constants) {
+                self.constants.insert(local, n);
+            }
+            statements.push(Statement::Bind(local, value));
+        }
+        Ok(statements)
+    }
+
+    fn block(&mut self, node: P<Node>) -> Result<Vec<Statement>> {
+        ensure!(node.kind() == Kind::Block, "block body required");
+        let outer = self.bindings.clone();
+        let statements = node
+            .statements()
+            .iter()
+            .map(|&node| self.statement(node))
+            .collect::<Result<_>>()?;
+        self.bindings = outer;
+        Ok(statements)
+    }
+
+    fn statement(&mut self, node: P<Node>) -> Result<Statement> {
+        match node.kind() {
+            Kind::IfStatement => {
+                let statement = node.as_if_statement();
+                let condition = self.condition(statement.expression())?;
+                let then_body = vec![self.statement(statement.then_statement())?];
+                let else_body = statement
+                    .else_statement()
+                    .map(|s| self.statement(s))
+                    .transpose()?
+                    .into_iter()
+                    .collect();
+                Ok(Statement::If {
+                    condition,
+                    then_body,
+                    else_body,
+                })
+            }
+            Kind::VariableStatement => {
+                let statement = node.as_variable_statement();
+                ensure!(
+                    statement.modifiers().is_none(),
+                    "variable modifiers unsupported"
+                );
+                Ok(Statement::Block(
+                    self.declarations(statement.declaration_list())?,
+                ))
+            }
+            Kind::Block => Ok(Statement::Block(self.block(node)?)),
+            Kind::ForOfStatement => {
+                let statement = node.as_for_in_or_of_statement();
+                ensure!(
+                    statement.await_modifier().is_none(),
+                    "async iteration unsupported"
+                );
+                let array = self.expression(statement.expression())?;
+                let Type::Array { id, .. } = array.ty else {
+                    bail!("for-of requires a proven dense collection");
+                };
+                let initializer = statement.initializer();
+                ensure!(
+                    initializer.kind() == Kind::VariableDeclarationList
+                        && initializer.flags().contains(NodeFlags::Const),
+                    "for-of requires a const binding"
+                );
+                let declarations = initializer
+                    .as_variable_declaration_list()
+                    .declarations()
+                    .get()
+                    .nodes();
+                ensure!(declarations.len() == 1, "for-of requires one binding");
+                let declaration = declarations[0].as_variable_declaration();
+                ensure!(
+                    declaration.initializer().is_none(),
+                    "for-of binding cannot have an initializer"
+                );
+                let ty = self.facts.arrays[id].element.clone();
+                if let Some(annotation) = declaration.type_() {
+                    let annotation = self.facts.annotation(annotation)?;
+                    self.facts.connect(&annotation, &ty, true)?;
+                }
+                let outer = self.bindings.clone();
+                let binding = self.bind_name(identifier(declaration.name())?, ty, false)?;
+                self.iteration_depth += 1;
+                let body = self.block(statement.statement())?;
+                self.iteration_depth -= 1;
+                self.bindings = outer;
+                Ok(Statement::ForEach {
+                    array,
+                    binding,
+                    body,
+                })
+            }
+            Kind::ForStatement => {
+                let statement = node.as_for_statement();
+                let outer = self.bindings.clone();
+                let initializer = self.declarations(
+                    statement
+                        .initializer()
+                        .context("for requires a declaration initializer")?,
+                )?;
+                let condition =
+                    self.condition(statement.condition().context("for requires a condition")?)?;
+                let body = self.block(statement.statement())?;
+                let update = Box::new(
+                    self.update(
+                        statement
+                            .incrementor()
+                            .context("for requires an increment")?,
+                    )?,
+                );
+                self.bindings = outer;
+                Ok(Statement::For {
+                    initializer,
+                    condition,
+                    update,
+                    body,
+                })
+            }
+            Kind::ExpressionStatement => {
+                let expression = node.expression().unwrap();
+                if is_update(expression) {
+                    return self.update(expression);
+                }
+                if expression.kind() == Kind::CallExpression {
+                    let call = expression.as_call_expression();
+                    let target = call.expression();
+                    if target.kind() == Kind::PropertyAccessExpression
+                        && target.as_property_access_expression().name().text() == "push"
+                    {
+                        ensure!(
+                            self.iteration_depth == 0,
+                            "collection mutation during for-of iteration is forbidden"
+                        );
+                        ensure!(
+                            call.question_dot_token().is_none()
+                                && call.type_arguments().is_none()
+                                && target
+                                    .as_property_access_expression()
+                                    .question_dot_token()
+                                    .is_none(),
+                            "optional/generic push unsupported"
+                        );
+                        let array =
+                            self.expression(target.as_property_access_expression().expression())?;
+                        let Type::Array {
+                            id,
+                            readonly: false,
+                        } = array.ty
+                        else {
+                            bail!("push requires a writable local collection");
+                        };
+                        let args = call.arguments().get().nodes();
+                        ensure!(args.len() == 1, "push requires exactly one value");
+                        let value = self.expression(args[0])?;
+                        self.facts.connect(
+                            &self.facts.arrays[id].element.clone(),
+                            &value.ty,
+                            true,
+                        )?;
+                        return Ok(Statement::Push { array, value });
+                    }
+                }
+                if is_console_log(expression) {
+                    let call = expression.as_call_expression();
+                    ensure!(
+                        call.question_dot_token().is_none() && call.type_arguments().is_none(),
+                        "optional/generic calls unsupported"
+                    );
+                    let args = call.arguments().get().nodes();
+                    ensure!(args.len() == 1, "console.log requires exactly one argument");
+                    let value = self.expression(args[0])?;
+                    if let Type::Record(site) = value.ty {
+                        self.facts.generic_roots.insert(site);
+                    }
+                    ensure!(
+                        !matches!(value.ty, Type::Array { .. } | Type::Buffer(_) | Type::Void),
+                        "whole-collection runtime exposure unsupported"
+                    );
+                    Ok(Statement::Log(value))
+                } else {
+                    Ok(Statement::Evaluate(self.expression(expression)?))
+                }
+            }
+            _ => bail!(
+                "unsupported statement {:?} at byte {}",
+                node.kind(),
+                node.pos()
+            ),
+        }
+    }
+
+    fn update(&mut self, node: P<Node>) -> Result<Statement> {
+        let (target, rhs, op) = match node.kind() {
+            Kind::BinaryExpression => {
+                let binary = node.as_binary_expression();
+                (
+                    binary.left(),
+                    Some(binary.right()),
+                    binary.operator_token().kind(),
+                )
+            }
+            Kind::PostfixUnaryExpression => {
+                let unary = node.as_postfix_unary_expression();
+                (unary.operand(), None, unary.operator())
+            }
+            Kind::PrefixUnaryExpression => {
+                let unary = node.as_prefix_unary_expression();
+                (unary.operand(), None, unary.operator())
+            }
+            _ => bail!("update requires a mutable local or a proven buffer element"),
+        };
+        if target.kind() == Kind::ElementAccessExpression {
+            let (buffer, index) = self.buffer_access(target)?;
+            let value = if let Some(rhs) = rhs {
+                self.expression(rhs)?
+            } else {
+                Expression {
+                    ty: Type::Number,
+                    kind: ExpressionKind::Number(1.0),
+                }
+            };
+            require_number(&value)?;
+            if op != Kind::EqualsToken {
+                // Preserve GetValue/PutValue order: receiver and index are
+                // evaluated once, and the old element is read before the RHS.
+                let mut body = Vec::new();
+                let mut save = |value: Expression| {
+                    let id = self.function.locals.len();
+                    self.function.locals.push(Local {
+                        name: format!("buffer_update_{id}"),
+                        ty: value.ty.clone(),
+                        mutable: false,
+                    });
+                    let local = Expression {
+                        ty: value.ty.clone(),
+                        kind: ExpressionKind::Local(id),
+                    };
+                    body.push(Statement::Bind(id, value));
+                    local
+                };
+                let buffer = save(buffer);
+                let index = save(index);
+                let old = Expression {
+                    ty: Type::Number,
+                    kind: ExpressionKind::BufferRead {
+                        buffer: Box::new(buffer.clone()),
+                        index: Box::new(index.clone()),
+                    },
+                };
+                let op = match op {
+                    Kind::PlusEqualsToken | Kind::PlusPlusToken => BinaryOp::Add,
+                    Kind::MinusEqualsToken | Kind::MinusMinusToken => BinaryOp::Subtract,
+                    Kind::AsteriskEqualsToken => BinaryOp::Multiply,
+                    Kind::SlashEqualsToken => BinaryOp::Divide,
+                    _ => bail!("unsupported buffer update operator"),
+                };
+                body.push(Statement::BufferWrite {
+                    buffer,
+                    index,
+                    value: Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::Binary(op, Box::new(old), Box::new(value)),
+                    },
+                });
+                return Ok(Statement::Block(body));
+            }
+            return Ok(Statement::BufferWrite {
+                buffer,
+                index,
+                value,
+            });
+        }
+        let name = identifier(target).context("property mutation is forbidden")?;
+        let id = *self
+            .bindings
+            .get(name)
+            .context("unbound assignment target")?;
+        ensure!(
+            self.function.locals[id].mutable,
+            "assignment requires a mutable numeric or buffer binding"
+        );
+        let rhs = if let Some(rhs) = rhs {
+            self.expression(rhs)?
+        } else {
+            Expression {
+                ty: Type::Number,
+                kind: ExpressionKind::Number(1.0),
+            }
+        };
+        if op == Kind::EqualsToken {
+            self.facts
+                .connect(&self.function.locals[id].ty, &rhs.ty, true)?;
+            return Ok(Statement::Assign(id, rhs));
+        }
+        ensure!(
+            self.function.locals[id].ty == Type::Number,
+            "arithmetic updates require a numeric binding"
+        );
+        require_number(&rhs)?;
+        let expression = match op {
+            Kind::PlusEqualsToken
+            | Kind::PlusPlusToken
+            | Kind::MinusEqualsToken
+            | Kind::MinusMinusToken
+            | Kind::AsteriskEqualsToken
+            | Kind::SlashEqualsToken => {
+                let op = match op {
+                    Kind::PlusEqualsToken | Kind::PlusPlusToken => BinaryOp::Add,
+                    Kind::MinusEqualsToken | Kind::MinusMinusToken => BinaryOp::Subtract,
+                    Kind::AsteriskEqualsToken => BinaryOp::Multiply,
+                    Kind::SlashEqualsToken => BinaryOp::Divide,
+                    _ => unreachable!(),
+                };
+                let left = Expression {
+                    ty: Type::Number,
+                    kind: ExpressionKind::Local(id),
+                };
+                Expression {
+                    ty: Type::Number,
+                    kind: ExpressionKind::Binary(op, Box::new(left), Box::new(rhs)),
+                }
+            }
+            _ => bail!("unsupported update operator"),
+        };
+        Ok(Statement::Assign(id, expression))
+    }
+
+    fn condition(&mut self, node: P<Node>) -> Result<Condition> {
+        if node.kind() == Kind::ParenthesizedExpression {
+            return self.condition(node.expression().unwrap());
+        }
+        ensure!(
+            node.kind() == Kind::BinaryExpression,
+            "loop condition must compare numbers"
+        );
+        let binary = node.as_binary_expression();
+        if matches!(
+            binary.operator_token().kind(),
+            Kind::AmpersandAmpersandToken | Kind::BarBarToken
+        ) {
+            let left = Box::new(self.condition(binary.left())?);
+            let right = Box::new(self.condition(binary.right())?);
+            return Ok(
+                if binary.operator_token().kind() == Kind::AmpersandAmpersandToken {
+                    Condition::And(left, right)
+                } else {
+                    Condition::Or(left, right)
+                },
+            );
+        }
+        let op = match binary.operator_token().kind() {
+            Kind::LessThanToken => CompareOp::Less,
+            Kind::LessThanEqualsToken => CompareOp::LessEqual,
+            Kind::GreaterThanToken => CompareOp::Greater,
+            Kind::GreaterThanEqualsToken => CompareOp::GreaterEqual,
+            Kind::EqualsEqualsToken | Kind::EqualsEqualsEqualsToken => CompareOp::Equal,
+            Kind::ExclamationEqualsToken | Kind::ExclamationEqualsEqualsToken => {
+                CompareOp::NotEqual
+            }
+            _ => bail!("loop condition supports <, <=, > and >="),
+        };
+        let left = self.expression(binary.left())?;
+        let right = self.expression(binary.right())?;
+        require_number(&left)?;
+        require_number(&right)?;
+        Ok(Condition::Compare { op, left, right })
+    }
+
+    fn buffer_access(&mut self, node: P<Node>) -> Result<(Expression, Expression)> {
+        ensure!(
+            node.kind() == Kind::ElementAccessExpression,
+            "buffer indexing required"
+        );
+        let access = node.as_element_access_expression();
+        ensure!(
+            access.question_dot_token().is_none(),
+            "optional indexing unsupported"
+        );
+        let buffer = self.expression(access.expression())?;
+        ensure!(
+            matches!(buffer.ty, Type::Buffer(_)),
+            "indexing requires a fixed Float64Array"
+        );
+        let index = self.expression(access.argument_expression())?;
+        require_number(&index)?;
+        Ok((buffer, index))
+    }
+
+    fn expression(&mut self, node: P<Node>) -> Result<Expression> {
+        let expression = self
+            .expression_inner(node)
+            .with_context(|| format!("lowering {:?} at byte {}", node.kind(), node.pos()))?;
+        let flags = self.checker.get_type_at_location(node).get().flags();
+        let expected = match expression.ty {
+            Type::Void => TypeFlags::Void,
+            Type::Number => TypeFlags::NumberLike,
+            Type::String => TypeFlags::StringLike,
+            Type::Record(_) | Type::Array { .. } | Type::Buffer(_) => TypeFlags::Object,
+        };
+        ensure!(
+            flags.intersects(expected) && !flags.intersects(TypeFlags::AnyOrUnknown),
+            "checked type {flags:?} disagrees with proven value at byte {}",
+            node.pos()
+        );
+        Ok(expression)
+    }
+
+    fn expression_inner(&mut self, node: P<Node>) -> Result<Expression> {
+        let (ty, kind) = match node.kind() {
+            Kind::NewExpression => {
+                let call = node.as_new_expression();
+                ensure!(
+                    identifier(call.expression())? == "Float64Array"
+                        && call.type_arguments().is_none(),
+                    "only new Float64Array(constant length) supported"
+                );
+                let args = call
+                    .arguments()
+                    .context("Float64Array requires a length")?
+                    .get()
+                    .nodes();
+                ensure!(args.len() == 1, "Float64Array requires one constant length");
+                let value = self.expression(args[0])?;
+                require_number(&value)?;
+                let length = numeric_constant(&value, &self.constants)
+                    .context("buffer length must be a constant numeric expression")?;
+                ensure!(
+                    length >= 0.0 && length.fract() == 0.0,
+                    "buffer length must be a nonnegative integer"
+                );
+                ensure!(
+                    length <= (1 << 30) as f64,
+                    "buffer length exceeds resource limit"
+                );
+                let length = length as u32;
+                let id = self.facts.buffer(Some(length));
+                (Type::Buffer(id), ExpressionKind::NewBuffer { id, length })
+            }
+            Kind::NumericLiteral => (
+                Type::Number,
+                ExpressionKind::Number(
+                    node.text()
+                        .parse::<f64>()
+                        .context("unsupported numeric literal")?,
+                ),
+            ),
+            Kind::StringLiteral => (Type::String, ExpressionKind::String(node.text().into())),
+            Kind::Identifier => {
+                if let Some(value) = self.globals.get(node.text()) {
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::Number(*value),
+                    });
+                }
+                let id = *self
+                    .bindings
+                    .get(node.text())
+                    .context("unbound local: closures and global reads unsupported")?;
+                (
+                    self.function.locals[id].ty.clone(),
+                    ExpressionKind::Local(id),
+                )
+            }
+            Kind::ParenthesizedExpression => return self.expression(node.expression().unwrap()),
+            Kind::ElementAccessExpression => {
+                let (buffer, index) = self.buffer_access(node)?;
+                (
+                    Type::Number,
+                    ExpressionKind::BufferRead {
+                        buffer: Box::new(buffer),
+                        index: Box::new(index),
+                    },
+                )
+            }
+            Kind::PrefixUnaryExpression => {
+                let unary = node.as_prefix_unary_expression();
+                ensure!(
+                    matches!(unary.operator(), Kind::PlusToken | Kind::MinusToken),
+                    "unsupported unary operator"
+                );
+                let value = self.expression(unary.operand())?;
+                require_number(&value)?;
+                if unary.operator() == Kind::PlusToken {
+                    return Ok(value);
+                }
+                (Type::Number, ExpressionKind::Negate(Box::new(value)))
+            }
+            Kind::BinaryExpression => {
+                let binary = node.as_binary_expression();
+                if binary.operator_token().kind() == Kind::QuestionQuestionToken {
+                    ensure!(
+                        binary.right().kind() == Kind::NumericLiteral
+                            && binary.right().text() == "0",
+                        "only proven buffer[index] ?? 0 is supported"
+                    );
+                    let (buffer, index) = self.buffer_access(binary.left())?;
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::BufferRead {
+                            buffer: Box::new(buffer),
+                            index: Box::new(index),
+                        },
+                    });
+                }
+                if binary.operator_token().kind() == Kind::BarToken {
+                    ensure!(
+                        binary.right().kind() == Kind::NumericLiteral
+                            && binary.right().text() == "0",
+                        "only the JS ToInt32 idiom value | 0 is supported"
+                    );
+                    let value = self.expression(binary.left())?;
+                    require_number(&value)?;
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::ToInt32(Box::new(value)),
+                    });
+                }
+                let op = match binary.operator_token().kind() {
+                    Kind::PlusToken => BinaryOp::Add,
+                    Kind::MinusToken => BinaryOp::Subtract,
+                    Kind::AsteriskToken => BinaryOp::Multiply,
+                    Kind::SlashToken => BinaryOp::Divide,
+                    _ => bail!(
+                        "unsupported binary operator; assignments are supported only as statements"
+                    ),
+                };
+                let left = self.expression(binary.left())?;
+                let right = self.expression(binary.right())?;
+                ensure!(
+                    matches!(left.ty, Type::Number | Type::String)
+                        && matches!(right.ty, Type::Number | Type::String),
+                    "object coercion unsupported"
+                );
+                let strings = left.ty == Type::String || right.ty == Type::String;
+                ensure!(
+                    !strings || matches!(op, BinaryOp::Add),
+                    "string coercion only supported for +"
+                );
+                (
+                    if strings { Type::String } else { Type::Number },
+                    ExpressionKind::Binary(op, Box::new(left), Box::new(right)),
+                )
+            }
+            Kind::CallExpression => {
+                let call = node.as_call_expression();
+                ensure!(
+                    call.question_dot_token().is_none() && call.type_arguments().is_none(),
+                    "optional/generic calls unsupported"
+                );
+                if call.expression().kind() == Kind::PropertyAccessExpression {
+                    let property = call.expression().as_property_access_expression();
+                    ensure!(
+                        property.question_dot_token().is_none()
+                            && identifier(property.expression())? == "Math"
+                            && identifier(property.name())? == "sqrt",
+                        "only Math.sqrt is a supported intrinsic"
+                    );
+                    let args = call.arguments().get().nodes();
+                    ensure!(args.len() == 1, "Math.sqrt requires one argument");
+                    let value = self.expression(args[0])?;
+                    require_number(&value)?;
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::Sqrt(Box::new(value)),
+                    });
+                }
+                let name = identifier(call.expression())?;
+                let signature = self
+                    .signatures
+                    .get(name)
+                    .context("only direct calls to known typed functions supported")?
+                    .clone();
+                let args = call.arguments().get().nodes();
+                ensure!(
+                    args.len() == signature.parameters.len(),
+                    "argument count mismatch"
+                );
+                let mut arguments = Vec::new();
+                for (&arg, expected) in args.iter().zip(&signature.parameters) {
+                    let value = self.expression(arg)?;
+                    self.facts.connect(expected, &value.ty, true)?;
+                    arguments.push(value);
+                }
+                (
+                    signature.result.clone(),
+                    ExpressionKind::Call {
+                        function: signature.id,
+                        arguments,
+                    },
+                )
+            }
+            Kind::ObjectLiteralExpression => {
+                let mut names = BTreeSet::new();
+                let mut fields = Vec::new();
+                let mut values = Vec::new();
+                for &property in node
+                    .as_object_literal_expression()
+                    .properties()
+                    .get()
+                    .nodes()
+                {
+                    ensure!(
+                        property.kind() == Kind::PropertyAssignment,
+                        "only explicit object properties supported"
+                    );
+                    let property = property.as_property_assignment();
+                    let name = identifier(property.name())?;
+                    ensure!(
+                        name != "__proto__" && names.insert(name),
+                        "prototype setters and duplicate properties unsupported"
+                    );
+                    let value = self.expression(property.initializer())?;
+                    fields.push((name.into(), value.ty.clone()));
+                    values.push(value);
+                }
+                let site = self.facts.record(node.pos().to_string(), fields, true)?;
+                (
+                    Type::Record(site),
+                    ExpressionKind::NewRecord { site, values },
+                )
+            }
+            Kind::PropertyAccessExpression => {
+                let property = node.as_property_access_expression();
+                ensure!(
+                    property.question_dot_token().is_none(),
+                    "optional access unsupported"
+                );
+                let name = identifier(property.name())?;
+                let object = self.expression(property.expression())?;
+                if matches!(object.ty, Type::Buffer(_)) {
+                    ensure!(name == "length", "only buffer.length is supported");
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::BufferLength(Box::new(object)),
+                    });
+                }
+                if matches!(object.ty, Type::Array { .. }) {
+                    ensure!(
+                        name == "length",
+                        "only collection.length is a supported collection property"
+                    );
+                    return Ok(Expression {
+                        ty: Type::Number,
+                        kind: ExpressionKind::ArrayLength(Box::new(object)),
+                    });
+                }
+                let Type::Record(site) = object.ty else {
+                    bail!("property access requires a locally proven record");
+                };
+                let index = self.facts.records[site]
+                    .fields
+                    .iter()
+                    .position(|(key, _)| key == name)
+                    .context("property is not a known own field")?;
+                (
+                    self.facts.records[site].fields[index].1.clone(),
+                    ExpressionKind::Field {
+                        object: Box::new(object),
+                        index,
+                    },
+                )
+            }
+            _ => bail!(
+                "unsupported expression {:?}; assertions, any and dynamic code are not escape hatches",
+                node.kind()
+            ),
+        };
+        Ok(Expression { ty, kind })
+    }
+}
+
+fn is_update(node: P<Node>) -> bool {
+    node.kind() == Kind::PostfixUnaryExpression
+        || (node.kind() == Kind::PrefixUnaryExpression
+            && matches!(
+                node.as_prefix_unary_expression().operator(),
+                Kind::PlusPlusToken | Kind::MinusMinusToken
+            ))
+        || (node.kind() == Kind::BinaryExpression
+            && matches!(
+                node.as_binary_expression().operator_token().kind(),
+                Kind::EqualsToken
+                    | Kind::PlusEqualsToken
+                    | Kind::MinusEqualsToken
+                    | Kind::AsteriskEqualsToken
+                    | Kind::SlashEqualsToken
+            ))
+}
+
+fn is_console_log(node: P<Node>) -> bool {
+    if node.kind() != Kind::CallExpression {
+        return false;
+    }
+    let target = node.as_call_expression().expression();
+    if target.kind() != Kind::PropertyAccessExpression {
+        return false;
+    }
+    let property = target.as_property_access_expression();
+    property.question_dot_token().is_none()
+        && property.expression().kind() == Kind::Identifier
+        && property.expression().text() == "console"
+        && property.name().text() == "log"
+}

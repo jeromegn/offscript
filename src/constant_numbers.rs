@@ -1,0 +1,308 @@
+//! Reuse immutable primitive Number boxes at literal construction sites.
+//!
+//! JS Number primitives have value semantics. Object wrappers remain distinct
+//! objects. Small computed integers share a bounded table too. Pool literals by
+//! IEEE-754 bits so signed zero stays distinct; never intern arbitrary values.
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+use tarnik_ast::{
+    Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule,
+    cursor::InstructionsCursor,
+};
+
+const MAX_CONSTANTS: usize = 256;
+const SMALL_INTEGERS: u32 = 256;
+
+fn computed(cursor: &mut InstructionsCursor<'_>) {
+    while let Some(instruction) = cursor.next() {
+        if instruction == W::StructNew("$Number".into()) {
+            let at = cursor.current_position();
+            cursor.replace_range(at, at, vec![W::call("$fs_box_number")]);
+        } else if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                computed(cursor);
+            }
+            cursor.exit_block();
+        }
+    }
+}
+
+fn small_integers(module: &mut WatModule) -> Result<()> {
+    let keys = module.function_keys();
+    {
+        let mut cursor = module.cursor();
+        for key in keys {
+            cursor.set_current_function_by_key(key)?;
+            computed(&mut cursor);
+        }
+    }
+    module.add_type(
+        "$fs_small_numbers",
+        T::Array {
+            mutable: false,
+            ty: Box::new(T::r#ref("$Number")),
+        },
+    );
+    let mut init = Vec::new();
+    for i in 0..SMALL_INTEGERS {
+        let value = f64::from(i);
+        // Global declarations are unordered in the AST. Keep this initializer
+        // self-contained rather than referencing a possibly later global.
+        init.extend([W::F64Const(value), W::StructNew("$Number".into())]);
+    }
+    init.push(W::ArrayNewFixed(
+        "$fs_small_numbers".into(),
+        SMALL_INTEGERS as u16,
+    ));
+    module.globals.insert(
+        "$fs_small_numbers".into(),
+        Global {
+            name: "$fs_small_numbers".into(),
+            ty: T::r#ref("$fs_small_numbers"),
+            mutable: false,
+            init,
+        },
+    );
+    // Saturating conversion cannot trap for NaN or infinity. The subsequent
+    // exact comparison rejects fractions, and the sign-bit check excludes -0.
+    // Add this after rewriting so the fallback remains a real allocation.
+    let mut helper = WatFunction::new("fs_box_number");
+    helper.add_param("$value", &T::F64);
+    helper.add_result(T::r#ref("$Number"));
+    helper.add_local_exact("$index", T::I32);
+    helper.add_instruction(W::Identifier(crate::allocator::flat_body(
+        r#"
+        local.get $value i32.trunc_sat_f64_u local.tee $index i32.const 256 i32.lt_u
+        if
+            local.get $value local.get $index f64.convert_i32_u f64.eq
+            local.get $value i64.reinterpret_f64 i64.const 0 i64.ge_s i32.and
+            if global.get $fs_small_numbers local.get $index array.get $fs_small_numbers return end
+        end
+        local.get $value struct.new $Number
+    "#,
+    )));
+    module.add_function(helper);
+    Ok(())
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct Stats {
+    pub constants: usize,
+    pub sites: usize,
+}
+
+fn visit(
+    cursor: &mut InstructionsCursor<'_>,
+    counts: &mut BTreeMap<u64, usize>,
+    pool: Option<&BTreeMap<u64, String>>,
+) -> usize {
+    let mut sites = 0;
+    // Facts are local to one straight-line arm. Wasm locals cannot be changed
+    // by a callee; entering or leaving control flow discards these facts.
+    let mut locals = BTreeMap::<String, u64>::new();
+    while let Some(instruction) = cursor.next() {
+        let position = cursor.current_position();
+        let previous_constant = position.checked_sub(1).and_then(|previous| {
+            match &cursor.current_instructions_list().borrow()[previous] {
+                W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
+                W::LocalGet(name) => locals.get(name).copied(),
+                _ => None,
+            }
+        });
+        match &instruction {
+            W::LocalSet(name) | W::LocalTee(name) => {
+                if let Some(bits) = previous_constant {
+                    locals.insert(name.clone(), bits);
+                } else {
+                    locals.remove(name);
+                }
+            }
+            W::StructNew(name) if name == "$Number" => {
+                if let Some(bits) = previous_constant {
+                    if let Some(pool) = pool {
+                        if let Some(name) = pool.get(&bits) {
+                            cursor.replace_range(position - 1, position, vec![W::global_get(name)]);
+                            cursor.set_position(position - 1);
+                            sites += 1;
+                        }
+                    } else {
+                        *counts.entry(bits).or_default() += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if instruction.is_block_type() {
+            locals.clear();
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                sites += visit(cursor, counts, pool);
+            }
+            cursor.exit_block();
+        }
+    }
+    sites
+}
+
+pub(crate) fn pool(module: &mut WatModule) -> Result<Stats> {
+    let number = module.types.iter().find_map(|definition| match definition {
+        TypeDefinition::Type(name, ty) if name == "$Number" => Some(ty),
+        TypeDefinition::Rec(types) => types
+            .iter()
+            .find(|(name, _)| name == "$Number")
+            .map(|(_, ty)| ty),
+        _ => None,
+    });
+    ensure!(
+        matches!(number, Some(T::Struct(fields)) if fields.len() == 1
+            && fields[0].name.as_deref() == Some("value")
+            && fields[0].ty == T::F64 && !fields[0].mutable),
+        "constant pooling requires an immutable primitive Number representation"
+    );
+    let keys = module.function_keys();
+    let mut counts = BTreeMap::new();
+    {
+        let mut cursor = module.cursor();
+        for key in &keys {
+            cursor.set_current_function_by_key(*key)?;
+            visit(&mut cursor, &mut counts, None);
+        }
+    }
+    // Prefer constants used at more sites. Sorting ties by bits keeps the
+    // selection deterministic; a unique site can still be hot inside a loop.
+    let mut selected: Vec<_> = counts.iter().map(|(&bits, &count)| (bits, count)).collect();
+    selected.sort_by_key(|&(bits, count)| (std::cmp::Reverse(count), bits));
+    let mut pool = BTreeMap::new();
+    for (bits, _) in selected.into_iter().take(MAX_CONSTANTS) {
+        let name = format!("$fs_constant_number_{bits:016x}");
+        ensure!(
+            !module.globals.contains_key(&name),
+            "duplicate constant-number global"
+        );
+        module.globals.insert(
+            name.clone(),
+            Global {
+                name: name.clone(),
+                ty: T::r#ref("$Number"),
+                init: vec![
+                    W::F64Const(f64::from_bits(bits)),
+                    W::StructNew("$Number".into()),
+                ],
+                mutable: false,
+            },
+        );
+        pool.insert(bits, name);
+    }
+    let mut stats = Stats {
+        constants: pool.len(),
+        sites: 0,
+    };
+    {
+        let mut cursor = module.cursor();
+        for key in keys {
+            cursor.set_current_function_by_key(key)?;
+            stats.sites += visit(&mut cursor, &mut counts, Some(&pool));
+        }
+    }
+    small_integers(module)?;
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarnik_ast::{StructField, WatFunction};
+
+    fn module(mutable: bool, values: impl IntoIterator<Item = f64>) -> WatModule {
+        let mut module = WatModule::new();
+        module.types.push(TypeDefinition::Type(
+            "$Number".into(),
+            T::Struct(vec![StructField {
+                name: Some("value".into()),
+                ty: T::F64,
+                mutable,
+            }]),
+        ));
+        let mut function = WatFunction::new("test");
+        for value in values {
+            function.add_instructions(vec![
+                W::F64Const(value),
+                W::StructNew("$Number".into()),
+                W::Drop,
+            ]);
+        }
+        module.add_function(function);
+        module
+    }
+
+    #[test]
+    fn rejects_mutable_numbers_and_bounds_permanent_roots() {
+        assert!(pool(&mut module(true, [1.0])).is_err());
+        let mut large = module(false, (0..1024).map(f64::from));
+        assert_eq!(pool(&mut large).unwrap().constants, MAX_CONSTANTS);
+        assert_eq!(large.globals.len(), MAX_CONSTANTS + 1);
+    }
+
+    #[test]
+    fn keeps_signed_zero_distinct_and_leaves_nonfinite_constants_unpooled() {
+        let mut module = module(
+            false,
+            [0.0, -0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        );
+        let stats = pool(&mut module).unwrap();
+        assert_eq!(stats.constants, 2);
+        assert_eq!(stats.sites, 2);
+        let mut bits: Vec<_> = module
+            .globals
+            .values()
+            .filter(|global| global.name.starts_with("$fs_constant_number_"))
+            .map(|global| {
+                assert!(!global.mutable);
+                let W::F64Const(value) = global.init[0] else {
+                    panic!("expected a numeric initializer")
+                };
+                value.to_bits()
+            })
+            .collect();
+        bits.sort_unstable();
+        assert_eq!(bits, [0.0f64.to_bits(), (-0.0f64).to_bits()]);
+    }
+
+    #[test]
+    fn computed_pool_preserves_edge_values_and_boxed_object_identity() {
+        let source = r#"
+            function identity(n) { return n; }
+            var values = [0, -0, 1, 255, 256, -1, 1.5, 4294967296, NaN, Infinity, -Infinity];
+            for (var i=0; i<values.length; i++) {
+                var n=identity(values[i])*1;
+                console.log(n, 1/n, n===values[i], typeof n);
+            }
+            var a=new Number(identity(42)+1), b=new Number(identity(42)+1);
+            a.tag=7;
+            console.log(a===b, a.tag, b.tag);
+            var sum=0; for(var i=0;i<512;i++) sum+=identity(i%256);
+            console.log(sum);
+        "#;
+        let outputs: Vec<_> = [false, true]
+            .into_iter()
+            .map(|enabled| {
+                let artifact = crate::compile_javascript_with_options(
+                    source,
+                    crate::JavascriptOptions {
+                        optimize_constants: enabled,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                crate::execute_javascript(&artifact.wasm).unwrap()
+            })
+            .collect();
+        assert_eq!(outputs[0], outputs[1]);
+        assert!(outputs[1].contains("false 7 undefined"), "{}", outputs[1]);
+        assert!(outputs[1].contains("0 -Infinity true number"));
+        assert!(outputs[1].contains("NaN NaN false number"));
+        assert!(outputs[1].contains("65280"));
+    }
+}

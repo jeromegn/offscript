@@ -1,0 +1,147 @@
+//! Guest-owned ES builtins shared by scripts, the REPL and HTTP applications.
+pub(crate) mod async_lower;
+mod json_strings;
+pub(crate) mod numbers;
+mod raw;
+mod strings;
+pub(crate) use raw::raw;
+
+use anyhow::{Context, Result};
+use jawsm::WasmTranslator;
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+
+pub(crate) const SOURCE: &str = concat!(
+    include_str!("strings.js"),
+    "\n",
+    include_str!("promises.js"),
+    "\n",
+    include_str!("json.js"),
+    "\n",
+);
+
+pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()> {
+    anyhow::ensure!(
+        translator.async_generator_functions.is_empty(),
+        "async generators are not supported by the shared promise runtime"
+    );
+    anyhow::ensure!(
+        !translator.has_async_iteration,
+        "for-await-of is not supported by the shared promise runtime"
+    );
+    let m = &mut translator.module;
+    numbers::install(m);
+    strings::install(m);
+    json_strings::install(m);
+    async_lower::install(m, http);
+    let mut setup = WatFunction::new("fs_es_install");
+    setup.add_local_exact("$object", T::Anyref);
+    setup.add_instructions(vec![W::call("$create_object"), W::local_set("$object")]);
+    let scope = T::r#ref("$Scope");
+    for (name, parameters, body) in [
+        (
+            "builtin",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) i32.const 1 struct.set $Function $builtin ref.null any",
+        ),
+        (
+            "string_slice_builtin",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_slice_builtin",
+        ),
+        (
+            "string_index_of",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_index_of",
+        ),
+        (
+            "string_split",
+            vec![T::Anyref, T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_split",
+        ),
+        (
+            "json_quote",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_http_json_quote",
+        ),
+        (
+            "json_string",
+            vec![T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 call $fs_http_json_string",
+        ),
+        (
+            "parse_decimal",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_http_parse_decimal",
+        ),
+        ("await_jobs", vec![], "call $process_thenables ref.null any"),
+        (
+            "promise_prototype",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) global.set $promise_prototype ref.null any",
+        ),
+    ] {
+        let mut function = WatFunction::new(format!("fs_es_{name}"));
+        for (name, ty) in [
+            ("$scope", scope.clone()),
+            ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$meta", T::Anyref),
+        ] {
+            function.add_param(name, &ty);
+        }
+        function.add_result(T::Anyref);
+        for (index, ty) in parameters.iter().enumerate() {
+            let local = format!("$a{index}");
+            function.add_local_exact(&local, ty.clone());
+            function.add_instructions(vec![
+                W::local_get("$arguments"),
+                W::i32_const(index as i32),
+                W::call("$get_arguments_element"),
+            ]);
+            if *ty == T::I32 {
+                function.add_instruction(W::call("$ToInt32"));
+            }
+            function.add_instruction(W::local_set(local));
+        }
+        function.add_instruction(W::Identifier(body.into()));
+        m.add_function(function);
+        let (key, _) = m.add_data(name.encode_utf16().flat_map(u16::to_le_bytes).collect());
+        setup.add_instructions(vec![
+            W::local_get("$object"),
+            W::i32_const(key as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::ref_func(format!("$fs_es_{name}")),
+            W::ref_null_any(),
+            W::call("$create_property_function"),
+            W::call("$set_property"),
+        ]);
+    }
+    let (promise, _) = m.add_data(
+        "Promise"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    );
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope.clone()),
+        W::i32_const(promise as i32),
+        W::call("$delete_variable"),
+    ]);
+    let (key, _) = m.add_data("__es".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope),
+        W::i32_const(key as i32),
+        W::local_get("$object"),
+        W::i32_const(1),
+        W::call("$declare_variable"),
+    ]);
+    m.add_function(setup);
+    // Runs once per realm, before hoisted declarations replace the legacy Promise.
+    m.get_function_mut("install_globals")
+        .context("shared builtin initialization")?
+        .add_instruction(W::call("$fs_es_install"));
+    Ok(())
+}

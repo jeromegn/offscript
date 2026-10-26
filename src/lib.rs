@@ -1,0 +1,396 @@
+//! A deliberately small, checked TypeScript → Wasm experiment using JAWSM's runtime.
+mod addition_pairs;
+mod allocator;
+#[cfg(test)]
+mod array_storage;
+mod arrays;
+mod backend;
+mod benchmark;
+mod bindings;
+mod bounds;
+mod buffers;
+mod call_arguments;
+mod collections;
+#[cfg(test)]
+mod compact_properties;
+pub mod conformance;
+mod constant_numbers;
+mod constant_strings;
+mod deno;
+mod ecmascript;
+mod empty_arguments;
+mod exceptions;
+mod frontend;
+mod function_tables;
+mod host;
+#[cfg(feature = "http")]
+pub mod http;
+mod hybrid;
+mod ir;
+mod javascript;
+mod lookups;
+mod lower;
+pub mod modules;
+pub mod native_allocator;
+mod numeric_helpers;
+mod numeric_locals;
+mod quickjs;
+pub mod repl;
+mod scalar;
+mod scope_storage;
+mod shapes;
+mod stateful;
+mod string_lengths;
+mod syntax_support;
+
+pub use benchmark::profile_workload;
+pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
+pub use deno::{DenoBenchmark, benchmark_deno};
+pub use host::{
+    Execution, RunOptions, execute, execute_javascript, execute_javascript_module, run_program,
+    runtime_config,
+};
+pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
+pub use stateful::{StateSnapshot, capture_state};
+
+use anyhow::{Context, Result};
+
+pub struct Artifact {
+    pub legacy_wat: String,
+    pub wat: String,
+    pub wasm: Vec<u8>,
+}
+
+/// Compile a classic JavaScript script through the generic JAWSM compiler.
+/// This diagnostic path does not claim the strict TypeScript frontend's guarantees.
+pub fn compile_javascript(source: &str) -> Result<Artifact> {
+    compile_javascript_with_options(source, JavascriptOptions::default())
+}
+
+/// Controls the generic compiler's optimization passes; disabling them permits A/B
+/// comparisons with the same runtime and correctness fixes.
+#[derive(Clone, Copy, Debug)]
+pub struct JavascriptOptions {
+    pub optimize_bindings: bool,
+    pub optimize_numbers: bool,
+    /// Keep non-escaping dynamic additions unboxed; requires optimize_numbers.
+    pub optimize_additions: bool,
+    /// Index compiled string names and guard cached property/variable slots.
+    pub optimize_lookups: bool,
+    /// Guarded single-call argument forwarding; requires optimize_bindings.
+    pub optimize_forwarding: bool,
+    /// Reuse immutable primitive boxes for a bounded pool of numeric constants.
+    pub optimize_constants: bool,
+    /// Share fixed-length empty internal argument buffers; JS objects stay fresh.
+    pub optimize_empty_arguments: bool,
+    /// Pool immutable literals/ASCII characters, preserve literals during concatenation,
+    /// cache immutable lengths, and bulk-copy dynamic strings.
+    pub optimize_strings: bool,
+    /// Store private JS code indices in a module-local typed function table.
+    pub optimize_function_tables: bool,
+    /// Pass proven non-escaping small argument lists in Wasm parameters.
+    /// Requires optimize_function_tables; observable argument arrays use a fallback.
+    pub optimize_call_arguments: bool,
+    /// Share bounded immutable layouts for ordinary named properties.
+    pub optimize_properties: bool,
+}
+
+impl Default for JavascriptOptions {
+    fn default() -> Self {
+        Self {
+            optimize_bindings: true,
+            optimize_numbers: true,
+            optimize_additions: true,
+            optimize_lookups: true,
+            optimize_forwarding: true,
+            optimize_constants: true,
+            optimize_empty_arguments: true,
+            optimize_strings: true,
+            optimize_function_tables: true,
+            optimize_call_arguments: true,
+            optimize_properties: true,
+        }
+    }
+}
+
+pub fn compile_javascript_with_options(
+    source: &str,
+    options: JavascriptOptions,
+) -> Result<Artifact> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-javascript".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let sources = [
+                    include_str!("javascript.js"),
+                    ecmascript::SOURCE,
+                    include_str!("iterables.js"),
+                    include_str!("collections.js"),
+                    source,
+                    "__fsDrain();",
+                ];
+                let mut translator = backend::start_scripts(
+                    &sources,
+                    options.optimize_forwarding && options.optimize_bindings,
+                    options.optimize_call_arguments && options.optimize_function_tables,
+                    true,
+                )?;
+                javascript::install(&mut translator)?;
+                ecmascript::install(&mut translator, false)?;
+                backend::finish_javascript(translator, options)
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+pub struct Comparison {
+    pub javascript: String,
+    pub typed: Artifact,
+    /// Same IR backend with scalar replacement enabled; `typed` keeps allocations.
+    pub scalar: Artifact,
+    /// Frozen pre-IR compiler, present only for sources in its original subset.
+    pub hybrid: Option<Artifact>,
+    pub hybrid_unavailable: Option<String>,
+    pub baseline: Artifact,
+    pub ir: String,
+    pub record_plan: String,
+    pub scalar_ir: String,
+    pub scalar_plan: String,
+    pub specialized_functions: Vec<(String, String)>,
+    pub scalar_functions: Vec<(String, String)>,
+    pub baseline_functions: Vec<(String, String)>,
+    pub hybrid_functions: Vec<(String, String)>,
+}
+
+/// Closed native state: the host may reset, step, or inspect it, but cannot
+/// inject a foreign record/buffer that would violate the compiler's proofs.
+#[derive(Clone, Copy)]
+pub struct StatefulEntrypoints<'a> {
+    pub setup: &'a str,
+    pub step: &'a str,
+    pub inspect: &'a str,
+}
+
+pub struct NativeProgram {
+    pub javascript: String,
+    pub typed: Artifact,
+    pub scalar: Artifact,
+    pub ir: String,
+    pub scalar_ir: String,
+    pub record_plan: String,
+    pub scalar_plan: String,
+}
+
+/// Compile a native stateful program without requiring JAWSM's JS translator
+/// to support its source. JAWSM's shared runtime is still included.
+pub fn compile_stateful(source: &str, entries: StatefulEntrypoints<'_>) -> Result<NativeProgram> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-stateful".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _scope = region.enter();
+                let checked = frontend::check(source)?;
+                let mut checker = checked
+                    .program
+                    .get_type_checker_for_file(&checked.context, checked.file);
+                let program = ir::build_with_state(checked.file, &mut checker, Some(entries))?;
+                // Emission acquires the checker again; release its guard first.
+                drop(checker);
+                let optimized = scalar::replace(&program)?;
+                let emit = |program: &ir::Program| -> Result<Artifact> {
+                    let mut translator = backend::start("")?;
+                    lower::lower(program, &mut translator)?;
+                    backend::export_stateful(&mut translator, program, entries)?;
+                    backend::finish(translator)
+                };
+                Ok(NativeProgram {
+                    javascript: checked.javascript()?,
+                    typed: emit(&program)?,
+                    scalar: emit(&optimized)?,
+                    ir: format!("{program:#?}"),
+                    scalar_ir: format!("{optimized:#?}"),
+                    record_plan: program.record_report(),
+                    scalar_plan: optimized.record_report(),
+                })
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// Compile only the scalar-replaced strict native TypeScript variant.
+/// No comparison variants are built or executed.
+pub fn compile_native(source: &str) -> Result<Artifact> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-native".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _scope = region.enter();
+                let checked = frontend::check(source)?;
+                let mut checker = checked
+                    .program
+                    .get_type_checker_for_file(&checked.context, checked.file);
+                let program = ir::build(checked.file, &mut checker)?;
+                drop(checker);
+                let program = scalar::replace(&program)?;
+                let mut translator = backend::start("")?;
+                lower::lower(&program, &mut translator)?;
+                backend::finish(translator)
+            })?
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+/// TypeScript 7 checking followed by JavaScript emission for the generic backend.
+/// This does not apply the native subset's representation or bounds proofs.
+pub fn checked_javascript(source: &str, http: bool) -> Result<String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-check".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _scope = region.enter();
+                let host = if http {
+                    format!(
+                        "{}\n{}",
+                        include_str!("script.d.ts"),
+                        include_str!("http/host.d.ts")
+                    )
+                } else {
+                    include_str!("script.d.ts").to_owned()
+                };
+                frontend::check_with_host(source, &host, true)?.javascript()
+            })?
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+pub fn typescript_version() -> &'static str {
+    tsrs_core::version()
+}
+
+/// Compare scalar replacement, allocating native records, and original JAWSM.
+/// Includes the frozen hybrid compiler when it supports the source.
+pub fn compile(source: &str) -> Result<Comparison> {
+    compile_options(source, None)
+}
+
+/// Also export a selected one-argument numeric function through a common f64 ABI.
+pub fn compile_for_benchmark(source: &str, function: &str) -> Result<Comparison> {
+    compile_options(source, Some(function))
+}
+
+fn compile_options(source: &str, benchmark: Option<&str>) -> Result<Comparison> {
+    // The upstream runtime generator exceeds Rust's default 2 MiB worker stack.
+    // Only owned artifacts escape this thread and the compiler's allocation region.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-compile".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _scope = region.enter();
+                compile_in_region(source, benchmark)
+            })?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn compile_in_region(source: &str, benchmark: Option<&str>) -> Result<Comparison> {
+    let checked = frontend::check(source)?;
+    let mut hybrid = backend::start("")?;
+    let (program, hybrid_functions) = {
+        let mut checker = checked
+            .program
+            .get_type_checker_for_file(&checked.context, checked.file);
+        let program = ir::build(checked.file, &mut checker)?;
+        let functions = hybrid::lower(checked.file, &mut checker, &mut hybrid);
+        (program, functions)
+    };
+    let (mut hybrid, hybrid_functions, hybrid_unavailable) = match hybrid_functions {
+        Ok(functions) => (Some(hybrid), functions, None),
+        Err(error) => (None, Vec::new(), Some(format!("{error:#}"))),
+    };
+    let mut typed = backend::start("")?;
+    let functions = lower::lower(&program, &mut typed)?;
+    let optimized = scalar::replace(&program)?;
+    let mut scalar = backend::start("")?;
+    let scalar_functions = lower::lower(&optimized, &mut scalar)?;
+    let javascript = checked.javascript()?;
+    let mut baseline_translator = backend::start(&javascript)?;
+    // JAWSM strips a leading '$': f and $f share a mangling counter. Walk
+    // declarations in source order to recover each one's actual function name.
+    let mut indexes = baseline_translator.function_name_counters.clone();
+    for (name, _) in &functions {
+        let base = name.strip_prefix('$').unwrap_or(name);
+        let index = indexes
+            .get_mut(base)
+            .context("missing baseline function counter")?;
+        *index = index
+            .checked_sub(1)
+            .context("invalid baseline function counter")?;
+    }
+    let mut baseline_names = Vec::new();
+    let baseline_functions = functions
+        .iter()
+        .map(|(name, _)| {
+            let base = name.strip_prefix('$').unwrap_or(name);
+            let index = indexes.get_mut(base).unwrap();
+            *index += 1;
+            let function = baseline_translator
+                .module
+                .get_function(&format!("{base}-{index}"))
+                .context("missing baseline function")?;
+            baseline_names.push(function.name.clone());
+            Ok((name.clone(), function.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if let Some(name) = benchmark {
+        let index = functions
+            .iter()
+            .position(|(n, _)| n == name)
+            .context("unknown benchmark function")?;
+        anyhow::ensure!(
+            program.functions[index].parameters == 1
+                && program.functions[index].locals[0].ty == ir::Type::Number
+                && program.functions[index].return_type == Some(ir::Type::Number),
+            "benchmark entry must have signature (number) -> number"
+        );
+        backend::export_benchmark(&mut typed, &format!("typed_fn_{index}"), false)?;
+        backend::export_benchmark(&mut scalar, &format!("typed_fn_{index}"), false)?;
+        if let Some(hybrid) = &mut hybrid {
+            backend::export_benchmark(hybrid, &format!("typed_fn_{index}"), false)?;
+        }
+        backend::export_benchmark(&mut baseline_translator, &baseline_names[index], true)?;
+    }
+    let baseline = backend::finish(baseline_translator)?;
+    let typed = backend::finish(typed)?;
+    let scalar = backend::finish(scalar)?;
+    let hybrid = hybrid.map(backend::finish).transpose()?;
+    Ok(Comparison {
+        javascript,
+        typed,
+        scalar,
+        hybrid,
+        hybrid_unavailable,
+        baseline,
+        ir: format!("{program:#?}"),
+        record_plan: program.record_report(),
+        scalar_ir: format!("{optimized:#?}"),
+        scalar_plan: optimized.record_report(),
+        specialized_functions: functions,
+        scalar_functions,
+        baseline_functions,
+        hybrid_functions,
+    })
+}

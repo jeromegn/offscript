@@ -1,0 +1,438 @@
+#[path = "compare.rs"]
+mod comparison;
+mod repl;
+
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
+
+Usage:
+  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N]
+  ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http]
+  ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
+  ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
+  ferroscript compare [input.ts] [output-directory] [--bench ...]
+
+INPUT is a .ts, .js or .wasm file. Use --lang ts|js for other source extensions.
+TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
+and emits JavaScript for the generic Wasm backend; it never falls back silently.
+JavaScript uses the generic backend. JavaScript and --mode js TypeScript support
+static relative imports of local .ts/.js files. Native mode remains single-file.
+Compile emits portable Wasm without executing the program.
+Run accepts source directly or a previously compiled Ferroscript core Wasm file.
+
+HTTP: serve and --runtime http require a build with --features http.
+TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
+Serve also accepts --timeout-ms N, --max-requests N and --gc-heap-mib N.
+Use --gc-target-percent N to override automatic heap growth (50% below 8 MiB
+per worker, 65% above), and --gc-idle-ms N
+(default 1000, 0 disables) to reclaim unused GC pages after idle on Linux.
+Linux builds use jemalloc with background decay by default. Build with
+--no-default-features to use the system allocator. In Linux/glibc system builds,
+--native-heap-idle-ms N opts into trimming after idle and GC (default 0, disabled).
+Use compile --runtime http followed by serve to separate source compilation.
+Use --memory-details to enable GET /__ferroscript/diagnostics/memory (opt-in
+addresses, capacities and GC counters; does not collect garbage).
+
+REPL: persistent synchronous JavaScript by default; checked TypeScript is available
+with repl --lang ts --mode js. Enter .help for commands. No native-subset REPL yet.
+Initial GC heap defaults to 2 MiB for run, serve and repl; it can grow.
+The old positional comparison invocation remains supported.
+";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Language {
+    Ts,
+    Js,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Native,
+    Js,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Runtime {
+    Script,
+    Http,
+}
+
+struct Options {
+    input: Option<PathBuf>,
+    output: Option<PathBuf>,
+    language: Option<Language>,
+    mode: Option<Mode>,
+    runtime: Runtime,
+    heap: u64,
+    fuel: Option<u64>,
+    listen: std::net::SocketAddr,
+    workers: usize,
+    timeout_ms: u64,
+    max_requests: usize,
+    gc_target_percent: Option<u8>,
+    gc_idle_ms: u64,
+    native_heap_idle_ms: u64,
+    memory_details: bool,
+}
+
+impl Options {
+    fn parse(command: &str, args: impl Iterator<Item = String>) -> Result<Self> {
+        let mut result = Self {
+            input: None,
+            output: None,
+            language: None,
+            mode: None,
+            runtime: if command == "serve" {
+                Runtime::Http
+            } else {
+                Runtime::Script
+            },
+            heap: 2 * 1024 * 1024,
+            fuel: None,
+            listen: ([127, 0, 0, 1], 8000).into(),
+            workers: 1,
+            timeout_ms: 30_000,
+            max_requests: 256,
+            gc_target_percent: None,
+            gc_idle_ms: 1000,
+            native_heap_idle_ms: 0,
+            memory_details: false,
+        };
+        let mut args = args.peekable();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next()
+                    .with_context(|| format!("{arg} requires a value"))
+            };
+            match arg.as_str() {
+                "--mode" => {
+                    result.mode = Some(match value()?.as_str() {
+                        "native" => Mode::Native,
+                        "js" => Mode::Js,
+                        _ => bail!("--mode must be native or js"),
+                    })
+                }
+                "--lang" => {
+                    result.language = Some(match value()?.as_str() {
+                        "ts" => Language::Ts,
+                        "js" => Language::Js,
+                        _ => bail!("--lang must be ts or js"),
+                    })
+                }
+                "-o" | "--output" if command == "compile" => result.output = Some(value()?.into()),
+                "--runtime" if command == "compile" => {
+                    result.runtime = match value()?.as_str() {
+                        "script" => Runtime::Script,
+                        "http" => Runtime::Http,
+                        _ => bail!("--runtime must be script or http"),
+                    }
+                }
+                "--gc-heap-mib" if command != "compile" => {
+                    result.heap = value()?
+                        .parse::<u64>()?
+                        .checked_mul(1024 * 1024)
+                        .context("heap size overflow")?;
+                    ensure!(result.heap > 0, "--gc-heap-mib must be positive");
+                }
+                "--fuel" if command == "run" => {
+                    result.fuel = Some(value()?.parse()?);
+                    ensure!(result.fuel != Some(0), "--fuel must be positive");
+                }
+                "--listen" if command == "serve" => result.listen = value()?.parse()?,
+                "--workers" if command == "serve" => {
+                    result.workers = value()?.parse()?;
+                    ensure!(result.workers > 0, "--workers must be positive");
+                }
+                "--timeout-ms" if command == "serve" => {
+                    result.timeout_ms = value()?.parse()?;
+                    ensure!(result.timeout_ms > 0, "--timeout-ms must be positive");
+                }
+                "--max-requests" if command == "serve" => {
+                    result.max_requests = value()?.parse()?;
+                    ensure!(result.max_requests > 0, "--max-requests must be positive");
+                }
+                "--gc-target-percent" if command == "serve" => {
+                    let percent = value()?.parse()?;
+                    ensure!(
+                        (1..=99).contains(&percent),
+                        "--gc-target-percent must be 1..99"
+                    );
+                    result.gc_target_percent = Some(percent);
+                }
+                "--gc-idle-ms" if command == "serve" => result.gc_idle_ms = value()?.parse()?,
+                "--native-heap-idle-ms" if command == "serve" => {
+                    result.native_heap_idle_ms = value()?.parse()?
+                }
+                "--memory-details" if command == "serve" => result.memory_details = true,
+                "--" => {
+                    ensure!(
+                        command != "repl" && result.input.is_none(),
+                        "unexpected positional argument"
+                    );
+                    result.input = Some(value()?.into());
+                    ensure!(args.next().is_none(), "expected one input file");
+                }
+                _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
+                    result.input = Some(arg.into())
+                }
+                _ => bail!("unexpected argument {arg}; see ferroscript --help"),
+            }
+        }
+        ensure!(
+            command == "repl" || result.input.is_some(),
+            "{command} requires an input file"
+        );
+        if result.is_wasm() {
+            ensure!(
+                command != "compile",
+                "input is already Wasm; use run or serve"
+            );
+            ensure!(
+                result.mode.is_none() && result.language.is_none(),
+                "--mode and --lang apply only to source files"
+            );
+        }
+        Ok(result)
+    }
+    fn is_wasm(&self) -> bool {
+        self.input
+            .as_ref()
+            .and_then(|p| p.extension())
+            .is_some_and(|s| s == "wasm")
+    }
+    fn language(&self) -> Result<Language> {
+        if let Some(language) = self.language {
+            return Ok(language);
+        }
+        match self
+            .input
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|s| s.to_str())
+        {
+            Some("ts") => Ok(Language::Ts),
+            Some("js") => Ok(Language::Js),
+            _ => bail!("cannot infer source language; use --lang ts or --lang js"),
+        }
+    }
+    fn compile(&self, output: Option<&Path>) -> Result<ferroscript::Artifact> {
+        let path = self.input.as_ref().context("missing input")?;
+        let language = self.language()?;
+        let mode = self.mode.unwrap_or(if language == Language::Ts {
+            Mode::Native
+        } else {
+            Mode::Js
+        });
+        ensure!(
+            language == Language::Ts || mode == Mode::Js,
+            "native mode requires TypeScript input"
+        );
+        ensure!(
+            self.runtime != Runtime::Http || mode == Mode::Js,
+            "HTTP TypeScript requires --mode js; the native subset does not yet support the HTTP API"
+        );
+        if mode == Mode::Native {
+            let source =
+                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            return ferroscript::compile_native(&source).context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
+        }
+        let bundle = ferroscript::modules::bundle_file(
+            path,
+            if language == Language::Ts {
+                ferroscript::modules::Language::TypeScript
+            } else {
+                ferroscript::modules::Language::JavaScript
+            },
+            self.runtime == Runtime::Http,
+        )?;
+        if let Some(output) = output.filter(|p| p.exists()) {
+            let output = fs::canonicalize(output)?;
+            ensure!(
+                !bundle.sources.contains(&output),
+                "output must not overwrite a module source file: {}",
+                output.display()
+            );
+        }
+        let javascript = bundle.javascript;
+        if self.runtime == Runtime::Http {
+            #[cfg(feature = "http")]
+            {
+                return ferroscript::http::compile_http(&javascript);
+            }
+            #[cfg(not(feature = "http"))]
+            {
+                bail!("HTTP requires building ferroscript with --features http");
+            }
+        }
+        ferroscript::compile_javascript(&javascript)
+    }
+    fn wasm(&self) -> Result<Vec<u8>> {
+        if self.is_wasm() {
+            Ok(fs::read(self.input.as_ref().unwrap())?)
+        } else {
+            Ok(self.compile(None)?.wasm)
+        }
+    }
+}
+
+pub fn run() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let Some(command) = args.next() else {
+        print!("{HELP}");
+        return Ok(());
+    };
+    if command == "--help" || command == "-h" || command == "help" {
+        print!("{HELP}");
+        return Ok(());
+    }
+    if command == "--version" || command == "-V" {
+        println!(
+            "ferroscript {} (TypeScript {}; Wasmtime 50.0.0; HTTP {})",
+            env!("CARGO_PKG_VERSION"),
+            ferroscript::typescript_version(),
+            if cfg!(feature = "http") {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        return Ok(());
+    }
+    if command == "compare" {
+        return comparison::run(args);
+    }
+    if command == "test262" {
+        let operation = args.next().context("expected test262 compile|run")?;
+        let input = args.next().context("expected test262 input file")?;
+        let outcome = match operation.as_str() {
+            "compile" => {
+                let output = args.next().context("expected output Wasm path")?;
+                ensure!(args.next().is_none(), "unexpected test262 argument");
+                let request =
+                    serde_json::from_slice::<ferroscript::conformance::Request>(&fs::read(input)?)?;
+                match ferroscript::conformance::compile(&request) {
+                    Ok(Ok(artifact)) => {
+                        fs::write(output, artifact.wasm)?;
+                        serde_json::json!({"protocol":1,"phase":"compile","status":"pass","error_type":null,"stdout":""})
+                    }
+                    Ok(Err(outcome)) => serde_json::to_value(outcome)?,
+                    Err(error) => {
+                        serde_json::json!({"protocol":1,"phase":"compile","status":"error","error_type":null,"diagnostic":format!("{error:#}"),"stdout":""})
+                    }
+                }
+            }
+            "run" => {
+                ensure!(args.next().is_none(), "unexpected test262 argument");
+                serde_json::to_value(ferroscript::conformance::execute(&fs::read(input)?)?)?
+            }
+            _ => bail!("expected test262 compile|run"),
+        };
+        println!("{}", serde_json::to_string(&outcome)?);
+        return Ok(());
+    }
+    if !matches!(command.as_str(), "run" | "compile" | "serve" | "repl") {
+        if command.ends_with(".ts") {
+            return comparison::run(std::iter::once(command).chain(args));
+        }
+        bail!("unknown command {command}; see ferroscript --help");
+    }
+    let args: Vec<_> = args.collect();
+    if args.iter().any(|s| s == "--help" || s == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    let options = Options::parse(&command, args.into_iter())?;
+    match command.as_str() {
+        "run" => {
+            ferroscript::run_program(
+                &options.wasm()?,
+                ferroscript::RunOptions {
+                    initial_heap_bytes: Some(options.heap),
+                    fuel: options.fuel,
+                    stream_output: true,
+                },
+            )?;
+            Ok(())
+        }
+        "compile" => {
+            let input = options.input.as_ref().unwrap();
+            let output = options
+                .output
+                .clone()
+                .unwrap_or_else(|| input.with_extension("wasm"));
+            ensure!(
+                input != &output
+                    && !(output.exists() && fs::canonicalize(input)? == fs::canonicalize(&output)?),
+                "output must not overwrite the source file"
+            );
+            let artifact = options.compile(Some(&output))?;
+            let engine = wasmtime::Engine::new(&ferroscript::runtime_config())
+                .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            wasmtime::Module::validate(&engine, &artifact.wasm)
+                .map_err(|e| anyhow::anyhow!("Wasm validation: {e:#}"))?;
+            fs::write(&output, &artifact.wasm)
+                .with_context(|| format!("writing {}", output.display()))?;
+            eprintln!("Wrote {} ({} bytes)", output.display(), artifact.wasm.len());
+            Ok(())
+        }
+        "serve" => serve(options),
+        "repl" => repl::run(options),
+        _ => unreachable!(),
+    }
+}
+
+#[cfg(not(feature = "http"))]
+fn serve(_: Options) -> Result<()> {
+    bail!("HTTP requires building ferroscript with --features http")
+}
+
+#[cfg(feature = "http")]
+fn serve(options: Options) -> Result<()> {
+    let wasm = options.wasm()?;
+    let engine = ferroscript::http::prepared::engine_with_gc_heap(Some(options.heap))?;
+    let module = wasmtime::Module::new(&engine, &wasm).map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    ensure!(
+        module
+            .exports()
+            .any(|e| e.name() == "ferroscript.http.dispatch"),
+        "expected an HTTP artifact; compile with --runtime http, or use run for a script"
+    );
+    let config = ferroscript::http::ServerConfig {
+        listen: options.listen,
+        workers: options.workers,
+        max_requests: options.max_requests,
+        timeout: std::time::Duration::from_millis(options.timeout_ms),
+        prepared_module: Some(module),
+        gc_target_percent: options.gc_target_percent,
+        memory_details: options.memory_details,
+        gc_idle_after: (options.gc_idle_ms != 0)
+            .then(|| std::time::Duration::from_millis(options.gc_idle_ms)),
+        native_heap_idle_after: (options.native_heap_idle_ms != 0)
+            .then(|| std::time::Duration::from_millis(options.native_heap_idle_ms)),
+        ..Default::default()
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let server = ferroscript::http::start(config).await?;
+            eprintln!(
+                "Listening on http://{} ({} worker(s))",
+                server.address, options.workers
+            );
+            #[cfg(unix)]
+            {
+                let mut term =
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+                tokio::select! {result=tokio::signal::ctrl_c()=>{result?;},_=term.recv()=>{}}
+            }
+            #[cfg(not(unix))]
+            tokio::signal::ctrl_c().await?;
+            server.shutdown().await?;
+            Ok(())
+        })
+}

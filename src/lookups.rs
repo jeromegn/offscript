@@ -1,0 +1,487 @@
+//! Immutable UTF-16 name index and guarded, bounded runtime map-slot caches.
+use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
+use tarnik_ast::{Global, WasmType, WatInstruction as W, WatModule, cursor::InstructionsCursor};
+
+/// Reuse the existing offset/length table for reverse lookup. Sorting is stable:
+/// zero-length data can share an offset with the following segment, so preserve
+/// the old linear search's first match rather than inventing a new tie breaker.
+pub(crate) fn ordered_names(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
+    let mut names: Vec<_> = data.iter().collect();
+    names.sort_by_key(|(offset, _)| *offset);
+    let mut table = i32::try_from(names.len())?.to_le_bytes().to_vec();
+    for (offset, value) in names {
+        ensure!(value.len() % 2 == 0, "name table contains non-UTF-16 data");
+        table.extend(i32::try_from(*offset)?.to_le_bytes());
+        table.extend(i32::try_from(value.len() / 2)?.to_le_bytes());
+    }
+    Ok(table)
+}
+
+fn reverse_lookup(module: &mut WatModule) -> Result<()> {
+    // Two-way cache, private to this module/instance. Only
+    // compiled names <=64 UTF-16 units are retained; arbitrary dynamic names
+    // never enter. At most 128 strings plus two 128-entry arrays remain rooted.
+    // Keep the more recently used entry first in each pair. A direct-mapped
+    // cache made common Object.keys/JSON names repeatedly allocate depending
+    // on unrelated strings' compiled offsets; a pair tolerates those collisions
+    // without increasing the retained-name budget or adding another GC root.
+    // A String primitive is immutable; Object.keys arrays and boxed wrappers
+    // remain fresh. Even reading/caching every length box bounds this at <46KiB.
+    for (name, ty) in [
+        ("$fs_name_cache_keys", "$I32Array"),
+        ("$fs_name_cache_values", "$AnyrefArray"),
+    ] {
+        ensure!(!module.globals.contains_key(name), "duplicate name cache");
+        module.globals.insert(
+            name.into(),
+            Global {
+                name: name.into(),
+                ty: WasmType::ref_null(ty),
+                mutable: true,
+                init: vec![W::ref_null(WasmType::ref_null(ty))],
+            },
+        );
+    }
+    let f = module
+        .get_function_mut("offset_to_string")
+        .context("missing reverse name lookup")?;
+    for name in [
+        "$fs_slot",
+        "$fs_low",
+        "$fs_high",
+        "$fs_mid",
+        "$fs_entry",
+        "$fs_length",
+        "$fs_i",
+    ] {
+        f.add_local_exact(name, WasmType::I32);
+    }
+    f.add_local_exact("$fs_cached", WasmType::Anyref);
+    f.body.borrow_mut().clear();
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+        local.get $target_offset i32.const 2 i32.shr_u
+        local.get $target_offset i32.const 10 i32.shr_u i32.xor
+        i32.const 63 i32.and i32.const 1 i32.shl local.set $fs_slot
+        global.get $fs_name_cache_values ref.is_null i32.eqz
+        if
+            global.get $fs_name_cache_keys local.get $fs_slot array.get $I32Array
+            local.get $target_offset i32.eq
+            if
+                global.get $fs_name_cache_values local.get $fs_slot array.get $AnyrefArray
+                local.tee $fs_cached ref.is_null i32.eqz
+                if local.get $fs_cached ref.cast (ref $String) return end
+            end
+            global.get $fs_name_cache_keys local.get $fs_slot i32.const 1 i32.add array.get $I32Array
+            local.get $target_offset i32.eq
+            if
+                global.get $fs_name_cache_values local.get $fs_slot i32.const 1 i32.add array.get $AnyrefArray
+                local.tee $fs_cached ref.is_null i32.eqz
+                if
+                    global.get $fs_name_cache_keys local.get $fs_slot i32.const 1 i32.add
+                    global.get $fs_name_cache_keys local.get $fs_slot array.get $I32Array array.set $I32Array
+                    global.get $fs_name_cache_values local.get $fs_slot i32.const 1 i32.add
+                    global.get $fs_name_cache_values local.get $fs_slot array.get $AnyrefArray array.set $AnyrefArray
+                    global.get $fs_name_cache_keys local.get $fs_slot local.get $target_offset array.set $I32Array
+                    global.get $fs_name_cache_values local.get $fs_slot local.get $fs_cached array.set $AnyrefArray
+                    local.get $fs_cached ref.cast (ref $String) return
+                end
+            end
+        end
+        global.get $data_offsets_offset i32.load local.set $fs_high
+        block $found loop $search
+            local.get $fs_low local.get $fs_high i32.ge_u br_if $found
+            local.get $fs_low local.get $fs_high i32.add i32.const 1 i32.shr_u local.tee $fs_mid
+            i32.const 3 i32.shl global.get $data_offsets_offset i32.add i32.load offset=4
+            local.get $target_offset i32.lt_u
+            if
+                local.get $fs_mid i32.const 1 i32.add local.set $fs_low
+            else
+                local.get $fs_mid local.set $fs_high
+            end
+            br $search
+        end end
+        local.get $fs_low global.get $data_offsets_offset i32.load i32.ge_u
+        if ref.null $String return end
+        local.get $fs_low i32.const 3 i32.shl global.get $data_offsets_offset
+        i32.add i32.const 4 i32.add local.tee $fs_entry i32.load
+        local.get $target_offset i32.ne if ref.null $String return end
+        local.get $fs_entry i32.load offset=4 local.tee $fs_length
+        array.new_default $I32Array local.set $data
+        block $done loop $copy
+            local.get $fs_i local.get $fs_length i32.ge_u br_if $done
+            local.get $data local.get $fs_i
+            local.get $target_offset local.get $fs_i i32.const 1 i32.shl i32.add
+            i32.load16_u array.set $I32Array
+            local.get $fs_i i32.const 1 i32.add local.set $fs_i br $copy
+        end end
+        local.get $data call $create_string_from_array ref.cast (ref $String) local.set $result
+        local.get $fs_length i32.const 64 i32.le_u
+        if
+            global.get $fs_name_cache_values ref.is_null
+            if
+                i32.const 128 array.new_default $I32Array global.set $fs_name_cache_keys
+                ref.null any i32.const 128 array.new $AnyrefArray global.set $fs_name_cache_values
+            end
+            global.get $fs_name_cache_keys local.get $fs_slot i32.const 1 i32.add
+            global.get $fs_name_cache_keys local.get $fs_slot array.get $I32Array array.set $I32Array
+            global.get $fs_name_cache_values local.get $fs_slot i32.const 1 i32.add
+            global.get $fs_name_cache_values local.get $fs_slot array.get $AnyrefArray array.set $AnyrefArray
+            global.get $fs_name_cache_keys local.get $fs_slot local.get $target_offset array.set $I32Array
+            global.get $fs_name_cache_values local.get $fs_slot local.get $result array.set $AnyrefArray
+        end
+        local.get $result
+    "#)));
+    Ok(())
+}
+
+fn constant(module: &mut WatModule, name: &str, value: i32) {
+    module.globals.insert(
+        name.into(),
+        Global {
+            name: name.into(),
+            ty: WasmType::I32,
+            init: vec![W::I32Const(value)],
+            mutable: false,
+        },
+    );
+}
+
+/// Build before adding metadata blobs: only the original UTF-16 segments belong
+/// in the name table. The load factor stays at or below 1/2, including an empty
+/// table, so unsuccessful linear probes always terminate at an empty slot.
+pub(crate) fn string_index(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
+    let capacity = data
+        .len()
+        .max(1)
+        .checked_mul(2)
+        .and_then(usize::checked_next_power_of_two)
+        .context("string index capacity overflow")?;
+    let bytes = capacity
+        .checked_mul(8)
+        .context("string index size overflow")?;
+    ensure!(
+        bytes <= i32::MAX as usize,
+        "string index exceeds address space"
+    );
+    let mut table = vec![0_u8; bytes];
+    for (offset, value) in data {
+        ensure!(value.len() % 2 == 0, "name table contains non-UTF-16 data");
+        let offset = i32::try_from(*offset).context("name offset exceeds address space")?;
+        ensure!(offset > 0, "zero is reserved for empty name-index slots");
+        let length = i32::try_from(value.len() / 2).context("name too long")?;
+        let mut hash = 0x811c9dc5_u32;
+        for unit in value.as_chunks::<2>().0 {
+            hash = (hash ^ u16::from_le_bytes(*unit) as u32).wrapping_mul(16777619);
+        }
+        let mut slot = hash as usize & (capacity - 1);
+        while table[slot * 8..slot * 8 + 4] != [0; 4] {
+            slot = (slot + 1) & (capacity - 1);
+        }
+        table[slot * 8..slot * 8 + 4].copy_from_slice(&offset.to_le_bytes());
+        table[slot * 8 + 4..slot * 8 + 8].copy_from_slice(&length.to_le_bytes());
+    }
+    Ok(table)
+}
+
+/// Small array-like/arguments indices recur across objects. Give them canonical
+/// static names so the runtime can avoid formatting and interning each index.
+pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
+    let mut offsets = Vec::with_capacity(32 * 4);
+    for index in 0..32 {
+        let name = index
+            .to_string()
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let (offset, _) = module.add_data(name);
+        offsets.extend(i32::try_from(offset)?.to_le_bytes());
+    }
+    Ok(offsets)
+}
+
+pub(crate) fn install(
+    module: &mut WatModule,
+    index: Vec<u8>,
+    small_indices: Vec<u8>,
+) -> Result<()> {
+    reverse_lookup(module)?;
+    let mask = i32::try_from(index.len() / 8 - 1)?;
+    let (offset, _) = module.add_data(index);
+    constant(module, "$fs_string_index_offset", i32::try_from(offset)?);
+    constant(module, "$fs_string_index_mask", mask);
+    constant(module, "$fs_lookup_cache_enabled", 1);
+    let (offset, _) = module.add_data(small_indices);
+    constant(module, "$fs_small_index_offset", i32::try_from(offset)?);
+    // Each instance's defined memory starts zeroed. Reserve fresh mutable
+    // storage after all name/metadata segments, outside the scratch area.
+    // add_data deduplicates bytes and could alias a NUL-filled user string.
+    let cache_start = module
+        .data_offset
+        .checked_add(3)
+        .context("slot cache alignment overflow")?
+        & !3;
+    let cache_end = cache_start
+        .checked_add(2 * 512 * 4)
+        .context("slot cache size overflow")?;
+    ensure!(
+        cache_end <= i32::MAX as usize,
+        "slot cache exceeds address space"
+    );
+    module.data_offset = cache_end;
+    constant(
+        module,
+        "$fs_property_slots_offset",
+        i32::try_from(cache_start)?,
+    );
+    constant(
+        module,
+        "$fs_variable_slots_offset",
+        i32::try_from(cache_start + 512 * 4)?,
+    );
+    Ok(())
+}
+
+fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i32>) {
+    while let Some(instruction) = cursor.next() {
+        if let W::GlobalGet(name) = &instruction
+            && let Some(value) = constants.get(name)
+        {
+            cursor.replace_current(vec![W::I32Const(*value)]);
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                specialize(cursor, constants);
+            }
+            cursor.exit_block();
+        }
+    }
+}
+
+/// These options are fixed when generating the module. Expose their values to
+/// the engine so it can remove disabled paths and fold index-table addresses.
+pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
+    let mut constants = HashMap::new();
+    for name in [
+        "$fs_lookup_cache_enabled",
+        "$fs_string_index_offset",
+        "$fs_string_index_mask",
+        "$fs_small_index_offset",
+        "$fs_property_slots_offset",
+        "$fs_variable_slots_offset",
+        "$fs_string_concat_enabled",
+        "$fs_compact_properties_enabled",
+    ] {
+        let global = module
+            .globals
+            .get(name)
+            .context("missing lookup configuration")?;
+        ensure!(!global.mutable, "lookup configuration must be immutable");
+        let [W::I32Const(value)] = global.init.as_slice() else {
+            anyhow::bail!("lookup configuration must be a constant");
+        };
+        constants.insert(name.to_owned(), *value);
+    }
+    let keys = module.function_keys();
+    let mut cursor = module.cursor();
+    for key in keys {
+        cursor.set_current_function_by_key(key)?;
+        specialize(&mut cursor, &constants);
+    }
+    Ok(())
+}
+
+/// Keep static data and mutable slot caches away from runtime scratch memory.
+/// Preserve at least the original 35,536 bytes of available scratch memory.
+pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
+    let start = module.data_offset.max(30_000);
+    let end = start
+        .checked_add(65_536 - 30_000)
+        .context("scratch overflow")?;
+    let pages = i32::try_from(end.div_ceil(65_536))?;
+    module
+        .globals
+        .get_mut("$free_memory_offset")
+        .context("missing scratch pointer")?
+        .init = vec![W::I32Const(i32::try_from(start)?)];
+    let (minimum, maximum) = module
+        .memories
+        .get_mut("$memory")
+        .context("missing memory")?;
+    ensure!(
+        maximum.is_none_or(|max| max >= pages),
+        "scratch exceeds memory maximum"
+    );
+    *minimum = (*minimum).max(pages);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reverse_table_sorts_offsets_stably_and_rejects_invalid_input() {
+        let data = vec![(12, vec![65, 0]), (4, vec![]), (4, vec![66, 0])];
+        let bytes = super::ordered_names(&data).unwrap();
+        let words: Vec<_> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| i32::from_le_bytes(*b))
+            .collect();
+        assert_eq!(words, [3, 4, 0, 4, 1, 12, 1]);
+        assert!(super::ordered_names(&[(4, vec![1])]).is_err());
+    }
+
+    #[test]
+    fn alternating_colliding_names_do_not_reallocate_after_warmup_or_gc() {
+        let source: String = (0..300)
+            .map(|i| format!("'cache_collision_{i}';\n"))
+            .collect();
+        let mut wat = crate::compile_javascript(&source).unwrap().wat;
+        wat.insert_str(
+            wat.rfind(')').unwrap(),
+            r#"
+            (global $test_name_a (mut i32) (i32.const 0))
+            (global $test_name_b (mut i32) (i32.const 0))
+            (global $test_string_a (mut (ref null $String)) (ref.null $String))
+            (global $test_string_b (mut (ref null $String)) (ref.null $String))
+            ;; Choose two distinct short names that collided in the old cache.
+            ;; This exercises actual compiled offsets, including module setup.
+            (func $test_old_bucket (param $offset i32) (result i32)
+                local.get $offset i32.const 2 i32.shr_u
+                local.get $offset i32.const 10 i32.shr_u i32.xor
+                i32.const 127 i32.and)
+            (func (export "warm") (local $i i32) (local $j i32)
+                (local $a i32) (local $b i32) (local $entry i32) (local $count i32)
+                global.get $data_offsets_offset i32.load local.set $count
+                loop $outer
+                    global.get $data_offsets_offset local.get $i i32.const 3 i32.shl
+                    i32.add i32.const 4 i32.add local.tee $entry i32.load local.set $a
+                    local.get $entry i32.load offset=4 i32.const 64 i32.le_u
+                    if
+                        local.get $i i32.const 1 i32.add local.set $j
+                        block $next loop $inner
+                            local.get $j local.get $count i32.ge_u br_if $next
+                            global.get $data_offsets_offset local.get $j i32.const 3 i32.shl
+                            i32.add i32.const 4 i32.add local.tee $entry i32.load local.set $b
+                            local.get $entry i32.load offset=4 i32.const 64 i32.le_u
+                            local.get $a local.get $b i32.ne i32.and
+                            if
+                                local.get $a call $test_old_bucket
+                                local.get $b call $test_old_bucket i32.eq
+                                if
+                                    local.get $a global.set $test_name_a
+                                    local.get $b global.set $test_name_b
+                                    local.get $a call $offset_to_string global.set $test_string_a
+                                    local.get $b call $offset_to_string global.set $test_string_b
+                                    return
+                                end
+                            end
+                            local.get $j i32.const 1 i32.add local.set $j br $inner
+                        end end
+                    end
+                    local.get $i i32.const 1 i32.add local.tee $i
+                    local.get $count i32.lt_u br_if $outer
+                end
+                unreachable)
+            (func (export "probe") (local $i i32)
+                loop $next
+                    global.get $test_name_a call $offset_to_string
+                    global.get $test_string_a ref.eq i32.eqz if unreachable end
+                    global.get $test_name_b call $offset_to_string
+                    global.get $test_string_b ref.eq i32.eqz if unreachable end
+                    local.get $i i32.const 1 i32.add local.tee $i
+                    i32.const 1024 i32.lt_u br_if $next
+                end)
+        "#,
+        );
+        let engine = crate::host::engine(false).unwrap();
+        let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+        let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        instance
+            .get_typed_func::<(), ()>(&mut store, "warm")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        let probe = instance
+            .get_typed_func::<(), ()>(&mut store, "probe")
+            .unwrap();
+        for _ in 0..2 {
+            store.gc(None).unwrap();
+            let before = store.gc_heap_allocated_bytes();
+            probe.call(&mut store, ()).unwrap();
+            assert_eq!(store.gc_heap_allocated_bytes(), before);
+        }
+    }
+
+    #[test]
+    fn name_cache_preserves_utf16_and_bounds_retention_across_collection() {
+        // More names than slots, including long names that must not be cached.
+        // Access the runtime helper directly to check unknown offsets, content,
+        // cache hits and post-GC validity independently of JS enumeration.
+        let mut source = String::new();
+        for i in 0..300 {
+            source.push_str(&format!(
+                "'key_{i}_é😀{}';\n",
+                if i % 3 == 0 {
+                    "z".repeat(100)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        for optimize_lookups in [false, true] {
+            let artifact = crate::compile_javascript_with_options(
+                &source,
+                crate::JavascriptOptions {
+                    optimize_lookups,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut wat = artifact.wat;
+            wat.insert_str(wat.rfind(')').unwrap(), &format!(r#"
+                (func (export "names") (local $i i32) (local $entry i32) (local $offset i32)
+                    (local $length i32) (local $j i32) (local $s (ref null $String))
+                    i32.const -1 call $offset_to_string ref.is_null i32.eqz if unreachable end
+                    loop $next
+                        global.get $data_offsets_offset i32.const 4 i32.add
+                        local.get $i i32.const 3 i32.shl i32.add local.tee $entry
+                        i32.load local.tee $offset call $offset_to_string local.set $s
+                        local.get $entry i32.load offset=4 local.set $length
+                        local.get $s struct.get $String $length local.get $length i32.ne if unreachable end
+                        i32.const 0 local.set $j
+                        block $done loop $chars
+                            local.get $j local.get $length i32.ge_u br_if $done
+                            local.get $s struct.get $String $data local.get $j array.get $I32Array
+                            local.get $offset local.get $j i32.const 1 i32.shl i32.add i32.load16_u
+                            i32.ne if unreachable end
+                            local.get $j i32.const 1 i32.add local.set $j br $chars
+                        end end
+                        local.get $offset call $offset_to_string local.get $s ref.eq
+                        local.get $length i32.const 64 i32.le_u i32.const {enabled} i32.and
+                        i32.ne if unreachable end
+                        local.get $i i32.const 1 i32.add local.tee $i
+                        global.get $data_offsets_offset i32.load i32.lt_u br_if $next
+                    end
+                )
+            "#, enabled=i32::from(optimize_lookups)));
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            store.gc(None).unwrap();
+            let before = store.gc_heap_allocated_bytes();
+            let run = instance
+                .get_typed_func::<(), ()>(&mut store, "names")
+                .unwrap();
+            run.call(&mut store, ()).unwrap();
+            store.gc(None).unwrap();
+            let retained = store.gc_heap_allocated_bytes();
+            assert!(retained <= before + 46 * 1024);
+            run.call(&mut store, ()).unwrap();
+            store.gc(None).unwrap();
+            assert_eq!(store.gc_heap_allocated_bytes(), retained);
+        }
+    }
+}

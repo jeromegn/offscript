@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="610" viewBox="0 0 1100 610">
+<rect width="100%" height="100%" fill="#101827"/>
+<g font-family="sans-serif" fill="#e5e7eb">
+<text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>
+<text x="35" y="57" font-size="13">Separate panels have different selections or adapters. Counts are not ES specification coverage.</text>
+<text x="35" y="105" font-size="16">3,962 variants · legacy · timeout 20s</text>
+<path d="M 90 130 V 275 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="279.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="134.0" font-size="12" text-anchor="end">3,962</text>
+<circle cx="120.0" cy="211.24684502776375" r="5" fill="#34d399"><title>Initial sample: 1742/3962; introducing commit working tr; pre-git reference</title></circle>
+<text x="120.0" y="199.24684502776375" font-size="13" text-anchor="middle">1,742</text>
+<text x="120.0" y="300" font-size="12" text-anchor="middle">Initial sample</text>
+<text x="120.0" y="319" font-size="11" text-anchor="middle">pre-git reference</text>
+<circle cx="1000.0" cy="210.07571933366987" r="5" fill="#34d399"><title>Shared builtins: 1774/3962; introducing commit working tr; pre-git reference</title></circle>
+<text x="1000.0" y="198.07571933366987" font-size="13" text-anchor="middle">1,774</text>
+<text x="1000.0" y="300" font-size="12" text-anchor="middle">Shared builtins</text>
+<text x="1000.0" y="319" font-size="11" text-anchor="middle">pre-git reference</text>
+<polyline points="120.0,211.24684502776375 1000.0,210.07571933366987" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="35" y="365" font-size="16">28 variants · structured · timeout 60.0s</text>
+<path d="M 90 390 V 535 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="539.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="394.0" font-size="12" text-anchor="end">28</text>
+<circle cx="120.0" cy="400.3571428571429" r="5" fill="#34d399"><title>Throw statements: 26/28; introducing commit working tr; measured checkpoint</title></circle>
+<text x="120.0" y="388.3571428571429" font-size="13" text-anchor="middle">26</text>
+<text x="120.0" y="560" font-size="12" text-anchor="middle">Throw statements</text>
+<polyline points="120.0,400.3571428571429" fill="none" stroke="#34d399" stroke-width="2"/>
+</g>
+</svg>

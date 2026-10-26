@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "measurements": [
+    {
+      "id": "167a0969d4e55f0fa8504678b1be3f1e60266697464aa7998825f3acbeec67df",
+      "label": "Initial sample",
+      "reference_only": true,
+      "recorded_utc": "2026-10-26T19:24:13.174469+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e0a894b13325c363eb5c3117bc4f706e567bf81f7ab22837b55888bab8a2649d",
+        "adapter": "6f6d30ed8d353348726909a625b038fa644a7845852dc09964eb9a7091268b1c",
+        "protocol": "legacy",
+        "timeout": 20
+      },
+      "report": "target/test262-ferro-baseline",
+      "binary_sha256": "ba117f65b7d92611f143d3ff11c639773558c77a79a2bbe1511009f99449a2df",
+      "files": 2140,
+      "variants": 3962,
+      "statuses": {
+        "harness-blocked": 202,
+        "runtime-failure": 1152,
+        "harness-setup-failure": 225,
+        "compiler-crash": 420,
+        "syntax-rejected": 47,
+        "pass": 1742,
+        "compiler-failure": 72,
+        "fail-expected-parse-error": 48,
+        "fail-async": 30,
+        "unsupported-compiler": 24
+      },
+      "positive": {
+        "compiler-crash": 411,
+        "compiler-failure": 70,
+        "fail-async": 30,
+        "harness-blocked": 93,
+        "harness-setup-failure": 225,
+        "pass": 832,
+        "runtime-failure": 1152,
+        "syntax-rejected": 47,
+        "unsupported-compiler": 14
+      },
+      "files_all_variants_pass": 908
+    },
+    {
+      "id": "665ec209a6ec26c433a0d647b50f3b09cac9f64a16b6e77d0fb5ad6e25cc2400",
+      "label": "Shared builtins",
+      "reference_only": true,
+      "recorded_utc": "2026-10-26T19:24:13.269805+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e0a894b13325c363eb5c3117bc4f706e567bf81f7ab22837b55888bab8a2649d",
+        "adapter": "6f6d30ed8d353348726909a625b038fa644a7845852dc09964eb9a7091268b1c",
+        "protocol": "legacy",
+        "timeout": 20
+      },
+      "report": "target/test262-shared-builtins-complete",
+      "binary_sha256": "14a40b4a09407b482eb2e6f679008f2c7a79e852caff70e24f29bcf3a04fc58a",
+      "files": 2140,
+      "variants": 3962,
+      "statuses": {
+        "harness-blocked": 202,
+        "runtime-failure": 1267,
+        "compiler-crash": 420,
+        "syntax-rejected": 47,
+        "pass": 1774,
+        "unsupported-compiler": 149,
+        "compiler-failure": 28,
+        "harness-setup-failure": 22,
+        "fail-expected-parse-error": 47,
+        "fail-async": 4,
+        "fail-async-completion": 2
+      },
+      "positive": {
+        "compiler-crash": 411,
+        "compiler-failure": 26,
+        "fail-async": 4,
+        "fail-async-completion": 2,
+        "harness-blocked": 93,
+        "harness-setup-failure": 22,
+        "pass": 864,
+        "runtime-failure": 1267,
+        "syntax-rejected": 47,
+        "unsupported-compiler": 138
+      },
+      "files_all_variants_pass": 923
+    },
+    {
+      "id": "69a3c7872d5b2b45505d01846e96de4c044510f75cc8101fdcac7a14490415eb",
+      "label": "Throw statements",
+      "reference_only": false,
+      "recorded_utc": "2026-10-26T19:24:13.310249+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ce340f71c53f877e7e4a9f2f3a8c4843ce7a56a611d572eb83b7c6952eb33f1a",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-foundations-throw",
+      "binary_sha256": "8c6d597b12da55fb81c8740a7eb18383790bdf71a8f74f2502afd58dde93c25f",
+      "files": 14,
+      "variants": 28,
+      "statuses": {
+        "pass": 26,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 26,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 13
+    }
+  ]
+}

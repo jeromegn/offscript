@@ -1,0 +1,311 @@
+//! Keep a module-local code index in Function objects, with closure state left
+//! in their ordinary GC fields. This avoids storing/loading Wasm funcrefs in GC
+//! objects, which otherwise crosses Wasmtime's funcref interning helpers.
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Result, bail, ensure};
+use tarnik_ast::{
+    StaticFunctionTable, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
+    cursor::InstructionsCursor,
+};
+
+const SIGNATURE: &str = "$JSFunc";
+const TABLE: &str = "$fs_js_code_table";
+
+#[derive(Default, Debug)]
+pub(crate) struct Stats {
+    pub functions: usize,
+    pub references: usize,
+    pub dispatches: usize,
+}
+
+fn contains_code_reference(ty: &T) -> bool {
+    match ty {
+        T::Ref(name, _) => name == SIGNATURE,
+        T::Array { ty, .. } => contains_code_reference(ty),
+        T::Struct(fields) => fields.iter().any(|f| contains_code_reference(&f.ty)),
+        T::Func { signature, .. } | T::Tag { signature, .. } => {
+            signature
+                .params
+                .iter()
+                .any(|(_, ty)| contains_code_reference(ty))
+                || signature
+                    .result
+                    .as_ref()
+                    .is_some_and(contains_code_reference)
+        }
+        _ => false,
+    }
+}
+
+fn visit(
+    cursor: &mut InstructionsCursor<'_>,
+    eligible: &BTreeSet<String>,
+    referenced: &mut BTreeSet<String>,
+    indices: Option<&BTreeMap<String, i32>>,
+    stats: &mut Stats,
+) -> Result<()> {
+    while let Some(instruction) = cursor.next() {
+        match &instruction {
+            W::RefFunc(name) if eligible.contains(name) => {
+                if let Some(indices) = indices {
+                    cursor.replace_current(vec![W::I32Const(indices[name])]);
+                    stats.references += 1;
+                } else {
+                    referenced.insert(name.clone());
+                }
+            }
+            W::CallRef(name) if name == SIGNATURE && indices.is_some() => {
+                cursor.replace_current(vec![W::CallIndirect {
+                    table: TABLE.into(),
+                    signature: SIGNATURE.into(),
+                }]);
+                stats.dispatches += 1;
+            }
+            W::RefNull(ty) | W::RefCast(ty) | W::RefTest(ty) if contains_code_reference(ty) => {
+                bail!("function table cannot lower nullable or tested JS code references")
+            }
+            W::Local { ty, .. } if contains_code_reference(ty) => {
+                bail!("unhoisted JS code-reference local")
+            }
+            _ => {}
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                visit(cursor, eligible, referenced, indices, stats)?;
+            }
+            cursor.exit_block();
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
+    ensure!(
+        module.function_tables.is_empty(),
+        "existing function table before code lowering"
+    );
+    let Some(T::Func { signature, .. }) = module.get_type_by_name(SIGNATURE) else {
+        bail!("missing JS function signature")
+    };
+    let expected = [
+        T::r#ref("$Scope"),
+        T::Anyref,
+        T::r#ref("$JSArgs"),
+        T::Anyref,
+    ];
+    ensure!(
+        signature
+            .params
+            .iter()
+            .map(|(_, ty)| ty)
+            .eq(expected.iter())
+            && signature.result == Some(T::Anyref),
+        "JS function ABI changed"
+    );
+    let dispatch = module
+        .get_function("fs_call_explicit")
+        .ok_or_else(|| anyhow::anyhow!("missing JS dispatcher"))?;
+    ensure!(
+        dispatch.body.borrow().starts_with(&[
+            W::local_get("$this"),
+            W::local_set("$current_this"),
+            W::local_get("$function"),
+            W::struct_get("$Function", "$func"),
+            W::local_set("$js_func"),
+        ]),
+        "JS code local initialization changed"
+    );
+
+    // The code reference is private to Function, its two constructors and the
+    // dispatch local. Reject new exposure through globals/imports/other types
+    // rather than silently changing an external or nullable reference ABI.
+    for (_, _, ty) in &module.imports {
+        ensure!(
+            !contains_code_reference(ty),
+            "import exposes JS code reference"
+        );
+    }
+    for global in module.globals.values() {
+        ensure!(
+            !contains_code_reference(&global.ty),
+            "global exposes JS code reference"
+        );
+    }
+    for (_, kind, name) in &module.exports {
+        ensure!(
+            kind != "func"
+                || !matches!(name.as_str(), "$new_function" | "$create_property_function"),
+            "export exposes JS code constructor"
+        );
+    }
+    let code_type = T::r#ref(SIGNATURE);
+    let mut field_count = 0;
+    for definition in &mut module.types {
+        let types: Vec<_> = match definition {
+            TypeDefinition::Type(name, ty) => vec![(name, ty)],
+            TypeDefinition::Rec(types) => types.iter_mut().map(|(n, t)| (n, t)).collect(),
+        };
+        for (name, ty) in types {
+            if name.as_str() == "$Function" {
+                let T::Struct(fields) = ty else {
+                    bail!("Function is not a struct")
+                };
+                for field in fields {
+                    if field.name.as_deref() == Some("func") {
+                        ensure!(
+                            field.ty == code_type,
+                            "Function code representation changed"
+                        );
+                        field.ty = T::I32;
+                        field_count += 1;
+                    } else {
+                        ensure!(
+                            !contains_code_reference(&field.ty),
+                            "extra Function code field"
+                        );
+                    }
+                }
+            } else {
+                ensure!(!contains_code_reference(ty), "extra JS code-reference type");
+            }
+        }
+    }
+    ensure!(field_count == 1, "missing Function code field");
+
+    let eligible: BTreeSet<_> = module
+        .functions()
+        .iter()
+        .filter(|f| {
+            f.params.iter().map(|(_, ty)| ty).eq(expected.iter()) && f.results == [T::Anyref]
+        })
+        .map(|f| format!("${}", f.name))
+        .collect();
+    for global in module.globals.values() {
+        ensure!(
+            !global
+                .init
+                .iter()
+                .any(|w| matches!(w, W::RefFunc(name) if eligible.contains(name))),
+            "global initializer exposes JS code reference"
+        );
+    }
+    let mut parameter_count = 0;
+    let mut local_count = 0;
+    for function in module.functions_mut() {
+        for (index, (_, ty)) in function.params.iter_mut().enumerate() {
+            if contains_code_reference(ty) {
+                ensure!(
+                    *ty == code_type
+                        && index == 1
+                        && matches!(
+                            function.name.as_str(),
+                            "new_function" | "create_property_function"
+                        ),
+                    "unexpected JS code-reference parameter"
+                );
+                *ty = T::I32;
+                parameter_count += 1;
+            }
+        }
+        ensure!(
+            !function.results.iter().any(contains_code_reference),
+            "JS code-reference result"
+        );
+        for (name, ty) in &mut function.locals {
+            if contains_code_reference(ty) {
+                ensure!(
+                    *ty == code_type && function.name == "fs_call_explicit" && name == "$js_func",
+                    "unexpected JS code-reference local"
+                );
+                *ty = T::I32;
+                local_count += 1;
+            }
+        }
+    }
+    ensure!(
+        parameter_count == 2 && local_count == 1,
+        "JS code-reference storage changed"
+    );
+
+    let keys = module.function_keys();
+    let mut referenced = BTreeSet::new();
+    let mut stats = Stats::default();
+    {
+        let mut cursor = module.cursor();
+        for key in &keys {
+            cursor.set_current_function_by_key(*key)?;
+            visit(&mut cursor, &eligible, &mut referenced, None, &mut stats)?;
+        }
+    }
+    ensure!(!referenced.is_empty(), "no JS code references");
+    let mut indices = BTreeMap::new();
+    for (index, name) in referenced.iter().enumerate() {
+        indices.insert(name.clone(), i32::try_from(index)?);
+    }
+    stats.functions = indices.len();
+    module.function_tables.insert(
+        TABLE.into(),
+        StaticFunctionTable {
+            signature: SIGNATURE.into(),
+            functions: referenced.iter().cloned().collect(),
+        },
+    );
+    let mut cursor = module.cursor();
+    for key in keys {
+        cursor.set_current_function_by_key(key)?;
+        visit(
+            &mut cursor,
+            &eligible,
+            &mut referenced,
+            Some(&indices),
+            &mut stats,
+        )?;
+    }
+    ensure!(stats.dispatches != 0, "missing JS function dispatch");
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tarnik_ast::Global;
+
+    #[test]
+    fn refuses_to_change_exposed_code_reference_abis() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let module = jawsm::wasm::generate_module();
+                let mut exported = module.clone();
+                exported.add_export("code_constructor", "func", "$new_function");
+                assert!(
+                    lower(&mut exported)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("export exposes")
+                );
+
+                let mut global = module;
+                global.globals.insert(
+                    "$external_code".into(),
+                    Global {
+                        name: "$external_code".into(),
+                        ty: T::r#ref(SIGNATURE),
+                        init: vec![W::ref_func("$Object_constructor")],
+                        mutable: true,
+                    },
+                );
+                assert!(
+                    lower(&mut global)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("global exposes")
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

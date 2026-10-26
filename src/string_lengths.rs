@@ -1,0 +1,252 @@
+//! Cache the boxed length on immutable dynamic string primitives. The extra
+//! reference fits in the copying collector's existing 32-byte String layout.
+//! There is no global cache: a length box dies with its string/other JS users.
+use anyhow::{Result, ensure};
+use tarnik_ast::{
+    StructField, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
+    cursor::InstructionsCursor,
+};
+
+// Raw HTTP helpers use flat instruction text. Match complete instruction/type
+// tokens and preserve whitespace: later EH and allocation passes use lines.
+fn raw_constructors(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut from = 0;
+    for (at, _) in body.match_indices("struct.new") {
+        let suffix = &body[at + "struct.new".len()..];
+        if (at == 0 || body[..at].ends_with(char::is_whitespace))
+            && suffix.starts_with(char::is_whitespace)
+            && suffix.split_whitespace().next() == Some("$String")
+        {
+            out.push_str(&body[from..at]);
+            out.push_str("ref.null $Number\n");
+            from = at;
+        }
+    }
+    out.push_str(&body[from..]);
+    out
+}
+
+fn constructors(cursor: &mut InstructionsCursor<'_>) {
+    while let Some(instruction) = cursor.next() {
+        let at = cursor.current_position();
+        match &instruction {
+            W::StructNew(name) if name == "$String" => {
+                cursor.replace_range(
+                    at,
+                    at,
+                    vec![W::ref_null(T::ref_null("$Number")), instruction.clone()],
+                );
+                cursor.set_position(at + 1);
+            }
+            W::Identifier(body) => {
+                cursor.replace_range(at, at, vec![W::Identifier(raw_constructors(body))]);
+            }
+            _ => {}
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().unwrap();
+            while arms.next(cursor) {
+                constructors(cursor);
+            }
+            cursor.exit_block();
+        }
+    }
+}
+
+pub(crate) fn install(module: &mut WatModule) -> Result<()> {
+    // String appears before Number in the legacy module. A typed cache adds a
+    // dependency, so move this reference-free leaf type ahead of its new user.
+    let number_index = module
+        .types
+        .iter()
+        .position(|definition| {
+            matches!(definition, TypeDefinition::Type(name, T::Struct(fields))
+            if name == "$Number" && fields.len() == 1
+                && fields[0].ty == T::F64 && !fields[0].mutable)
+        })
+        .ok_or_else(|| anyhow::anyhow!("missing immutable leaf Number type"))?;
+    let number = module.types.remove(number_index);
+    module.types.insert(0, number);
+    let mut found = false;
+    for definition in &mut module.types {
+        let types: Vec<_> = match definition {
+            TypeDefinition::Type(name, ty) => vec![(name, ty)],
+            TypeDefinition::Rec(types) => types.iter_mut().map(|(n, t)| (n, t)).collect(),
+        };
+        for (name, ty) in types {
+            if name != "$String" {
+                continue;
+            }
+            ensure!(!found, "duplicate String type");
+            found = true;
+            let T::Struct(fields) = ty else {
+                anyhow::bail!("String is not a struct")
+            };
+            ensure!(
+                fields.len() == 2
+                    && fields[0].name.as_deref() == Some("data")
+                    && fields[0].ty == T::r#ref("$I32Array")
+                    && fields[1].name.as_deref() == Some("length")
+                    && fields[1].ty == T::I32,
+                "String representation changed"
+            );
+            // The runtime initializes, but never changes, these two fields.
+            // Wasm validation enforces that invariant for future constructors.
+            fields[0].mutable = false;
+            fields[1].mutable = false;
+            fields.push(StructField {
+                name: Some("length_box".into()),
+                ty: T::ref_null("$Number"),
+                mutable: true,
+            });
+        }
+    }
+    ensure!(found, "missing String type");
+    let keys = module.function_keys();
+    {
+        let mut cursor = module.cursor();
+        for key in keys {
+            cursor.set_current_function_by_key(key)?;
+            constructors(&mut cursor);
+        }
+    }
+    for global in module.globals.values_mut() {
+        let mut init = Vec::new();
+        for instruction in &global.init {
+            if *instruction == W::StructNew("$String".into()) {
+                init.push(W::ref_null(T::ref_null("$Number")));
+            }
+            init.push(instruction.clone());
+        }
+        global.init = init;
+    }
+    let function = module.get_function_mut("String_length").unwrap();
+    function.add_local_exact("$fs_string", T::ref_null("$String"));
+    function.add_local_exact("$fs_length_box", T::ref_null("$Number"));
+    function.body.borrow_mut().clear();
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        r#"
+        local.get $this ref.test (ref $String)
+        if
+            local.get $this ref.cast (ref $String) local.tee $fs_string
+            struct.get $String $length_box local.tee $fs_length_box ref.is_null
+            if
+                local.get $fs_string struct.get $String $length f64.convert_i32_u
+                call $new_number local.set $fs_length_box
+                local.get $fs_string local.get $fs_length_box struct.set $String $length_box
+            end
+            local.get $fs_length_box ref.as_non_null return
+        end
+        local.get $this ref.test (ref $StaticString)
+        if
+            local.get $this ref.cast (ref $StaticString) struct.get $StaticString $length
+            f64.convert_i32_u call $new_number return
+        end
+        f64.const 0 call $new_number
+        "#,
+    )));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn repeated_length_reads_allocate_one_number_and_survive_collection() {
+        for optimize_strings in [false, true] {
+            let artifact = crate::compile_javascript_with_options(
+                "",
+                crate::JavascriptOptions {
+                    optimize_strings,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut wat = artifact.wat;
+            wat.insert_str(
+                wat.rfind(')').unwrap(),
+                r#"
+    (global $test_string (mut (ref null $String)) (ref.null $String))
+    (func (export "test_length") (result f64) (local $i i32) (local $value anyref)
+        global.get $test_string ref.is_null
+        if
+            i32.const 65 i32.const 300 array.new $I32Array
+            call $create_string_from_array global.set $test_string
+        end
+        loop $again
+            global.get $global_scope ref.as_non_null
+            global.get $test_string array.new_fixed $JSArgs 0 ref.null any
+            call $String_length local.set $value
+            local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u
+            br_if $again
+        end
+        local.get $value ref.cast (ref $Number) struct.get $Number $value
+    )
+            "#,
+            );
+            let engine = crate::host::engine(false).unwrap();
+            let module =
+                wasmtime::Module::new(&engine, crate::benchmark::instrument_allocations(&wat))
+                    .unwrap();
+            let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            let counter = instance
+                .get_global(&mut store, "ferroscript.number_allocations")
+                .unwrap();
+            let run = instance
+                .get_typed_func::<(), f64>(&mut store, "test_length")
+                .unwrap();
+            let before = counter.get(&mut store).i64().unwrap();
+            assert_eq!(run.call(&mut store, ()).unwrap(), 300.0);
+            let first = counter.get(&mut store).i64().unwrap();
+            assert_eq!(first - before, if optimize_strings { 1 } else { 1000 });
+            store.gc(None).unwrap();
+            assert_eq!(run.call(&mut store, ()).unwrap(), 300.0);
+            assert_eq!(
+                counter.get(&mut store).i64().unwrap() - first,
+                if optimize_strings { 0 } else { 1000 }
+            );
+        }
+    }
+
+    #[test]
+    fn raw_rewrite_matches_whole_tokens_and_keeps_control_flow_lines() {
+        let before = "if\nstruct.new $String\nelse\nstruct.new $StringArray\nend\n";
+        assert_eq!(
+            super::raw_constructors(before),
+            "if\nref.null $Number\nstruct.new $String\nelse\nstruct.new $StringArray\nend\n"
+        );
+    }
+
+    #[test]
+    fn length_cache_preserves_dynamic_utf16_strings_and_wrapper_identity() {
+        let source = r#"
+            function eq(a,b) { if(a!==b) throw new Error(a+' != '+b); }
+            var s='';for(var i=0;i<300;i++) s+='é😀';
+            var alias=s, boxed=new String(s), other=new String(s);
+            eq(s.length,900);eq(alias.length,900);
+            eq(String.prototype.valueOf.call(boxed).length,900);
+            eq(boxed===other,false);boxed.tag=1;eq(other.tag,undefined);
+            for(var j=0;j<1000;j++) eq(s.length,900);
+            s+='!';eq(s.length,901);eq(alias.length,900);
+            eq(String.prototype.valueOf.call(boxed).length,900);
+            eq(('a'+alias+'b').length,902);eq(''.length,0);
+            eq(s[0].length,1);eq(s[1].length,1);eq(s[2].length,1);
+            print('string lengths ok');
+        "#;
+        for optimize_strings in [false, true] {
+            let artifact = crate::compile_javascript_with_options(
+                source,
+                crate::JavascriptOptions {
+                    optimize_strings,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                crate::execute_javascript(&artifact.wasm)
+                    .unwrap_or_else(|e| panic!("strings={optimize_strings}: {e:#}")),
+                "string lengths ok\n"
+            );
+        }
+    }
+}
