@@ -26,7 +26,8 @@
         "structured script/parse/harness outcomes",
         "raw negative source parsing",
         "known unsupported AST preflight",
-        "streaming summary and result-log hashing; harness-aware reuse and legacy provenance"
+        "streaming summary and result-log hashing; harness-aware reuse and legacy provenance",
+        "separate script execution boundaries and per-script var/function hoisting"
       ],
       "remaining": [
         "complete full initial execution",

@@ -1136,6 +1136,99 @@
         "pass": 28
       },
       "files_all_variants_pass": 14
+    },
+    {
+      "id": "5e534db68d7daad084e9461db24d4306de6f9efcdcdd20cb67aba3cb8c39c260",
+      "label": "Script hoisting before",
+      "reference_only": false,
+      "source_revision": "83bafac45a8a6a1acfc0ecf908cc748170140383",
+      "recorded_utc": "2026-10-26T20:57:41.458655+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-script-units-global-before",
+      "binary_sha256": "143451932c2f1bada8bfc7f2108d19eb1b21ef3b92429bc8a147771a156072e7",
+      "result_integrity": "sha256",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 40,
+        "runtime-failure": 3,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 11,
+        "runtime-failure": 3
+      },
+      "files_all_variants_pass": 21
+    },
+    {
+      "id": "5aaddb535045cec8e9c1031deaccb382df01f36eb7b5c9a1586603383da9d621",
+      "label": "Per-script hoisting",
+      "reference_only": false,
+      "source_revision": "c3798bf0f0bb7338c667eca567fbe9884ad36ef5",
+      "recorded_utc": "2026-10-26T20:57:41.491841+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-script-units-global-after",
+      "binary_sha256": "b2676ef39294afb6ff2aac21b3dd8f046f0104ed8ef40e24db5f6209b2d433ff",
+      "result_integrity": "sha256",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "runtime-failure": 3,
+        "pass": 40,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 11,
+        "runtime-failure": 3
+      },
+      "files_all_variants_pass": 21
+    },
+    {
+      "id": "156a8be22ff820b84deece2f05d8a7e21632c18cf4d24a5b958c07c765c002e3",
+      "label": "Script boundaries integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:00:01.143913+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-script-units-global-integrated",
+      "binary_sha256": "ac8045684a20329b9ac75434598da57be17fc245474646c62a46f1704f13a3c6",
+      "result_integrity": "sha256",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 40,
+        "runtime-failure": 3,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 11,
+        "runtime-failure": 3
+      },
+      "files_all_variants_pass": 21
     }
   ]
 }

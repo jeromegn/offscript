@@ -153,10 +153,17 @@ impl WasmTranslator {
     pub fn translate_script(&mut self, script: &boa_ast::Script) {
         self.strict = script.strict();
         let strict = i32::from(self.strict);
+        // The runtime prelude, harness, and user input are separate scripts.
+        // Keep an explicit boundary in init so their declarations are hoisted
+        // at each script's entry rather than across all previously parsed units.
+        let body = self.current_function().body.clone();
+        let start = body.borrow().len();
         self.current_function().add_instructions(vec![
             W::i32_const(strict), W::global_set("$global_strict_mode"),
         ]);
         let _ = script.visit_with(self);
+        let instructions = body.borrow_mut().split_off(start);
+        body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
     }
 
     // this is exactly the same as the gen function name, but it just gets

@@ -80,21 +80,7 @@ impl<'a> HoistingTransformer<'a> {
             cursor.set_current_function_by_key(key).unwrap();
             let declarations = gather_declarations(&mut cursor);
             if !declarations.is_empty() {
-                let mut seen = HashSet::new();
-                let mut variables = Vec::new();
-                let mut functions = Vec::new();
-                for declaration in declarations {
-                    if declaration[declaration.len() - 2] == WatInstruction::I32Const(4) {
-                        if let WatInstruction::I32Const(id) = declaration[1] {
-                            if !seen.insert(id) {
-                                continue;
-                            }
-                        }
-                        variables.extend(declaration);
-                    } else {
-                        functions.extend(declaration);
-                    }
-                }
+                let (mut variables, functions) = partition_declarations(declarations);
                 let mut body = cursor.current_function().body.borrow_mut();
                 let scope = body.iter().position(|i| *i == WatInstruction::local_set("$scope"))
                     .expect("hoisted declarations need a function scope") + 1;
@@ -112,9 +98,41 @@ impl<'a> HoistingTransformer<'a> {
     }
 }
 
+fn partition_declarations(declarations: Vec<InstructionsList>) -> (InstructionsList, InstructionsList) {
+    let mut seen = HashSet::new();
+    let mut variables = Vec::new();
+    let mut functions = Vec::new();
+    for declaration in declarations {
+        if declaration[declaration.len() - 2] == WatInstruction::I32Const(4) {
+            if let WatInstruction::I32Const(id) = declaration[1] {
+                if !seen.insert(id) { continue; }
+            }
+            variables.extend(declaration);
+        } else {
+            functions.extend(declaration);
+        }
+    }
+    (variables, functions)
+}
+
 fn gather_declarations(cursor: &mut InstructionsCursor) -> Vec<InstructionsList> {
     let mut result = Vec::new();
     while let Some(instr) = cursor.next() {
+        if let WatInstruction::Block { label, instructions, .. } = &instr {
+            if label == "$fs_script_boundary" {
+                // Script entry owns its var/function declarations. Process the
+                // block separately, retaining the caller's phase hook and the
+                // initial strict-mode assignment before instantiation.
+                let mut arms = cursor.enter_block().unwrap();
+                let mut declarations = Vec::new();
+                while arms.next(cursor) { declarations.append(&mut gather_declarations(cursor)); }
+                cursor.exit_block();
+                let (mut variables, functions) = partition_declarations(declarations);
+                variables.extend(functions);
+                instructions.borrow_mut().splice(2..2, variables);
+                continue;
+            }
+        }
         if instr.is_block_type() {
             let mut iterator = cursor.enter_block().unwrap();
             while iterator.next(cursor) {
