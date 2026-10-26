@@ -2608,7 +2608,17 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return create_array(ToLength(first_argument_or_null(arguments)).value as i32);
+            let count: i32 = len!(arguments);
+            // Only a single Number argument denotes a length. Other single
+            // values and every multi-argument call denote actual elements.
+            if count == 1 {
+                if ref_test!(arguments[0], Number) {
+                    return create_array(ToLength(arguments[0]).value as i32);
+                }
+            }
+            let result: Array = create_array(count);
+            array_copy(AnyrefArray, JSArgs, result.array, 0, arguments, 0, count);
+            return result;
         }
 
         fn String_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

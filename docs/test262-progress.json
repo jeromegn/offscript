@@ -39,7 +39,7 @@
       "unsupported-compiler": 14
     },
     "files_all_variants_pass": 908,
-    "introducing_commit": null
+    "introducing_commit": "e079c11bba12cae39050276db8ed2a5b62450a65"
   },
   {
     "id": "665ec209a6ec26c433a0d647b50f3b09cac9f64a16b6e77d0fb5ad6e25cc2400",
@@ -83,7 +83,7 @@
       "unsupported-compiler": 138
     },
     "files_all_variants_pass": 923,
-    "introducing_commit": null
+    "introducing_commit": "e079c11bba12cae39050276db8ed2a5b62450a65"
   },
   {
     "id": "69a3c7872d5b2b45505d01846e96de4c044510f75cc8101fdcac7a14490415eb",
@@ -110,6 +110,31 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 13,
+    "introducing_commit": "e079c11bba12cae39050276db8ed2a5b62450a65"
+  },
+  {
+    "id": "473aa52acd380782f0d68157b2e36237c36ec6bbf98c32745640755b7fedb088",
+    "label": "Array arguments fixed",
+    "reference_only": false,
+    "recorded_utc": "2026-10-26T19:29:46.040315+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ce340f71c53f877e7e4a9f2f3a8c4843ce7a56a611d572eb83b7c6952eb33f1a",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-foundations-throw-array",
+    "binary_sha256": "90b616f49bf86c2ca6ee4ab4258dbe65ed031ba02bc91589363a520b2a392899",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "pass": 28
+    },
+    "positive": {
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null
   }
 ]

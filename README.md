@@ -539,8 +539,9 @@ Measured checkpoints are appended to [`tests/test262-progress.json`](tests/test2
 and committed with the implementation. The chart separates different test selections,
 adapter protocols and timeout budgets. Pre-git samples are labelled reference results;
 they do not describe the current source tree. An incomplete full run is never plotted
-as a complete coverage result. The first foundation checkpoint passes 26/28 variants
-in the complete `language/statements/throw` family.
+as a complete coverage result. The complete `language/statements/throw` family improved from 26/28 to 28/28
+after fixing Array constructor argument handling. This is a family result, not
+a whole-suite score.
 
 ```sh
 # Debug correctness loop (the empty hardening variable avoids a local Nix C configure issue).

@@ -1,6 +1,27 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn array_constructor_preserves_element_arguments_without_coercing_them() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('array constructor');}
+      var object={valueOf:function(){throw new Error('coerced');}};
+      var a=Array('x', undefined, object);
+      check(a.length===3 && a[0]==='x' && a[1]===undefined && a[2]===object);
+      check(1 in a);
+      check(Array(object)[0]===object);
+      check(new Array('3')[0]==='3');
+      check(new Array(undefined).length===1);
+      check(new Array(3).length===3 && !(0 in new Array(3)));
+      check(new Array().length===0);
+      print(new Array('a','b').concat(Array('c')).join(','));
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "a,b,c\n"
+    );
+}
+
+#[test]
 fn script_directives_are_parsed_before_runtime_initialization() {
     for source in [
         "'use strict'; var implements;",

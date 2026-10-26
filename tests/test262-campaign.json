@@ -70,7 +70,14 @@
       "files": 5846,
       "title": "Arrays, collections, iterators and generators",
       "variants": 11512,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "Array constructor preserves non-Number single arguments and all multi-argument element lists"
+      ],
+      "remaining": [
+        "numeric length validation and sparse capacity",
+        "remaining iteration/collection/generator work from roadmap"
+      ]
     },
     "05-binary": {
       "files": 2991,
