@@ -2320,5 +2320,63 @@
     "files_all_variants_pass": 10,
     "introducing_commit": "a6798d4730e265634c1ced75d9c90205677a76e4",
     "source_commit": "a6798d4730e265634c1ced75d9c90205677a76e4"
+  },
+  {
+    "id": "0fc5e3d77f20bdc5475bad058834f066f0226e46c6dcbca7d157a010bef91cc0",
+    "label": "Static string equality before",
+    "reference_only": false,
+    "source_revision": "8e294d72696c43e86a9765c797daccc144e016ce",
+    "recorded_utc": "2026-10-26T22:07:00.303105+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "556fafd8de9ea70a57efaa1cb48888a1ac01521292e437c635a1fdcdac5791a5",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-static-string-before",
+    "binary_sha256": "2f2f24732e34856423946ea9ae08d48c8c7974039d297c10113c422d4c996914",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "9e9c90a0cacd6a4a2bffcbd0b36b0c3344e70cf8",
+    "source_commit": "8e294d72696c43e86a9765c797daccc144e016ce"
+  },
+  {
+    "id": "b046be7738373731edb6bfb8719706cdfb39ca827f921f47534d35361f599883",
+    "label": "Static string equality",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T22:07:00.335987+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "556fafd8de9ea70a57efaa1cb48888a1ac01521292e437c635a1fdcdac5791a5",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-static-string-after",
+    "binary_sha256": "4f52b89723a8cd1b822a116e49041d2cbea67492ae59beddfe43b5bd103b3e10",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "9e9c90a0cacd6a4a2bffcbd0b36b0c3344e70cf8",
+    "source_commit": "9e9c90a0cacd6a4a2bffcbd0b36b0c3344e70cf8"
   }
 ]
