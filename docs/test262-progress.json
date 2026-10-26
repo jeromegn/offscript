@@ -2022,7 +2022,7 @@
       "runtime-crash": 16
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "1fe65ed0e748784ce020d12075d8e64855661a34",
     "source_commit": "182dd54e5924eef2c70f69b989729e3d7b806471"
   },
   {
@@ -2051,7 +2051,127 @@
       "pass": 18
     },
     "files_all_variants_pass": 9,
-    "introducing_commit": null,
+    "introducing_commit": "1fe65ed0e748784ce020d12075d8e64855661a34",
     "source_commit": "05955110093e85caa1b167606a2a0b107a04188c"
+  },
+  {
+    "id": "ce84627ea6bdf2919b806aed20d2b725136366b6d75ecdb0141ec9e08046acca",
+    "label": "Constructibility integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T21:36:58.849103+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "604fff6802bcbe2aaa3be72b6f6190f5e78b581989bbb6cc80d71cffb7b35731",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-constructibility-integrated",
+    "binary_sha256": "d05880b57dc5f927bdb1fc7f0304658e33af42151bd71798b08035e8f73536d8",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "pass": 18
+    },
+    "positive": {
+      "pass": 18
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "1fe65ed0e748784ce020d12075d8e64855661a34",
+    "source_commit": "1fe65ed0e748784ce020d12075d8e64855661a34"
+  },
+  {
+    "id": "0303a2b57e4591e97d3f4355dc40a8ea9adbbe397d4e0587c3669191147ea6da",
+    "label": "Reflect defineProperty before",
+    "reference_only": false,
+    "source_revision": "02db61e88d08c6bbc226f7a83a4d448f8d5d3c53",
+    "recorded_utc": "2026-10-26T21:41:10.002371+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "26c227571d8987deb8343e070bfcccd9f07f3f472d17d2374d614866728c56ed",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-reflect-define-before3",
+    "binary_sha256": "7f71fc3ae96f5b491f92c2a4782e2fa90c03f44c78546e66c02a3cdba473f770",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "runtime-failure": 26
+    },
+    "positive": {
+      "runtime-failure": 26
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "c703a91839165d897c0589cc3428ba9b0f81b61b",
+    "source_commit": "02db61e88d08c6bbc226f7a83a4d448f8d5d3c53"
+  },
+  {
+    "id": "539fe1fdc50101f879cfbfcba5e34be724da29fd760ff3940e6178433eaa2e01",
+    "label": "Reflect defineProperty",
+    "reference_only": false,
+    "source_revision": "e6371cbf12af5764dc8840a2b22f058bcae49a2f",
+    "recorded_utc": "2026-10-26T21:41:10.035758+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "26c227571d8987deb8343e070bfcccd9f07f3f472d17d2374d614866728c56ed",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-reflect-define-after",
+    "binary_sha256": "00f9ab5dfeb412df9f22358c6464aec6970e8633b300a9d08b883917ad74d561",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "pass": 22,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 22,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": "c703a91839165d897c0589cc3428ba9b0f81b61b",
+    "source_commit": "e6371cbf12af5764dc8840a2b22f058bcae49a2f"
+  },
+  {
+    "id": "ed11cd22d622b2013b897815c7de7ba859a50bb01193c50bdb83d7fef342085e",
+    "label": "Reflect defineProperty integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T21:45:13.202919+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "26c227571d8987deb8343e070bfcccd9f07f3f472d17d2374d614866728c56ed",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-reflect-integrated",
+    "binary_sha256": "3f453fd4c27d729858baf1f81126a45a5c98bf11264c346358db3e2854942425",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "pass": 22,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 22,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": "c703a91839165d897c0589cc3428ba9b0f81b61b",
+    "source_commit": "c703a91839165d897c0589cc3428ba9b0f81b61b"
   }
 ]
