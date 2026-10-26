@@ -2870,5 +2870,63 @@
     "files_all_variants_pass": 18,
     "introducing_commit": "9907b8baced35f3e471f891510533b8c88a74c9f",
     "source_commit": "eb14da28e549e65e91c21f71f02955e4d5d91065"
+  },
+  {
+    "id": "9108703e8dd063b11e8cb7900abc027beca7f6c757057f5f04e3c40de45d5e16",
+    "label": "DataView float before",
+    "reference_only": false,
+    "source_revision": "eb14da28e549e65e91c21f71f02955e4d5d91065",
+    "recorded_utc": "2026-10-26T22:26:00.938690+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b78f7d8ba20ba884c5505bdf27bf27cfd0ed5928bda1759b87e53a4888869cf2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-dataview-float-before",
+    "binary_sha256": "7f3baac977be3a53a4174b0da59a25a2238ce11ef39b1ec663b90054f813b29c",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "runtime-failure": 28
+    },
+    "positive": {
+      "runtime-failure": 28
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "c915a66316db90283b9b486cf370632fc0a5b178",
+    "source_commit": "eb14da28e549e65e91c21f71f02955e4d5d91065"
+  },
+  {
+    "id": "d283510fa4eb0f61d289a5c4ca0f372ce7fc6ac03e12c5cd9892ea02055363e8",
+    "label": "DataView float isolated",
+    "reference_only": false,
+    "source_revision": "95d2e194d86f1ffda706cee673e2793f68bccdad",
+    "recorded_utc": "2026-10-26T22:26:00.994631+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b78f7d8ba20ba884c5505bdf27bf27cfd0ed5928bda1759b87e53a4888869cf2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-dataview-float-after",
+    "binary_sha256": "f77572bc9388908ab89cab3805ad79a533ab55ae9818183e3146a6d2e655641b",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "pass": 28
+    },
+    "positive": {
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
+    "introducing_commit": "c915a66316db90283b9b486cf370632fc0a5b178",
+    "source_commit": "95d2e194d86f1ffda706cee673e2793f68bccdad"
   }
 ]
