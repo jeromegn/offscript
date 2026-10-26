@@ -3269,6 +3269,76 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        fn fs_trim_code(value: anyref, index: i32) -> i32 {
+            if ref_test!(value, StaticString) {
+                let literal: StaticString = value as StaticString;
+                return memory::<u16>[literal.offset + index * 2];
+            }
+            let string: String = value as String;
+            let characters: I32Array = string.data;
+            return characters[index];
+        }
+
+        // Direction 1 trims the start, 2 the end, and 3 both ends. Literal
+        // strings are scanned in place; unchanged inputs keep their existing
+        // representation. A changed result owns exactly one new code-unit
+        // array, copied in bulk when the input is a GC String.
+        fn fs_trim_string(this: anyref, direction: i32) -> anyref {
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let value: anyref = this;
+            if !ref_test!(value, String) && !ref_test!(value, StaticString) { value = ToString(value); }
+            let length: i32;
+            if ref_test!(value, StaticString) { length = (value as StaticString).length; }
+            else { length = (value as String).length; }
+            let start: i32 = 0;
+            let end: i32 = length;
+            if direction & 1 != 0 {
+                while start < end {
+                    if !fs_is_whitespace(fs_trim_code(value, start)) { break; }
+                    start += 1;
+                }
+            }
+            if direction & 2 != 0 {
+                while end > start {
+                    if !fs_is_whitespace(fs_trim_code(value, end - 1)) { break; }
+                    end -= 1;
+                }
+            }
+            if start == 0 && end == length { return value; }
+            let output_length: i32 = end - start;
+            if output_length == 0 { return new_static_string(data!(""), 0); }
+            let result: I32Array = [0; output_length];
+            if ref_test!(value, StaticString) {
+                let literal: StaticString = value as StaticString;
+                let i: i32 = 0;
+                while i < output_length {
+                    result[i] = memory::<u16>[literal.offset + (start + i) * 2];
+                    i += 1;
+                }
+            } else {
+                let string: String = value as String;
+                array_copy(I32Array, I32Array, result, 0, string.data, start, output_length);
+            }
+            return String { data: result, length: output_length };
+        }
+
+        fn String_trim(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_trim_string(this, 3);
+        }
+
+        fn String_trimStart(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_trim_string(this, 1);
+        }
+
+        fn String_trimEnd(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_trim_string(this, 2);
+        }
+
         fn Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let count: i32 = len!(arguments);
             // Only a single Number argument denotes a length. Other single
@@ -3699,6 +3769,15 @@ pub fn generate_module() -> WatModule {
 
             set_property(object, data!("toString"),
                 create_property_function(global_scope as Scope, String_toString, null));
+
+            let trim: Function = fs_named_builtin(new_function(global_scope as Scope, String_trim, null), data!("trim"), 0);
+            let trim_start: Function = fs_named_builtin(new_function(global_scope as Scope, String_trimStart, null), data!("trimStart"), 0);
+            let trim_end: Function = fs_named_builtin(new_function(global_scope as Scope, String_trimEnd, null), data!("trimEnd"), 0);
+            set_property(object, data!("trim"), Property { value: trim, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("trimStart"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("trimEnd"), Property { value: trim_end, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("trimLeft"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("trimRight"), Property { value: trim_end, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             set_property(object, data!("valueOf"),
                 create_property_function(global_scope as Scope, String_valueOf, null));

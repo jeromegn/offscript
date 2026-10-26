@@ -95,7 +95,8 @@
         "coercing global isNaN/isFinite and non-coercing Number numeric predicates",
         "Number IEEE-754 constants with intrinsic property attributes",
         "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
-        "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets"
+        "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
+        "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
