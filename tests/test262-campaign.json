@@ -25,7 +25,8 @@
         "atomic reports",
         "structured script/parse/harness outcomes",
         "raw negative source parsing",
-        "known unsupported AST preflight"
+        "known unsupported AST preflight",
+        "streaming summary and result-log hashing; harness-aware reuse and legacy provenance"
       ],
       "remaining": [
         "complete full initial execution",

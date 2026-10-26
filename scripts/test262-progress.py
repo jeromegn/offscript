@@ -14,7 +14,11 @@ LEDGER = ROOT / 'tests/test262-progress.json'
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    hasher = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def record(directory, label, reference, source_revision=None):
@@ -28,25 +32,52 @@ def record(directory, label, reference, source_revision=None):
         path = directory / name
         if sha(path) != report['hashes'][str(path)]:
             raise ValueError(f'changed report input: {path}')
-    rows = [json.loads(line) for line in (directory / 'results.jsonl').read_text().splitlines()]
-    expected = {(e['path'], mode) for e in json.loads((directory / 'selection.json').read_text()) for mode in e['variants']}
-    if len(rows) != len(expected) or {(r['path'], r['mode']) for r in rows} != expected:
-        raise ValueError('missing or duplicated result variants')
+    result_path = directory / 'results.jsonl'
+    result_digest = report.get('results_sha256')
+    if result_digest is not None and sha(result_path) != result_digest:
+        raise ValueError('changed report results')
+    expected = {(e['path'], mode): e['sha256']
+                for e in json.loads((directory / 'selection.json').read_text()) for mode in e['variants']}
+    seen = set()
+    counts = __import__('collections').Counter()
+    origins = __import__('collections').Counter()
+    with result_path.open() as source:
+        for line in source:
+            row = json.loads(line)
+            key = row['path'], row['mode']
+            if key not in expected or key in seen or row.get('engine') != 'ferro' or row.get('source_sha256') != expected[key]:
+                raise ValueError('unexpected, duplicated or changed result variant')
+            seen.add(key)
+            counts[row['status']] += 1
+            if 'reused_from' in row:
+                integrity = row.get('reused_integrity', 'legacy-unhashed')
+                if integrity not in {'sha256', 'legacy-unhashed'}:
+                    raise ValueError('invalid reused result integrity')
+                origins[integrity] += 1
+    if len(seen) != len(expected):
+        raise ValueError('missing result variants')
+    if 'reused_integrity' in report and dict(origins) != report['reused_integrity']:
+        raise ValueError('report reuse integrity disagrees with result rows')
     engine = report['engines']['ferro']
-    counts = dict(__import__('collections').Counter(r['status'] for r in rows))
+    counts = dict(counts)
     if counts != engine['statuses']:
         raise ValueError('report counts disagree with raw results')
     binary = str(Path(report['settings']['ferro']).resolve())
     series = {'pin':report['pin']['revision'], 'selection':sha(directory/'selection.json'),
               'adapter':report['adapter_sha256'], 'protocol':report['settings'].get('adapter','legacy'),
               'timeout':report['settings']['timeout']}
+    if 'harness_hashes' in report:
+        series['harness'] = hashlib.sha256(json.dumps(report['harness_hashes'],sort_keys=True,
+            separators=(',',':')).encode()).hexdigest()
     if source_revision:
         source_revision = subprocess.check_output(['git','rev-parse','--verify',source_revision+'^{commit}'],cwd=ROOT,text=True).strip()
     measurement = {'id':sha(report_path), 'label':label, 'reference_only':reference,
         'source_revision': source_revision or ('pre-git' if reference else 'introducing-commit'),
         'recorded_utc':datetime.now(timezone.utc).isoformat(), 'series':series,
         'report':str(directory.relative_to(ROOT)) if directory.is_relative_to(ROOT) else str(directory),
-        'binary_sha256':report['hashes'][binary], 'files':engine['files'], 'variants':engine['variants'],
+        'binary_sha256':report['hashes'][binary],
+        'result_integrity':'sha256' if result_digest is not None and not origins['legacy-unhashed'] else 'legacy-unhashed',
+        'files':engine['files'], 'variants':engine['variants'],
         'statuses':counts, 'positive':engine['breakdown']['phase'].get('positive',{}),
         'files_all_variants_pass':engine['files_all_selected_variants_pass']}
     ledger = json.loads(LEDGER.read_text()) if LEDGER.exists() else {'schema':1,'measurements':[]}

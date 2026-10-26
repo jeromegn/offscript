@@ -562,8 +562,11 @@ python3 scripts/test262-progress.py chart --output target/test262-progress.svg
 The generated JSON alongside the SVG includes the introducing commit for each
 measurement. Append-only measurements retain raw status counts and source/report
 identifiers. `--merge-results DIR...` combines disjoint completed shards after
-checking executable, adapter, suite and timeout identity; `--reuse-results DIR`
-resumes an interrupted shard. Both reject overlapping result keys.
+checking executable, adapter, suite, relevant harness files and timeout identity;
+`--reuse-results DIR` resumes an interrupted shard. Both reject overlapping result
+keys. Completed reports include a digest of `results.jsonl`; changed result rows
+are rejected. Older reports without this digest remain reusable but are labeled
+`legacy-unhashed`, since their original rows cannot be verified.
 
 The default adapter uses `ferroscript test262 compile REQUEST.json OUTPUT.wasm`
 and `ferroscript test262 run OUTPUT.wasm` for structured phase/outcome reporting.
@@ -653,8 +656,10 @@ Each output directory contains:
   negative phase, plus files whose **every selected variant** passed. Feature
   groups overlap and must not be summed into a total.
 - `runner.py` and `pin.json`: snapshots used to generate the report. Source,
-  helper and executable hashes are retained. Reuse requires matching adapter
-  semantics, source/executable hashes, suite revision and timeout settings.
+  helper and executable hashes are retained. Reuse checks all helpers used by
+  each result, adapter semantics, source/executable hashes, suite revision and
+  timeout settings. Completed result files are checked against their digest;
+  the chart groups reports by harness identity.
 
 Common ECMAScript initialization now lives in `src/ecmascript/`: the existing
 HTTP JSON parser/stringifier, string primitives, promise microtask queue and

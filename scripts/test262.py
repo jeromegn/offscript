@@ -53,6 +53,15 @@ def file_hash(path):
     return digest(Path(path).read_bytes())
 
 
+def stream_file_hash(path):
+    """Hash potentially large result logs without loading them in memory."""
+    hasher = hashlib.sha256()
+    with Path(path).open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def dump(path, value):
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
@@ -478,26 +487,49 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
     return result
 
 
+class SummaryAccumulator:
+    """Keep status counts and one pass bit per file, not every process trace."""
+    def __init__(self):
+        self.engines = {}
+
+    def add(self, row):
+        state = self.engines.setdefault(row['engine'], {
+            'variants': 0, 'statuses': Counter(), 'files': {}, 'files_all_pass': 0,
+            'breakdown': {field: defaultdict(Counter) for field in
+                          ('category', 'scope', 'features', 'mode', 'phase')}})
+        state['variants'] += 1
+        state['statuses'][row['status']] += 1
+        for field, groups in state['breakdown'].items():
+            values = (row.get('features') or ['(untagged)']) if field == 'features' else [
+                (row.get('negative') or {}).get('phase', 'positive') if field == 'phase' else row[field]]
+            for value in values:
+                groups[value][row['status']] += 1
+        path = row['path']
+        passed = row['status'] == 'pass'
+        previous = state['files'].get(path)
+        if previous is None:
+            state['files'][path] = passed
+            state['files_all_pass'] += int(passed)
+        elif previous and not passed:
+            state['files'][path] = False
+            state['files_all_pass'] -= 1
+
+    def snapshot(self):
+        result = {}
+        for engine, state in sorted(self.engines.items()):
+            breakdown = {field: {key: dict(value) for key, value in sorted(groups.items())}
+                         for field, groups in state['breakdown'].items()}
+            result[engine] = {'variants':state['variants'], 'statuses':dict(state['statuses']),
+                              'files':len(state['files']), 'files_all_selected_variants_pass':state['files_all_pass'],
+                              'breakdown':breakdown}
+        return result
+
+
 def summarize(rows):
-    engines = {}
-    for engine in sorted({r['engine'] for r in rows}):
-        selected = [r for r in rows if r['engine'] == engine]
-        breakdown = {}
-        for field in ('category', 'scope', 'features', 'mode', 'phase'):
-            groups = defaultdict(Counter)
-            for row in selected:
-                values = (row.get('features') or ['(untagged)']) if field == 'features' else [
-                    (row.get('negative') or {}).get('phase', 'positive') if field == 'phase' else row[field]]
-                for value in values:
-                    groups[value][row['status']] += 1
-            breakdown[field] = {key: dict(value) for key, value in sorted(groups.items())}
-        files = defaultdict(list)
-        for row in selected:
-            files[row['path']].append(row)
-        engines[engine] = {'variants': len(selected), 'statuses': dict(Counter(r['status'] for r in selected)),
-                           'files': len(files), 'files_all_selected_variants_pass': sum(all(r['status'] == 'pass' for r in rs) for rs in files.values()),
-                           'breakdown': breakdown}
-    return engines
+    accumulator = SummaryAccumulator()
+    for row in rows:
+        accumulator.add(row)
+    return accumulator.snapshot()
 
 
 def adapter_hash(source):
@@ -515,7 +547,36 @@ def adapter_hash(source):
     return digest('\n'.join(ast.dump(n, include_attributes=False) for n in nodes).encode())
 
 
-def reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy'):
+def harness_hashes(suite, selected):
+    """Hash every JS helper and each selected include, using portable names."""
+    root = (suite / 'harness').resolve()
+    paths = {p.resolve() for p in root.rglob('*.js') if p.is_file() and p.resolve().is_relative_to(root)}
+    for entry in selected:
+        for include in entry.get('includes', []):
+            path = (root / include).resolve()
+            if path.is_relative_to(root) and path.is_file():
+                paths.add(path)
+    return {str(path.relative_to(root)): file_hash(path) for path in sorted(paths)}
+
+
+def previous_harness_hashes(report):
+    """Extract the helper snapshot from current or pre-snapshot reports."""
+    if 'harness_hashes' in report:
+        return report['harness_hashes']
+    result = {}
+    suite_name = 'test262-' + report['pin']['revision']
+    for name, value in report['hashes'].items():
+        parts = Path(name).parts
+        for index in range(len(parts) - 2):
+            if parts[index:index + 2] == (suite_name, 'harness'):
+                relative = Path(*parts[index + 2:])
+                if relative.suffix == '.js':
+                    result[str(relative)] = value
+                break
+    return result
+
+
+def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy', current_harness=None):
     previous = previous.resolve()
     old = json.loads((previous / 'report.json').read_text())
     snapshot = previous / 'runner.py'
@@ -527,26 +588,53 @@ def reuse_results(previous, selected, engines, binaries, timeout, hashes, adapte
         raise ValueError('cannot reuse different suite/timeout settings')
     if old['settings'].get('adapter', 'legacy') != adapter:
         raise ValueError('cannot reuse a different adapter protocol')
+    if current_harness is None:
+        raise ValueError('cannot reuse results without a current harness snapshot')
+    old_harness = previous_harness_hashes(old)
+    result_digest = old.get('results_sha256')
+    if result_digest is not None and stream_file_hash(previous / 'results.jsonl') != result_digest:
+        raise ValueError('previous completed results changed')
     for engine in engines:
         old_binary = str(Path(old['settings'][engine]).resolve())
-        if file_hash(binaries[engine]) != old['hashes'].get(old_binary):
+        if stream_file_hash(binaries[engine]) != old['hashes'].get(old_binary):
             raise ValueError('cannot reuse results from a different executable')
     for filename in ('report.json', 'runner.py', 'results.jsonl'):
-        hashes[str(previous / filename)] = file_hash(previous / filename)
-    wanted = {(e['path'], mode, engine): e['sha256'] for e in selected for mode in e['variants'] for engine in engines}
-    rows = []
+        hashes[str(previous / filename)] = stream_file_hash(previous / filename)
+    wanted = {(e['path'], mode, engine): e for e in selected for mode in e['variants'] for engine in engines}
     seen = set()
-    for line in (previous / 'results.jsonl').read_text().splitlines():
-        row = json.loads(line)
-        key = row['path'], row['mode'], row['engine']
-        if key not in wanted:
-            continue
-        if key in seen or row['source_sha256'] != wanted[key]:
-            raise ValueError('duplicate or changed test in reused results')
-        seen.add(key)
-        row['reused_from'] = str(previous)
-        rows.append(row)
-    return rows
+    with (previous / 'results.jsonl').open() as source:
+        for line in source:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as error:
+                if not old.get('complete') and not line.endswith('\n'):
+                    break  # An interrupted write can leave one trailing partial row.
+                raise ValueError('invalid reused result row') from error
+            key = row['path'], row['mode'], row['engine']
+            if key not in wanted:
+                continue
+            if key in seen or row['source_sha256'] != wanted[key]['sha256']:
+                raise ValueError('duplicate or changed test in reused results')
+            test = wanted[key]
+            if 'raw' not in test.get('flags', []):
+                needed = ['assert.js', 'sta.js', *test.get('includes', [])]
+                if 'async' in test.get('flags', []):
+                    needed.append('doneprintHandle.js')
+                for helper in needed:
+                    helper = os.path.normpath(helper)
+                    if helper not in current_harness or old_harness.get(helper) != current_harness[helper]:
+                        raise ValueError(f'cannot reuse results with changed or unverified harness script: {helper}')
+            seen.add(key)
+            row.update(ownership(wanted[key]))
+            row['reused_from'] = str(previous)
+            # A later checksum cannot authenticate an earlier unhashed source.
+            prior = row.get('reused_integrity', 'sha256')
+            row['reused_integrity'] = 'sha256' if result_digest is not None and prior == 'sha256' else 'legacy-unhashed'
+            yield row
+
+
+def reuse_results(*args, **kwargs):
+    return list(iter_reuse_results(*args, **kwargs))
 
 
 def main():
@@ -571,6 +659,8 @@ def main():
     p.add_argument('--jobs', type=int, default=4)
     p.add_argument('--timeout', type=float, default=20)
     args = p.parse_args()
+    if len(set(args.engines)) != len(args.engines):
+        p.error('duplicate engines are not allowed')
     if args.jobs < 1 or args.timeout <= 0 or args.sample_per_group < 0:
         p.error('positive jobs/timeout and nonnegative sample size required')
     if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
@@ -604,22 +694,37 @@ def main():
               str(out / 'selection.json'): file_hash(out / 'selection.json')}
     hashes[str(groups_path)] = file_hash(groups_path)
     hashes[str(out / groups_path.name)] = file_hash(out / groups_path.name)
-    for path in sorted((suite / 'harness').glob('*.js')):
-        hashes[str(path)] = file_hash(path)
+    helpers = harness_hashes(suite, selected)
+    for name, value in helpers.items():
+        hashes[str((suite / 'harness' / name).resolve())] = value
     binaries = {'ferro': args.ferro.resolve(), 'quickjs': args.quickjs.resolve()}
     if not args.inventory_only:
         for engine in args.engines:
-            hashes[str(binaries[engine])] = file_hash(binaries[engine])
-    rows = reuse_results(args.reuse_results, selected, args.engines, binaries, args.timeout, hashes, args.adapter) if args.reuse_results else []
-    for previous in args.merge_results:
-        if not json.loads((previous / 'report.json').read_text())['complete']:
+            hashes[str(binaries[engine])] = stream_file_hash(binaries[engine])
+    if args.inventory_only and (args.reuse_results or args.merge_results):
+        p.error('inventory-only cannot reuse or merge result rows')
+    reused_log = tempfile.TemporaryFile(mode='w+t', encoding='utf-8')
+    complete_keys = set()
+    summary = SummaryAccumulator()
+    reused_integrity = Counter()
+    sources = ([args.reuse_results] if args.reuse_results else []) + args.merge_results
+    for previous in sources:
+        if previous in args.merge_results and not json.loads((previous / 'report.json').read_text())['complete']:
             p.error('merge requires completed shards; use --reuse-results for an interrupted run')
-        rows.extend(reuse_results(previous, selected, args.engines, binaries, args.timeout, hashes, args.adapter))
-    if len({(r['path'], r['mode'], r['engine']) for r in rows}) != len(rows):
-        p.error('overlapping reused/merged results')
+        for row in iter_reuse_results(previous, selected, args.engines, binaries, args.timeout, hashes, args.adapter, helpers):
+            key = row['path'], row['mode'], row['engine']
+            if key in complete_keys:
+                p.error('overlapping reused/merged results')
+            complete_keys.add(key)
+            summary.add(row)
+            reused_integrity[row['reused_integrity']] += 1
+            reused_log.write(json.dumps(row) + '\n')
+    reused_count = len(complete_keys)
     report = {'complete': False, 'pin': PIN, 'settings': json.loads(json.dumps(vars(args), default=str)),
               'started_unix': started, 'hashes': hashes, 'adapter_sha256': adapter_hash(Path(__file__).read_text()),
-              'reused_variants': len(rows), 'inventory_files': len(entries),
+              'reused_variants': reused_count,
+              'reused_integrity': dict(reused_integrity),
+              'harness_hashes': helpers, 'inventory_files': len(entries),
               'inventory_scopes': dict(Counter(e['scope'] for e in entries)),
               'inventory_metadata_errors': [e for e in entries if 'metadata_error' in e],
               'selected_files': len(selected), 'selected_variants_per_engine': sum(len(e['variants']) for e in selected),
@@ -629,9 +734,9 @@ def main():
                   for group, title in GROUPS.items()},
               'limitations': ['A deterministic stratified sample unless --sample-per-group 0; not a percentage of the ES specification.',
                   'Proposal classification follows features.txt in the pinned revision, not an ES-edition mapping.',
-                  'Module execution, runtime-negative exception identity and advanced $262 hooks are unmeasured adapter gaps.',
+                  'Module execution and advanced $262 hooks are unmeasured adapter gaps; runtime-negative identity requires the structured Ferro adapter.',
                   'Host-hook detection is conservative and also sees references in comments, strings and included helpers.',
-                  'Stock harness scripts and test bodies are unchanged; non-raw scripts receive print/$262.global bindings and a readiness marker.',
+                  'Stock harness scripts and test bodies are unchanged; non-raw scripts receive print/$262.global bindings; legacy mode adds a readiness marker.',
                   'Standalone script runtime only; native TypeScript and WHATWG/HTTP APIs are outside this report.',
                   'Each variant/engine is a fresh process. Resource usage is per-process peak, not live guest memory.',
                   'Parallel conformance execution is not a performance benchmark.'], 'engines': {}}
@@ -649,28 +754,34 @@ def main():
         for key in ('LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'):
             env.pop(key, None)
         tasks = [(e, mode, engine) for e in selected for mode in e['variants'] for engine in args.engines]
-        complete_keys = {(r['path'], r['mode'], r['engine']) for r in rows}
         pending_tasks = [(e, mode, engine) for e, mode, engine in tasks if (e['path'], mode, engine) not in complete_keys]
-        print(f'Reusing {len(rows)} results; scheduling {len(pending_tasks)} variants', flush=True)
+        print(f'Reusing {reused_count} results; scheduling {len(pending_tasks)} variants', flush=True)
+        completed = reused_count
         with tempfile.TemporaryDirectory(prefix='work-', dir=out) as work, (out / 'results.jsonl').open('w', buffering=1) as log:
-            for row in rows:
-                log.write(json.dumps(row) + '\n')
+            reused_log.seek(0)
+            shutil.copyfileobj(reused_log, log)
+            reused_log.close()
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
                 def run(task):
                     e, mode, engine = task
                     return execute(suite, e, mode, engine, binaries[engine], args.timeout, work, env, time_tool, args.adapter)
                 for row in bounded_results(pool, pending_tasks, run, args.jobs * 2):
-                    rows.append(row)
+                    summary.add(row)
+                    completed += 1
                     log.write(json.dumps(row) + '\n')
-                    if len(rows) % 50 == 0 or len(rows) == len(tasks):
-                        report['engines'] = summarize(rows)
+                    if completed % 50 == 0 or completed == len(tasks):
+                        report['engines'] = summary.snapshot()
                         report['elapsed_seconds'] = time.time() - started
                         dump(out / 'report.json', report)
-                        print(f'{len(rows)}/{len(tasks)} variants, {report["elapsed_seconds"]:.0f}s: ' +
+                        print(f'{completed}/{len(tasks)} variants, {report["elapsed_seconds"]:.0f}s: ' +
                               str({e: r['statuses'] for e, r in report['engines'].items()}), flush=True)
-        report['engines'] = summarize(rows)
+        report['engines'] = summary.snapshot()
+    if args.inventory_only:
+        reused_log.close()
+    else:
+        report['results_sha256'] = stream_file_hash(out / 'results.jsonl')
     for path, expected in hashes.items():
-        if file_hash(path) != expected:
+        if stream_file_hash(path) != expected:
             raise ValueError('input changed during run: ' + path)
     report['complete'] = True
     report['elapsed_seconds'] = time.time() - started

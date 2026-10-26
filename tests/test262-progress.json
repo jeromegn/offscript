@@ -879,6 +879,35 @@
         "runtime-failure": 3
       },
       "files_all_variants_pass": 21
+    },
+    {
+      "id": "aec5821fa29e0d4f93ebf8d66cfca1e97b6c0478d01be9f599832126f1f931c0",
+      "label": "Measurement integrity checkpoint",
+      "reference_only": false,
+      "source_revision": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37",
+      "recorded_utc": "2026-10-26T20:46:01.741257+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ad5a01ccbd8310f4cc0cbbec31d048610627a7faa939fe42e6cd6aaa7043f137",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-measurement-integrity-v2",
+      "binary_sha256": "f8d068a0176bf0b1b84eb92cb2669974d728482b617f810dd7b396f462fa8dec",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "runtime-failure": 4,
+        "fail-error-type": 1,
+        "fail-expected-runtime-error": 1
+      },
+      "positive": {
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 0
     }
   ]
 }

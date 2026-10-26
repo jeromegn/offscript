@@ -210,6 +210,167 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(summary['variants'], 2)
         self.assertEqual(summary['statuses']['harness-blocked'], 1)
 
+    def _reuse_fixture(self, root, flags=None, includes=None):
+        old = root / 'old'; old.mkdir()
+        snapshot = old / 'runner.py'; snapshot.write_bytes(Path(r.__file__).read_bytes())
+        executable = root / 'ferro'; executable.write_bytes(b'fake executable')
+        selected = [{'path': 'language/identifier-resolution/example.js', 'sha256': 'test-hash',
+                     'variants': ['sloppy'], 'scope': 'core', 'features': [],
+                     'flags': flags or [], 'includes': includes or []}]
+        row = {'path': selected[0]['path'], 'mode': 'sloppy', 'engine': 'ferro',
+               'source_sha256': 'test-hash', 'status': 'pass', 'work_group': 'stale'}
+        result_path = old / 'results.jsonl'; result_path.write_text(json.dumps(row) + '\n')
+        helpers = {'assert.js': 'assert-hash', 'sta.js': 'sta-hash',
+                   'doneprintHandle.js': 'done-hash', 'nested/helper.js': 'nested-hash'}
+        report = {'complete': True, 'pin': r.PIN, 'settings': {'timeout': 60, 'adapter': 'structured',
+                  'ferro': str(executable)}, 'hashes': {str(snapshot): r.file_hash(snapshot),
+                  str(executable): r.file_hash(executable)}, 'harness_hashes': helpers,
+                  'results_sha256': r.file_hash(result_path)}
+        (old / 'report.json').write_text(json.dumps(report))
+        return old, executable, selected, helpers, report
+
+    def test_reuse_checks_relevant_harness_and_refreshes_ownership(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory),
+                flags=['async'], includes=['nested/helper.js'])
+            def reuse(current):
+                return r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                       'structured', current)
+            rows = reuse(helpers)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['work_group'], '01-environment')
+            self.assertEqual(rows[0]['reused_integrity'], 'sha256')
+            for name in ['assert.js', 'sta.js', 'doneprintHandle.js', 'nested/helper.js']:
+                with self.subTest(helper=name):
+                    changed = dict(helpers); changed[name] = 'changed'
+                    with self.assertRaisesRegex(ValueError, 'harness script'):
+                        reuse(changed)
+                    missing = dict(helpers); del missing[name]
+                    with self.assertRaisesRegex(ValueError, 'harness script'):
+                        reuse(missing)
+            # Unused helpers do not affect execution of this result.
+            extra = dict(helpers); extra['unrelated.js'] = 'new'
+            self.assertEqual(len(reuse(extra)), 1)
+
+    def test_reuse_rejects_changed_completed_result_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
+            path = old / 'results.jsonl'; row = json.loads(path.read_text())
+            row['status'] = 'runtime-failure'; path.write_text(json.dumps(row) + '\n')
+            with self.assertRaisesRegex(ValueError, 'completed results changed'):
+                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                'structured', helpers)
+
+    def test_reuse_legacy_harness_hashes_and_raw_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, executable, selected, helpers, report = self._reuse_fixture(root)
+            del report['harness_hashes']; del report['results_sha256']
+            harness = root / ('test262-' + r.PIN['revision']) / 'harness'
+            for name in ['assert.js', 'sta.js']:
+                report['hashes'][str(harness / name)] = helpers[name]
+            (old / 'report.json').write_text(json.dumps(report))
+            rows = r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                   'structured', helpers)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['reused_integrity'], 'legacy-unhashed')
+            selected[0]['includes'] = ['nested/helper.js']
+            with self.assertRaisesRegex(ValueError, 'unverified harness script'):
+                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                'structured', helpers)
+            selected[0]['flags'] = ['raw']
+            self.assertEqual(len(r.reuse_results(old, selected, ['ferro'], {'ferro': executable},
+                                                 60, {}, 'structured', {})), 1)
+
+    def test_reuse_preserves_unhashed_provenance_across_checksummed_reports(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
+            result_path = old / 'results.jsonl'
+            row = json.loads(result_path.read_text()); row['reused_integrity'] = 'legacy-unhashed'
+            result_path.write_text(json.dumps(row) + '\n')
+            report['results_sha256'] = r.file_hash(result_path)
+            (old / 'report.json').write_text(json.dumps(report))
+            rows = r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+                                   'structured', helpers)
+            self.assertEqual(rows[0]['reused_integrity'], 'legacy-unhashed')
+
+    def test_streamed_hash_matches_regular_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'large'; path.write_bytes(b'abc' * 800000)
+            self.assertEqual(r.stream_file_hash(path), r.file_hash(path))
+
+    def test_interrupted_reuse_discards_only_a_truncated_final_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
+            report['complete'] = False
+            del report['results_sha256']
+            (old / 'report.json').write_text(json.dumps(report))
+            result_path = old / 'results.jsonl'
+            result_path.write_text(result_path.read_text() + '{"path":"part')
+            rows = r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+                                   'structured', helpers)
+            self.assertEqual(len(rows), 1)
+            result_path.write_text(result_path.read_text() + '\n')
+            with self.assertRaisesRegex(ValueError, 'invalid reused result row'):
+                r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
+                                'structured', helpers)
+
+    def test_incremental_summary_handles_multiple_variants_and_engines(self):
+        base = {'category':'language/x','scope':'core','features':[], 'negative':None}
+        rows = [dict(base, engine='ferro', path='a', mode='sloppy', status='pass'),
+                dict(base, engine='ferro', path='a', mode='strict', status='runtime-failure'),
+                dict(base, engine='ferro', path='b', mode='sloppy', status='pass'),
+                dict(base, engine='ferro', path='b', mode='strict', status='pass'),
+                dict(base, engine='second', path='a', mode='sloppy', status='pass')]
+        accumulator = r.SummaryAccumulator()
+        for row in rows:
+            accumulator.add(row)
+        snapshot = accumulator.snapshot()
+        self.assertEqual(snapshot, r.summarize(rows))
+        self.assertEqual(snapshot['ferro']['variants'], 4)
+        self.assertEqual(snapshot['ferro']['files'], 2)
+        self.assertEqual(snapshot['ferro']['files_all_selected_variants_pass'], 1)
+        self.assertEqual(snapshot['ferro']['statuses'], {'pass':3, 'runtime-failure':1})
+        self.assertEqual(snapshot['second']['files_all_selected_variants_pass'], 1)
+
+    def test_checkpoint_detects_mutated_results_and_tracks_helper_identity(self):
+        spec = importlib.util.spec_from_file_location('progress', Path(__file__).with_name('test262-progress.py'))
+        progress = importlib.util.module_from_spec(spec); spec.loader.exec_module(progress)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); out = root / 'out'; out.mkdir()
+            progress.ROOT = root; progress.LEDGER = root / 'ledger.json'
+            for name, content in [('runner.py', 'runner'), ('pin.json', 'pin'),
+                                  ('selection.json', json.dumps([{'path':'example.js','sha256':'source','variants':['sloppy']}]))]:
+                (out / name).write_text(content)
+            rows = out / 'results.jsonl'; rows.write_text(json.dumps({'path':'example.js','mode':'sloppy',
+                'status':'pass','engine':'ferro','source_sha256':'source'}) + '\n')
+            binary = root / 'ferro'; binary.write_text('binary')
+            report = {'complete':True, 'engines':{'ferro':{'statuses':{'pass':1},'files':1,
+                'variants':1,'files_all_selected_variants_pass':1,'breakdown':{'phase':{}}}},
+                'hashes':{str(out / name): progress.sha(out / name) for name in ['runner.py','pin.json','selection.json']},
+                'pin':{'revision':'pin'}, 'adapter_sha256':'adapter', 'harness_hashes':{'assert.js':'hash'},
+                'settings':{'ferro':str(binary),'timeout':60,'adapter':'structured'},
+                'results_sha256':progress.sha(rows)}
+            report['hashes'][str(binary)] = progress.sha(binary)
+            (out / 'report.json').write_text(json.dumps(report))
+            progress.record(out, 'verified', False)
+            saved = json.loads(progress.LEDGER.read_text())['measurements'][0]
+            self.assertEqual(saved['result_integrity'], 'sha256')
+            self.assertIn('harness', saved['series'])
+            # Change the same-count row without updating the report checksum.
+            rows.write_text(json.dumps({'path':'example.js','mode':'sloppy','status':'pass','changed':True,'engine':'ferro','source_sha256':'source'}) + '\n')
+            with self.assertRaisesRegex(ValueError, 'changed report results'):
+                progress.record(out, 'tampered', False)
+            row = json.loads(rows.read_text()); row['reused_from'] = 'old'
+            row['reused_integrity'] = 'legacy-unhashed'
+            rows.write_text(json.dumps(row) + '\n')
+            report['results_sha256'] = progress.sha(rows)
+            report['reused_integrity'] = {'legacy-unhashed':1}
+            (out / 'report.json').write_text(json.dumps(report))
+            progress.record(out, 'legacy source', False)
+            saved = json.loads(progress.LEDGER.read_text())['measurements'][-1]
+            self.assertEqual(saved['result_integrity'], 'legacy-unhashed')
+
     def test_adapter_fingerprint_ignores_scheduling_but_tracks_semantics(self):
         source = Path(r.__file__).read_text()
         self.assertEqual(r.adapter_hash(source), r.adapter_hash(source.replace("default=['ferro'])", "default=['quickjs'])")))
