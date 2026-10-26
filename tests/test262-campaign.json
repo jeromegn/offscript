@@ -135,10 +135,11 @@
         "Wasm GC-backed ArrayBuffer storage and initial DataView byte operations",
         "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks",
         "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support",
-        "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support"
+        "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support",
+        "Uint8Array foundation with shared ArrayBuffer storage and integer-indexed views"
       ],
       "remaining": [
-        "typed arrays, buffer detachment and transfer",
+        "remaining TypedArray element types and methods, buffer detachment and transfer",
         "ArrayBuffer slice and species",
         "large sparse buffers and remaining binary semantics"
       ]

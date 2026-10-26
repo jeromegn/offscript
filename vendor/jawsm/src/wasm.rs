@@ -210,6 +210,14 @@ pub fn generate_module() -> WatModule {
             byte_length: i32,
             length_tracking: i32,
         }
+        // A byte-sized integer-indexed view shares the ArrayBuffer object,
+        // rather than retaining a snapshot of its resizable backing storage.
+        struct Uint8ArrayRecord {
+            buffer: Object,
+            byte_offset: i32,
+            byte_length: i32,
+            length_tracking: i32,
+        }
 
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
@@ -334,6 +342,7 @@ pub fn generate_module() -> WatModule {
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
+        static fs_empty_binary_bytes: ArrayBufferBytes = [];
         // BigInt primitives are immutable and zero has no writable digits.
         static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
@@ -359,6 +368,8 @@ pub fn generate_module() -> WatModule {
         static mut global_boolean_prototype: Nullable<Object> = null;
         static mut global_string_prototype: Nullable<Object> = null;
         static mut global_bigint_prototype: Nullable<Object> = null;
+        static mut global_typedarray_prototype: Nullable<Object> = null;
+        static mut global_uint8array_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
         static mut global_arraybuffer_prototype: Nullable<Object> = null;
         static mut global_dataview_prototype: Nullable<Object> = null;
@@ -1685,6 +1696,10 @@ pub fn generate_module() -> WatModule {
                 let string: anyref = value;
                 if ref_test!(value, Object) {
                     let inner: anyref = (value as Object).value;
+                    if ref_test!(inner, Uint8ArrayRecord) {
+                        let typed_index: i64 = fs_uint8array_index_key(text);
+                        if typed_index != (-1 as i64) { return fs_uint8array_valid_index(inner as Uint8ArrayRecord, typed_index); }
+                    }
                     if ref_test!(inner, String) || ref_test!(inner, StaticString) { string = inner; }
                 }
                 let length: i32 = -1;
@@ -1866,6 +1881,17 @@ pub fn generate_module() -> WatModule {
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
 
+            if fs_is_uint8array(target) && ref_test!(key, String) {
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index != (-1 as i64) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                    if !fs_uint8array_valid_index(view, index) { return 0; }
+                    if is_accessor || (has_configurable && !configurable) || (has_enumerable && !enumerable) || (has_writable && !writable) { return 0; }
+                    if has_value { fs_uint8array_set_index(view, index as f64, value); }
+                    return 1;
+                }
+            }
+
             if ref_test!(target, Array) && ref_test!(key, String) {
                 if get_data_offset_str((key as String).data) == data!("length") {
                     let array: Array = target as Array;
@@ -1981,6 +2007,10 @@ pub fn generate_module() -> WatModule {
                 if !symbol && ref_test!(current, Object) {
                     let object: Object = current as Object;
                     let inner: anyref = object.value;
+                    if ref_test!(inner, Uint8ArrayRecord) {
+                        let typed_index: i64 = fs_uint8array_index_key(key as String);
+                        if typed_index != (-1 as i64) { return fs_uint8array_get_index(inner as Uint8ArrayRecord, typed_index as f64); }
+                    }
                     if ref_test!(inner, String) {
                         let string: String = inner as String;
                         if offset == data!("length") { return new_number(string.length as f64); }
@@ -2030,6 +2060,16 @@ pub fn generate_module() -> WatModule {
             if len!(arguments) >= 3 { value = arguments[2]; }
             let receiver: anyref = target;
             if len!(arguments) >= 4 { receiver = arguments[3]; }
+            if fs_is_uint8array(target) && ref_test!(key, String) {
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index != (-1 as i64) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                    let same: i32 = 0;
+                    if ref_test!(receiver, Object) { same = (target as Object) == (receiver as Object); }
+                    if same { fs_uint8array_set_index(view, index as f64, value); return new_boolean(1); }
+                    if !fs_uint8array_valid_index(view, index) { return new_boolean(1); }
+                }
+            }
             // Array.length is an intrinsic writable data property. Its common
             // default-receiver case can perform ArraySetLength directly, without
             // constructing temporary Property and Number objects.
@@ -2093,6 +2133,18 @@ pub fn generate_module() -> WatModule {
                 if desc.flags & PROPERTY_WRITABLE == 0 { return 0; }
             }
             if !is_object(receiver) { return 0; }
+
+            // OrdinarySet on a distinct integer-indexed receiver must update
+            // its live element, not a temporary reflected descriptor.
+            if fs_is_uint8array(receiver) && !symbol {
+                let receiver_index: i64 = fs_uint8array_index_key(key as String);
+                if receiver_index != (-1 as i64) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(receiver);
+                    if !fs_uint8array_valid_index(view, receiver_index) { return 0; }
+                    fs_uint8array_set_index(view, receiver_index as f64, value);
+                    return 1;
+                }
+            }
 
             let own: Nullable<Property> = null;
             if symbol { own = get_own_property_sym(receiver, key as Symbol); }
@@ -2609,7 +2661,10 @@ pub fn generate_module() -> WatModule {
         fn ArrayBuffer_isView(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let value: anyref = first_argument_or_null(arguments);
-            if ref_test!(value, Object) { return new_boolean(ref_test!((value as Object).value, DataViewRecord)); }
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                return new_boolean(ref_test!(record, DataViewRecord) || ref_test!(record, Uint8ArrayRecord));
+            }
             return new_boolean(0);
         }
 
@@ -2861,6 +2916,198 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        fn fs_is_uint8array(value: anyref) -> i32 {
+            if ref_test!(value, Object) { return ref_test!((value as Object).value, Uint8ArrayRecord); }
+            return 0;
+        }
+        fn fs_uint8array_record(value: anyref) -> Uint8ArrayRecord {
+            if fs_is_uint8array(value) { return (value as Object).value as Uint8ArrayRecord; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
+        }
+        // Returns -1 when the view is out of bounds. Tracking views become
+        // valid again if the resizable buffer grows back.
+        fn fs_uint8array_length_for(view: Uint8ArrayRecord, bytes: ArrayBufferBytes) -> i32 {
+            let size: i32 = len!(bytes);
+            if view.byte_offset > size { return -1; }
+            if view.length_tracking != 0 { return size - view.byte_offset; }
+            if view.byte_length > size - view.byte_offset { return -1; }
+            return view.byte_length;
+        }
+        fn fs_uint8array_length(view: Uint8ArrayRecord) -> i32 {
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            return fs_uint8array_length_for(view, bytes);
+        }
+        fn fs_uint8array_valid_index(view: Uint8ArrayRecord, index: i64) -> i32 {
+            if index < (0 as i64) || index >= (2147483647 as i64) { return 0; }
+            return index < (fs_uint8array_length(view) as i64);
+        }
+        // Non-negative integers return their index, -2 denotes another
+        // canonical numeric index (such as -0 or 1.5), and -1 denotes an
+        // ordinary property. Normal names avoid numeric conversion entirely.
+        fn fs_uint8array_index_key(key: String) -> i64 {
+            let index: i64 = fs_array_index_key(key);
+            if index >= (0 as i64) { return index; }
+            if key.length == 0 { return -1 as i64; }
+            let data: I32Array = key.data;
+            if key.length == 2 { if data[0] == 45 && data[1] == 48 { return -2 as i64; } }
+            let first: i32 = data[0];
+            if (first < 48 || first > 57) && first != 45 && first != 46 && first != 78 && first != 73 { return -1 as i64; }
+            let offset: i32 = get_data_offset_str(data);
+            if offset == data!("NaN") || offset == data!("Infinity") || offset == data!("-Infinity") { return -2 as i64; }
+            let number: Number = StringToNumber(key);
+            let canonical: String = NumberToString(number, 10);
+            if are_strings_eq(key, canonical) { return -2 as i64; }
+            return -1 as i64;
+        }
+        fn fs_uint8array_get_index(view: Uint8ArrayRecord, index: f64) -> anyref {
+            if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return null; }
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let length: i32 = fs_uint8array_length_for(view, bytes);
+            if index >= length as f64 { return null; }
+            return new_number((bytes[view.byte_offset + (index as i32)] as i32) as f64);
+        }
+        fn fs_uint8array_set_index(view: Uint8ArrayRecord, index: f64, value: anyref) {
+            // IntegerIndexedElementSet converts even an out-of-range value;
+            // that conversion may resize the backing buffer.
+            let converted: i32 = ToInt32(value);
+            if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return; }
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let length: i32 = fs_uint8array_length_for(view, bytes);
+            if index < length as f64 { bytes[view.byte_offset + (index as i32)] = converted; }
+        }
+        fn fs_uint8array_new_buffer(length: i32) -> Object {
+            let bytes: ArrayBufferBytes = fs_empty_binary_bytes;
+            if length != 0 { bytes = [0; length]; }
+            let buffer: Object = create_object();
+            buffer.own_prototype = global_arraybuffer_prototype;
+            buffer.value = ArrayBufferRecord { bytes: bytes, max_byte_length: length, resizable: 0 };
+            return buffer;
+        }
+        fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
+            let result: Object = create_object();
+            result.own_prototype = prototype;
+            result.value = Uint8ArrayRecord { buffer: buffer, byte_offset: offset, byte_length: length, length_tracking: tracking };
+            return result;
+        }
+        fn fs_uint8array_from_object(source: anyref, prototype: anyref) -> Object {
+            let method: anyref = get_property_value_sym(source, symbol_iterator as Symbol);
+            let values: AnyrefArray = fs_empty_array_elements;
+            let count: i32 = 0;
+            let iterable: i32 = !is_null_or_undefined(method);
+            if iterable {
+                if !ref_test!(method, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not callable"))); }
+                let iterator: anyref = call_function(method as Function, source, create_arguments_0(), null);
+                if !is_object(iterator) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid iterator"))); }
+                let next: anyref = get_property_value(iterator, data!("next"));
+                if !ref_test!(next, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid iterator next"))); }
+                let done: i32 = 0;
+                while !done {
+                    let step: anyref = call_function(next as Function, iterator, create_arguments_0(), null);
+                    if !is_object(step) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid iterator result"))); }
+                    done = is_true(ToBoolean(get_property_value(step, data!("done"))));
+                    if !done {
+                        let value: anyref = get_property_value(step, data!("value"));
+                        if count == len!(values) {
+                            let old_size: i32 = len!(values);
+                            let capacity: i32 = 4;
+                            if old_size > 0 {
+                                if old_size > 1073741823 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Uint8Array too large"))); }
+                                capacity = old_size * 2;
+                            }
+                            let next_values: AnyrefArray = [null; capacity];
+                            if count != 0 { array_copy(AnyrefArray, AnyrefArray, next_values, 0, values, 0, count); }
+                            values = next_values;
+                        }
+                        values[count] = value;
+                        count += 1;
+                    }
+                }
+            } else {
+                let length_value: Number = ToIntegerOrInfinity(get_property_value(source, data!("length")));
+                if length_value.value > 2147483647.0 || is_infinity(length_value) {
+                    if length_value.value > 0.0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Uint8Array too large"))); }
+                } else if length_value.value > 0.0 { count = length_value.value as i32; }
+            }
+            let buffer: Object = fs_uint8array_new_buffer(count);
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(buffer).bytes;
+            let i: i32 = 0;
+            while i < count {
+                let value: anyref = null;
+                if iterable { value = values[i]; }
+                else { value = fs_apply_get_index(source, i); }
+                bytes[i] = ToInt32(value);
+                i += 1;
+            }
+            return fs_uint8array_wrap(buffer, 0, count, 0, prototype);
+        }
+        fn Uint8Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array requires new"))); }
+            let source: anyref = first_argument_or_null(arguments);
+            // Primitive length coercion precedes prototype lookup; object
+            // initialization obtains the prototype before observable hooks.
+            if !is_object(source) {
+                let length: i32 = fs_binary_to_index(source);
+                let prototype: anyref = fs_binary_prototype(meta, global_uint8array_prototype);
+                return fs_uint8array_wrap(fs_uint8array_new_buffer(length), 0, length, 0, prototype);
+            }
+            let prototype: anyref = fs_binary_prototype(meta, global_uint8array_prototype);
+            if fs_is_uint8array(source) {
+                let source_view: Uint8ArrayRecord = fs_uint8array_record(source);
+                let source_bytes: ArrayBufferBytes = fs_arraybuffer_record(source_view.buffer).bytes;
+                let count: i32 = fs_uint8array_length_for(source_view, source_bytes);
+                if count < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
+                let buffer: Object = fs_uint8array_new_buffer(count);
+                let bytes: ArrayBufferBytes = fs_arraybuffer_record(buffer).bytes;
+                if count != 0 { array_copy(ArrayBufferBytes, ArrayBufferBytes, bytes, 0, source_bytes, source_view.byte_offset, count); }
+                return fs_uint8array_wrap(buffer, 0, count, 0, prototype);
+            }
+            if ref_test!(source, Object) {
+                if ref_test!((source as Object).value, ArrayBufferRecord) {
+                    let record: ArrayBufferRecord = fs_arraybuffer_record(source);
+                    let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+                    let explicit: i32 = 0;
+                    let length: i32 = 0;
+                    if len!(arguments) > 2 {
+                        if !ref_test!(arguments[2], null) { explicit = 1; length = fs_binary_to_index(arguments[2]); }
+                    }
+                    // Both coercions can resize the buffer, so obtain bytes after
+                    // both conversions and validate against the same snapshot.
+                    let bytes: ArrayBufferBytes = record.bytes;
+                    let size: i32 = len!(bytes);
+                    if offset > size { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid Uint8Array offset"))); }
+                    if explicit && length > size - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid Uint8Array length"))); }
+                    let tracking: i32 = 0;
+                    if !explicit { length = size - offset; tracking = record.resizable; }
+                    return fs_uint8array_wrap(source as Object, offset, length, tracking, prototype);
+                }
+            }
+            return fs_uint8array_from_object(source, prototype);
+        }
+        fn TypedArray_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is abstract")));
+        }
+        fn TypedArray_buffer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_uint8array_record(this).buffer;
+        }
+        fn TypedArray_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let length: i32 = fs_uint8array_length(fs_uint8array_record(this));
+            if length < 0 { length = 0; }
+            return new_number(length as f64);
+        }
+        fn TypedArray_byteOffset(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            if fs_uint8array_length(view) < 0 { return new_number(0); }
+            return new_number(view.byte_offset as f64);
+        }
+        fn TypedArray_toStringTag(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if fs_is_uint8array(this) { return new_static_string(data!("Uint8Array"), 10); }
+            return null;
+        }
+
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
             set_property(target, name, Property {
                 value: AccessorMethod { get: getter, set: null },
@@ -2914,6 +3161,31 @@ pub fn generate_module() -> WatModule {
             set_property(dataview_prototype, data!("setBigUint64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setBigInt64, null), data!("setBigUint64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(dataview_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("DataView"), 8), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
+
+            let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
+            typedarray.builtin = 1;
+            let typedarray_prototype: Object = create_object();
+            global_typedarray_prototype = typedarray_prototype;
+            set_property(typedarray, data!("prototype"), create_bare_property(typedarray_prototype));
+            set_property(typedarray_prototype, data!("constructor"), Property { value: typedarray, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            fs_binary_getter(typedarray_prototype, data!("buffer"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_buffer, null), data!("get buffer"), 0));
+            fs_binary_getter(typedarray_prototype, data!("length"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_length, null), data!("get length"), 0));
+            fs_binary_getter(typedarray_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_length, null), data!("get byteLength"), 0));
+            fs_binary_getter(typedarray_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteOffset, null), data!("get byteOffset"), 0));
+            let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
+            set_property_sym(typedarray_prototype, symbol_to_string_tag as Symbol, Property { value: AccessorMethod { get: tag_getter, set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
+
+            let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
+            uint8array.builtin = 1;
+            uint8array.own_prototype = typedarray;
+            let uint8array_prototype: Object = create_object();
+            uint8array_prototype.own_prototype = typedarray_prototype;
+            global_uint8array_prototype = uint8array_prototype;
+            set_property(uint8array, data!("prototype"), create_bare_property(uint8array_prototype));
+            set_property(uint8array, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(1)));
+            set_property(uint8array_prototype, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(1)));
+            set_property(uint8array_prototype, data!("constructor"), Property { value: uint8array, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, data!("Uint8Array"), uint8array, VARIABLE_VAR);
         }
 
         fn ToIntegerOrInfinity(value: anyref) -> Number {
@@ -6227,6 +6499,25 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_names(target: anyref, own: i32, flags: i32) -> StringArray {
+            if fs_is_uint8array(target) {
+                let remainder: StringArray = fs_ordinary_property_names(target, own, flags);
+                let count: i32 = fs_uint8array_length(fs_uint8array_record(target));
+                if count < 0 { count = 0; }
+                let rest_count: i32 = len!(remainder);
+                if (count as i64) + (rest_count as i64) > (2147483647 as i64) {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
+                }
+                let names: StringArray = [null; count + rest_count];
+                let i: i32 = 0;
+                while i < count { names[i] = ToString(new_number(i as f64)); i += 1; }
+                let j: i32 = 0;
+                while j < rest_count { names[count + j] = remainder[j]; j += 1; }
+                return names;
+            }
+            return fs_ordinary_property_names(target, own, flags);
+        }
+
+        fn fs_ordinary_property_names(target: anyref, own: i32, flags: i32) -> StringArray {
             let mut maybe_propertymap: Nullable<PropertyMap> = get_propertymap(target);
             if ref_test!(maybe_propertymap, null) {
                 if own == 0 {
@@ -6701,6 +6992,20 @@ pub fn generate_module() -> WatModule {
         fn get_own_property(target: anyref, name: i32) -> Nullable<Property> {
             let mut result: Nullable<Property> = null;
 
+            if fs_is_uint8array(target) {
+                let text: Nullable<String> = null;
+                if name == 0 { text = current_string_lookup; }
+                else { text = offset_to_string(name); }
+                if !ref_test!(text, null) {
+                    let index: i64 = fs_uint8array_index_key(text as String);
+                    if index != (-1 as i64) {
+                        let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                        if !fs_uint8array_valid_index(view, index) { return null as Nullable<Property>; }
+                        return create_property(fs_uint8array_get_index(view, index as f64));
+                    }
+                }
+            }
+
             if ref_test!(target, Array) && name == data!("length") {
                 let flags: i32 = 0;
                 if (target as Array).length_writable != 0 { flags = PROPERTY_WRITABLE; }
@@ -6879,7 +7184,7 @@ pub fn generate_module() -> WatModule {
         fn fs_finalize_object_rest(value: anyref) -> anyref {
             if ref_test!(value, Object) {
                 let object: Object = value as Object;
-                if ref_test!(object.value, ArrayBufferRecord) || ref_test!(object.value, DataViewRecord) {
+                if ref_test!(object.value, ArrayBufferRecord) || ref_test!(object.value, DataViewRecord) || ref_test!(object.value, Uint8ArrayRecord) {
                     object.value = null;
                     object.own_prototype = global_object_prototype;
                 }
@@ -6979,6 +7284,7 @@ pub fn generate_module() -> WatModule {
                     return value;
                 }
             }
+            if fs_is_uint8array(target) { return fs_uint8array_get_index(fs_uint8array_record(target), index); }
             return get_property_or_array_value(target, new_number(index));
         }
 
@@ -6991,6 +7297,7 @@ pub fn generate_module() -> WatModule {
                     return;
                 }
             }
+            if fs_is_uint8array(target) { fs_uint8array_set_index(fs_uint8array_record(target), index, value); return; }
             set_property_or_array_value(target, new_number(index), value);
         }
 
@@ -7059,6 +7366,15 @@ pub fn generate_module() -> WatModule {
                 return get_property_value_str(target, key as String);
             }
 
+            if fs_is_uint8array(target) {
+                let key: anyref = ToPropertyKey(prop_name);
+                if ref_test!(key, Symbol) { return get_property_value_sym(target, key as Symbol); }
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index == (-2 as i64) { return null; }
+                if index >= (0 as i64) { return fs_uint8array_get_index(fs_uint8array_record(target), index as f64); }
+                return get_property_value_str(target, key as String);
+            }
+
             if is_object(target) {
                 let converted_prop_name: anyref = ToPropertyKey(prop_name);
 
@@ -7098,6 +7414,16 @@ pub fn generate_module() -> WatModule {
                     set_array_element(target, index as i32, value);
                     return;
                 }
+                set_property_value_str(target, key as String, value);
+                return;
+            }
+
+            if fs_is_uint8array(target) {
+                let key: anyref = ToPropertyKey(prop_name);
+                if ref_test!(key, Symbol) { set_property_value_sym(target, key as Symbol, value); return; }
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index == (-2 as i64) { fs_uint8array_set_index(fs_uint8array_record(target), -1 as f64, value); return; }
+                if index >= (0 as i64) { fs_uint8array_set_index(fs_uint8array_record(target), index as f64, value); return; }
                 set_property_value_str(target, key as String, value);
                 return;
             }
@@ -7171,6 +7497,13 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
             let key: anyref = ToPropertyKey(input_key);
+            if fs_is_uint8array(target) && ref_test!(key, String) {
+                let typed_index: i64 = fs_uint8array_index_key(key as String);
+                if typed_index != (-1 as i64) {
+                    if fs_uint8array_valid_index(fs_uint8array_record(target), typed_index) { return fs_delete_result(0); }
+                    return 1 as i31ref;
+                }
+            }
             let maybe_map: Nullable<PropertyMap> = get_propertymap(target);
             let map: PropertyMap;
             let mut i: i32 = 0;
@@ -8307,6 +8640,10 @@ pub fn generate_module() -> WatModule {
             }
 
             let key: anyref = ToPropertyKey(arg1);
+            if fs_is_uint8array(arg2) && ref_test!(key, String) {
+                let typed_index: i64 = fs_uint8array_index_key(key as String);
+                if typed_index != (-1 as i64) { return fs_uint8array_valid_index(fs_uint8array_record(arg2), typed_index) as i31ref; }
+            }
             if ref_test!(key, Symbol) {
                 property = get_property_sym(arg2, key as Symbol);
             } else {
