@@ -4972,8 +4972,10 @@ pub fn generate_module() -> WatModule {
         }
 
         // Bit 0 distinguishes builtin receiver handling; bit 1 records that
-        // the function lacks [[Construct]]. Reusing the existing i32 avoids
-        // increasing every Function allocation.
+        // the function lacks [[Construct]], and bit 2 marks promise resolving
+        // functions whose metadata is materialized on first reflection. Bit 3
+        // marks builtins which must not acquire a lazy prototype property.
+        // Reusing the existing i32 avoids increasing every Function allocation.
         fn fs_nonconstructible(function: Function) -> Function {
             function.builtin = function.builtin | 2;
             return function;
@@ -5086,9 +5088,14 @@ pub fn generate_module() -> WatModule {
             if ref_test!(function.properties, null) {
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
-                let prototype: Object = create_object();
-                propertymap_set(properties, data!("prototype"), create_property(prototype));
-                propertymap_set(prototype.properties, data!("constructor"), create_property(function));
+                if function.builtin & 4 != 0 {
+                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    propertymap_set(properties, data!("name"), Property { value: ToString(offset_to_string(data!(""))), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                } else if function.builtin & 8 == 0 {
+                    let prototype: Object = create_object();
+                    propertymap_set(properties, data!("prototype"), create_property(prototype));
+                    propertymap_set(prototype.properties, data!("constructor"), create_property(function));
+                }
             }
             return function.properties as PropertyMap;
         }

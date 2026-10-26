@@ -43,6 +43,19 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
         ),
+        // Bit 1 denies construction, bit 2 marks the resolving-function
+        // metadata for lazy materialization on reflection.
+        (
+            "promise_resolver",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 6 i32.or struct.set $Function $builtin ref.null any",
+        ),
+        // Promise static methods have metadata but no own prototype.
+        (
+            "promise_static_builtin",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin ref.null any",
+        ),
         (
             "string_slice_builtin",
             vec![T::Anyref, T::Anyref, T::Anyref],

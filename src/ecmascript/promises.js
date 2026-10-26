@@ -23,12 +23,17 @@ function Promise(executor) {
   var self = this, called = false;
   function resolve(value) { if (!called) { called = true; __fsAdopt(self, value); } }
   function reject(error) { if (!called) { called = true; __fsSettle(self, 2, error); } }
+  // Resolving functions are builtins without [[Construct]]. Their property
+  // descriptors are materialized by the runtime only if observed.
+  __es.promise_resolver(resolve); __es.promise_resolver(reject);
   try { executor(resolve, reject); } catch (e) { reject(e); }
 }
+// Keep the intrinsic identity independent of the mutable global binding.
+var __fsIntrinsicPromise = Promise;
 // Internal capabilities do not need an executor or two resolver closures.
 // Allocate reaction storage only when a pending promise actually gets a subscriber.
 function __fsNewPromise() {
-  var p = Object.create(Promise.prototype);
+  var p = Object.create(__fsIntrinsicPromise.prototype);
   p._state = 0; p._value = undefined; p._reactions = null;
   return p;
 }
@@ -79,7 +84,6 @@ Promise.prototype.finally = function (fn) {
     function (e) { return Promise.resolve(fn()).then(function () { throw e; }); });
 };
 Promise.resolve = function (v) { if (v instanceof Promise) return v; var p = __fsNewPromise(); __fsAdopt(p, v); return p; };
-Promise.reject = function (v) { var p = __fsNewPromise(); __fsSettle(p, 2, v); return p; };
 // Create the result through the receiver, including user-defined constructors.
 // Resolve and reject are captured once, just as NewPromiseCapability does.
 function __fsPromiseCapability(C) {
@@ -93,6 +97,33 @@ function __fsPromiseCapability(C) {
     throw new TypeError('Promise capability requires callable resolvers');
   return {promise: promise, resolve: resolve, reject: reject};
 }
+// Preserve the common intrinsic path without allocating a capability record or
+// executor closures. Custom constructors still receive the standard executor.
+Object.defineProperty(Promise, 'reject', {writable: true, configurable: true,
+  value: function reject(reason) {
+    'use strict';
+    if (this === __fsIntrinsicPromise) {
+      var p = __fsNewPromise(); __fsSettle(p, 2, reason); return p;
+    }
+    var capability = __fsPromiseCapability(this);
+    __es.call1(capability.reject, undefined, reason);
+    return capability.promise;
+  }
+});
+Object.defineProperty(Promise, 'withResolvers', {writable: true, configurable: true,
+  value: function withResolvers() {
+    'use strict';
+    return __fsPromiseCapability(this);
+  }
+});
+__es.promise_static_builtin(Promise.reject);
+__es.promise_static_builtin(Promise.withResolvers);
+// These functions are installed once, so explicitly attach their builtin
+// metadata without adding work to individual calls or promise instances.
+Object.defineProperty(Promise.reject, 'length', {value: 1, configurable: true});
+Object.defineProperty(Promise.reject, 'name', {value: 'reject', configurable: true});
+Object.defineProperty(Promise.withResolvers, 'length', {value: 0, configurable: true});
+Object.defineProperty(Promise.withResolvers, 'name', {value: 'withResolvers', configurable: true});
 function __fsPromiseResolveMethod(C) {
   var method = C.resolve;
   if (typeof method !== 'function') throw new TypeError('Promise resolve must be callable');

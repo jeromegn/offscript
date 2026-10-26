@@ -139,7 +139,8 @@
       "status": "partial",
       "implemented": [
         "iterable Promise.all and Promise.race with generic constructor and resolve lookup",
-        "thenable adoption invokes then without observable Function.prototype.call"
+        "thenable adoption invokes then without observable Function.prototype.call",
+        "generic Promise.reject and Promise.withResolvers, with lazily reflected nonconstructible resolving functions"
       ],
       "remaining": [
         "complete Promise capability, species and all combinator semantics",
