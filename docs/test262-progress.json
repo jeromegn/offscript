@@ -2986,5 +2986,181 @@
     "files_all_variants_pass": 1,
     "introducing_commit": "68be774d3165f908881b0a12b266e89cbeb656b7",
     "source_commit": "0609972e9f908d2c97058292f6ac9a84174f59a4"
+  },
+  {
+    "id": "7072543d551f1f33ece04ae05e087c0c27d596ba73402fe35264a42fbe1d330c",
+    "label": "Number formatting before",
+    "reference_only": false,
+    "source_revision": "dd6a7b019369cd2c6d3770b4185618a1b5955d79",
+    "recorded_utc": "2026-10-26T22:30:30.293165+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1cf9c5ebfd043e7ad0d08897775aa445b5d6a0421098e50166ea9b7f1d5edadb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-number-tostring-before",
+    "binary_sha256": "a1e2ec4f4d0974a7a7883bda470b227053d3b61d7a358320677b9cd507ef4778",
+    "result_integrity": "sha256",
+    "files": 42,
+    "variants": 84,
+    "statuses": {
+      "runtime-failure": 60,
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24,
+      "runtime-failure": 60
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "dd6a7b019369cd2c6d3770b4185618a1b5955d79"
+  },
+  {
+    "id": "277e657958688ab42a2a223b7a77660c672ed3ae4dfd03b37a5f29055d4ac8ff",
+    "label": "Number formatting isolated",
+    "reference_only": false,
+    "source_revision": "b14d5cfcef826b3b5d579c9d06ff22d2e03bf211",
+    "recorded_utc": "2026-10-26T22:30:30.345682+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1cf9c5ebfd043e7ad0d08897775aa445b5d6a0421098e50166ea9b7f1d5edadb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-number-tostring-after",
+    "binary_sha256": "0acc9dd66b48bb6d4239010d7399ce8653f97ad763b017c9a845fe419c59a4e8",
+    "result_integrity": "sha256",
+    "files": 42,
+    "variants": 84,
+    "statuses": {
+      "pass": 84
+    },
+    "positive": {
+      "pass": 84
+    },
+    "files_all_variants_pass": 42,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "b14d5cfcef826b3b5d579c9d06ff22d2e03bf211"
+  },
+  {
+    "id": "aa8b31a3e9849adbd46b70499f296f526f2f9427510f59fdf6415c3e42ee0105",
+    "label": "DataView multibyte integers integrated",
+    "reference_only": false,
+    "source_revision": "9907b8baced35f3e471f891510533b8c88a74c9f",
+    "recorded_utc": "2026-10-26T22:31:02.038428+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b0600f9d235225a7faf046d4587fd61013a8615cc91eda1d77b00d9610f69ba2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-dataview-int-integrated",
+    "binary_sha256": "8d974e09619a0fcc9254bc796d57278f76b473093588277594d9bf4ce4bddfe2",
+    "result_integrity": "sha256",
+    "files": 18,
+    "variants": 36,
+    "statuses": {
+      "pass": 36
+    },
+    "positive": {
+      "pass": 36
+    },
+    "files_all_variants_pass": 18,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "9907b8baced35f3e471f891510533b8c88a74c9f"
+  },
+  {
+    "id": "6d9a4060c866a7f09049a78cfeab0836f34b4d1ee97e5d1f0f050416f6bbb47c",
+    "label": "BigInt equality integrated",
+    "reference_only": false,
+    "source_revision": "68be774d3165f908881b0a12b266e89cbeb656b7",
+    "recorded_utc": "2026-10-26T22:31:21.221420+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "e8da50de50fd0164aa46bd7285eee70056dc7f02bd978538c945cc1a44273209",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-bigint-equality-integrated",
+    "binary_sha256": "742fb7bf9cf0bff5eb7252c67a33992f8721fb7ce35d619abc27a07f092bbb0a",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "68be774d3165f908881b0a12b266e89cbeb656b7"
+  },
+  {
+    "id": "deec9252a2ecd60bc7ed162a1f1f88700899ad567aff861b9e43401a4320b40f",
+    "label": "DataView float integrated",
+    "reference_only": false,
+    "source_revision": "c915a66316db90283b9b486cf370632fc0a5b178",
+    "recorded_utc": "2026-10-26T22:31:27.246371+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b78f7d8ba20ba884c5505bdf27bf27cfd0ed5928bda1759b87e53a4888869cf2",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-dataview-float-integrated",
+    "binary_sha256": "3cbe8244fb0b1bc2204a2a2cd9a2127f911192c8a58f862e90f376f8e1655107",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "pass": 28
+    },
+    "positive": {
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "c915a66316db90283b9b486cf370632fc0a5b178"
+  },
+  {
+    "id": "7a1f3a8599e20bc3de064db2edda5b6477d2aa7a56bbad6b03c9d6ad82652be6",
+    "label": "String trim integrated",
+    "reference_only": false,
+    "source_revision": "e5511f671343bd617a75cdf410e845fc124fbfe3",
+    "recorded_utc": "2026-10-26T22:33:18.130219+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6253b62cdc723a9fe7211a22b0ba8976ea24713eedd172bc1f2bfd51e7d47f2d",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-trim-integrated",
+    "binary_sha256": "aa830925c2f973d1e5a1d9d478a9421ed4c1e33faaba65f7ef13097f77048f96",
+    "result_integrity": "sha256",
+    "files": 45,
+    "variants": 90,
+    "statuses": {
+      "pass": 90
+    },
+    "positive": {
+      "pass": 90
+    },
+    "files_all_variants_pass": 45,
+    "introducing_commit": "b09375f90e4a96618da5b9fe7720338762993c04",
+    "source_commit": "e5511f671343bd617a75cdf410e845fc124fbfe3"
   }
 ]
