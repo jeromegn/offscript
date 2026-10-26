@@ -2594,6 +2594,76 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Multi-byte integer operations work directly on the existing packed
+        // guest bytes. They allocate no temporary byte arrays and obtain the
+        // live backing storage only after all observable conversions.
+        fn fs_dataview_get_integer(this: anyref, arguments: JSArgs, width: i32) -> i64 {
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let little: i32 = 0;
+            if len!(arguments) > 1 { little = is_true(ToBoolean(arguments[1])); }
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let available: i32 = fs_dataview_length_for(view, bytes);
+            if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let start: i32 = view.byte_offset + index;
+            let result: i64 = 0 as i64;
+            let i: i32 = 0;
+            while i < width {
+                let source: i32 = i;
+                if little { source = width - i - 1; }
+                result = (result << (8 as i64)) | ((bytes[start + source] as i32) as i64);
+                i += 1;
+            }
+            return result;
+        }
+        fn fs_dataview_set_integer(this: anyref, arguments: JSArgs, width: i32) {
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let number: i32 = ToInt32(second_argument_or_null(arguments));
+            let little: i32 = 0;
+            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let available: i32 = fs_dataview_length_for(view, bytes);
+            if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let start: i32 = view.byte_offset + index;
+            let i: i32 = 0;
+            while i < width {
+                let shift: i32 = (width - i - 1) * 8;
+                if little { shift = i * 8; }
+                bytes[start + i] = (number >> shift) & 255;
+                i += 1;
+            }
+        }
+        fn DataView_getUint16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_dataview_get_integer(this, arguments, 2) as f64);
+        }
+        fn DataView_getInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: i64 = fs_dataview_get_integer(this, arguments, 2);
+            if value >= (32768 as i64) { value = value - (65536 as i64); }
+            return new_number(value as f64);
+        }
+        fn DataView_getUint32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_dataview_get_integer(this, arguments, 4) as f64);
+        }
+        fn DataView_getInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: i32 = fs_dataview_get_integer(this, arguments, 4) as i32;
+            return new_number(value as f64);
+        }
+        fn DataView_setInt16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_dataview_set_integer(this, arguments, 2);
+            return null;
+        }
+        fn DataView_setInt32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_dataview_set_integer(this, arguments, 4);
+            return null;
+        }
+
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
             set_property(target, name, Property {
                 value: AccessorMethod { get: getter, set: null },
@@ -2629,6 +2699,14 @@ pub fn generate_module() -> WatModule {
             set_property(dataview_prototype, data!("getInt8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getInt8, null), data!("getInt8"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setUint8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setUint8, null), data!("setUint8"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setInt8"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setUint8, null), data!("setInt8"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getUint16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getUint16, null), data!("getUint16"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getInt16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getInt16, null), data!("getInt16"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getUint32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getUint32, null), data!("getUint32"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getInt32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getInt32, null), data!("getInt32"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setUint16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt16, null), data!("setUint16"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setInt16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt16, null), data!("setInt16"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setUint32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setUint32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setInt32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setInt32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(dataview_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("DataView"), 8), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
         }
