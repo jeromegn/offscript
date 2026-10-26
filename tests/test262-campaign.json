@@ -105,12 +105,14 @@
         "BigInt strict equality compares normalized sign and limbs as primitive values",
         "Number toString receiver, radix validation and safe integer radix formatting",
         "BigInt zero is falsy and nonzero BigInts are truthy",
-        "nondecimal binary64 shortest-round-trip formatting using bounded Wasm integer intervals"
+        "nondecimal binary64 shortest-round-trip formatting using bounded Wasm integer intervals",
+        "String includes, startsWith and endsWith with Symbol.match checks and UTF-16 positions"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
         "Number constants and remaining scalar builtin work from roadmap",
-        "fully correctly rounded arbitrary decimal string conversion"
+        "fully correctly rounded arbitrary decimal string conversion",
+        "complete IsRegExp internal-slot detection when RegExp objects are implemented"
       ]
     },
     "04-iteration": {

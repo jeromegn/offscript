@@ -4464,6 +4464,18 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, String_charAt, null));
             set_property(object, data!("charCodeAt"),
                 create_property_function(global_scope as Scope, String_charCodeAt, null));
+            set_property(object, data!("includes"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_includes, null), data!("includes"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("startsWith"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_startsWith, null), data!("startsWith"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("endsWith"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_endsWith, null), data!("endsWith"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("match"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_match, null), data!("match"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -4500,6 +4512,86 @@ pub fn generate_module() -> WatModule {
             let text: String = value as String;
             let data: I32Array = text.data;
             return data[index];
+        }
+
+        fn fs_search_is_regexp(value: anyref) -> i32 {
+            if !is_object(value) { return 0; }
+            let matcher: anyref = get_property_value_sym(value, symbol_match as Symbol);
+            if !ref_test!(matcher, null) { return is_true(ToBoolean(matcher)); }
+            // No [[RegExpMatcher]] object exists yet. Once implemented its
+            // internal-slot check must be added here after the observable get.
+            return 0;
+        }
+
+        fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
+            let i: i32 = checked;
+            while i < length {
+                if fs_regex_string_code(text, start + i) != fs_regex_string_code(search, i) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
+        // Modes: 0 = includes, 1 = startsWith, 2 = endsWith. Conversion and
+        // @@match observation happen in specification order. Existing strings
+        // remain in their original GC/static representation, avoiding copies.
+        fn fs_string_predicate(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let text: anyref = this;
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) { text = ToString(text); }
+            let search: anyref = first_argument_or_null(arguments);
+            if fs_search_is_regexp(search) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp search is not permitted")));
+            }
+            if !ref_test!(search, String) && !ref_test!(search, StaticString) { search = ToString(search); }
+            let length: i32 = fs_regex_string_length(text);
+            let search_length: i32 = fs_regex_string_length(search);
+            let position: anyref = null;
+            if len!(arguments) > 1 { position = arguments[1]; }
+            let start: i32 = 0;
+            if ref_test!(position, null) {
+                if mode == 2 { start = length; }
+            } else {
+                let number: f64 = ToNumber(position).value;
+                // Clamp before the trapping Wasm integer conversion. NaN and
+                // negative values map to zero; positive infinity maps to len.
+                if number != number || number <= 0.0 { start = 0; }
+                else if number >= (length as f64) { start = length; }
+                else { start = trunc!(number) as i32; }
+            }
+            if mode == 2 {
+                if search_length > start { return new_boolean(0); }
+                return new_boolean(fs_string_contains_at(text, search, start - search_length, search_length, 0));
+            }
+            if search_length > length - start { return new_boolean(0); }
+            if mode == 1 { return new_boolean(fs_string_contains_at(text, search, start, search_length, 0)); }
+            if search_length == 0 { return new_boolean(1); }
+            let first: i32 = fs_regex_string_code(search, 0);
+            let last: i32 = length - search_length;
+            while start <= last {
+                if fs_regex_string_code(text, start) == first {
+                    if fs_string_contains_at(text, search, start, search_length, 1) { return new_boolean(1); }
+                }
+                start += 1;
+            }
+            return new_boolean(0);
+        }
+
+        fn String_includes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_predicate(this, arguments, 0);
+        }
+
+        fn String_startsWith(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_predicate(this, arguments, 1);
+        }
+
+        fn String_endsWith(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_string_predicate(this, arguments, 2);
         }
 
         fn fs_literal_regex_index(text: anyref, pattern: anyref) -> i32 {
