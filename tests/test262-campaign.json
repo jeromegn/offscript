@@ -107,7 +107,8 @@
         "BigInt zero is falsy and nonzero BigInts are truthy",
         "nondecimal binary64 shortest-round-trip formatting using bounded Wasm integer intervals",
         "String includes, startsWith and endsWith with Symbol.match checks and UTF-16 positions",
-        "String repeat, padStart and padEnd with UTF-16 bulk copying and conversion order"
+        "String repeat, padStart and padEnd with UTF-16 bulk copying and conversion order",
+        "Boolean wrapper internal values and prototype receiver validation"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

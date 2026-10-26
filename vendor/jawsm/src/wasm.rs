@@ -736,6 +736,9 @@ pub fn generate_module() -> WatModule {
             else if ref_test!(this, Number) { builtin = new_static_string(data!("Number"), 6); }
             else if ref_test!(this, String) || ref_test!(this, StaticString) { builtin = new_static_string(data!("String"), 6); }
             else if is_boolean(this) { builtin = new_static_string(data!("Boolean"), 7); }
+            else if ref_test!(this, Object) {
+                if is_boolean((this as Object).value) { builtin = new_static_string(data!("Boolean"), 7); }
+            }
             let tag: anyref = get_property_value_sym(this, symbol_to_string_tag as Symbol);
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
             return add_strings(add_strings(create_string_from_array("[object "), ToString(builtin)), create_string_from_array("]"));
@@ -3502,7 +3505,7 @@ pub fn generate_module() -> WatModule {
             }
 
             if is_boolean(target) {
-                return Boolean_constructor(global_scope as Scope, null, create_arguments_1(target), FunctionMetadata { new_target: get_variable(global_scope as Scope, data!("Boolean")) } );
+                return fs_box_boolean(target, global_boolean_prototype);
             }
 
             if ref_test!(target, Number) {
@@ -4176,19 +4179,20 @@ pub fn generate_module() -> WatModule {
             return ToBigInt(arg);
         }
 
+        fn fs_box_boolean(value: anyref, prototype: anyref) -> Object {
+            let obj: Object = create_object();
+            obj.own_prototype = prototype;
+            obj.value = value;
+            return obj;
+        }
+
         fn Boolean_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let arg: anyref = first_argument_or_null(arguments);
-            let num: anyref = ToBoolean(arg);
-
+            let value: anyref = ToBoolean(first_argument_or_null(arguments));
             if is_new_target(meta) {
-                let obj: Object = create_object();
-                obj.own_prototype = global_boolean_prototype;
-                obj.value = num;
-                set_property_value(obj, data!("constructor"), get_variable(global_scope as Scope, data!("Boolean")));
-                return obj;
+                let prototype: anyref = fs_binary_prototype(meta, global_boolean_prototype);
+                return fs_box_boolean(value, prototype);
             }
-
-            return num;
+            return value;
         }
 
         fn Symbol_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -4892,15 +4896,21 @@ pub fn generate_module() -> WatModule {
             return fs_string_regex_protocol(this, first_argument_or_null(arguments), symbol_search as Symbol, 0);
         }
 
-        fn create_boolean_prototype() -> Object {
+        fn create_boolean_prototype(constructor: Function) -> Object {
             let object: Object = create_object();
-
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Boolean_toString, null));
-
-            set_property(object, data!("valueOf"),
-                create_property_function(global_scope as Scope, Boolean_valueOf, null));
-
+            // %Boolean.prototype% is itself a Boolean wrapper containing false.
+            object.value = new_boolean(0);
+            set_property(object, data!("constructor"), Property {
+                value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Boolean_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("valueOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Boolean_valueOf, null), data!("valueOf"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             return object;
         }
 
@@ -5030,36 +5040,25 @@ pub fn generate_module() -> WatModule {
             return this;
         }
 
-        fn Boolean_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut value: anyref = first_argument_or_null(arguments);
-
-            if ref_test!(value, Object) {
-                value = (value as Object).value;
-            }
-
+        fn fs_this_boolean_value(this: anyref) -> i31ref {
+            let value: anyref = this;
+            if ref_test!(value, Object) { value = (value as Object).value; }
             if !is_boolean(value) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Boolean.prototype.toString requires that 'this' be a Boolean")));
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Boolean method requires a Boolean receiver")));
             }
+            return value as i31ref;
+        }
 
-            if (value as i31ref) == 0 {
-                return new_static_string(data!("false"), 5);
-            }
-
+        fn Boolean_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: i31ref = fs_this_boolean_value(this);
+            if value == 0 { return new_static_string(data!("false"), 5); }
             return new_static_string(data!("true"), 4);
         }
 
         fn Boolean_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut value: anyref = first_argument_or_null(arguments);
-
-            if ref_test!(value, Object) {
-                value = (value as Object).value;
-            }
-
-            if !is_boolean(value) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Boolean.prototype.valueOf requires that 'this' be a Boolean")));
-            }
-
-            return value;
+            fs_require_call(meta);
+            return fs_this_boolean_value(this);
         }
 
         fn fs_this_number_value(this: anyref) -> Number {
@@ -10414,7 +10413,8 @@ pub fn generate_module() -> WatModule {
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
             let bigint_constructor: Function = new_function(global_scope as Scope, BigInt_constructor, null);
             bigint_constructor.builtin = 2;
-            let boolean_constructor: Function = new_function(global_scope as Scope, Boolean_constructor, null);
+            let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
+            boolean_constructor.builtin = 1;
             let error_constructor: Function = new_function(global_scope as Scope, Error_constructor, null);
             let reference_error_constructor: Function = new_function(global_scope as Scope, ReferenceError_constructor, null);
             let type_error_constructor: Function = new_function(global_scope as Scope, TypeError_constructor, null);
@@ -10460,7 +10460,7 @@ pub fn generate_module() -> WatModule {
             async_generator_prototype = create_async_generator_prototype();
             global_array_prototype = create_array_prototype();
             global_number_prototype = create_number_prototype();
-            global_boolean_prototype = create_boolean_prototype();
+            global_boolean_prototype = create_boolean_prototype(boolean_constructor);
             global_string_prototype = create_string_prototype();
             global_bigint_prototype = create_bigint_prototype();
 
