@@ -4931,6 +4931,89 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 7
+    },
+    {
+      "id": "34245c259ccb7b92b17381e90bc6f0186bc1e7de305d79713826263c9ef6b4ad",
+      "label": "Object.is before",
+      "reference_only": false,
+      "source_revision": "d4a3ccc6d9976a1362e4397404849ddf266c078b",
+      "recorded_utc": "2026-10-26T23:53:54.124449+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "35d365f983ce57b3e58cd56757c638bc820bda9b7883b94e0af8862ee5f187b5",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-is-integrated-before",
+      "binary_sha256": "63e28b558efed73b549c8da333c6dd7de52db125a9310f37ee817b44ee0c952e",
+      "result_integrity": "sha256",
+      "files": 21,
+      "variants": 42,
+      "statuses": {
+        "runtime-failure": 42
+      },
+      "positive": {
+        "runtime-failure": 42
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "1abb3aa01d854816ab2c8a7b88c3efc14736c1ef1ffc398d0282ed1e07b2e30f",
+      "label": "Object.is",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T23:53:54.158285+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "35d365f983ce57b3e58cd56757c638bc820bda9b7883b94e0af8862ee5f187b5",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-is-integrated-after",
+      "binary_sha256": "a8d1c6e21f72dc05c9a7fc2bcdff3bc24cba0d3a361712b6c5f0503d7cffd9a8",
+      "result_integrity": "sha256",
+      "files": 21,
+      "variants": 42,
+      "statuses": {
+        "pass": 42
+      },
+      "positive": {
+        "pass": 42
+      },
+      "files_all_variants_pass": 21
+    },
+    {
+      "id": "446608105f64c7ebdd65b4d389ccd443dbf1d0ea730bde35cef99bdd616027e8",
+      "label": "Bound functions with Boolean wrappers",
+      "reference_only": false,
+      "source_revision": "0bf79893a743441d2b75c3a64bcfbf9c1be75625",
+      "recorded_utc": "2026-10-26T23:53:54.191757+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "76a8231e8057e9dc44926edf9612e18a0fcf8843c644fd92699e411dcb1de032",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-bound-combined",
+      "binary_sha256": "71c577fb1fe173fc79cd4d4c67c9b469cb10f2ae073de63eb17525e66a4f27db",
+      "result_integrity": "sha256",
+      "files": 14,
+      "variants": 28,
+      "statuses": {
+        "pass": 22,
+        "runtime-failure": 6
+      },
+      "positive": {
+        "pass": 22,
+        "runtime-failure": 6
+      },
+      "files_all_variants_pass": 11
     }
   ]
 }

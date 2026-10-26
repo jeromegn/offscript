@@ -704,6 +704,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn setup_object_constructor(constructor: Function) {
+            set_property(constructor, data!("is"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_is, null), data!("is"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("hasOwn"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwn, null), data!("hasOwn"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1874,6 +1878,11 @@ pub fn generate_module() -> WatModule {
                 return a == b;
             }
             return strict_equal(left, right) as i32;
+        }
+
+        fn Object_is(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_same_value(first_argument_or_null(arguments), second_argument_or_null(arguments)));
         }
 
         fn fs_invalid_descriptor() {
