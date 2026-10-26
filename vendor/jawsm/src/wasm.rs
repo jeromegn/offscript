@@ -1918,6 +1918,122 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_define_property(arguments));
         }
 
+        // Ordinary [[Set]] with an explicit receiver. Returning a status here
+        // keeps Reflect.set independent of the caller's strict mode, while
+        // setter and key-conversion exceptions propagate normally.
+        fn Reflect_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { fs_invalid_descriptor(); }
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let value: anyref = null;
+            if len!(arguments) >= 3 { value = arguments[2]; }
+            let receiver: anyref = target;
+            if len!(arguments) >= 4 { receiver = arguments[3]; }
+            // Array.length is an intrinsic writable data property. Its common
+            // default-receiver case can perform ArraySetLength directly, without
+            // constructing temporary Property and Number objects.
+            if len!(arguments) < 4 && ref_test!(target, Array) && ref_test!(key, String) {
+                if get_data_offset_str((key as String).data) == data!("length") {
+                    let array: Array = target as Array;
+                    if array.length_writable == 0 { return new_boolean(0); }
+                    let requested: i32 = fs_array_checked_length(value);
+                    if array.length_writable == 0 { return new_boolean(requested == array.length); }
+                    return new_boolean(fs_array_resize(array, requested));
+                }
+            }
+            // An existing compact own property is an ordinary writable data
+            // property. The common default-receiver update therefore needs no
+            // descriptor materialization or allocation.
+            if len!(arguments) < 4 && ref_test!(target, Object) && ref_test!(key, String) && !ref_test!(value, AccessorMethod) {
+                let map: PropertyMap = (target as Object).properties;
+                let offset: i32 = get_data_offset_str((key as String).data);
+                let slot: i32 = fs_compact_slot(map, offset);
+                if slot >= 0 {
+                    let values: PropertyValuesArray = map.values;
+                    values[slot] = value;
+                    return new_boolean(1);
+                }
+            }
+            return new_boolean(fs_reflect_set(target, key, value, receiver));
+        }
+
+        fn fs_reflect_set(target: anyref, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            let symbol: i32 = ref_test!(key, Symbol);
+            let index: i64 = -1 as i64;
+            let length_key: i32 = 0;
+            if !symbol {
+                index = fs_array_index_key(key as String);
+                length_key = get_data_offset_str((key as String).data) == data!("length");
+            }
+
+            // Walk the target's prototype chain. Dense array elements do not
+            // have Property objects; check them without materializing one.
+            let current: anyref = target;
+            let descriptor: Nullable<Property> = null;
+            let found: i32 = 0;
+            while !ref_test!(current, null) && !found {
+                if symbol { descriptor = get_own_property_sym(current, key as Symbol); }
+                else { descriptor = get_own_property_str(current, key); }
+                if !ref_test!(descriptor, null) { found = 1; }
+                else if ref_test!(current, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
+                    if is_array_element_available(current as Array, index as i32) { found = 1; }
+                }
+                if !found { current = get_own_prototype(current); }
+            }
+
+            if !ref_test!(descriptor, null) {
+                let desc: Property = descriptor as Property;
+                if ref_test!(desc.value, AccessorMethod) {
+                    let setter: Nullable<Function> = (desc.value as AccessorMethod).set;
+                    if ref_test!(setter, null) { return 0; }
+                    call_function(setter as Function, receiver, create_arguments_1(value), null);
+                    return 1;
+                }
+                if desc.flags & PROPERTY_WRITABLE == 0 { return 0; }
+            }
+            if !is_object(receiver) { return 0; }
+
+            let own: Nullable<Property> = null;
+            if symbol { own = get_own_property_sym(receiver, key as Symbol); }
+            else { own = get_own_property_str(receiver, key); }
+            if !ref_test!(own, null) {
+                let prop: Property = own as Property;
+                if ref_test!(prop.value, AccessorMethod) || prop.flags & PROPERTY_WRITABLE == 0 { return 0; }
+                if ref_test!(receiver, Array) && length_key {
+                    let array: Array = receiver as Array;
+                    // Value conversion can make length non-writable, so re-read
+                    // the live flag after both required numeric conversions.
+                    let requested: i32 = fs_array_checked_length(value);
+                    if array.length_writable == 0 { return requested == array.length; }
+                    return fs_array_resize(array, requested);
+                }
+                prop.value = value;
+                if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
+                    let array: Array = receiver as Array;
+                    let data: AnyrefArray = array.array;
+                    if index < (array.length as i64) { data[index as i32] = value; }
+                }
+                return 1;
+            }
+
+            if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
+                let array: Array = receiver as Array;
+                let i: i32 = index as i32;
+                if i >= array.length {
+                    if array.length_writable == 0 { return 0; }
+                    array_set_length(array, i + 1);
+                }
+                let data: AnyrefArray = array.array;
+                data[i] = value;
+                return 1;
+            }
+            let property: Property = create_property(value);
+            if symbol { set_property_sym(receiver, key as Symbol, property); }
+            else { set_property_str(receiver, key, property); }
+            return 1;
+        }
+
         fn get_super(this: anyref) -> anyref {
             let constructor: anyref = get_property_value(this, data!("constructor"));
             let own_prototype: anyref = get_own_prototype(constructor);
@@ -8874,6 +8990,11 @@ pub fn generate_module() -> WatModule {
             let reflect: Object = create_object();
             set_property(reflect, data!("defineProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_defineProperty, null), data!("defineProperty"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("set"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_set, null), data!("set"), 3),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });

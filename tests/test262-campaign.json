@@ -172,10 +172,11 @@
       "variants": 1516,
       "status": "partial",
       "implemented": [
-        "Reflect.defineProperty returns boolean status with ordered coercions and propagates abrupt completions"
+        "Reflect.defineProperty returns boolean status with ordered coercions and propagates abrupt completions",
+        "Reflect.set with explicit receiver, setter and writable property semantics, including Array length"
       ],
       "remaining": [
-        "remaining Reflect operations including Reflect.set",
+        "remaining Reflect operations",
         "Proxy and object extensibility, including Object.freeze",
         "weak ownership semantics"
       ]
