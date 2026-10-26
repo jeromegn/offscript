@@ -300,3 +300,21 @@ mod uint8_fallback_probe {
         }
     }
 }
+
+#[cfg(test)]
+mod membership_allocation_probe {
+    use super::*;
+
+    #[test]
+    #[ignore = "manual property-membership allocation profile"]
+    fn measure() {
+        let source = "var a = [1]; var i = 0; while (i < 100) { var present = 0 in a; i++; }";
+        let artifact = crate::compile_javascript(source).unwrap();
+        let engine = engine(false).unwrap();
+        let module = Module::new(&engine, crate::benchmark::instrument_allocations(&artifact.wat)).unwrap();
+        let (mut store, instance) = initialize(&engine, &module, false).unwrap();
+        let allocations = instance.get_global(&mut store, "ferroscript.allocations").unwrap().get(&mut store).i64().unwrap();
+        let numbers = instance.get_global(&mut store, "ferroscript.number_allocations").unwrap().get(&mut store).i64().unwrap();
+        println!("membership-probe calls={} gc_allocations={allocations} number_allocations={numbers}", store.data().import_calls);
+    }
+}

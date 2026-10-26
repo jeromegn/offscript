@@ -4359,6 +4359,151 @@
         "pass": 14
       },
       "files_all_variants_pass": 7
+    },
+    {
+      "id": "e942feef35d3baf6f755cc54fb466a6dbe8bc4a800843e48a1d071ced33d85a9",
+      "label": "Uint8ClampedArray integrated",
+      "reference_only": false,
+      "source_revision": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+      "recorded_utc": "2026-10-26T23:36:02.893332+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0b2246614f155380d75cf58e8a5bd4f4f4c24a3e003cbab9e336a34b3a89d330",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-clamped-integrated",
+      "binary_sha256": "2a90e3794f363a1be1bcf5cd1e1936363ffc3459c56f5aadbd9cdadd0b037756",
+      "result_integrity": "sha256",
+      "files": 13,
+      "variants": 26,
+      "statuses": {
+        "pass": 20,
+        "runtime-failure": 2,
+        "harness-setup-failure": 4
+      },
+      "positive": {
+        "harness-setup-failure": 4,
+        "pass": 20,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 10
+    },
+    {
+      "id": "c2791b7ff97c55494169fc3fac04d23d9038b22e493c6f52d6c1442e97282c6f",
+      "label": "Reflect has before",
+      "reference_only": false,
+      "source_revision": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+      "recorded_utc": "2026-10-26T23:37:44.493605+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a34d41ac5a83e3c7b550e1e88335805768fdff7c809324d3c88af8420c3a5ae1",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-reflect-has-before",
+      "binary_sha256": "2a90e3794f363a1be1bcf5cd1e1936363ffc3459c56f5aadbd9cdadd0b037756",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "runtime-failure": 16,
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "ba26c7d7c70f640122554d3269f72cbab2b45b75a1bcffc1ee15039d20469dc4",
+      "label": "Reflect has",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T23:37:44.527900+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a34d41ac5a83e3c7b550e1e88335805768fdff7c809324d3c88af8420c3a5ae1",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-reflect-has-after",
+      "binary_sha256": "673a33993af9807f26062a5857141931b9b7421f1d0325de67630b9dbebca0dc",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "pass": 18,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 18,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 9
+    },
+    {
+      "id": "1536701484fe868ab95245e5ca80fea8e76260dd820884b2982ca762bff6ff37",
+      "label": "Property membership before",
+      "reference_only": false,
+      "source_revision": "7a4877af8c4aee27ba7bd9d3fcdb6ed9d05b2261",
+      "recorded_utc": "2026-10-26T23:37:44.563339+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "004df2cea0f7647c898fd3ff8ce34f6c605cd02de52d59aa3f2aec2638b8f3c1",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-membership-before",
+      "binary_sha256": "2a90e3794f363a1be1bcf5cd1e1936363ffc3459c56f5aadbd9cdadd0b037756",
+      "result_integrity": "sha256",
+      "files": 6,
+      "variants": 12,
+      "statuses": {
+        "runtime-failure": 2,
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 5
+    },
+    {
+      "id": "73f2619d6ae236824091c66f49f1768450b081f07ce6d47e18a58fdd341ec813",
+      "label": "Property membership",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T23:37:44.599398+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "004df2cea0f7647c898fd3ff8ce34f6c605cd02de52d59aa3f2aec2638b8f3c1",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-membership-after",
+      "binary_sha256": "673a33993af9807f26062a5857141931b9b7421f1d0325de67630b9dbebca0dc",
+      "result_integrity": "sha256",
+      "files": 6,
+      "variants": 12,
+      "statuses": {
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12
+      },
+      "files_all_variants_pass": 6
     }
   ]
 }

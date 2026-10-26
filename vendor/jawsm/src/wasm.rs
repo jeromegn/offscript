@@ -1695,6 +1695,14 @@ pub fn generate_module() -> WatModule {
             return new_boolean(((property as Property).flags & PROPERTY_ENUMERABLE) != 0);
         }
 
+        fn fs_has_ordinary_object_key(object: Object, text: String) -> i32 {
+            let map: PropertyMap = object.properties;
+            let offset: i32 = get_data_offset_str(text.data);
+            if !ref_test!(map.shape, null) { return fs_compact_slot(map, offset) >= 0; }
+            if offset == 0 { current_string_lookup = text; }
+            return !ref_test!(propertymap_get(map, offset), null);
+        }
+
         // The key is already converted. Check exotic own properties without
         // allocating descriptors or walking the prototype chain.
         fn fs_has_own_key(value: anyref, key: anyref) -> i32 {
@@ -1728,14 +1736,31 @@ pub fn generate_module() -> WatModule {
                     }
                 }
                 if ref_test!(value, Object) {
-                    let map: PropertyMap = (value as Object).properties;
-                    if !ref_test!(map.shape, null) {
-                        return fs_compact_slot(map, get_data_offset_str(text.data)) >= 0;
-                    }
+                    return fs_has_ordinary_object_key(value as Object, text);
                 }
                 property = get_own_property_str(value, text);
             }
             return !ref_test!(property, null);
+        }
+
+        // HasProperty uses the already-converted key and never calls getters.
+        // Integer-indexed views stop prototype traversal for every canonical
+        // numeric key, including invalid or out-of-bounds indices.
+        fn fs_has_property_key(target: anyref, key: anyref) -> i32 {
+            let current: anyref = target;
+            while !ref_test!(current, null) {
+                let ordinary_checked: i32 = 0;
+                if ref_test!(key, String) && fs_is_uint8array(current) {
+                    let index: i64 = fs_uint8array_index_key(key as String);
+                    if index != (-1 as i64) { return fs_uint8array_valid_index(fs_uint8array_record(current), index); }
+                    if fs_has_ordinary_object_key(current as Object, key as String) { return 1; }
+                    ordinary_checked = 1;
+                }
+                if !ordinary_checked { if fs_has_own_key(current, key) { return 1; } }
+                if ref_test!(current, Array) { current = (current as Array).own_prototype; }
+                else { current = get_own_prototype(current); }
+            }
+            return 0;
         }
 
         fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2057,6 +2082,11 @@ pub fn generate_module() -> WatModule {
                 else { current = get_own_prototype(current); }
             }
             return null;
+        }
+
+        fn Reflect_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return operator_in(second_argument_or_null(arguments), first_argument_or_null(arguments));
         }
 
         // Ordinary [[Set]] with an explicit receiver. Returning a status here
@@ -8867,73 +8897,23 @@ pub fn generate_module() -> WatModule {
         }
 
         fn operator_in(arg1: anyref, arg2: anyref) -> i31ref {
-            let property: Nullable<Property>;
-            let mut is_wrapped_string: i32 = 0;
-            let mut index_num: Number = new_number(0 as f64);
-            let index: i32;
-            let mut string: String = create_empty_string();
-
-            if ref_test!(arg2, Array) {
-                let array: Array = arg2 as Array;
-                index_num = ToNumber(arg1);
-
-                if !is_nan(index_num) && !is_infinity(index_num) && is_integer(index_num) {
-                    index = index_num.value as i32;
-
-                    if index > array.length || index < 0 {
-                        return 0 as i31ref;
+            if !is_object(arg2) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Property membership requires an object")));
+            }
+            // The common numeric dense-index case has no observable key
+            // conversion. Misses still follow descriptors and prototypes.
+            if ref_test!(arg1, Number) {
+                let number: f64 = (arg1 as Number).value;
+                if number >= 0.0 && number < 2147483647.0 && number == floor!(number) {
+                    if ref_test!(arg2, Array) {
+                        if is_array_element_available(arg2 as Array, number as i32) { return 1 as i31ref; }
+                    } else if fs_is_uint8array(arg2) {
+                        return fs_uint8array_valid_index(fs_uint8array_record(arg2), number as i64) as i31ref;
                     }
-
-                    return is_array_element_available(array, index) as i31ref;
-                }
-            } else if ref_test!(arg2, StaticString) {
-                arg2 = convert_static_string_to_string(arg2 as StaticString);
-            } else if ref_test!(arg2, Object) {
-                if ref_test!((arg2 as Object).value, StaticString) {
-                    // normalize
-                    (arg2 as Object).value = convert_static_string_to_string((arg2 as Object).value as StaticString);
-                    is_wrapped_string = 1;
-                } else if ref_test!((arg2 as Object).value, String) {
-                    is_wrapped_string = 1;
                 }
             }
-
-            if ref_test!(arg2, String) || is_wrapped_string {
-                if is_wrapped_string {
-                    string = (arg2 as Object).value as String;
-                } else {
-                    string = arg2 as String;
-                }
-
-                index_num = ToNumber(arg1);
-
-                if !is_nan(index_num) && !is_infinity(index_num) && is_integer(index_num) {
-                    index = index_num.value as i32;
-
-                    if index > string.length || index < 0 {
-                        return 0 as i31ref;
-                    }
-
-                    return 1 as i31ref;
-                }
-            }
-
             let key: anyref = ToPropertyKey(arg1);
-            if fs_is_uint8array(arg2) && ref_test!(key, String) {
-                let typed_index: i64 = fs_uint8array_index_key(key as String);
-                if typed_index != (-1 as i64) { return fs_uint8array_valid_index(fs_uint8array_record(arg2), typed_index) as i31ref; }
-            }
-            if ref_test!(key, Symbol) {
-                property = get_property_sym(arg2, key as Symbol);
-            } else {
-                property = get_property_str(arg2, key);
-            }
-
-            if ref_test!(property, null) {
-                return 0 as i31ref;
-            }
-
-            return 1 as i31ref;
+            return fs_has_property_key(arg2, key) as i31ref;
         }
 
         fn bind_this(function: Function, this: anyref) -> Function {
@@ -10309,6 +10289,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("get"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("has"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_has, null), data!("has"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });

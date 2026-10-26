@@ -194,7 +194,8 @@
       "implemented": [
         "Reflect.defineProperty returns boolean status with ordered coercions and propagates abrupt completions",
         "Reflect.set with explicit receiver, setter and writable property semantics, including Array length",
-        "Reflect.get with receiver-aware inherited getters and own array/string properties"
+        "Reflect.get with receiver-aware inherited getters and own array/string properties",
+        "Reflect.has and property membership with canonical keys and prototype traversal"
       ],
       "remaining": [
         "remaining Reflect operations",
