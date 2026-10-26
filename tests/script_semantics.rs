@@ -1,6 +1,43 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn property_descriptors_preserve_fields_and_validate_redefinitions() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('descriptor');}
+      function rejects(f){try{f();}catch(e){return e instanceof TypeError;} return false;}
+      var o={}, key=Symbol('s');
+      Object.defineProperty(o,'x',{value:1,writable:true,enumerable:true,configurable:true});
+      Object.defineProperty(o,'x',{value:2});
+      var d=Object.getOwnPropertyDescriptor(o,'x');
+      check(d.value===2 && d.writable && d.enumerable && d.configurable);
+      Object.defineProperty(o,'x',{writable:false,configurable:false});
+      Object.defineProperty(o,'x',{value:2});
+      check(rejects(function(){Object.defineProperty(o,'x',{value:3});}));
+      check(rejects(function(){Object.defineProperty(o,'x',{writable:true});}));
+      Object.defineProperty(o,key,{value:NaN}); Object.defineProperty(o,key,{value:NaN});
+      Object.defineProperty(o,'zero',{value:0});
+      check(rejects(function(){Object.defineProperty(o,'zero',{value:-0});}));
+      var setter=function(v){}, getter=function(){return 4;};
+      Object.defineProperty(o,'a',{get:getter,set:setter,configurable:true});
+      Object.defineProperty(o,'a',{get:undefined});
+      d=Object.getOwnPropertyDescriptor(o,'a');
+      check(d.get===undefined && d.set===setter && o.a===undefined);
+      Object.defineProperty(o,'a',{value:6}); d=Object.getOwnPropertyDescriptor(o,'a');
+      check(d.value===6 && !d.writable && d.configurable);
+      var order='', target={}, keyObj={toString:function(){order+='k';return 'p';}};
+      var desc={get enumerable(){order+='e';return true;}, get configurable(){order+='c';return true;},
+                get value(){order+='v';Object.defineProperty(target,'p',{value:10,configurable:true});return 11;},
+                get writable(){order+='w';return true;}};
+      Object.defineProperty(target,keyObj,desc);
+      check(order==='kecvw' && target.p===11);
+      check(rejects(function(){Object.defineProperty(o,'bad',{get:null});}));
+      check(rejects(function(){Object.defineProperty(o,'bad',{get:undefined,value:1});}));
+      print('property descriptors ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "property descriptors ok\n");
+}
+
+#[test]
 fn number_constants_have_exact_values_and_intrinsic_attributes() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('number constant');}

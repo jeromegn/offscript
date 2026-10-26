@@ -47,7 +47,8 @@
         "independent REPL cell directives",
         "intrinsic ReferenceError/TypeError/SyntaxError objects for binding failures",
         "identifier assignment resolves the binding reference before RHS evaluation",
-        "ordinary string and symbol assignments honor writable and accessor descriptors on own and inherited properties"
+        "ordinary string and symbol assignments honor writable and accessor descriptors on own and inherited properties",
+        "ordinary property descriptor fields, ordered reads and non-configurable redefinition checks"
       ],
       "remaining": [
         "global object/environment binding integration",

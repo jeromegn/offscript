@@ -1699,108 +1699,116 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
+        // SameValue differs from strict equality for NaN and signed zero.
+        fn fs_same_value(left: anyref, right: anyref) -> i32 {
+            if ref_test!(left, Number) && ref_test!(right, Number) {
+                let a: f64 = (left as Number).value;
+                let b: f64 = (right as Number).value;
+                if a != a { return b != b; }
+                if a == 0.0 && b == 0.0 { return (1.0 as f64 / a) == (1.0 as f64 / b); }
+                return a == b;
+            }
+            return strict_equal(left, right) as i32;
+        }
+
+        fn fs_invalid_descriptor() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid property descriptor")));
+        }
+
         fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let args_len: i32 = len!(arguments);
+            let target: anyref = first_argument_or_null(arguments);
+            if is_primitive(target) { fs_invalid_descriptor(); }
+            // ToPropertyKey precedes ToPropertyDescriptor, and may run user code.
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let descriptor: anyref = null;
+            if len!(arguments) >= 3 { descriptor = arguments[2]; }
+            if is_primitive(descriptor) { fs_invalid_descriptor(); }
 
-            if args_len == 0 {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.defineProperty called on non-object")));
-            }
-
-            if args_len < 3 {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Property descriptor must be an object")));
-            } else if !ref_test!(arguments[2], Object) && !ref_test!(arguments[2], ArgumentsObject) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Property descriptor must be an object")));
-            }
-
-            let target: anyref = arguments[0];
-
-            if is_primitive(target) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.defineProprty called on non-object")));
-            }
-
-            let existing_property: Nullable<Property>;
-            if ref_test!(arguments[1], Symbol) {
-                existing_property = get_own_property_sym(target, arguments[1] as Symbol);
-            } else {
-                existing_property = get_own_property_str(target, arguments[1]);
-            }
-            if !ref_test!(existing_property, null) {
-                if (existing_property as Property).flags & PROPERTY_CONFIGURABLE == 0 {
-                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine non-reconfigurable property")));
-                }
-            }
-
-            let descriptor: anyref = arguments[2];
-            let get_or_set: i32 = fs_has_named_property(descriptor, data!("get")) ||
-                                  fs_has_named_property(descriptor, data!("set"));
-
-            if (fs_has_named_property(descriptor, data!("writable")) ||
-                fs_has_named_property(descriptor, data!("value"))) &&
-                get_or_set {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid property descriptor. Cannot both specify accessors and a value or writable attribute")));
-            }
-
+            // HasProperty/Get are intentionally ordered, and each Get occurs only
+            // when its field is present; accessors may mutate the target.
+            let has_enumerable: i32 = fs_has_named_property(descriptor, data!("enumerable"));
+            let enumerable: i32 = 0;
+            if has_enumerable { enumerable = is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))); }
+            let has_configurable: i32 = fs_has_named_property(descriptor, data!("configurable"));
+            let configurable: i32 = 0;
+            if has_configurable { configurable = is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))); }
+            let has_value: i32 = fs_has_named_property(descriptor, data!("value"));
             let value: anyref = null;
+            if has_value { value = get_property_value(descriptor, data!("value")); }
+            let has_writable: i32 = fs_has_named_property(descriptor, data!("writable"));
+            let writable: i32 = 0;
+            if has_writable { writable = is_true(ToBoolean(get_property_value(descriptor, data!("writable")))); }
+            let has_get: i32 = fs_has_named_property(descriptor, data!("get"));
+            let getter: anyref = null;
+            if has_get {
+                getter = get_property_value(descriptor, data!("get"));
+                if !ref_test!(getter, null) && !ref_test!(getter, Function) { fs_invalid_descriptor(); }
+            }
+            let has_set: i32 = fs_has_named_property(descriptor, data!("set"));
+            let setter: anyref = null;
+            if has_set {
+                setter = get_property_value(descriptor, data!("set"));
+                if !ref_test!(setter, null) && !ref_test!(setter, Function) { fs_invalid_descriptor(); }
+            }
+            let is_accessor: i32 = has_get || has_set;
+            let is_data: i32 = has_value || has_writable;
+            if is_accessor && is_data { fs_invalid_descriptor(); }
+
+            let existing: Nullable<Property>;
+            if ref_test!(key, Symbol) { existing = get_own_property_sym(target, key as Symbol); }
+            else { existing = get_own_property_str(target, key); }
             let flags: i32 = 0;
-
-            if get_or_set {
-                let getter: anyref = get_property_value(descriptor, data!("get"));
-                let setter: anyref = get_property_value(descriptor, data!("set"));
-
-                // if either a getter or a setter are not undefined and are not a function raise an error
-                if !ref_test!(getter, null) && !ref_test!(getter, Function) {
-                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("getter must be a function")));
+            let result_value: anyref = null;
+            let was_accessor: i32 = 0;
+            if !ref_test!(existing, null) {
+                let old: Property = existing as Property;
+                flags = old.flags;
+                result_value = old.value;
+                was_accessor = ref_test!(old.value, AccessorMethod);
+                if flags & PROPERTY_CONFIGURABLE == 0 {
+                    if has_configurable && configurable { fs_invalid_descriptor(); }
+                    if has_enumerable && enumerable != ((flags & PROPERTY_ENUMERABLE) != 0) { fs_invalid_descriptor(); }
+                    if (is_accessor && !was_accessor) || (is_data && was_accessor) { fs_invalid_descriptor(); }
+                    if was_accessor {
+                        let old_accessor: AccessorMethod = old.value as AccessorMethod;
+                        if has_get && !fs_same_value(getter, old_accessor.get) { fs_invalid_descriptor(); }
+                        if has_set && !fs_same_value(setter, old_accessor.set) { fs_invalid_descriptor(); }
+                    } else if flags & PROPERTY_WRITABLE == 0 {
+                        if has_writable && writable { fs_invalid_descriptor(); }
+                        if has_value && !fs_same_value(value, old.value) { fs_invalid_descriptor(); }
+                    }
                 }
-                if !ref_test!(setter, null) && !ref_test!(setter, Function) {
-                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Setter must be a function")));
+            }
+            if has_enumerable {
+                flags = flags & 253;
+                if enumerable { flags = flags | PROPERTY_ENUMERABLE; }
+            }
+            if has_configurable {
+                flags = flags & 251;
+                if configurable { flags = flags | PROPERTY_CONFIGURABLE; }
+            }
+            if is_accessor || (was_accessor && !is_data) {
+                let get_fn: Nullable<Function> = null;
+                let set_fn: Nullable<Function> = null;
+                if was_accessor {
+                    get_fn = (result_value as AccessorMethod).get;
+                    set_fn = (result_value as AccessorMethod).set;
                 }
-
-                let accessor: AccessorMethod = AccessorMethod { get: null, set: null };
-
-                if ref_test!(getter, Function) {
-                    accessor.get = getter as Function;
-                    flags = flags | PROPERTY_IS_GETTER;
-                }
-                if ref_test!(setter, Function) {
-                    accessor.set = setter as Function;
-                    flags = flags | PROPERTY_IS_SETTER;
-                }
-
-                value = accessor;
+                if has_get { if ref_test!(getter, Function) { get_fn = getter as Function; } else { get_fn = null; } }
+                if has_set { if ref_test!(setter, Function) { set_fn = setter as Function; } else { set_fn = null; } }
+                flags = (flags & 254) | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+                result_value = AccessorMethod { get: get_fn, set: set_fn };
             } else {
-                value = get_property_value(descriptor, data!("value"));
+                if was_accessor { result_value = null; flags = flags & 230; }
+                if has_value { result_value = value; }
+                if has_writable {
+                    flags = flags & 254;
+                    if writable { flags = flags | PROPERTY_WRITABLE; }
+                }
             }
-
-            if js_is_true(get_property_value(descriptor, data!("configurable"))) {
-                flags = flags | PROPERTY_CONFIGURABLE;
-            }
-
-            if js_is_true(get_property_value(descriptor, data!("enumerable"))) {
-                flags = flags | PROPERTY_ENUMERABLE;
-            }
-
-            if js_is_true(get_property_value(descriptor, data!("writable"))) {
-                flags = flags | PROPERTY_WRITABLE;
-            }
-
-            // Ordinary data descriptors can write compact values directly.
-            // Restrict the key shortcut to primitive strings so user-defined
-            // key coercion keeps its existing evaluation order and fallback.
-            if flags == 7 && ref_test!(target, Object) {
-                let name: anyref = arguments[1];
-                let offset: i32 = 0;
-                if ref_test!(name, String) { offset = get_data_offset_str((name as String).data); }
-                else if ref_test!(name, StaticString) { offset = get_data_offset_static_str(name as StaticString); }
-                if offset != 0 && fs_compact_store((target as Object).properties, offset, value) { return target; }
-            }
-            let property: Property = Property { value: value, flags: flags, key: 0 };
-
-            if ref_test!(arguments[1], Symbol) {
-                set_property_sym(target, arguments[1] as Symbol, property);
-            } else {
-                set_property_str(target, arguments[1], property);
-            }
-
+            let property: Property = Property { value: result_value, flags: flags, key: 0 };
+            if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
+            else { set_property_str(target, key, property); }
             return target;
         }
 

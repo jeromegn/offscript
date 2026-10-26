@@ -345,7 +345,7 @@
       "runtime-failure": 28
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "f1d84ad2bb8d494da122b7b7845496ca7ccbdfd7",
     "source_commit": "d53931651eeb5075ef7de613774d03a5b2495caf"
   },
   {
@@ -374,6 +374,64 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 14,
+    "introducing_commit": "f1d84ad2bb8d494da122b7b7845496ca7ccbdfd7",
+    "source_commit": "f1d84ad2bb8d494da122b7b7845496ca7ccbdfd7"
+  },
+  {
+    "id": "1821642034d98afd95e64bda846f6a412c967f683dac90248a265db687a66246",
+    "label": "Descriptor sample before",
+    "reference_only": false,
+    "source_revision": "f1d84ad2bb8d494da122b7b7845496ca7ccbdfd7",
+    "recorded_utc": "2026-10-26T20:05:08.696180+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "afea78f9bf0f7bf57f19fd6b71f98f9513ff14df0530aa7e793f24a5b48cbd26",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-define-property-before",
+    "binary_sha256": "a2de46bb202a322fb49f84ad382b643a502114e2ae9cbe39ffe217bb1ebb4e8a",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 22
+    },
+    "positive": {
+      "pass": 22,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": null,
+    "source_commit": "f1d84ad2bb8d494da122b7b7845496ca7ccbdfd7"
+  },
+  {
+    "id": "675ffbfb707b6fe2cf22d6a3899dd42c2dd2ab617951d7815a568c4855f5f597",
+    "label": "Descriptor redefinition",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T20:05:08.728488+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "afea78f9bf0f7bf57f19fd6b71f98f9513ff14df0530aa7e793f24a5b48cbd26",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-define-property-after",
+    "binary_sha256": "e29f29b5b5972cf8ade48ddc444ae871b471b5d158e0d5106f8d9d006c182741",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 26,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 26,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 13,
     "introducing_commit": null,
     "source_commit": null
   }
