@@ -3917,5 +3917,127 @@
     "files_all_variants_pass": 11,
     "introducing_commit": "b7cbce0b4c0ca2f02de93ee54a6c7fc6061a387b",
     "source_commit": "b7cbce0b4c0ca2f02de93ee54a6c7fc6061a387b"
+  },
+  {
+    "id": "6b1d06586ce2f6c83f82aeb8a0760c33826f99bfcb9f753104f1035071fe3ea0",
+    "label": "Uint8Array foundation before",
+    "reference_only": false,
+    "source_revision": "47a9a545586c60a76e9d102d70e1724259cf563a",
+    "recorded_utc": "2026-10-26T23:07:10.437690+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a8a86812eb3d4932f6b01775ed3b575d5aef0f277d38e4bf8bb38e464ba733bb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-uint8-before",
+    "binary_sha256": "bb11148fd3c29c54bc25d0cff8823784e086b4a967c279581527a47c2ff48d32",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "runtime-failure": 20,
+      "harness-setup-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "5a34f0545ca44a8771098db2460f35e81a056e88",
+    "source_commit": "47a9a545586c60a76e9d102d70e1724259cf563a"
+  },
+  {
+    "id": "930754d31b7d07481cac0d1964b05a3922cec403f133703d7b7185062675fecf",
+    "label": "Uint8Array foundation isolated",
+    "reference_only": false,
+    "source_revision": "d296c32def380f6eb5c22fcd935e81947aaaef0f",
+    "recorded_utc": "2026-10-26T23:07:10.470986+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a8a86812eb3d4932f6b01775ed3b575d5aef0f277d38e4bf8bb38e464ba733bb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-uint8-after",
+    "binary_sha256": "f4f2cda65e316d7c3bbf2d0bf4e496155fea85262dbec8cc23ede57ab37af348",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "harness-setup-failure": 4,
+      "pass": 16,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "pass": 16,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": "5a34f0545ca44a8771098db2460f35e81a056e88",
+    "source_commit": "d296c32def380f6eb5c22fcd935e81947aaaef0f"
+  },
+  {
+    "id": "973bad363ef66bf481a717553267621976ead9c7109bcdc120054335bfde3d2d",
+    "label": "Object.hasOwn full selection integrated",
+    "reference_only": false,
+    "source_revision": "846ed6ac62c0d4cee34914fdc456ba57278118eb",
+    "recorded_utc": "2026-10-26T23:09:18.803667+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ddb07f4812f27d0cc219d1c7b67e1c033d1e9f62133f1cead36d53e5d40cd679",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-object-hasown-full-integrated",
+    "binary_sha256": "f998f4d8e2d448feabc251faaa21cb43ed038c949953060aecac6c5cb1e8b7fe",
+    "result_integrity": "sha256",
+    "files": 62,
+    "variants": 124,
+    "statuses": {
+      "pass": 124
+    },
+    "positive": {
+      "pass": 124
+    },
+    "files_all_variants_pass": 62,
+    "introducing_commit": "5a34f0545ca44a8771098db2460f35e81a056e88",
+    "source_commit": "846ed6ac62c0d4cee34914fdc456ba57278118eb"
+  },
+  {
+    "id": "31fe59a6f187deb8b3aab12245b85b735b74108f9f40e9617f6b02ff3eeb90a8",
+    "label": "General Number radix integrated control",
+    "reference_only": false,
+    "source_revision": "e0a87f93ddfdf0c8cb0c702324cfa3381c38971b",
+    "recorded_utc": "2026-10-26T23:09:18.839228+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1cf9c5ebfd043e7ad0d08897775aa445b5d6a0421098e50166ea9b7f1d5edadb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-number-radix-general-integrated",
+    "binary_sha256": "7b990c66c5207fa3fd91744d31154912ee28fdf3c82f79edbfba302f3038743d",
+    "result_integrity": "sha256",
+    "files": 42,
+    "variants": 84,
+    "statuses": {
+      "pass": 84
+    },
+    "positive": {
+      "pass": 84
+    },
+    "files_all_variants_pass": 42,
+    "introducing_commit": "5a34f0545ca44a8771098db2460f35e81a056e88",
+    "source_commit": "e0a87f93ddfdf0c8cb0c702324cfa3381c38971b"
   }
 ]
