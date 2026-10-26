@@ -85,7 +85,8 @@
         "intrinsic TypeError checks for nonconstructible values and functions before prototype lookup",
         "nonconstructible ordinary object and class methods and accessors",
         "computed class methods and accessors use string or symbol property keys and non-enumerable own descriptors",
-        "Bound function invocation and construction with bound arguments, receiver and new.target"
+        "Bound function invocation and construction with bound arguments, receiver and new.target",
+        "lazy function length metadata for ordinary, arrow, method, generator, async and bound functions"
       ],
       "remaining": [
         "optional private, super, eval, spread and async iteration cases",

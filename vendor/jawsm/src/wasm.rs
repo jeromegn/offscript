@@ -6472,6 +6472,23 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Store common arities in the existing function flags so ordinary
+        // closures allocate nothing until their properties are observed.
+        // Bit 5 marks packed arity; bits 6..30 carry its nonnegative value.
+        // The rare larger arity uses a property map and bit 6 as a deferred
+        // prototype marker, with bit 5 clear to disambiguate the encoding.
+        fn fs_function_with_length(function: Function, length: i32) -> Function {
+            if length <= 33554431 {
+                function.builtin = function.builtin | 32 | (length << 6);
+            } else {
+                let properties: PropertyMap = create_propertymap();
+                propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                function.properties = properties;
+                function.builtin = function.builtin | 64;
+            }
+            return function;
+        }
+
         fn new_function(scope: Scope, function: JSFunc, this: anyref) -> Function {
             return Function {
                 scope: scope,
@@ -6491,11 +6508,24 @@ pub fn generate_module() -> WatModule {
             if ref_test!(function.properties, null) {
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
+                if function.builtin & 32 != 0 {
+                    let length: i32 = (function.builtin >> 6) & 33554431;
+                    propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                }
                 if function.builtin & 4 != 0 {
                     propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
                     propertymap_set(properties, data!("name"), Property { value: ToString(offset_to_string(data!(""))), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
+                    propertymap_set(properties, data!("prototype"), create_property(prototype));
+                    propertymap_set(prototype.properties, data!("constructor"), create_property(function));
+                }
+            }
+            if function.builtin & 32 == 0 && function.builtin & 64 != 0 {
+                function.builtin = function.builtin & -65;
+                if function.builtin & 8 == 0 {
+                    let prototype: Object = create_object();
+                    let properties: PropertyMap = function.properties as PropertyMap;
                     propertymap_set(properties, data!("prototype"), create_property(prototype));
                     propertymap_set(prototype.properties, data!("constructor"), create_property(function));
                 }
@@ -10514,6 +10544,8 @@ pub fn generate_module() -> WatModule {
             function_proto.properties = create_propertymap();
             function_proto.own_prototype = global_object_prototype;
             function_proto.builtin = 3;
+            set_property(function_proto, data!("length"), Property { value: new_number(0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(function_proto, data!("name"), Property { value: new_static_string(data!(""), 0), flags: PROPERTY_CONFIGURABLE, key: 0 });
             global_function_prototype = function_proto;
             global_object_prototype = create_object_prototype();
             global_function_prototype = create_function_prototype();

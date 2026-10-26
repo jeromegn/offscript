@@ -695,6 +695,13 @@ impl WasmTranslator {
         body: &FunctionBody,
         ordinary: bool,
     ) -> InstructionsList {
+        // ExpectedArgumentCount ends before the first default or rest
+        // parameter. Destructuring without a default counts as one parameter.
+        let expected_arguments = params.as_ref().iter()
+            .take_while(|parameter| !parameter.is_rest_param() && parameter.init().is_none())
+            .count();
+        let expected_arguments = i32::try_from(expected_arguments)
+            .expect("function has more than i32::MAX parameters");
         let enclosing_strict = self.strict;
         self.strict = enclosing_strict || body.strict();
         let strict = i32::from(self.strict);
@@ -870,6 +877,8 @@ impl WasmTranslator {
             W::call("$new_function"),
             W::i32_const(strict),
             W::call("$fs_function_with_strict"),
+            W::i32_const(expected_arguments),
+            W::call("$fs_function_with_length"),
         ]
     }
 
