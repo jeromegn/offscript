@@ -1865,6 +1865,89 @@
         "pass": 8
       },
       "files_all_variants_pass": 4
+    },
+    {
+      "id": "4ebd3298f1777f0bb5e75b78565a0dab294951cc09be1fc12c711e0fe65af5be",
+      "label": "Constructibility before",
+      "reference_only": false,
+      "source_revision": "182dd54e5924eef2c70f69b989729e3d7b806471",
+      "recorded_utc": "2026-10-26T21:34:57.197319+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "604fff6802bcbe2aaa3be72b6f6190f5e78b581989bbb6cc80d71cffb7b35731",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-constructibility-before",
+      "binary_sha256": "57e6c565882b64538202fc4de57f271a0457b2b8ed0baea03eaee7d336be1050",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "runtime-crash": 16,
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-crash": 16
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "dc3669e1151f51914d3d7665b87ef134e9e2db8a9548efb922e3d7e7a5d5f73a",
+      "label": "Constructibility checks",
+      "reference_only": false,
+      "source_revision": "05955110093e85caa1b167606a2a0b107a04188c",
+      "recorded_utc": "2026-10-26T21:34:57.231841+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "604fff6802bcbe2aaa3be72b6f6190f5e78b581989bbb6cc80d71cffb7b35731",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-constructibility-final",
+      "binary_sha256": "8ec827dbe4829f2238f0b5d7be2aaba450ac1df7f9cea4e43eca55af101da450",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 18
+      },
+      "positive": {
+        "pass": 18
+      },
+      "files_all_variants_pass": 9
+    },
+    {
+      "id": "ce84627ea6bdf2919b806aed20d2b725136366b6d75ecdb0141ec9e08046acca",
+      "label": "Constructibility integrated",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T21:36:58.849103+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "604fff6802bcbe2aaa3be72b6f6190f5e78b581989bbb6cc80d71cffb7b35731",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-constructibility-integrated",
+      "binary_sha256": "d05880b57dc5f927bdb1fc7f0304658e33af42151bd71798b08035e8f73536d8",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 18
+      },
+      "positive": {
+        "pass": 18
+      },
+      "files_all_variants_pass": 9
     }
   ]
 }

@@ -86,7 +86,7 @@ fn install(translator: &mut WasmTranslator) -> Result<()> {
         (
             "builtin",
             vec![T::Anyref],
-            "local.get $a0 ref.cast (ref $Function) i32.const 1 struct.set $Function $builtin ref.null any",
+            "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 1 i32.or struct.set $Function $builtin ref.null any",
         ),
         (
             "packet_meta",

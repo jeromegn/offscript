@@ -1298,6 +1298,7 @@ impl WasmTranslator {
         vec![
             ..self.translate_async_function(f.name(), f.parameters(), f.body()),
             ..bind_instructions,
+            W::call("$fs_nonconstructible"),
         ]
     }
 
@@ -2010,9 +2011,10 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
+        result.push(W::call("$fs_nonconstructible"));
         result
     }
 
@@ -2351,7 +2353,7 @@ impl WasmTranslator {
         );
 
         let prototype_instructions = vec![
-            W::ref_cast(WasmType::Ref("$Function".to_string(), Nullable::False)),
+            W::call("$fs_require_constructor"),
             W::local_tee(&constructor),
             W::I32Const(self.insert_data_string("prototype").0),
             W::call("$get_property"),
@@ -2408,6 +2410,7 @@ impl WasmTranslator {
                 false,
             ),
             ..bind_instructions,
+            W::call("$fs_nonconstructible"),
         ]
     }
 
@@ -2672,9 +2675,10 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name);
+        result.push(W::call("$fs_nonconstructible"));
         result
     }
 
@@ -2686,7 +2690,8 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false);
+        result.push(W::call("$fs_nonconstructible"));
         result
     }
 

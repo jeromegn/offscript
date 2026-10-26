@@ -41,7 +41,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         (
             "builtin",
             vec![T::Anyref],
-            "local.get $a0 ref.cast (ref $Function) i32.const 1 struct.set $Function $builtin ref.null any",
+            "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
         ),
         (
             "string_slice_builtin",

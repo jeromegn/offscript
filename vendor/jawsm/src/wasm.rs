@@ -522,7 +522,7 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, Promise_toString, null));
 
             set_property(object, data!("constructor"),
-                create_property_function(global_scope as Scope, Promise_constructor, null));
+                fs_constructible_property(create_property_function(global_scope as Scope, Promise_constructor, null)));
 
             return object;
         }
@@ -565,7 +565,7 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, Object_toString, null));
 
             set_property(object, data!("constructor"),
-                create_property_function(global_scope as Scope, Object_constructor, null));
+                fs_constructible_property(create_property_function(global_scope as Scope, Object_constructor, null)));
 
             set_property(object, data!("hasOwnProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwnProperty, null), data!("hasOwnProperty"), 1),
@@ -597,7 +597,7 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, Array_at, null));
 
             set_property(object, data!("constructor"),
-                create_property_function(global_scope as Scope, Array_constructor, null));
+                fs_constructible_property(create_property_function(global_scope as Scope, Array_constructor, null)));
 
             // let length_getter: Function = new_function(global_scope as Scope, Array_length, null);
             // let length_setter: Function = new_function(global_scope as Scope, Array_set_length, null);
@@ -2474,6 +2474,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_setup_binary_globals() {
             let arraybuffer: Function = fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_constructor, null), data!("ArrayBuffer"), 1);
+            arraybuffer.builtin = 1;
             let arraybuffer_prototype: Object = create_object();
             global_arraybuffer_prototype = arraybuffer_prototype;
             set_property(arraybuffer, data!("prototype"), create_bare_property(arraybuffer_prototype));
@@ -2487,6 +2488,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("ArrayBuffer"), arraybuffer, VARIABLE_VAR);
 
             let dataview: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_constructor, null), data!("DataView"), 1);
+            dataview.builtin = 1;
             let dataview_prototype: Object = create_object();
             global_dataview_prototype = dataview_prototype;
             set_property(dataview, data!("prototype"), create_bare_property(dataview_prototype));
@@ -4696,7 +4698,7 @@ pub fn generate_module() -> WatModule {
 
         fn create_property_function(scope: Scope, function: JSFunc, this: anyref) -> Property {
             let callable: Function = new_function(scope, function, this);
-            callable.builtin = 1;
+            callable.builtin = 3;
             return Property {
                 value: callable,
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -4705,12 +4707,37 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_named_builtin(callable: Function, name: i32, arity: i32) -> Function {
-            callable.builtin = 1;
+            callable.builtin = 3;
             // Non-constructible builtins must not lazily acquire a .prototype.
             callable.properties = create_propertymap();
             set_property(callable, data!("name"), Property { value: ToString(offset_to_string(name)), flags: PROPERTY_CONFIGURABLE, key: 0 });
             set_property(callable, data!("length"), Property { value: new_number(arity as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
             return callable;
+        }
+
+        // Bit 0 distinguishes builtin receiver handling; bit 1 records that
+        // the function lacks [[Construct]]. Reusing the existing i32 avoids
+        // increasing every Function allocation.
+        fn fs_nonconstructible(function: Function) -> Function {
+            function.builtin = function.builtin | 2;
+            return function;
+        }
+
+        fn fs_constructible_property(property: Property) -> Property {
+            let function: Function = property.value as Function;
+            function.builtin = function.builtin & 1;
+            return property;
+        }
+
+        fn fs_require_constructor(value: anyref) -> Function {
+            if !ref_test!(value, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not a constructor")));
+            }
+            let function: Function = value as Function;
+            if function.builtin & 2 != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not a constructor")));
+            }
+            return function;
         }
 
         fn create_object() -> Object {
@@ -7084,7 +7111,7 @@ pub fn generate_module() -> WatModule {
             let js_func: JSFunc = function.func;
             // Builtins perform their own receiver checks. Only ordinary sloppy
             // functions substitute globalThis for an explicit nullish receiver.
-            if (function.builtin == 0) && (function.strict == 0) && is_null_or_undefined(current_this) {
+            if ((function.builtin & 1) == 0) && (function.strict == 0) && is_null_or_undefined(current_this) {
                 current_this = global_this;
             }
             let previous_strict: i32 = global_strict_mode;
@@ -8654,7 +8681,7 @@ pub fn generate_module() -> WatModule {
             let function_proto: Function = new_function(global_scope as Scope, Function_prototype_call, null);
             function_proto.properties = create_propertymap();
             function_proto.own_prototype = global_object_prototype;
-            function_proto.builtin = 1;
+            function_proto.builtin = 3;
             global_function_prototype = function_proto;
             global_object_prototype = create_object_prototype();
             global_function_prototype = create_function_prototype();
@@ -8684,9 +8711,11 @@ pub fn generate_module() -> WatModule {
             let object_constructor: Function = new_function(global_scope as Scope, Object_constructor, null);
             let array_constructor: Function = new_function(global_scope as Scope, Array_constructor, null);
             let symbol_constructor: Function = new_function(global_scope as Scope, Symbol_constructor, null);
+            symbol_constructor.builtin = 2;
             let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
             let bigint_constructor: Function = new_function(global_scope as Scope, BigInt_constructor, null);
+            bigint_constructor.builtin = 2;
             let boolean_constructor: Function = new_function(global_scope as Scope, Boolean_constructor, null);
             let error_constructor: Function = new_function(global_scope as Scope, Error_constructor, null);
             let reference_error_constructor: Function = new_function(global_scope as Scope, ReferenceError_constructor, null);
@@ -8758,6 +8787,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("RangeError"), range_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("SyntaxError"), syntax_error_constructor, VARIABLE_CONST);
             let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
+            parse_int.builtin = 2;
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
             set_property(number_constructor, data!("parseInt"), create_property(parse_int));
             declare_variable(global_scope as Scope, data!("isNaN"), fs_named_builtin(new_function(global_scope as Scope, Global_isNaN, null), data!("isNaN"), 1), VARIABLE_VAR);
