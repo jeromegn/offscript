@@ -137,7 +137,8 @@
         "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support",
         "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support",
         "Uint8Array foundation with shared ArrayBuffer storage and integer-indexed views",
-        "Uint8Array values, keys, entries and Symbol.iterator with live view state"
+        "Uint8Array values, keys, entries and Symbol.iterator with live view state",
+        "Int8Array views sharing byte storage with signed indexed reads and iterators"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",
