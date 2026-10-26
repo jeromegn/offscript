@@ -705,6 +705,99 @@
         "unsupported-compiler": 5
       },
       "files_all_variants_pass": 9
+    },
+    {
+      "id": "9f894ca4203ad5e97dd7127d1a7d9d14f7a8bf7b81bc978dcdde6a7562aa0d15",
+      "label": "Global intrinsics before",
+      "reference_only": false,
+      "source_revision": "bc6721ae323d24463933c144d943002379673b2f",
+      "recorded_utc": "2026-10-26T20:29:19.949978+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fae39534c33af8c9586af825f56b13cdbf924cd512358d4ceb74f81da090c83b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-global-intrinsics-before",
+      "binary_sha256": "d30b0895c48dbe731507fb254ac975033968c23d5bc3240e12f2fd98ff916df1",
+      "files": 31,
+      "variants": 60,
+      "statuses": {
+        "runtime-failure": 24,
+        "pass": 16,
+        "unsupported-compiler": 16,
+        "runtime-crash": 4
+      },
+      "positive": {
+        "pass": 16,
+        "runtime-crash": 4,
+        "runtime-failure": 24,
+        "unsupported-compiler": 16
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "a8b7f51723f5afcbbf93a5d6cdbfeb9b416b1077a6c1b38d529060783a99a615",
+      "label": "Global intrinsics published",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:29:19.982299+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fae39534c33af8c9586af825f56b13cdbf924cd512358d4ceb74f81da090c83b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-global-intrinsics-after",
+      "binary_sha256": "f8d068a0176bf0b1b84eb92cb2669974d728482b617f810dd7b396f462fa8dec",
+      "files": 31,
+      "variants": 60,
+      "statuses": {
+        "pass": 28,
+        "runtime-failure": 12,
+        "unsupported-compiler": 16,
+        "runtime-crash": 4
+      },
+      "positive": {
+        "pass": 28,
+        "runtime-crash": 4,
+        "runtime-failure": 12,
+        "unsupported-compiler": 16
+      },
+      "files_all_variants_pass": 15
+    },
+    {
+      "id": "ca69831392dab4b17995f66c8e2058fa158be5f154a43e96a5ca3d4fa3b09730",
+      "label": "Intrinsic object bindings",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:29:20.014133+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-global-code-intrinsics",
+      "binary_sha256": "f8d068a0176bf0b1b84eb92cb2669974d728482b617f810dd7b396f462fa8dec",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 36,
+        "runtime-failure": 5,
+        "fail-expected-runtime-error": 1,
+        "fail-error-type": 1,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 9,
+        "runtime-failure": 5
+      },
+      "files_all_variants_pass": 19
     }
   ]
 }

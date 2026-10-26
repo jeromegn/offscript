@@ -1,6 +1,40 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn intrinsic_globals_are_object_bindings_and_errors_keep_intrinsic_identity() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('intrinsic global');}
+      var originalObject=Object, originalTypeError=TypeError, originalNaN=isNaN;
+      var d=Object.getOwnPropertyDescriptor(globalThis,'Object');
+      check(d.value===Object && d.writable && !d.enumerable && d.configurable);
+      d=Object.getOwnPropertyDescriptor(globalThis,'undefined');
+      check(d.value===undefined && !d.writable && !d.enumerable && !d.configurable);
+      check(globalThis.NaN!==globalThis.NaN && globalThis.Infinity===Infinity);
+      function shadow(undefined,NaN){return undefined===4 && NaN===5;}
+      check(shadow(4,5));
+      globalThis.Object=17; check(Object===17); globalThis.Object=originalObject;
+      var intrinsicPrototype=originalTypeError.prototype;
+      originalTypeError.prototype={};
+      globalThis.TypeError=17;
+      var caught=false;
+      try { Object.defineProperty(0,'x',{}); } catch(e) { caught=Object.getPrototypeOf(e)===intrinsicPrototype; }
+      check(caught);
+      originalTypeError.prototype=intrinsicPrototype;
+      globalThis.TypeError=originalTypeError;
+      var originalReferenceError=ReferenceError; globalThis.ReferenceError=17; caught=false;
+      try { missingGlobalForErrorIdentity; } catch(e) { caught=e instanceof originalReferenceError; }
+      check(caught); globalThis.ReferenceError=originalReferenceError;
+      function overwriteInfinity(){'use strict'; Infinity=0;}
+      caught=false; try { overwriteInfinity(); } catch(e) { caught=e instanceof originalTypeError; }
+      check(caught && Infinity===globalThis.Infinity);
+      delete globalThis.isNaN; check(typeof isNaN==='undefined');
+      globalThis.isNaN=originalNaN; check(isNaN('x'));
+      print('intrinsic globals ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "intrinsic globals ok\n");
+}
+
+#[test]
 fn global_var_bindings_and_object_properties_share_values() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('global object binding');}

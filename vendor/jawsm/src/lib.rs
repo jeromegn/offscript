@@ -1145,19 +1145,11 @@ impl WasmTranslator {
 
     fn translate_identifier(&mut self, identifier: &Identifier) -> InstructionsList {
         let offset = self.add_identifier(identifier);
-
-        let s = identifier.to_interned_string(&self.interner);
-        if s == "undefined" {
-            vec![W::ref_null_any()]
-        } else if s == "NaN" {
-            vec![W::F64Nan, W::call("$new_number")]
-        } else {
-            vec![
-                W::local_get("$scope"),
-                W::i32_const(offset),
-                W::call("$get_variable".to_string()),
-            ]
-        }
+        vec![
+            W::local_get("$scope"),
+            W::i32_const(offset),
+            W::call("$get_variable".to_string()),
+        ]
     }
 
     fn translate_property_access(

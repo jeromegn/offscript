@@ -136,6 +136,8 @@ pub fn generate_module() -> WatModule {
         static VARIABLE_VAR: i32       = 0b00000100;
         static VARIABLE_PARAM: i32     = 0b00001000;
         static VARIABLE_FUNC: i32      = 0b00010000;
+        // Bindings backed by the global object's environment record.
+        static VARIABLE_GLOBAL_OBJECT: i32 = 0b00100000;
 
         // Common binding metadata is an immediate (26-bit key, 5-bit flags).
         // Large/negative keys or unusual flags retain a lossless GC fallback.
@@ -337,6 +339,14 @@ pub fn generate_module() -> WatModule {
         static mut global_string_prototype: Nullable<Object> = null;
         static mut global_bigint_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
+        static mut fs_reference_error_constructor: Nullable<Function> = null;
+        static mut fs_type_error_constructor: Nullable<Function> = null;
+        static mut fs_range_error_constructor: Nullable<Function> = null;
+        static mut fs_syntax_error_constructor: Nullable<Function> = null;
+        static mut fs_reference_error_prototype: Nullable<Object> = null;
+        static mut fs_type_error_prototype: Nullable<Object> = null;
+        static mut fs_range_error_prototype: Nullable<Object> = null;
+        static mut fs_syntax_error_prototype: Nullable<Object> = null;
         static mut pollables: PollablesArray = [null; 2];
         static mut current_string_lookup: Nullable<String> = null;
         static mut global_this: Nullable<GlobalThis>  = null;
@@ -1651,11 +1661,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_error(constructor_offset: i32, message: String) -> Object {
-            let constructor: Function = get_variable(global_scope as Scope, constructor_offset) as Function;
+            let intrinsic: Nullable<Function> = null;
+            let prototype: Nullable<Object> = null;
+            if constructor_offset == data!("ReferenceError") { intrinsic = fs_reference_error_constructor; prototype = fs_reference_error_prototype; }
+            else if constructor_offset == data!("TypeError") { intrinsic = fs_type_error_constructor; prototype = fs_type_error_prototype; }
+            else if constructor_offset == data!("RangeError") { intrinsic = fs_range_error_constructor; prototype = fs_range_error_prototype; }
+            else if constructor_offset == data!("SyntaxError") { intrinsic = fs_syntax_error_constructor; prototype = fs_syntax_error_prototype; }
+            if ref_test!(intrinsic, null) { intrinsic = get_variable(global_scope as Scope, constructor_offset) as Function; }
+            let constructor: Function = intrinsic as Function;
             let new_instance: Object = create_object();
             call_function(constructor, new_instance, create_arguments_1(message), null);
 
-            new_instance.own_prototype = get_property_value(constructor, data!("prototype"));
+            if ref_test!(prototype, null) { new_instance.own_prototype = get_property_value(constructor, data!("prototype")); }
+            else { new_instance.own_prototype = prototype; }
             set_property_value(new_instance, data!("constructor"), constructor);
 
             return new_instance;
@@ -4333,6 +4351,9 @@ pub fn generate_module() -> WatModule {
 
             while !ref_test!(current_scope, null) {
                 slot = variablemap_get(current_scope as Scope, name);
+                if slot >= 0 {
+                    if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; }
+                }
                 if slot < 0 {
                     current_scope = current_scope.parent;
                 } else {
@@ -4364,7 +4385,8 @@ pub fn generate_module() -> WatModule {
         fn fs_resolve_binding(scope: Scope, name: i32) -> Nullable<Scope> {
             let current: Nullable<Scope> = scope;
             while !ref_test!(current, null) {
-                if variablemap_get(current as Scope, name) >= 0 { return current; }
+                let slot: i32 = variablemap_get(current as Scope, name);
+                if slot >= 0 { if fs_binding_present(current as Scope, slot, name) { return current; } }
                 current = current.parent;
             }
             if !ref_test!(global_this, null) {
@@ -4473,13 +4495,21 @@ pub fn generate_module() -> WatModule {
             return fs_binding_flags(entries[slot * 2]);
         }
 
+        fn fs_binding_present(scope: Scope, slot: i32, name: i32) -> i32 {
+            if scope == (global_scope as Scope) && fs_scope_flags(scope, slot) & VARIABLE_GLOBAL_OBJECT != 0 {
+                if ref_test!(global_this, null) { return 0; }
+                return !ref_test!(get_property(global_this, name), null);
+            }
+            return 1;
+        }
+
         fn fs_scope_read(scope: Scope, slot: i32) -> anyref {
             let entries: EntriesArray = scope.entries;
             if scope == (global_scope as Scope) {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
-                if flags & (VARIABLE_VAR | VARIABLE_FUNC) != 0 && !ref_test!(global_this, null) {
+                if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    let property: Nullable<Property> = get_own_property(global_this, name);
+                    let property: Nullable<Property> = get_property(global_this, name);
                     if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
                 }
             }
@@ -4490,9 +4520,9 @@ pub fn generate_module() -> WatModule {
             let entries: EntriesArray = scope.entries;
             if scope == (global_scope as Scope) {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
-                if flags & (VARIABLE_VAR | VARIABLE_FUNC) != 0 && !ref_test!(global_this, null) {
+                if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    if !ref_test!(get_own_property(global_this, name), null) {
+                    if !ref_test!(get_property(global_this, name), null) {
                         set_property_value(global_this, name, value);
                         return;
                     }
@@ -4509,6 +4539,10 @@ pub fn generate_module() -> WatModule {
             let existing: i32 = variablemap_get(scope, name);
             let flags: i32;
             if existing < 0 {
+                if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_VAR | VARIABLE_FUNC) != 0 {
+                    var_flag = var_flag | VARIABLE_GLOBAL_OBJECT;
+                    metadata = null;
+                }
                 if ref_test!(metadata, null) {
                     metadata = fs_binding_metadata(name, var_flag);
                 }
@@ -4530,6 +4564,14 @@ pub fn generate_module() -> WatModule {
             } else {
                 flags = fs_scope_flags(scope, existing);
                 if flags & VARIABLE_PARAM != 0 || flags & VARIABLE_VAR != 0 || flags & VARIABLE_FUNC != 0 {
+                    if scope == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 && !ref_test!(global_this, null) {
+                        if ref_test!(get_own_property(global_this, name), null) {
+                            propertymap_set((global_this as GlobalThis).properties, name, Property {
+                                value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
+                            });
+                            return;
+                        }
+                    }
                     fs_scope_write(scope, existing, value);
                 } else if flags & VARIABLE_CONST != 0 {
                     // const declaration, throw error
@@ -4594,6 +4636,7 @@ pub fn generate_module() -> WatModule {
 
             while 1 {
                 slot = variablemap_get(current_scope as Scope, name);
+                if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
@@ -4616,6 +4659,7 @@ pub fn generate_module() -> WatModule {
 
             while 1 {
                 slot = variablemap_get(current_scope as Scope, name);
+                if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
@@ -8084,6 +8128,17 @@ pub fn generate_module() -> WatModule {
             let range_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
             set_property_value(range_error_prototype, data!("constructor"), range_error_constructor);
             set_property_value(range_error_constructor, data!("prototype"), range_error_prototype);
+            let syntax_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
+            set_property_value(syntax_error_prototype, data!("constructor"), syntax_error_constructor);
+            set_property_value(syntax_error_constructor, data!("prototype"), syntax_error_prototype);
+            fs_reference_error_constructor = reference_error_constructor;
+            fs_type_error_constructor = type_error_constructor;
+            fs_range_error_constructor = range_error_constructor;
+            fs_syntax_error_constructor = syntax_error_constructor;
+            fs_reference_error_prototype = reference_error_prototype;
+            fs_type_error_prototype = type_error_prototype;
+            fs_range_error_prototype = range_error_prototype;
+            fs_syntax_error_prototype = syntax_error_prototype;
 
             declare_variable(global_scope as Scope, data!("Promise"), promise_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Object"), object_constructor, VARIABLE_CONST);
@@ -8126,7 +8181,26 @@ pub fn generate_module() -> WatModule {
             setup_object_constructor(object_constructor);
 
             global_this = create_global_this();
-            declare_variable(global_scope as Scope, data!("globalThis"), global_this, VARIABLE_CONST);
+            let scope: Scope = global_scope as Scope;
+            variablemap_set(scope, fs_binding_metadata(data!("globalThis"), VARIABLE_VAR), global_this);
+            variablemap_set(scope, fs_binding_metadata(data!("undefined"), VARIABLE_VAR), null);
+            variablemap_set(scope, fs_binding_metadata(data!("NaN"), VARIABLE_VAR), new_number(f64::NAN));
+            // The globals installed before the object existed are object-backed
+            // properties, not lexical constants. Publish their original values
+            // with the standard attributes and release the redundant roots.
+            let entries: EntriesArray = scope.entries;
+            let object: GlobalThis = global_this as GlobalThis;
+            let i: i32 = 0;
+            while i < scope.size {
+                let name: i32 = fs_binding_key(entries[i * 2]);
+                let value: anyref = entries[i * 2 + 1];
+                let flags: i32 = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE;
+                if name == data!("Infinity") || name == data!("NaN") || name == data!("undefined") { flags = 0; }
+                propertymap_set(object.properties, name, Property { value: value, flags: flags, key: 0 });
+                entries[i * 2] = fs_binding_metadata(name, VARIABLE_VAR | VARIABLE_GLOBAL_OBJECT);
+                entries[i * 2 + 1] = null;
+                i += 1;
+            }
         }
 
         #[export("wasi:cli/run@0.2.1#run")]
