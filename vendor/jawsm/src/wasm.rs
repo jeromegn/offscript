@@ -4041,12 +4041,18 @@ pub fn generate_module() -> WatModule {
 
         fn create_number_prototype() -> Object {
             let object: Object = create_object();
+            // %Number.prototype% itself has [[NumberData]] equal to +0.
+            object.value = new_number(0.0);
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Number_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Number_toString, null), data!("toString"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(object, data!("valueOf"),
-                create_property_function(global_scope as Scope, Number_valueOf, null));
+            set_property(object, data!("valueOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Number_valueOf, null), data!("valueOf"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             return object;
         }
@@ -4191,29 +4197,81 @@ pub fn generate_module() -> WatModule {
             return value;
         }
 
+        fn fs_this_number_value(this: anyref) -> Number {
+            let value: anyref = this;
+            if ref_test!(value, Object) { value = (value as Object).value; }
+            if !ref_test!(value, Number) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Number method requires a Number receiver")));
+            }
+            return value as Number;
+        }
+
+        // Exact safe-integer conversion in radices 2..36. Work entirely in
+        // i64 and write into the existing scratch memory, then create the
+        // resulting String once. Nondecimal fractions and larger integers
+        // need a shortest-round-trip algorithm and are not approximated here.
+        fn fs_number_safe_integer_to_string(value: f64, radix: i32) -> String {
+            let negative: i32 = value < 0.0;
+            let magnitude: f64 = value;
+            if negative { magnitude = -value; }
+            let base: i64 = radix as i64;
+            let number: i64 = magnitude as i64;
+            let remaining: i64 = number;
+            let count: i32 = 0;
+            while remaining > 0 {
+                remaining = remaining / base;
+                count += 1;
+            }
+            let length: i32 = count + negative;
+            let offset: i32 = free_memory_offset;
+            if negative { memory::<i8>[offset] = '-'; }
+            remaining = number;
+            let i: i32 = 0;
+            while remaining > 0 {
+                let quotient: i64 = remaining / base;
+                let digit: i32 = (remaining - quotient * base) as i32;
+                let code: i32 = '0' + digit;
+                if digit >= 10 { code = 'a' + digit - 10; }
+                memory::<i8>[offset + length - 1 - i] = code;
+                remaining = quotient;
+                i += 1;
+            }
+            return memory_to_string(offset, length);
+        }
+
         fn Number_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return this;
+            fs_require_call(meta);
+            return fs_this_number_value(this);
         }
 
         fn Number_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut value: anyref = first_argument_or_null(arguments);
-
-            if ref_test!(value, Object) {
-                value = (value as Object).value;
-            }
-
-            if !ref_test!(value, Number) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Number.prototype.toString requires that 'this' be a Number")));
-            }
-
-            let mut radix: i32 = 10;
+            fs_require_call(meta);
+            // The receiver is checked before radix coercion can invoke user code.
+            let number: Number = fs_this_number_value(this);
+            let radix: i32 = 10;
             let radix_maybe: anyref = first_argument_or_null(arguments);
             if !ref_test!(radix_maybe, null) {
-                // TODO: handle NaN and other cases
                 let radix_num: Number = ToNumber(radix_maybe) as Number;
-                radix = radix_num.value as i32;
+                let radix_value: f64 = radix_num.value;
+                if radix_value != radix_value { radix_value = 0.0; }
+                radix_value = trunc!(radix_value);
+                if radix_value < 2.0 || radix_value > 36.0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid radix")));
+                }
+                radix = radix_value as i32;
             }
-            return NumberToString(value as Number, 10);
+            let value: f64 = number.value;
+            if value != value { return new_static_string(data!("NaN"), 3); }
+            if value == 0.0 { return new_static_string(data!("0"), 1); }
+            if value == f64::INFINITY { return new_static_string(data!("Infinity"), 8); }
+            if value == f64::NEG_INFINITY { return new_static_string(data!("-Infinity"), 9); }
+            if radix == 10 { return NumberToString(number, radix); }
+            // Compare against exactly representable 2^53; safe integers are
+            // strictly inside this interval.
+            if value >= 9007199254740992.0 || value <= -9007199254740992.0 || value != trunc!(value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Nondecimal number formatting requires a shortest-round-trip converter")));
+            }
+            return fs_number_safe_integer_to_string(value, radix);
         }
 
         fn BigInt_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
