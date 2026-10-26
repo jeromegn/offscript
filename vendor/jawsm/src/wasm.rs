@@ -138,6 +138,9 @@ pub fn generate_module() -> WatModule {
         static VARIABLE_FUNC: i32      = 0b00010000;
         // Bindings backed by the global object's environment record.
         static VARIABLE_GLOBAL_OBJECT: i32 = 0b00100000;
+        // Unlike intrinsic properties, declared global vars prevent later
+        // global lexical declarations with the same name.
+        static VARIABLE_GLOBAL_DECLARED: i32 = 0b01000000;
 
         // Common binding metadata is an immediate (26-bit key, 5-bit flags).
         // Large/negative keys or unusual flags retain a lossless GC fallback.
@@ -350,6 +353,9 @@ pub fn generate_module() -> WatModule {
         static mut pollables: PollablesArray = [null; 2];
         static mut current_string_lookup: Nullable<String> = null;
         static mut global_this: Nullable<GlobalThis>  = null;
+        // A false-positive-only filter lets cached object bindings avoid a
+        // reverse scan when no global lexical binding can share their name.
+        static mut fs_global_lexical_filter: i64 = 0;
         static mut symbols: SymbolsMap = SymbolsMap {
             entries: [null; 10],
             length: 0
@@ -4538,9 +4544,28 @@ pub fn generate_module() -> WatModule {
         fn fs_declare_binding(scope: Scope, name: i32, value: anyref, var_flag: i32, metadata: anyref) {
             let existing: i32 = variablemap_get(scope, name);
             let flags: i32;
+            if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_LET | VARIABLE_CONST) != 0 {
+                if existing >= 0 {
+                    flags = fs_scope_flags(scope, existing);
+                    if flags & VARIABLE_GLOBAL_OBJECT == 0 || flags & VARIABLE_GLOBAL_DECLARED != 0 {
+                        throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate global declaration")));
+                    }
+                }
+                let property: Nullable<Property> = get_own_property(global_this, name);
+                if !ref_test!(property, null) {
+                    if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                        throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Restricted global property")));
+                    }
+                }
+                // A global lexical binding is distinct from, and shadows, a
+                // configurable object property of the same name.
+                variablemap_set(scope, fs_binding_metadata(name, var_flag), value);
+                fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
+                return;
+            }
             if existing < 0 {
                 if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_VAR | VARIABLE_FUNC) != 0 {
-                    var_flag = var_flag | VARIABLE_GLOBAL_OBJECT;
+                    var_flag = var_flag | VARIABLE_GLOBAL_OBJECT | VARIABLE_GLOBAL_DECLARED;
                     metadata = null;
                 }
                 if ref_test!(metadata, null) {
@@ -4565,6 +4590,8 @@ pub fn generate_module() -> WatModule {
                 flags = fs_scope_flags(scope, existing);
                 if flags & VARIABLE_PARAM != 0 || flags & VARIABLE_VAR != 0 || flags & VARIABLE_FUNC != 0 {
                     if scope == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 && !ref_test!(global_this, null) {
+                        let entries: EntriesArray = scope.entries;
+                        entries[existing * 2] = fs_binding_metadata(name, flags | VARIABLE_GLOBAL_DECLARED);
                         if ref_test!(get_own_property(global_this, name), null) {
                             propertymap_set((global_this as GlobalThis).properties, name, Property {
                                 value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
@@ -6422,6 +6449,30 @@ pub fn generate_module() -> WatModule {
             let mut i: i32 = 0;
             let mut cache_slot: i32 = 0;
 
+            if map == (global_scope as Scope) {
+                // Object and declarative global bindings may share a name.
+                // The lexical record, appended later, must take precedence.
+                if fs_lookup_cache_enabled {
+                    cache_slot = (key ^ (key >> 9)) & 511;
+                    i = memory::<i32>[fs_variable_slots_offset + cache_slot * 4];
+                    if i < map.size {
+                        if fs_binding_key(entries[i * 2]) == key {
+                            if fs_binding_flags(entries[i * 2]) & VARIABLE_GLOBAL_OBJECT == 0 { return i; }
+                            let possible: i64 = fs_global_lexical_filter & fs_property_key_bit(key);
+                            if possible == (0 as i64) { return i; }
+                        }
+                    }
+                }
+                i = map.size;
+                while i > 0 {
+                    i -= 1;
+                    if fs_binding_key(entries[i * 2]) == key {
+                        if fs_lookup_cache_enabled { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
+                        return i;
+                    }
+                }
+                return -1;
+            }
             if fs_lookup_cache_enabled {
                 cache_slot = (key ^ (key >> 9)) & 511;
                 i = memory::<i32>[fs_variable_slots_offset + cache_slot * 4];
@@ -8045,6 +8096,7 @@ pub fn generate_module() -> WatModule {
 
         fn install_globals() {
             global_scope = new_scope(null);
+            fs_global_lexical_filter = 0 as i64;
             // Bootstrap both prototype objects before creating any built-in
             // function, so Object.prototype methods inherit .call/.apply too.
             global_object_prototype = create_object();

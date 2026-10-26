@@ -1777,7 +1777,10 @@ impl WasmTranslator {
                     W::i32_const(offset),
                     W::local_get(&constructor_local),
                     W::ref_cast(WasmType::r#ref("$Function")),
-                    W::i32_const(VarType::Const.to_i32()),
+                    // A class declaration creates a mutable lexical binding.
+                    // The separate inner name of a named class expression has
+                    // different semantics and is not declared on this path.
+                    W::i32_const(VarType::Let.to_i32()),
                     W::call("$declare_variable"),
                 ]);
             } else {

@@ -1,6 +1,24 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn global_lexicals_shadow_configurable_intrinsic_properties() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('global lexical');}
+      let Array;
+      check(Array===undefined && typeof globalThis.Array==='function');
+      Array=12; check(Array===12 && typeof globalThis.Array==='function');
+      let Object=9;
+      check(Object===9 && typeof globalThis.Object==='function');
+      globalThis.Array=17; check(Array===12 && globalThis.Array===17);
+      class GlobalClass {} GlobalClass=4;
+      function localClass(){class LocalClass {} LocalClass=5; return LocalClass;}
+      check(GlobalClass===4 && localClass()===5 && !globalThis.hasOwnProperty('GlobalClass'));
+      print('global lexical shadowing ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "global lexical shadowing ok\n");
+}
+
+#[test]
 fn intrinsic_globals_are_object_bindings_and_errors_keep_intrinsic_identity() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('intrinsic global');}

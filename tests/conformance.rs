@@ -58,3 +58,32 @@ fn raw_syntax_errors_are_observed_without_prefixes() {
     assert_eq!(result.phase, "parse");
     assert_eq!(result.error_type.as_deref(), Some("SyntaxError"));
 }
+
+#[test]
+fn restricted_global_property_rejects_lexical_declaration() {
+    let result = run("let undefined;", "");
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type.as_deref(), Some("SyntaxError"));
+}
+
+#[test]
+fn global_lexical_declaration_rejects_an_existing_var_binding() {
+    let result = run("let existingVar;", "var existingVar = 1;");
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type.as_deref(), Some("SyntaxError"));
+}
+
+#[test]
+fn global_lexical_binding_respects_existing_property_attributes() {
+    let configurable = run(
+        "let sharedName = 6; if (sharedName !== 6 || globalThis.sharedName !== 5) throw 0;",
+        "Object.defineProperty(globalThis, 'sharedName', {value: 5, configurable: true});",
+    );
+    assert_eq!(configurable.status, "pass");
+    let restricted = run(
+        "let restrictedName;",
+        "Object.defineProperty(globalThis, 'restrictedName', {value: 1});",
+    );
+    assert_eq!(restricted.status, "throw");
+    assert_eq!(restricted.error_type.as_deref(), Some("SyntaxError"));
+}
