@@ -90,7 +90,7 @@
 <circle cx="560.0" cy="1690.0" r="5" fill="#34d399"><title>Property enumerability implemented: 32/32; introducing commit f4c93d2228; measured checkpoint</title></circle>
 <text x="560.0" y="1678.0" font-size="13" text-anchor="middle">32</text>
 <text x="560.0" y="1860" font-size="12" text-anchor="middle">Property enumerability implemented</text>
-<circle cx="1000.0" cy="1690.0" r="5" fill="#34d399"><title>Property key ordering: 32/32; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="1690.0" r="5" fill="#34d399"><title>Property key ordering: 32/32; introducing commit e7188d3ee0; measured checkpoint</title></circle>
 <text x="1000.0" y="1678.0" font-size="13" text-anchor="middle">32</text>
 <text x="1000.0" y="1860" font-size="12" text-anchor="middle">Property key ordering</text>
 <polyline points="120.0,1807.8125 560.0,1690.0 1000.0,1690.0" fill="none" stroke="#34d399" stroke-width="2"/>
@@ -98,12 +98,15 @@
 <path d="M 90 1950 V 2095 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="2099.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="1954.0" font-size="12" text-anchor="end">32</text>
-<circle cx="120.0" cy="1995.3125" r="5" fill="#34d399"><title>Own property checks before: 22/32; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="1995.3125" r="5" fill="#34d399"><title>Own property checks before: 22/32; introducing commit e7188d3ee0; measured checkpoint</title></circle>
 <text x="120.0" y="1983.3125" font-size="13" text-anchor="middle">22</text>
 <text x="120.0" y="2120" font-size="12" text-anchor="middle">Own property checks before</text>
-<circle cx="1000.0" cy="1959.0625" r="5" fill="#34d399"><title>Own property key conversion: 30/32; introducing commit working tr; measured checkpoint</title></circle>
-<text x="1000.0" y="1947.0625" font-size="13" text-anchor="middle">30</text>
-<text x="1000.0" y="2120" font-size="12" text-anchor="middle">Own property key conversion</text>
-<polyline points="120.0,1995.3125 1000.0,1959.0625" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="560.0" cy="1959.0625" r="5" fill="#34d399"><title>Own property key conversion: 30/32; introducing commit e7188d3ee0; measured checkpoint</title></circle>
+<text x="560.0" y="1947.0625" font-size="13" text-anchor="middle">30</text>
+<text x="560.0" y="2120" font-size="12" text-anchor="middle">Own property key conversion</text>
+<circle cx="1000.0" cy="1950.0" r="5" fill="#34d399"><title>Object literal accessor shadowing: 32/32; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="1938.0" font-size="13" text-anchor="middle">32</text>
+<text x="1000.0" y="2120" font-size="12" text-anchor="middle">Object literal accessor shadowing</text>
+<polyline points="120.0,1995.3125 560.0,1959.0625 1000.0,1950.0" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

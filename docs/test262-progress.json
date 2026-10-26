@@ -546,7 +546,7 @@
       "runtime-failure": 8
     },
     "files_all_variants_pass": 11,
-    "introducing_commit": null,
+    "introducing_commit": "e7188d3ee0bc514b01a8f8a5f1902d70140ed56f",
     "source_commit": "f4c93d2228e2f0b174b0fb43381fa1dd7a5a19ac"
   },
   {
@@ -575,8 +575,8 @@
       "runtime-crash": 2
     },
     "files_all_variants_pass": 15,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "e7188d3ee0bc514b01a8f8a5f1902d70140ed56f",
+    "source_commit": "e7188d3ee0bc514b01a8f8a5f1902d70140ed56f"
   },
   {
     "id": "c04f352f7f3b5b241445de00e67c59233f1c7e4842c1927f607745a2fc709a64",
@@ -593,6 +593,33 @@
     },
     "report": "target/test262-property-is-enumerable-final",
     "binary_sha256": "4bb283ba849fe0a8b4ba301256b192c74dcff214ebabbc902c4e241fb5921385",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
+    "introducing_commit": "e7188d3ee0bc514b01a8f8a5f1902d70140ed56f",
+    "source_commit": "e7188d3ee0bc514b01a8f8a5f1902d70140ed56f"
+  },
+  {
+    "id": "d184118bdbfa9d7a1702b4b54102aebac040922320880ca58a9261407ca5d98f",
+    "label": "Object literal accessor shadowing",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T20:16:10.438616+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c34d4833b7f2e703f6be42528bff61966fee4cfb2cffbb733e0b6e7e5eaccfee",
+      "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-has-own-accessors",
+    "binary_sha256": "8a1ae22e11abbe3f34093455da29ff9fef3db27be241b5275865ddcb0f3afaf0",
     "files": 16,
     "variants": 32,
     "statuses": {

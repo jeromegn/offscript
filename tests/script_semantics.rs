@@ -1,6 +1,26 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn literal_accessors_shadow_inherited_and_replace_own_data_properties() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('literal accessor');}
+      var calls=0, object={
+        get toString(){return 'own';},
+        get valueOf(){return 7;},
+        x:1, get x(){return calls;}, set x(v){calls=v;}
+      };
+      check(object.toString==='own' && object.valueOf===7);
+      object.x=9; check(object.x===9);
+      var d=Object.getOwnPropertyDescriptor(object,'x');
+      check(typeof d.get==='function' && typeof d.set==='function' && d.enumerable && d.configurable);
+      var name='toString', dynamic={get [name](){return 'dynamic';}};
+      check(dynamic.toString==='dynamic');
+      print('literal accessors ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "literal accessors ok\n");
+}
+
+#[test]
 fn has_own_property_coerces_keys_and_rejects_null_receivers() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('hasOwnProperty');}

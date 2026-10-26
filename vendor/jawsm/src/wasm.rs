@@ -4051,7 +4051,7 @@ pub fn generate_module() -> WatModule {
 
         // TODO: this is almost the same as create_get_property, refactor
         fn create_get_property_str(value: anyref, target: anyref, name: String) -> Property {
-            let property: Nullable<Property> = get_property_str(target, name);
+            let property: Nullable<Property> = get_own_property_str(target, name);
 
             if ref_test!(property, null) {
                 let new_property: Property = create_property(AccessorMethod {
@@ -4062,6 +4062,10 @@ pub fn generate_module() -> WatModule {
                 return new_property;
             } else {
                 let existing_property: Property = property as Property;
+                if !ref_test!(existing_property.value, AccessorMethod) {
+                    existing_property.value = AccessorMethod { get: null, set: null };
+                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
                 accessor.get = value as Function;
                 // TODO: check if the existing property is a getter, otherwise we need to throw an
@@ -4074,7 +4078,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_get_property(value: anyref, target: anyref, name: i32) -> Property {
-            let property: Nullable<Property> = get_property(target, name);
+            let property: Nullable<Property> = get_own_property(target, name);
 
             if ref_test!(property, null) {
                 let new_property: Property = create_property(AccessorMethod {
@@ -4085,6 +4089,10 @@ pub fn generate_module() -> WatModule {
                 return new_property;
             } else {
                 let existing_property: Property = property as Property;
+                if !ref_test!(existing_property.value, AccessorMethod) {
+                    existing_property.value = AccessorMethod { get: null, set: null };
+                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
                 accessor.get = value as Function;
                 // TODO: check if the existing property is a getter, otherwise we need to throw an
@@ -4098,7 +4106,7 @@ pub fn generate_module() -> WatModule {
 
         // TODO: this is almost the same as create_set_property, refactor
         fn create_set_property_str(value: anyref, target: anyref, name: String) -> Property {
-            let property: Nullable<Property> = get_property_str(target, name);
+            let property: Nullable<Property> = get_own_property_str(target, name);
 
             if ref_test!(property, null) {
                 let new_property: Property = create_property(AccessorMethod {
@@ -4109,6 +4117,10 @@ pub fn generate_module() -> WatModule {
                 return new_property;
             } else {
                 let existing_property: Property = property as Property;
+                if !ref_test!(existing_property.value, AccessorMethod) {
+                    existing_property.value = AccessorMethod { get: null, set: null };
+                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
                 accessor.set = value as Function;
                 // TODO: check if the existing property is a getter, otherwise we need to throw an
@@ -4122,7 +4134,7 @@ pub fn generate_module() -> WatModule {
 
 
         fn create_set_property(value: anyref, target: anyref, name: i32) -> Property {
-            let property: Nullable<Property> = get_property(target, name);
+            let property: Nullable<Property> = get_own_property(target, name);
 
             if ref_test!(property, null) {
                 let new_property: Property = create_property(AccessorMethod {
@@ -4133,6 +4145,10 @@ pub fn generate_module() -> WatModule {
                 return new_property;
             } else {
                 let existing_property: Property = property as Property;
+                if !ref_test!(existing_property.value, AccessorMethod) {
+                    existing_property.value = AccessorMethod { get: null, set: null };
+                    existing_property.flags = PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                }
                 let accessor: AccessorMethod = existing_property.value as AccessorMethod;
                 accessor.set = value as Function;
                 // TODO: check if the existing property is a getter, otherwise we need to throw an
