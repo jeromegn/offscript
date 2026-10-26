@@ -662,14 +662,56 @@ impl WasmTranslator {
             .add_local_exact("$scope", WasmType::Ref("$Scope".into(), Nullable::False));
         self.current_function()
             .add_local_exact("$new_target", WasmType::Anyref);
+        let has_body_lexicals = body.statements().iter().any(|statement| matches!(statement,
+            StatementListItem::Declaration(Declaration::Lexical(_) | Declaration::ClassDeclaration(_))));
+        let body_shadows_arguments = body.statements().iter().any(|statement| match statement {
+            StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) =>
+                boa_ast::operations::bound_names(declaration).iter().any(|name| *name == Sym::ARGUMENTS),
+            _ => false,
+        });
+        let parameter_names = boa_ast::operations::bound_names(params);
+        let body_vars = boa_ast::operations::var_declared_names(body);
+        // Literals and references to non-parameter identifiers cannot observe
+        // a parameter TDZ or capture the parameter environment. Any other
+        // default expression, pattern or rest binding stays on checked paths.
+        let simple_defaults = params.as_ref().iter().all(|parameter| {
+            parameter.is_identifier() && !parameter.is_rest_param()
+                && parameter.init().is_none_or(|expression| match expression {
+                    Expression::Literal(_) => true,
+                    Expression::Identifier(name) => !parameter_names.contains(name),
+                    _ => false,
+                })
+        });
+        // Body vars must not shadow identifiers read by a default; nor may a
+        // body lexical `arguments` hide the implicit arguments object there.
+        let default_shadowed_by_body = params.as_ref().iter().any(|parameter| match parameter.init() {
+            Some(Expression::Identifier(name)) => body_vars.contains(name)
+                || (*name == Sym::ARGUMENTS && body_shadows_arguments),
+            _ => false,
+        });
+        let has_parameter_environment = !params.is_simple() && (!simple_defaults || default_shadowed_by_body);
+        let separate_body_environment = has_parameter_environment
+            && (has_body_lexicals || !body_vars.is_empty());
         self.current_function().add_instructions(vec![
             W::local_get("$parentScope"),
             W::call("$new_scope"),
             W::local_set("$scope"),
-            W::local_get("$scope"),
-            W::local_get("$arguments"),
-            W::call("$declare_arguments"),
         ]);
+        // An arguments-named parameter suppresses the implicit arguments
+        // binding for non-simple parameter lists.
+        if !params.has_arguments() && (has_parameter_environment || !body_shadows_arguments) {
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::local_get("$arguments"), W::call("$declare_arguments"),
+            ]);
+        }
+        if has_parameter_environment {
+            for name in boa_ast::operations::bound_names(params) {
+                let offset = self.add_identifier(&name);
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::i32_const(offset), W::call("$fs_predeclare_parameter"),
+                ]);
+            }
+        }
 
         // set parameters on the scope
         for (i, param) in params.as_ref().iter().enumerate() {
@@ -701,7 +743,35 @@ impl WasmTranslator {
             ),
         ]);
 
-        // add a dummy call to know that we're done with arguments declaration
+        if separate_body_environment {
+            // Default-parameter closures retain the parameter scope and must
+            // not observe declarations created by the body.
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
+                W::call("$fs_body_variable_scope"),
+            ]);
+        }
+
+        for statement in body.statements() {
+            let declaration = match statement {
+                StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) => declaration,
+                _ => continue,
+            };
+            let var_type = match declaration {
+                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                _ => VarType::Let,
+            };
+            for name in boa_ast::operations::bound_names(declaration) {
+                let offset = self.add_identifier(&name);
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::i32_const(offset),
+                    W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
+                ]);
+            }
+        }
+
+        // The hoisting pass installs function declarations after lexical
+        // bindings exist, and after the body environment has been selected.
         self.current_function()
             .add_instruction(W::call("$arguments_declared"));
 

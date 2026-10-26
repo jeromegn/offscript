@@ -6196,7 +6196,7 @@ pub fn generate_module() -> WatModule {
                     current_scope = current_scope.parent;
                 } else {
                     flags = fs_scope_flags(current_scope as Scope, slot);
-                    if flags & (VARIABLE_LET | VARIABLE_CONST) != 0 && fs_scope_uninitialized(current_scope as Scope, slot) {
+                    if flags & (VARIABLE_LET | VARIABLE_CONST | VARIABLE_PARAM) != 0 && fs_scope_uninitialized(current_scope as Scope, slot) {
                         throw!(JSException, create_reference_error(name));
                     }
                     if flags & VARIABLE_CONST != 0 {
@@ -6258,6 +6258,10 @@ pub fn generate_module() -> WatModule {
         // this is a dummy function that I will use to figure out where does the arguments
         // definitions end
         fn arguments_declared() {}
+
+        // Marker consumed by the hoisting pass for a separate variable
+        // environment following a non-simple parameter list.
+        fn fs_body_variable_scope() {}
 
         fn declare_arguments(scope: Scope, arguments: JSArgs) {
             declare_variable(scope, data!("arguments"), fs_arguments_object(arguments), VARIABLE_PARAM);
@@ -6386,6 +6390,25 @@ pub fn generate_module() -> WatModule {
             variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
         }
 
+        fn fs_predeclare_parameter(scope: Scope, name: i32) {
+            let uninitialized: i31ref = 4 as i31ref;
+            variablemap_set(scope, fs_binding_metadata(name, VARIABLE_PARAM), uninitialized);
+        }
+
+        // A separate body var environment inherits initial values of same-named
+        // parameters; other var bindings start undefined.
+        fn fs_declare_body_var(scope: Scope, name: i32) {
+            let parent: Scope = scope.parent as Scope;
+            let slot: i32 = variablemap_get(parent, name);
+            let value: anyref = null;
+            if slot >= 0 {
+                if fs_scope_flags(parent, slot) & VARIABLE_PARAM != 0 {
+                    value = fs_scope_read(parent, slot);
+                }
+            }
+            declare_variable(scope, name, value, VARIABLE_VAR);
+        }
+
         fn fs_scope_write(scope: Scope, slot: i32, value: anyref) {
             let entries: EntriesArray = scope.entries;
             if scope == (global_scope as Scope) {
@@ -6455,7 +6478,7 @@ pub fn generate_module() -> WatModule {
                 }
             } else {
                 flags = fs_scope_flags(scope, existing);
-                if flags == var_flag && flags & (VARIABLE_LET | VARIABLE_CONST) != 0 && fs_scope_uninitialized(scope, existing) {
+                if flags == var_flag && flags & (VARIABLE_LET | VARIABLE_CONST | VARIABLE_PARAM) != 0 && fs_scope_uninitialized(scope, existing) {
                     let entries: EntriesArray = scope.entries;
                     entries[existing * 2 + 1] = value;
                     return;

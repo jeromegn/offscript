@@ -84,11 +84,27 @@ impl<'a> HoistingTransformer<'a> {
                 let mut body = cursor.current_function().body.borrow_mut();
                 let scope = body.iter().position(|i| *i == WatInstruction::local_set("$scope"))
                     .expect("hoisted declarations need a function scope") + 1;
-                // Vars are initialized before parameters. Hoisted functions take
-                // precedence over parameters and duplicate var declarations.
                 if let Some(arguments) = body.iter().position(|i| *i == WatInstruction::call("$arguments_declared")) {
                     body.splice(arguments + 1..arguments + 1, functions);
-                    body.splice(scope..scope, variables);
+                    if let Some(body_scope) = body.iter().position(|i| *i == WatInstruction::call("$fs_body_variable_scope")) {
+                        // Parameters have already been initialized in their own
+                        // environment. Initialize each body var separately,
+                        // copying a same-named parameter when necessary.
+                        let mut body_vars = Vec::new();
+                        for declaration in variables.chunks(5) {
+                            assert_eq!(declaration.len(), 5, "unexpected hoisted var shape");
+                            assert_eq!(declaration[0], WatInstruction::local_get("$scope"));
+                            assert!(matches!(declaration[1], WatInstruction::I32Const(_)));
+                            body_vars.extend([
+                                declaration[0].clone(), declaration[1].clone(),
+                                WatInstruction::call("$fs_declare_body_var"),
+                            ]);
+                        }
+                        body.splice(body_scope + 1..body_scope + 1, body_vars);
+                    } else {
+                        // Simple parameter lists share their variable scope.
+                        body.splice(scope..scope, variables);
+                    }
                 } else {
                     variables.extend(functions);
                     body.splice(scope..scope, variables);

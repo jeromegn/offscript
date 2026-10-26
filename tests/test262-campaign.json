@@ -62,7 +62,8 @@
         "computed object literal keys use ToPropertyKey once and define own string/symbol data, methods and accessors",
         "lexical block environments with closure capture, cleanup on abrupt completion and block function instantiation",
         "temporal dead zone checks for direct block let, const and class declarations",
-        "Object.hasOwn and own-property checks for dense array indices and string exotic indices"
+        "Object.hasOwn and own-property checks for dense array indices and string exotic indices",
+        "function-body and parameter TDZ with separate environments for observable defaults"
       ],
       "remaining": [
         "complete global declaration instantiation, temporal dead zones and deletion semantics",
@@ -70,7 +71,7 @@
         "descriptor and prototype correctness",
         "complete intrinsic errors and coercions",
         "realm ownership interfaces",
-        "function-body, global and loop-head temporal dead zones; full Annex B function conflict handling"
+        "global and loop-head temporal dead zones; full Annex B function conflict handling"
       ]
     },
     "02-language": {
