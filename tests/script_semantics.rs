@@ -1,6 +1,33 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn global_var_bindings_and_object_properties_share_values() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('global object binding');}
+      var topLevel=1; let lexicalOnly=12;
+      check(globalThis.topLevel===1 && globalThis.hasOwnProperty('topLevel'));
+      check(!globalThis.hasOwnProperty('lexicalOnly'));
+      globalThis.lexicalOnly=77; delete globalThis.lexicalOnly; check(lexicalOnly===12);
+      topLevel=2; check(globalThis.topLevel===2);
+      globalThis.topLevel=3; check(topLevel===3);
+      var d=Object.getOwnPropertyDescriptor(globalThis,'topLevel');
+      check(d.writable && d.enumerable && !d.configurable);
+      function local(){var localOnly=4;return localOnly;}
+      check(local()===4 && !globalThis.hasOwnProperty('localOnly'));
+      globalThis.dynamicBinding=5; check(dynamicBinding===5);
+      function update(){'use strict';dynamicBinding=6;}
+      update(); check(globalThis.dynamicBinding===6);
+      delete globalThis.dynamicBinding; check(typeof dynamicBinding==='undefined');
+      var stored=0;
+      Object.defineProperty(globalThis,'accessorBinding',{configurable:true,
+        get:function(){return stored;},set:function(v){stored=v;}});
+      accessorBinding=9; check(accessorBinding===9 && stored===9);
+      print('global object bindings ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "global object bindings ok\n");
+}
+
+#[test]
 fn literal_accessors_shadow_inherited_and_replace_own_data_properties() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('literal accessor');}

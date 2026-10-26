@@ -32,10 +32,12 @@ KNOWN_FLAGS = {'onlyStrict', 'noStrict', 'module', 'raw', 'async', 'generated',
                'CanBlockIsFalse', 'CanBlockIsTrue', 'non-deterministic'}
 ASYNC_PASS = 'Test262:AsyncTestComplete'
 ASYNC_FAIL = 'Test262:AsyncTestFailure:'
-BOOTSTRAP = '''Object.defineProperty(globalThis, "print", {
-  value: function(value) { console.log(value); },
-  writable: true, configurable: true, enumerable: false
-});
+BOOTSTRAP = '''if (!Object.prototype.hasOwnProperty.call(globalThis, "print")) {
+  Object.defineProperty(globalThis, "print", {
+    value: function(value) { console.log(value); },
+    writable: true, configurable: true, enumerable: false
+  });
+}
 Object.defineProperty(globalThis, "$262", {
   value: {global: globalThis},
   writable: true, configurable: true, enumerable: false

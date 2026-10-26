@@ -4344,8 +4344,16 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
+            // The object component of the global environment can provide a
+            // binding without an entry in the declarative scope table.
+            if !ref_test!(global_this, null) {
+                if !ref_test!(get_property(global_this, name), null) {
+                    set_property_value(global_this, name, value);
+                    return;
+                }
+            }
             if global_strict_mode == 0 {
-                declare_variable(global_scope as Scope, name, value, VARIABLE_VAR);
+                set_property_value(global_this, name, value);
             } else {
                 throw!(JSException, create_error(data!("ReferenceError"), ToString(offset_to_string(name))));
             }
@@ -4359,6 +4367,9 @@ pub fn generate_module() -> WatModule {
                 if variablemap_get(current as Scope, name) >= 0 { return current; }
                 current = current.parent;
             }
+            if !ref_test!(global_this, null) {
+                if !ref_test!(get_property(global_this, name), null) { return global_scope; }
+            }
             return null;
         }
 
@@ -4370,7 +4381,7 @@ pub fn generate_module() -> WatModule {
         fn fs_put_binding_reference(scope: Nullable<Scope>, name: i32, value: anyref) {
             if ref_test!(scope, null) {
                 if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
-                declare_variable(global_scope as Scope, name, value, VARIABLE_VAR);
+                set_property_value(global_this, name, value);
                 return;
             }
             assign_variable(scope as Scope, name, value);
@@ -4464,11 +4475,29 @@ pub fn generate_module() -> WatModule {
 
         fn fs_scope_read(scope: Scope, slot: i32) -> anyref {
             let entries: EntriesArray = scope.entries;
+            if scope == (global_scope as Scope) {
+                let flags: i32 = fs_binding_flags(entries[slot * 2]);
+                if flags & (VARIABLE_VAR | VARIABLE_FUNC) != 0 && !ref_test!(global_this, null) {
+                    let name: i32 = fs_binding_key(entries[slot * 2]);
+                    let property: Nullable<Property> = get_own_property(global_this, name);
+                    if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
+                }
+            }
             return entries[slot * 2 + 1];
         }
 
         fn fs_scope_write(scope: Scope, slot: i32, value: anyref) {
             let entries: EntriesArray = scope.entries;
+            if scope == (global_scope as Scope) {
+                let flags: i32 = fs_binding_flags(entries[slot * 2]);
+                if flags & (VARIABLE_VAR | VARIABLE_FUNC) != 0 && !ref_test!(global_this, null) {
+                    let name: i32 = fs_binding_key(entries[slot * 2]);
+                    if !ref_test!(get_own_property(global_this, name), null) {
+                        set_property_value(global_this, name, value);
+                        return;
+                    }
+                }
+            }
             entries[slot * 2 + 1] = value;
         }
 
@@ -4484,6 +4513,20 @@ pub fn generate_module() -> WatModule {
                     metadata = fs_binding_metadata(name, var_flag);
                 }
                 variablemap_set(scope, metadata, value);
+                if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_VAR | VARIABLE_FUNC) != 0 {
+                    let object: GlobalThis = global_this as GlobalThis;
+                    if ref_test!(get_own_property(object, name), null) {
+                        propertymap_set(object.properties, name, Property {
+                            value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
+                        });
+                        // The non-configurable global property owns the value;
+                        // do not retain a stale second root in the scope table.
+                        let entries: EntriesArray = scope.entries;
+                        entries[(scope.size - 1) * 2 + 1] = null;
+                    } else {
+                        set_property_value(object, name, value);
+                    }
+                }
             } else {
                 flags = fs_scope_flags(scope, existing);
                 if flags & VARIABLE_PARAM != 0 || flags & VARIABLE_VAR != 0 || flags & VARIABLE_FUNC != 0 {
@@ -4554,6 +4597,9 @@ pub fn generate_module() -> WatModule {
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
+                        if !ref_test!(global_this, null) {
+                            if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
+                        }
                         return null;
                     }
                 } else {
@@ -4573,6 +4619,9 @@ pub fn generate_module() -> WatModule {
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
+                        if !ref_test!(global_this, null) {
+                            if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
+                        }
                         throw!(JSException, create_reference_error(name));
                     }
                 } else {
@@ -5621,7 +5670,6 @@ pub fn generate_module() -> WatModule {
             } else if ref_test!(target, GlobalThis) {
                 let global_this: GlobalThis = target as GlobalThis;
                 propertymap_delete(global_this.properties, name);
-                delete_variable(global_scope as Scope, name);
             } else if ref_test!(target, Array) {
                 let array: Array = target as Array;
                 if !ref_test!(array.properties, null) { propertymap_delete(array.properties as PropertyMap, name); }
@@ -5762,8 +5810,7 @@ pub fn generate_module() -> WatModule {
             }
 
             if ref_test!(target, GlobalThis) {
-                let key: i32 = propertymap_set((target as GlobalThis).properties, name, property);
-                declare_variable(global_scope as Scope, key, property.value, VARIABLE_VAR);
+                propertymap_set((target as GlobalThis).properties, name, property);
                 return;
             }
 

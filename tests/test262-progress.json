@@ -591,6 +591,120 @@
         "pass": 32
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "c085e39043c13abd94c23586a4dce7ed92bf298f19bccf22937221eadda64358",
+      "label": "Global object bindings before",
+      "reference_only": false,
+      "source_revision": "7dd456aa50be86c1986c9f199bb29d213d0716c3",
+      "recorded_utc": "2026-10-26T20:22:20.996289+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-global-code-bridge-before",
+      "binary_sha256": "8a1ae22e11abbe3f34093455da29ff9fef3db27be241b5275865ddcb0f3afaf0",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 32,
+        "runtime-failure": 9,
+        "fail-expected-runtime-error": 2,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 5,
+        "runtime-failure": 9
+      },
+      "files_all_variants_pass": 17
+    },
+    {
+      "id": "90faf366ae774eeb567ce88cea79262e944a19edc1d349832cbb09979b3d4876",
+      "label": "Global object bindings",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:23:39.301046+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ed66f72ad6dad61491f5aa1396c67e3824c882cf7bff50a48daf6d9faa4da022",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-global-code-bridge-final",
+      "binary_sha256": "d30b0895c48dbe731507fb254ac975033968c23d5bc3240e12f2fd98ff916df1",
+      "files": 31,
+      "variants": 57,
+      "statuses": {
+        "pass": 36,
+        "runtime-failure": 5,
+        "fail-expected-runtime-error": 2,
+        "harness-blocked": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 9,
+        "runtime-failure": 5
+      },
+      "files_all_variants_pass": 19
+    },
+    {
+      "id": "be1b7a77ae38db478e989f6602df2472c6fff30ef39d67aff8fa999a6d89770b",
+      "label": "Identifier resolution before",
+      "reference_only": false,
+      "source_revision": "7dd456aa50be86c1986c9f199bb29d213d0716c3",
+      "recorded_utc": "2026-10-26T20:23:39.338511+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "09f8da3309fa507fe7014e2c55cc4682f4c3afa0604f13badd9e4be290778080",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-identifiers-bridge-before",
+      "binary_sha256": "8a1ae22e11abbe3f34093455da29ff9fef3db27be241b5275865ddcb0f3afaf0",
+      "files": 14,
+      "variants": 22,
+      "statuses": {
+        "pass": 17,
+        "unsupported-compiler": 5
+      },
+      "positive": {
+        "pass": 14,
+        "unsupported-compiler": 5
+      },
+      "files_all_variants_pass": 9
+    },
+    {
+      "id": "68da555f9b95760dcb15cbf106b82983b9b5ab277ff898c96be7c1d6a6556253",
+      "label": "Global binding resolution",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:24:14.467517+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "09f8da3309fa507fe7014e2c55cc4682f4c3afa0604f13badd9e4be290778080",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-identifiers-global-final",
+      "binary_sha256": "d30b0895c48dbe731507fb254ac975033968c23d5bc3240e12f2fd98ff916df1",
+      "files": 14,
+      "variants": 22,
+      "statuses": {
+        "pass": 17,
+        "unsupported-compiler": 5
+      },
+      "positive": {
+        "pass": 14,
+        "unsupported-compiler": 5
+      },
+      "files_all_variants_pass": 9
     }
   ]
 }

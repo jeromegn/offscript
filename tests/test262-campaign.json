@@ -51,10 +51,11 @@
         "ordinary property descriptor fields, ordered reads and non-configurable redefinition checks",
         "Object.prototype.propertyIsEnumerable with own descriptor and property-key conversion",
         "hasOwnProperty key conversion, null receiver ordering and builtin metadata",
-        "object-literal getters and setters shadow inherited properties and replace own data properties"
+        "object-literal getters and setters shadow inherited properties and replace own data properties",
+        "global var/function bindings share object properties; resolve dynamic global properties"
       ],
       "remaining": [
-        "global object/environment binding integration",
+        "complete global object/environment integration: intrinsic bindings, declaration instantiation and deletion semantics",
         "TDZ and environment records",
         "descriptor and prototype correctness",
         "complete intrinsic errors and coercions",
