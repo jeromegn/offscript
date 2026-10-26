@@ -664,9 +664,15 @@
 <circle cx="120.0" cy="13275.0" r="5" fill="#34d399"><title>Uint8Array iterator before: 0/10; introducing commit 3273f465cd; measured checkpoint</title></circle>
 <text x="120.0" y="13263.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="13300" font-size="12" text-anchor="middle">Uint8Array iterator before</text>
-<circle cx="1000.0" cy="13217.0" r="5" fill="#34d399"><title>Uint8Array iterator isolated: 4/10; introducing commit 3273f465cd; measured checkpoint</title></circle>
+<circle cx="413.3333333333333" cy="13217.0" r="5" fill="#34d399"><title>Uint8Array iterator isolated: 4/10; introducing commit 3273f465cd; measured checkpoint</title></circle>
+<text x="413.3333333333333" y="13205.0" font-size="13" text-anchor="middle">4</text>
+<text x="413.3333333333333" y="13300" font-size="12" text-anchor="middle">Uint8Array iterator isolated</text>
+<circle cx="706.6666666666666" cy="13217.0" r="5" fill="#34d399"><title>Uint8Array key fast path isolated control: 4/10; introducing commit 163c599a69; measured checkpoint</title></circle>
+<text x="706.6666666666666" y="13205.0" font-size="13" text-anchor="middle">4</text>
+<text x="706.6666666666666" y="13300" font-size="12" text-anchor="middle">Uint8Array key fast path isolated control</text>
+<circle cx="1000.0" cy="13217.0" r="5" fill="#34d399"><title>Uint8Array iterator integrated: 4/10; introducing commit 163c599a69; measured checkpoint</title></circle>
 <text x="1000.0" y="13205.0" font-size="13" text-anchor="middle">4</text>
-<text x="1000.0" y="13300" font-size="12" text-anchor="middle">Uint8Array iterator isolated</text>
-<polyline points="120.0,13275.0 1000.0,13217.0" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="13300" font-size="12" text-anchor="middle">Uint8Array iterator integrated</text>
+<polyline points="120.0,13275.0 413.3333333333333,13217.0 706.6666666666666,13217.0 1000.0,13217.0" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

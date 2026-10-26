@@ -4134,5 +4134,67 @@
     "files_all_variants_pass": 8,
     "introducing_commit": "3273f465cdf61969b6b962bd06c48c3dc573deda",
     "source_commit": "5a34f0545ca44a8771098db2460f35e81a056e88"
+  },
+  {
+    "id": "ea5469671462fa38affff5b16a53c9074170517f6f72c397d8317a978de812e0",
+    "label": "Uint8Array key fast path isolated control",
+    "reference_only": false,
+    "source_revision": "f9bac7cf31d766c600a3152ef67a8ee7bce2993d",
+    "recorded_utc": "2026-10-26T23:13:17.999938+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9822f553d06bf577d2c9e4421d79a2e8340a218594cc3903ca516242a020a7bd",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-uint8-key-fast",
+    "binary_sha256": "242c26d6cc1923a0dc4cb1d354d039acaaefc2228d26fc5a1a7b599f391423cf",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "positive": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "163c599a69d91b516c60524d39e63b4460b232dc",
+    "source_commit": "f9bac7cf31d766c600a3152ef67a8ee7bce2993d"
+  },
+  {
+    "id": "40c630ce5aa03105839861b17f640456548b127b8a7f2b772b1cd97abb62f9e6",
+    "label": "Uint8Array iterator integrated",
+    "reference_only": false,
+    "source_revision": "3273f465cdf61969b6b962bd06c48c3dc573deda",
+    "recorded_utc": "2026-10-26T23:15:16.844578+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9822f553d06bf577d2c9e4421d79a2e8340a218594cc3903ca516242a020a7bd",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-uint8-iterator-integrated",
+    "binary_sha256": "65b1350a24a5a06d2763db0e2d0cc2799da96c0d310ed15e6959f5cf5deff23d",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "positive": {
+      "harness-setup-failure": 6,
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "163c599a69d91b516c60524d39e63b4460b232dc",
+    "source_commit": "3273f465cdf61969b6b962bd06c48c3dc573deda"
   }
 ]
