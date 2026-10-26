@@ -1,6 +1,26 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn property_is_enumerable_checks_own_string_and_symbol_descriptors() {
+    let source = r#"
+      function check(ok){if(!ok)throw new Error('enumerability');}
+      var symbol=Symbol(), parent={inherited:1}, object=Object.create(parent);
+      object.visible=1; object[symbol]=2;
+      Object.defineProperty(object,'hidden',{value:3});
+      var f=Object.prototype.propertyIsEnumerable;
+      check(f.call(object,'visible') && f.call(object,symbol));
+      check(!f.call(object,'hidden') && !f.call(object,'inherited') && !f.call(object,'missing'));
+      check(!Number.propertyIsEnumerable('MAX_VALUE'));
+      var calls=0, key={toString:function(){calls++;return 'visible';}};
+      check(f.call(object,key) && calls===1);
+      try { f.call(null,'x'); throw new Error('expected TypeError'); } catch(e) { check(e instanceof TypeError); }
+      check(f.name==='propertyIsEnumerable' && f.length===1);
+      print('propertyIsEnumerable ok');
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(), "propertyIsEnumerable ok\n");
+}
+
+#[test]
 fn property_descriptors_preserve_fields_and_validate_redefinitions() {
     let source = r#"
       function check(ok){if(!ok)throw new Error('descriptor');}

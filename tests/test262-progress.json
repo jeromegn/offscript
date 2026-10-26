@@ -408,6 +408,83 @@
         "runtime-failure": 6
       },
       "files_all_variants_pass": 13
+    },
+    {
+      "id": "02fe4d8ede7e888804429c4570e1b20c9a79d1a8d5c4f68c34b58640f33fcf24",
+      "label": "Property enumerability before",
+      "reference_only": false,
+      "source_revision": "70b5d490012e11dccc8d1f4c550d1e6ef0aabadb",
+      "recorded_utc": "2026-10-26T20:08:26.304558+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e6ce0ae3ab13875c598f16c82302f067420825d3d2dfcd0729082714b4ac4b69",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-property-is-enumerable-before",
+      "binary_sha256": "e29f29b5b5972cf8ade48ddc444ae871b471b5d158e0d5106f8d9d006c182741",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "runtime-failure": 26,
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6,
+        "runtime-failure": 26
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "839c4fd65bcef1978f1436ab93de45a6699d5f89e87f667f294acd52c133abac",
+      "label": "Property enumerability implemented",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:09:04.274137+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e6ce0ae3ab13875c598f16c82302f067420825d3d2dfcd0729082714b4ac4b69",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-property-is-enumerable-after",
+      "binary_sha256": "2abb142dfef23bc19e240b4db563187e8a821d6b3b43958bca3504a6bece9291",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
+    },
+    {
+      "id": "b6b10a761bb5f2ddec8ce77e7893411bb4acf914e2d2bb26b92e18839cf107e8",
+      "label": "Number constants enumerable check",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-26T20:09:04.308685+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "d0ecb31c2e309ceaebf2e183cacd3ae96c4d137df4c30d250a0e29f29ab8771b",
+        "adapter": "beb27fd303e2c747cb6bf6e71d62a7a39dfaa46c6b199a734e3839252892c15c",
+        "protocol": "structured",
+        "timeout": 60.0
+      },
+      "report": "target/test262-number-constants-enumerable",
+      "binary_sha256": "2abb142dfef23bc19e240b4db563187e8a821d6b3b43958bca3504a6bece9291",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
     }
   ]
 }

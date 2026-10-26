@@ -536,6 +536,11 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("hasOwnProperty"),
                 create_property_function(global_scope as Scope, Object_hasOwnProperty, null));
 
+            set_property(object, data!("propertyIsEnumerable"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_propertyIsEnumerable, null), data!("propertyIsEnumerable"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("valueOf"),
                 create_property_function(global_scope as Scope, Object_valueOf, null));
 
@@ -1609,6 +1614,20 @@ pub fn generate_module() -> WatModule {
             }
 
             return result;
+        }
+
+        fn Object_propertyIsEnumerable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert null or undefined to object")));
+            }
+            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
+            let target: anyref = ToObject(this);
+            let property: Nullable<Property>;
+            if ref_test!(key, Symbol) { property = get_own_property_sym(target, key as Symbol); }
+            else { property = get_own_property_str(target, key); }
+            if ref_test!(property, null) { return new_boolean(0); }
+            return new_boolean(((property as Property).flags & PROPERTY_ENUMERABLE) != 0);
         }
 
         fn Object_hasOwnProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
