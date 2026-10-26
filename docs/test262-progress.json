@@ -3828,5 +3828,34 @@
     "files_all_variants_pass": 4,
     "introducing_commit": "846ed6ac62c0d4cee34914fdc456ba57278118eb",
     "source_commit": "47a9a545586c60a76e9d102d70e1724259cf563a"
+  },
+  {
+    "id": "cf1ed29472cc25296b7b6516202d5502d80cd9b1bcf1cb440ab3abe653169e8b",
+    "label": "General Number radix isolated control",
+    "reference_only": false,
+    "source_revision": "6aa43228a5b08834e6622f6912c0668d922e2c9f",
+    "recorded_utc": "2026-10-26T22:57:01.843226+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1cf9c5ebfd043e7ad0d08897775aa445b5d6a0421098e50166ea9b7f1d5edadb",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-number-radix-general-final",
+    "binary_sha256": "699da242fb9c7245cda3169cb2b7a74461a12a8c872cbadf3898cdff2d725f71",
+    "result_integrity": "sha256",
+    "files": 42,
+    "variants": 84,
+    "statuses": {
+      "pass": 84
+    },
+    "positive": {
+      "pass": 84
+    },
+    "files_all_variants_pass": 42,
+    "introducing_commit": "e0a87f93ddfdf0c8cb0c702324cfa3381c38971b",
+    "source_commit": "6aa43228a5b08834e6622f6912c0668d922e2c9f"
   }
 ]
