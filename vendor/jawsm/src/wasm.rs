@@ -1783,7 +1783,9 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
-        fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+        // ToPropertyDescriptor failures throw, while an incompatible definition
+        // is reported as false so callers can choose their own failure policy.
+        fn fs_define_property(arguments: JSArgs) -> i32 {
             let target: anyref = first_argument_or_null(arguments);
             if is_primitive(target) { fs_invalid_descriptor(); }
             // ToPropertyKey precedes ToPropertyDescriptor, and may run user code.
@@ -1829,21 +1831,21 @@ pub fn generate_module() -> WatModule {
                     // ArraySetLength performs both numeric conversions before
                     // inspecting the current, potentially mutated descriptor.
                     if has_value { new_length = fs_array_checked_length(value); }
-                    if is_accessor || (has_configurable && configurable) || (has_enumerable && enumerable) { fs_invalid_descriptor(); }
+                    if is_accessor || (has_configurable && configurable) || (has_enumerable && enumerable) { return 0; }
                     if array.length_writable == 0 {
-                        if has_writable && writable { fs_invalid_descriptor(); }
-                        if has_value && new_length != array.length { fs_invalid_descriptor(); }
+                        if has_writable && writable { return 0; }
+                        if has_value && new_length != array.length { return 0; }
                     }
                     let resized: i32 = 1;
                     if has_value && new_length != array.length { resized = fs_array_resize(array, new_length); }
                     if has_writable && !writable { array.length_writable = 0; }
-                    if !resized { fs_invalid_descriptor(); }
-                    return target;
+                    if !resized { return 0; }
+                    return 1;
                 }
                 let array: Array = target as Array;
                 if array.length_writable == 0 {
                     let index: i64 = fs_array_index_key(key as String);
-                    if index >= (array.length as i64) { fs_invalid_descriptor(); }
+                    if index >= (array.length as i64) { return 0; }
                 }
             }
 
@@ -1859,16 +1861,16 @@ pub fn generate_module() -> WatModule {
                 result_value = old.value;
                 was_accessor = ref_test!(old.value, AccessorMethod);
                 if flags & PROPERTY_CONFIGURABLE == 0 {
-                    if has_configurable && configurable { fs_invalid_descriptor(); }
-                    if has_enumerable && enumerable != ((flags & PROPERTY_ENUMERABLE) != 0) { fs_invalid_descriptor(); }
-                    if (is_accessor && !was_accessor) || (is_data && was_accessor) { fs_invalid_descriptor(); }
+                    if has_configurable && configurable { return 0; }
+                    if has_enumerable && enumerable != ((flags & PROPERTY_ENUMERABLE) != 0) { return 0; }
+                    if (is_accessor && !was_accessor) || (is_data && was_accessor) { return 0; }
                     if was_accessor {
                         let old_accessor: AccessorMethod = old.value as AccessorMethod;
-                        if has_get && !fs_same_value(getter, old_accessor.get) { fs_invalid_descriptor(); }
-                        if has_set && !fs_same_value(setter, old_accessor.set) { fs_invalid_descriptor(); }
+                        if has_get && !fs_same_value(getter, old_accessor.get) { return 0; }
+                        if has_set && !fs_same_value(setter, old_accessor.set) { return 0; }
                     } else if flags & PROPERTY_WRITABLE == 0 {
-                        if has_writable && writable { fs_invalid_descriptor(); }
-                        if has_value && !fs_same_value(value, old.value) { fs_invalid_descriptor(); }
+                        if has_writable && writable { return 0; }
+                        if has_value && !fs_same_value(value, old.value) { return 0; }
                     }
                 }
             }
@@ -1902,7 +1904,17 @@ pub fn generate_module() -> WatModule {
             let property: Property = Property { value: result_value, flags: flags, key: 0 };
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
             else { set_property_str(target, key, property); }
-            return target;
+            return 1;
+        }
+
+        fn Object_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !fs_define_property(arguments) { fs_invalid_descriptor(); }
+            return first_argument_or_null(arguments);
+        }
+
+        fn Reflect_defineProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_define_property(arguments));
         }
 
         fn get_super(this: anyref) -> anyref {
@@ -8725,6 +8737,17 @@ pub fn generate_module() -> WatModule {
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
+
+            let reflect: Object = create_object();
+            set_property(reflect, data!("defineProperty"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_defineProperty, null), data!("defineProperty"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property_sym(reflect, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Reflect"), 7), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            declare_variable(global_scope as Scope, data!("Reflect"), reflect, VARIABLE_VAR);
 
             promise_prototype = create_promise_prototype();
             generator_prototype = create_generator_prototype();

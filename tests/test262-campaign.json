@@ -159,7 +159,15 @@
       "files": 766,
       "title": "Proxy, Reflect and weak ownership",
       "variants": 1516,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "Reflect.defineProperty returns boolean status with ordered coercions and propagates abrupt completions"
+      ],
+      "remaining": [
+        "remaining Reflect operations including Reflect.set",
+        "Proxy and object extensibility, including Object.freeze",
+        "weak ownership semantics"
+      ]
     },
     "10-agents": {
       "files": 484,
