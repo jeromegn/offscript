@@ -2956,6 +2956,124 @@
         "pass": 90
       },
       "files_all_variants_pass": 45
+    },
+    {
+      "id": "4964775184d039c2bbb1c4685de79e6203763565f27f50070dca9d56fb64a56a",
+      "label": "Block environments before",
+      "reference_only": false,
+      "source_revision": "99bb634bcfde3cc705af0e5ad23e3a91ebafb048",
+      "recorded_utc": "2026-10-26T22:34:25.057562+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b51a63fbb093846f7906f5939a58ab18a75fd0e679a12fe8b0a01524f56e035",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-scope-before",
+      "binary_sha256": "016ea721c2e6255b9c20e0f5ff687b7454a7b75db70f7c21d26aaeedc4a8667a",
+      "result_integrity": "sha256",
+      "files": 18,
+      "variants": 36,
+      "statuses": {
+        "pass": 4,
+        "runtime-failure": 20,
+        "unsupported-compiler": 12
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 20,
+        "unsupported-compiler": 12
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "57d663857e4ab7794904050fa1b218e5613eb9fd0adf2624e68f3415fe870305",
+      "label": "Block environments isolated",
+      "reference_only": false,
+      "source_revision": "d6ef09357e8bdf6288a4af1e7630dde54f84c40c",
+      "recorded_utc": "2026-10-26T22:34:25.091639+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b51a63fbb093846f7906f5939a58ab18a75fd0e679a12fe8b0a01524f56e035",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-scope-repaired",
+      "binary_sha256": "6d7697cc6ea1f7a2c1aa50f9bd089b18cb7bd15184e737d24f7c8c55a951ed13",
+      "result_integrity": "sha256",
+      "files": 18,
+      "variants": 36,
+      "statuses": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "positive": {
+        "pass": 24,
+        "unsupported-compiler": 12
+      },
+      "files_all_variants_pass": 12
+    },
+    {
+      "id": "a94314a6517d514af7291364eb9cfb26187c8007f712d95e4d3faf023b3435fd",
+      "label": "Mixed block functions before",
+      "reference_only": false,
+      "source_revision": "99bb634bcfde3cc705af0e5ad23e3a91ebafb048",
+      "recorded_utc": "2026-10-26T22:34:25.126239+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "735705e25b932c4d23e4d14033d7cec129ff924a1371b878b968cbffc3e7e0c5",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-closures-original",
+      "binary_sha256": "016ea721c2e6255b9c20e0f5ff687b7454a7b75db70f7c21d26aaeedc4a8667a",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 5,
+        "runtime-failure": 1
+      },
+      "positive": {
+        "pass": 5,
+        "runtime-failure": 1
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "c0d724941a1e2f05c4332a84d2655988a18ff863c27ca53e3d8a8f260085a018",
+      "label": "Mixed block functions isolated",
+      "reference_only": false,
+      "source_revision": "d6ef09357e8bdf6288a4af1e7630dde54f84c40c",
+      "recorded_utc": "2026-10-26T22:34:25.160448+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "735705e25b932c4d23e4d14033d7cec129ff924a1371b878b968cbffc3e7e0c5",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-block-closures-repaired",
+      "binary_sha256": "6d7697cc6ea1f7a2c1aa50f9bd089b18cb7bd15184e737d24f7c8c55a951ed13",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 5,
+        "runtime-failure": 1
+      },
+      "positive": {
+        "pass": 5,
+        "runtime-failure": 1
+      },
+      "files_all_variants_pass": 2
     }
   ]
 }

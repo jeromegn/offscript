@@ -971,7 +971,15 @@ impl<'a> InstructionsCursor<'a> {
                     instructions.splice(pos..=original_position, new_instructions);
 
                     // Update position to point to the last new instruction
-                    self.set_position(pos + new_instructions_len - 1);
+                    if pos == 0 && new_instructions_len == 0 {
+                        // The next iteration must visit the new first item.
+                        // usize cannot represent a position before zero.
+                        let frame = self.stack.last_mut().unwrap();
+                        frame.position = 0;
+                        frame.started = false;
+                    } else {
+                        self.set_position(pos + new_instructions_len - 1);
+                    }
 
                     old_instructions.reverse();
                     Some(old_instructions)
@@ -1890,6 +1898,20 @@ mod tests {
             cursor.current_instruction(),
             Some(WatInstruction::I32Const(2))
         );
+    }
+
+    #[test]
+    fn removing_call_at_start_visits_new_first_instruction() {
+        let mut module = create_test_module();
+        module.add_function(parse_wat_function(r#"
+            (func $test i32.const 1 i32.const 2 call $foo i32.const 888)
+        "#));
+        let mut cursor = InstructionsCursor::new(&mut module);
+        cursor.set_current_function("test").unwrap();
+        while cursor.next() != Some(WatInstruction::Call("$foo".to_string())) {}
+        cursor.replace_current_call_with_arguments(vec![]).unwrap();
+        assert_eq!(cursor.next(), Some(WatInstruction::I32Const(888)));
+        assert_eq!(cursor.next(), None);
     }
 
     #[test]

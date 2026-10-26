@@ -3458,20 +3458,63 @@ impl WasmTranslator {
     }
 
     fn translate_block(&mut self, block: &Block) -> InstructionsList {
-        //self.enter_block();
+        // Blocks with lexical declarations own an environment captured by
+        // closures. Ordinary blocks need no new environment; var/function
+        // declarations are handled by the function/script hoisting pass.
+        let needs_environment = block.statement_list().statements().iter().any(|statement| {
+            matches!(statement, StatementListItem::Declaration(
+                Declaration::Lexical(_) | Declaration::ClassDeclaration(_)
+                | Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
+            ))
+        });
+        if !needs_environment {
+            return block.statement_list().statements().iter()
+                .flat_map(|statement| self.translate_statement_list_item(statement)).collect();
+        }
 
+        let outer = self.current_function().add_local("$block_scope", WasmType::r#ref("$Scope"));
+        let mut entry = vec![];
         let mut instructions = vec![];
         for statement in block.statement_list().statements() {
-            instructions.append(&mut self.translate_statement_list_item(statement));
+            if let StatementListItem::Declaration(declaration @ (
+                Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
+            )) = statement {
+                // Lexical block functions are instantiated at block entry and
+                // capture this block's scope, not the enclosing function scope.
+                let names = boa_ast::operations::bound_names(declaration);
+                let mut function = self.translate_declaration(declaration);
+                let last = function.len();
+                assert_eq!(function[last - 2], W::i32_const(VarType::Function.to_i32()));
+                function[last - 2] = W::i32_const(VarType::Let.to_i32());
+                entry.extend(function);
+                if !self.strict && matches!(declaration, Declaration::FunctionDeclaration(_)) {
+                    // Annex B creates an enclosing var binding during script or
+                    // function instantiation and updates it at this statement.
+                    for name in names {
+                        let offset = self.add_identifier(&name);
+                        instructions.extend([
+                            W::local_get("$scope"), W::i32_const(offset), W::ref_null_any(),
+                            W::i32_const(VAR_WITHOUT_INITIALIZER), W::call("$declare_variable"),
+                            W::local_get(&outer), W::i32_const(offset),
+                            W::local_get("$scope"), W::i32_const(offset), W::call("$get_variable"),
+                            W::call("$assign_variable"),
+                        ]);
+                    }
+                }
+            } else {
+                instructions.append(&mut self.translate_statement_list_item(statement));
+            }
         }
-        // let block_instr = W::block(self.random_block_name(), Signature::default(), instructions);
-
-        // let result = vec![block_instr];
-
-        //self.exit_block();
-
-        // result
-        instructions
+        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
+        let body = finally::lower(self.current_function(), instructions, cleanup);
+        vec![
+            W::local_get("$scope"), W::local_tee(&outer),
+            W::call("$new_scope"), W::local_set("$scope"),
+            ..entry,
+            ..body,
+        ]
     }
 
     fn translate_statement_list_item(&mut self, statement: &StatementListItem) -> InstructionsList {
