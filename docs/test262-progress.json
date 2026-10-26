@@ -2475,5 +2475,94 @@
     "files_all_variants_pass": 17,
     "introducing_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a",
     "source_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a"
+  },
+  {
+    "id": "8fe4557187beecaa4f388d2a15f3f5255cadd070f8d899a9b788a43794b4946a",
+    "label": "Reflect set before",
+    "reference_only": false,
+    "source_revision": "7d17b1903a3979b459c870bc2f462e442bb86dc0",
+    "recorded_utc": "2026-10-26T22:11:09.472783+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ed1151df7eea5d99c9387f00e5a57f968effa1d53f8eac4f7b9a186371497f4c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-reflect-set-before",
+    "binary_sha256": "b82138b57c8fa3d6cc132783e5a15161d6288288727b57d7d9bb3244a9ef7b79",
+    "result_integrity": "sha256",
+    "files": 19,
+    "variants": 38,
+    "statuses": {
+      "runtime-failure": 34,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 34
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0",
+    "source_commit": "7d17b1903a3979b459c870bc2f462e442bb86dc0"
+  },
+  {
+    "id": "d6aa30538139a88a06d9287e908643696dd477b365ebf49f3fb498b43b6d2e9c",
+    "label": "Reflect set isolated",
+    "reference_only": false,
+    "source_revision": "7e47f9de332bbba92b71cb1fd2bb0379deb7d744",
+    "recorded_utc": "2026-10-26T22:11:09.509003+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ed1151df7eea5d99c9387f00e5a57f968effa1d53f8eac4f7b9a186371497f4c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-reflect-set-optimized",
+    "binary_sha256": "7046755203aa7d0ab0937d98b10c1fad1ee3e4df3b53a4decdafd69ea9223755",
+    "result_integrity": "sha256",
+    "files": 19,
+    "variants": 38,
+    "statuses": {
+      "pass": 38
+    },
+    "positive": {
+      "pass": 38
+    },
+    "files_all_variants_pass": 19,
+    "introducing_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0",
+    "source_commit": "7e47f9de332bbba92b71cb1fd2bb0379deb7d744"
+  },
+  {
+    "id": "975b27abe6261b05220d374264e825a334f6600ccb14774944c09f9d37e94a40",
+    "label": "Reflect set integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T22:15:30.933007+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ed1151df7eea5d99c9387f00e5a57f968effa1d53f8eac4f7b9a186371497f4c",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-reflect-set-integrated",
+    "binary_sha256": "a1e2ec4f4d0974a7a7883bda470b227053d3b61d7a358320677b9cd507ef4778",
+    "result_integrity": "sha256",
+    "files": 19,
+    "variants": 38,
+    "statuses": {
+      "pass": 38
+    },
+    "positive": {
+      "pass": 38
+    },
+    "files_all_variants_pass": 19,
+    "introducing_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0",
+    "source_commit": "2133aeabc9cf09dbfb57bdd2d8750256a394f0e0"
   }
 ]
