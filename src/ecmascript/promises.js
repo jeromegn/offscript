@@ -80,15 +80,62 @@ Promise.prototype.finally = function (fn) {
 };
 Promise.resolve = function (v) { if (v instanceof Promise) return v; var p = __fsNewPromise(); __fsAdopt(p, v); return p; };
 Promise.reject = function (v) { var p = __fsNewPromise(); __fsSettle(p, 2, v); return p; };
-Promise.all = function (values) {
-  return new Promise(function (resolve, reject) {
-    if (!Array.isArray(values)) throw new TypeError('Promise.all requires an array');
-    var result = [], remaining = values.length;
-    if (!remaining) { resolve(result); return; }
-    function watch(i) { Promise.resolve(values[i]).then(function (v) { result[i] = v; if (--remaining === 0) resolve(result); }, reject); }
-    for (var i = 0; i < values.length; i++) watch(i);
+// Create the result through the receiver, including user-defined constructors.
+// Resolve and reject are captured once, just as NewPromiseCapability does.
+function __fsPromiseCapability(C) {
+  var resolve, reject;
+  var promise = new C(function (accept, fail) {
+    if (resolve !== undefined || reject !== undefined)
+      throw new TypeError('Promise capability executor called twice');
+    resolve = accept; reject = fail;
   });
-};
+  if (typeof resolve !== 'function' || typeof reject !== 'function')
+    throw new TypeError('Promise capability requires callable resolvers');
+  return {promise: promise, resolve: resolve, reject: reject};
+}
+function __fsPromiseResolveMethod(C) {
+  var method = C.resolve;
+  if (typeof method !== 'function') throw new TypeError('Promise resolve must be callable');
+  return method;
+}
+Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
+  value: function all(iterable) {
+    'use strict';
+    var C = this, capability = __fsPromiseCapability(C);
+    try {
+      var resolve = __fsPromiseResolveMethod(C), result = [], remaining = 1, index = 0;
+      function watch(value) {
+        var i = index++, called = false;
+        result[i] = undefined; remaining++;
+        var next = __es.call1(resolve, C, value);
+        next.then(function (v) {
+          if (called) return;
+          called = true; result[i] = v;
+          if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
+        }, capability.reject);
+      }
+      __fsEach(iterable, watch);
+      if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
+    } catch (e) { __es.call1(capability.reject, undefined, e); }
+    return capability.promise;
+  }
+});
+Object.defineProperty(Promise, 'race', {writable: true, configurable: true,
+  value: function race(iterable) {
+    'use strict';
+    var C = this, capability = __fsPromiseCapability(C);
+    try {
+      var resolve = __fsPromiseResolveMethod(C);
+      __fsEach(iterable, function (value) {
+        var next = __es.call1(resolve, C, value);
+        next.then(capability.resolve, capability.reject);
+      });
+    } catch (e) { __es.call1(capability.reject, undefined, e); }
+    return capability.promise;
+  }
+});
+__es.builtin(Promise.all);
+__es.builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
 
 // Compiler continuations use the same guest microtask queue as explicit chains.

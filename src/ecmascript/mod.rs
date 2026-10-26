@@ -75,6 +75,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ),
         ("await_jobs", vec![], "call $process_thenables ref.null any"),
         (
+            "call0",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $create_arguments_0 ref.null any call $call_function",
+        ),
+        (
+            "call1",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $create_arguments_1 ref.null any call $call_function",
+        ),
+        (
             "promise_prototype",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Object) global.set $promise_prototype ref.null any",

@@ -998,7 +998,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "22217d71a04e22cdde898863834608ff43b5f439",
     "source_commit": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37"
   },
   {
@@ -1028,7 +1028,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 6,
-    "introducing_commit": null,
+    "introducing_commit": "22217d71a04e22cdde898863834608ff43b5f439",
     "source_commit": "8581befe71fae08014810e83afdb22cc3b3078ed"
   },
   {
@@ -1058,7 +1058,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 7,
-    "introducing_commit": null,
+    "introducing_commit": "22217d71a04e22cdde898863834608ff43b5f439",
     "source_commit": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37"
   },
   {
@@ -1088,7 +1088,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 7,
-    "introducing_commit": null,
+    "introducing_commit": "22217d71a04e22cdde898863834608ff43b5f439",
     "source_commit": "8581befe71fae08014810e83afdb22cc3b3078ed"
   },
   {
@@ -1119,6 +1119,99 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 6,
+    "introducing_commit": "22217d71a04e22cdde898863834608ff43b5f439",
+    "source_commit": "22217d71a04e22cdde898863834608ff43b5f439"
+  },
+  {
+    "id": "04fe6bddb093dd6e6fd00448d7fca279a496902d4fd8462bc7f5cea47d15ebef",
+    "label": "Promise combinators before",
+    "reference_only": false,
+    "source_revision": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37",
+    "recorded_utc": "2026-10-26T20:53:42.143513+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "136e1a196a8f3faf217d6f56a2ca276aba0332d267a44cf05b2c41b1ab51c03b",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-promise-combinators-before",
+    "binary_sha256": "f8d068a0176bf0b1b84eb92cb2669974d728482b617f810dd7b396f462fa8dec",
+    "result_integrity": "legacy-unhashed",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 12,
+      "fail-async": 10,
+      "runtime-failure": 10
+    },
+    "positive": {
+      "fail-async": 10,
+      "pass": 12,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 6,
+    "introducing_commit": null,
+    "source_commit": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37"
+  },
+  {
+    "id": "6009a86aff206a844cd3558047ae25e013eda25a5d2f7b67a1d2a39b9e9fb425",
+    "label": "Iterable Promise combinators",
+    "reference_only": false,
+    "source_revision": "6888e868cfbf11b2c24feadd45d9fda8e2d07d30",
+    "recorded_utc": "2026-10-26T20:53:42.194996+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "136e1a196a8f3faf217d6f56a2ca276aba0332d267a44cf05b2c41b1ab51c03b",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-promise-combinators-final",
+    "binary_sha256": "639577bd774ca74a05a5eef68e4cd7929de2c492d99e52ae7523be59dac85a7e",
+    "result_integrity": "legacy-unhashed",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 28,
+      "fail-async": 4
+    },
+    "positive": {
+      "fail-async": 4,
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
+    "introducing_commit": null,
+    "source_commit": "6888e868cfbf11b2c24feadd45d9fda8e2d07d30"
+  },
+  {
+    "id": "047ea08b899d62b66d5915f65d109f2323d0cadd063a371b71d07dbc0f673f75",
+    "label": "Promise combinators integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T20:57:27.711004+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "136e1a196a8f3faf217d6f56a2ca276aba0332d267a44cf05b2c41b1ab51c03b",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-promise-combinators-integrated",
+    "binary_sha256": "d2cdcfbaccfbf35f52162c38356285b9c2b486f44c241f2e32edd94634f92e20",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 28,
+      "fail-async": 4
+    },
+    "positive": {
+      "fail-async": 4,
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }

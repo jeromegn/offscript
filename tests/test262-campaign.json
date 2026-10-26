@@ -110,7 +110,14 @@
       "files": 3650,
       "title": "Promises, async iteration and resource cleanup",
       "variants": 7146,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "iterable Promise.all and Promise.race with generic constructor and resolve lookup"
+      ],
+      "remaining": [
+        "complete Promise capability, species and all combinator semantics",
+        "async iteration and resource cleanup"
+      ]
     },
     "07-regexp": {
       "files": 2136,
