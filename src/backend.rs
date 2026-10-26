@@ -218,6 +218,65 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
     )
 }
 
+#[cfg(test)]
+mod static_string_equality_tests {
+    use super::*;
+
+    #[test]
+    fn static_strings_compare_utf16_contents_and_lengths_without_copying() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut translator = start("").unwrap();
+                let (first, _) = translator.insert_data_string("identical");
+                let (second, _) = translator.insert_data_string("prefix-identical");
+                let (different, _) = translator.insert_data_string("identicax");
+                let (astral_a, _) = translator.insert_data(&[0xd83d, 0xde00]);
+                let (astral_b, _) = translator.insert_data(&[0xd83d, 0xde00]);
+                crate::ecmascript::raw(
+                    &mut translator.module,
+                    "fs_test_static_equality",
+                    &[
+                        ("$a", WasmType::I32),
+                        ("$alen", WasmType::I32),
+                        ("$b", WasmType::I32),
+                        ("$blen", WasmType::I32),
+                    ],
+                    Some(WasmType::I32),
+                    &[],
+                    "local.get $a local.get $alen call $new_static_string local.get $b local.get $blen call $new_static_string call $strict_equal i31.get_u",
+                );
+                translator.module.add_export(
+                    "test.static_equality", "func", "$fs_test_static_equality",
+                );
+                let artifact = finish(translator).unwrap();
+                let engine = crate::host::engine(false).unwrap();
+                let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
+                let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+                let equal = instance
+                    .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "test.static_equality")
+                    .unwrap();
+                for (left, left_len, right, right_len, expected) in [
+                    (first, 9, second + 14, 9, 1),
+                    (first, 9, first, 9, 1),
+                    (first, 8, first, 9, 0),
+                    (first, 9, different, 9, 0),
+                    (-1, 0, 0, 0, 1),
+                    (astral_a, 2, astral_b, 2, 1),
+                    (astral_a, 1, astral_b, 2, 0),
+                ] {
+                    assert_eq!(
+                        equal.call(&mut store, (left, left_len, right, right_len)).unwrap(),
+                        expected,
+                    );
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
 pub fn finish_javascript(
     translator: WasmTranslator,
     options: crate::JavascriptOptions,

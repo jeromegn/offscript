@@ -7478,9 +7478,14 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, StaticString) && ref_test!(arg2, StaticString) {
                 static_str1 = arg1 as StaticString;
                 static_str2 = arg2 as StaticString;
-
-                if static_str1.offset != static_str2.offset {
-                    return 0 as i31ref;
+                if static_str1.length != static_str2.length { return 0 as i31ref; }
+                if static_str1.offset == static_str2.offset { return 1 as i31ref; }
+                len = static_str1.length;
+                while i < len {
+                    if memory::<u16>[static_str1.offset + i * 2] != memory::<u16>[static_str2.offset + i * 2] {
+                        return 0 as i31ref;
+                    }
+                    i += 1;
                 }
                 return 1 as i31ref;
             }

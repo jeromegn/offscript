@@ -94,7 +94,8 @@
       "implemented": [
         "coercing global isNaN/isFinite and non-coercing Number numeric predicates",
         "Number IEEE-754 constants with intrinsic property attributes",
-        "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing"
+        "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
+        "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
