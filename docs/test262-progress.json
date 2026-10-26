@@ -2378,5 +2378,102 @@
     "files_all_variants_pass": 1,
     "introducing_commit": "9e9c90a0cacd6a4a2bffcbd0b36b0c3344e70cf8",
     "source_commit": "9e9c90a0cacd6a4a2bffcbd0b36b0c3344e70cf8"
+  },
+  {
+    "id": "f7d40940a058ca9f184c833a594d889fae44c6c42c9089622b8fde332c5dc387",
+    "label": "String regexp protocols before",
+    "reference_only": false,
+    "source_revision": "7d17b1903a3979b459c870bc2f462e442bb86dc0",
+    "recorded_utc": "2026-10-26T22:07:11.093668+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a1bfc200d201279a55ab931b2a67093b2e5aa6b9d14236002f49666e60b3b3f7",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-regexp-main-before",
+    "binary_sha256": "b82138b57c8fa3d6cc132783e5a15161d6288288727b57d7d9bb3244a9ef7b79",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "runtime-failure": 38,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "runtime-failure": 38,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a",
+    "source_commit": "7d17b1903a3979b459c870bc2f462e442bb86dc0"
+  },
+  {
+    "id": "9a2089b76525f6c92e0ac5c1df78904bf925b45751fdf8f1c6f34ba4925818b8",
+    "label": "String regexp protocols isolated",
+    "reference_only": false,
+    "source_revision": "a025a5701cc391da9782fb7386e6a146c35fe190",
+    "recorded_utc": "2026-10-26T22:07:11.127232+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a1bfc200d201279a55ab931b2a67093b2e5aa6b9d14236002f49666e60b3b3f7",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-regexp-final",
+    "binary_sha256": "22eafe3aa2bc5265cd749898d8949cf71f0bcccf934586cb6d47230ba4387420",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 34,
+      "runtime-failure": 4,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "pass": 34,
+      "runtime-failure": 4,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 17,
+    "introducing_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a",
+    "source_commit": "a025a5701cc391da9782fb7386e6a146c35fe190"
+  },
+  {
+    "id": "2aa9210aecc2b9656f4c3223bd6c6fa7db0c5cd3962a4223c700e94418b81e05",
+    "label": "String regexp protocols integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T22:11:00.990929+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a1bfc200d201279a55ab931b2a67093b2e5aa6b9d14236002f49666e60b3b3f7",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-regexp-integrated",
+    "binary_sha256": "016ea721c2e6255b9c20e0f5ff687b7454a7b75db70f7c21d26aaeedc4a8667a",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 34,
+      "runtime-failure": 4,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "pass": 34,
+      "runtime-failure": 4,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 17,
+    "introducing_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a",
+    "source_commit": "ef9e3861af46966d5855449fbddfd62f0b64792a"
   }
 ]
