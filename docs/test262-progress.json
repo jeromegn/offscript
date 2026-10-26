@@ -1340,7 +1340,7 @@
       "pass": 6
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a",
     "source_commit": "83bafac45a8a6a1acfc0ecf908cc748170140383"
   },
   {
@@ -1369,8 +1369,8 @@
       "pass": 6
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a",
+    "source_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a"
   },
   {
     "id": "b0f383db1857bdc23ab8fb877fd3fb85a22a4c62b76c783395fc8856583f5eaa",
@@ -1402,6 +1402,97 @@
       "runtime-failure": 3
     },
     "files_all_variants_pass": 21,
+    "introducing_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a",
+    "source_commit": "bd088529c0461e1042dbdb63050f9e6026b15f8a"
+  },
+  {
+    "id": "714628ced2b145789e8775100f4db998ead4822a4894ec333d02d4218a309732",
+    "label": "String-to-number before",
+    "reference_only": false,
+    "source_revision": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37",
+    "recorded_utc": "2026-10-26T21:09:40.125980+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0fda79204fa798702be8cafc716cdcb3738f4dc1fcc40b37e8be5dcad49f91a3",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-scalars-string-before",
+    "binary_sha256": "f8d068a0176bf0b1b84eb92cb2669974d728482b617f810dd7b396f462fa8dec",
+    "result_integrity": "legacy-unhashed",
+    "files": 36,
+    "variants": 72,
+    "statuses": {
+      "pass": 36,
+      "runtime-failure": 36
+    },
+    "positive": {
+      "pass": 36,
+      "runtime-failure": 36
+    },
+    "files_all_variants_pass": 18,
+    "introducing_commit": null,
+    "source_commit": "6398ac65a8e4b5e963511e4acbc2203bc1abcc37"
+  },
+  {
+    "id": "c578151b35ffe89aa22c77be603924d895aa314e373e5d24150f6338bbc68763",
+    "label": "String numeric parsing",
+    "reference_only": false,
+    "source_revision": "eea409bb04e8473d7453c1ca2ebc3c7ea49ab6ca",
+    "recorded_utc": "2026-10-26T21:09:40.180914+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0fda79204fa798702be8cafc716cdcb3738f4dc1fcc40b37e8be5dcad49f91a3",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0
+    },
+    "report": "target/test262-scalars-string-final2",
+    "binary_sha256": "e1b96d6b10b823271f70c66b5003026e2eb46e2594947bdd04a3033de166c4c6",
+    "result_integrity": "legacy-unhashed",
+    "files": 36,
+    "variants": 72,
+    "statuses": {
+      "pass": 70,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 70,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 35,
+    "introducing_commit": null,
+    "source_commit": "eea409bb04e8473d7453c1ca2ebc3c7ea49ab6ca"
+  },
+  {
+    "id": "245d7c635d3317971b6ba13ab5d2f35c6e972605f619f8b0045f4e857a9d6f09",
+    "label": "String numeric parsing integrated",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-26T21:17:12.756100+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0fda79204fa798702be8cafc716cdcb3738f4dc1fcc40b37e8be5dcad49f91a3",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-scalars-string-all-integrated",
+    "binary_sha256": "865b82f80dd5e30f4c55926c59ee1f6c9ca964ab3058fe7951ffd82673b242e5",
+    "result_integrity": "sha256",
+    "files": 36,
+    "variants": 72,
+    "statuses": {
+      "pass": 70,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 70,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 35,
     "introducing_commit": null,
     "source_commit": null
   }

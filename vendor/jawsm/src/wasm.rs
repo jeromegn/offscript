@@ -2532,6 +2532,12 @@ pub fn generate_module() -> WatModule {
             let mut exponent_value: i32 = 0;
             let mut exponent_sign: i32 = 1;
             let mut decimal_point_found: i32 = 0;
+            let mut decimal_digits: i32 = 0;
+            let mut exponent_digits: i32 = 0;
+            let mut fraction_digits: i32 = 0;
+            let mut exact_mantissa: i64 = 0;
+            let mut mantissa_is_exact: i32 = 1;
+            let max_exact_integer: i64 = 9007199254740991;
             let mut valid_chars: i32 = 1;
             let mut base: i32 = 10;
             let mut offset: i32 = 0;
@@ -2561,8 +2567,13 @@ pub fn generate_module() -> WatModule {
                 start = 1;
             }
 
-            if compare_string_range_and_static_string(trimmed, start, len-1, new_static_string(data!("Infinity"), 8)) {
-                return new_number(sign * f64::INFINITY);
+            // A sign by itself is not a numeric literal. Check bounds before
+            // indexing: the Tarnik boolean operators do not short circuit.
+            if start >= len { return new_number(f64::NAN); }
+            if data[start] == 'I' {
+                if compare_string_range_and_static_string(trimmed, start, len-1, new_static_string(data!("Infinity"), 8)) {
+                    return new_number(sign * f64::INFINITY);
+                }
             }
 
             base = 10;
@@ -2581,6 +2592,9 @@ pub fn generate_module() -> WatModule {
             }
 
             if base != 10 {
+                // Non-decimal string numeric literals cannot have a sign and
+                // must contain at least one digit following the radix prefix.
+                if start != 0 || offset >= len { return new_number(f64::NAN); }
                 return parse_non_decimal(data, offset, len-1, base, sign);
             }
 
@@ -2589,9 +2603,19 @@ pub fn generate_module() -> WatModule {
                 c = data[i];
 
                 if c >= '0' && c <= '9' {
+                    decimal_digits += 1;
                     digit = (c - '0') as f64;
+                    if mantissa_is_exact {
+                        let integer_digit: i64 = (c - '0') as i64;
+                        if exact_mantissa > (max_exact_integer - integer_digit) / (10 as i64) {
+                            mantissa_is_exact = 0;
+                        } else {
+                            exact_mantissa = exact_mantissa * (10 as i64) + integer_digit;
+                        }
+                    }
 
                     if decimal_point_found {
+                        if fraction_digits < 20000 { fraction_digits += 1; }
                         if fractional_multiplier == 0.0 {
                             fractional_multiplier = 0.1;
                         } else {
@@ -2607,6 +2631,7 @@ pub fn generate_module() -> WatModule {
                     }
                     decimal_point_found = 1;
                 } else if c == 'e' || c == 'E' {
+                    if decimal_digits == 0 { valid_chars = 0; break; }
                     i = i + 1;
                     if i >= len {
                         valid_chars = 0;
@@ -2623,13 +2648,20 @@ pub fn generate_module() -> WatModule {
                     while i < len {
                         c = data[i];
                         if c >= '0' && c <= '9' {
-                            exponent_value = exponent_value * 10 + (c - '0');
+                            exponent_digits += 1;
+                            // Saturation avoids wrapping i32 or spending time
+                            // proportional to an arbitrarily large exponent.
+                            if exponent_value < 10000 {
+                                exponent_value = exponent_value * 10 + (c - '0');
+                                if exponent_value > 10000 { exponent_value = 10000; }
+                            }
                         } else {
                             valid_chars = 0;
                             break;
                         }
                         i = i + 1;
                     }
+                    if exponent_digits == 0 { valid_chars = 0; }
                     break;
                 } else {
                     valid_chars = 0;
@@ -2638,10 +2670,28 @@ pub fn generate_module() -> WatModule {
                 i = i + 1;
             }
 
-            if !valid_chars {
+            if !valid_chars || decimal_digits == 0 {
                 return new_number(f64::NAN);
             }
 
+            // Both operands are exact binary64 integers in this range. One
+            // IEEE-754 operation then rounds the mathematical decimal once.
+            // The range is far from subnormal and overflow boundaries.
+            let decimal_exponent: i32 = exponent_sign * exponent_value - fraction_digits;
+            // 10^0 through 10^22 are exactly representable: 5^22 < 2^53.
+            if mantissa_is_exact && decimal_exponent >= -22 && decimal_exponent <= 22 {
+                let factor: f64 = 1.0;
+                let steps: i32 = decimal_exponent;
+                if steps < 0 { steps = -steps; }
+                while steps > 0 { factor = factor * (10 as f64); steps -= 1; }
+                let result: f64 = exact_mantissa as f64;
+                if decimal_exponent < 0 { result = result / factor; }
+                else { result = result * factor; }
+                return new_number(sign * result);
+            }
+
+            // In particular, do not loop thousands of times for "0e...".
+            if value == 0.0 { return new_number(sign * value); }
             total_exp = exponent_sign * exponent_value;
             if total_exp > 0 {
                 remaining = total_exp;
@@ -2681,6 +2731,7 @@ pub fn generate_module() -> WatModule {
             let mut c: i32 = ' ';
             let mut digit: f64 = 0.0;
             let mut numeric_value: i32 = 0;
+            let mut needs_rounding: i32 = 0;
 
             // Implementation
             while i <= end {
@@ -2694,9 +2745,6 @@ pub fn generate_module() -> WatModule {
                     digit = (numeric_value - 'a' + 10) as f64;
                 } else if c >= 'A' && c <= 'F' {
                     digit = (numeric_value - 'A' + 10) as f64;
-                } else if c == '_' {
-                    i = i + 1;
-                    continue;
                 } else {
                     return new_number(f64::NAN);
                 }
@@ -2706,13 +2754,58 @@ pub fn generate_module() -> WatModule {
                 }
 
                 value = value * base as f64 + digit;
-                if value == f64::INFINITY {
-                    break;
-                }
+                if value >= (9007199254740992.0 as f64) { needs_rounding = 1; }
+                // Continue validating even once the value has overflowed.
                 i = i + 1;
             }
 
+            if needs_rounding { return fs_radix_integer_to_number(data, start, end, base); }
             return new_number(sign * value);
+        }
+
+        // Binary, octal and hexadecimal digits are powers of two. Round a
+        // single 53-bit significand using guard/sticky bits instead of rounding
+        // after every source digit. This needs no temporary BigInt allocation.
+        fn fs_radix_integer_to_number(data: I32Array, start: i32, end: i32, base: i32) -> Number {
+            let width: i32 = 1;
+            if base == 8 { width = 3; }
+            if base == 16 { width = 4; }
+            let significand: f64 = 0.0;
+            let kept: i32 = 0;
+            let dropped: i32 = 0;
+            let guard: i32 = 0;
+            let sticky: i32 = 0;
+            let last: i32 = 0;
+            let started: i32 = 0;
+            let i: i32 = start;
+            while i <= end {
+                let digit: i32 = fs_radix_digit(data[i]);
+                let bit_index: i32 = width - 1;
+                while bit_index >= 0 {
+                    let bit: i32 = (digit >> bit_index) & 1;
+                    if bit != 0 { started = 1; }
+                    if started != 0 {
+                        if kept < 53 {
+                            significand = significand * (2 as f64) + (bit as f64);
+                            kept += 1;
+                            last = bit;
+                        } else {
+                            if dropped == 0 { guard = bit; } else { sticky = sticky | bit; }
+                            // Beyond this bound the result is necessarily Infinity.
+                            if dropped < 2048 { dropped += 1; }
+                        }
+                    }
+                    bit_index -= 1;
+                }
+                i += 1;
+            }
+            if guard != 0 && (sticky != 0 || last != 0) { significand = significand + (1 as f64); }
+            while dropped > 0 {
+                significand = significand * (2 as f64);
+                if significand == f64::INFINITY { break; }
+                dropped -= 1;
+            }
+            return new_number(significand);
         }
         // fn string_strip_prefix(prefix: String, target: String) -> String {
         //     let mut i: i32 = 0;
