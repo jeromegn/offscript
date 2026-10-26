@@ -56,9 +56,25 @@ fn number_receiver_radix_order_and_exact_safe_integer_formatting() {
       threw = false; try { format.call(1, Symbol()); } catch(e) { threw = e instanceof TypeError; } check(threw);
       threw = false; try { Number.prototype.valueOf.call({}); } catch(e) { threw = e instanceof TypeError; } check(threw);
       threw = false; try { new Number.prototype.toString(); } catch(e) { threw = e instanceof TypeError; } check(threw);
-      // Explicit unsupported cases cannot quietly return a rounded/wrong value.
-      threw = false; try { format.call(0.1, 2); } catch(e) { threw = e instanceof TypeError; } check(threw);
-      threw = false; try { format.call(9007199254740992, 16); } catch(e) { threw = e instanceof TypeError; } check(threw);
+      // Nondecimal fractional values, and interval boundaries at 2^53.
+      check(format.call(0.5, 2) === '0.1');
+      check(format.call(0.1, 2) === '0.0001100110011001100110011001100110011001100110011001101');
+      check(format.call(0.1, 3) === '0.0022002200220022002200220022002201');
+      check(format.call(0.1, 5) === '0.022222222222222222222223');
+      // At these odd radices the two nearest candidates are exactly tied.
+      // Base 11 checks the parity of the whole significand rather than only
+      // its last digit; in base 3 the lower candidate lies outside the
+      // asymmetric binary64 interval for this power of two.
+      check(format.call(0.5, 11) === '0.5555555555555555');
+      check(format.call(0.5, 35) === '0.hhhhhhhhhhi');
+      check(format.call(0.5, 3) === '0.1111111111111111111111111111111112');
+      check(format.call(9007199254740992, 16) === '20000000000000');
+      check(format.call(9007199254740992, 3) === '1121202011211211122211100012101120');
+      check(format.call(9007199254740994, 3) === '1121202011211211122211100012101121');
+      var smallest = format.call(5e-324, 2);
+      check(smallest.length === 1076 && smallest.slice(0, 2) === '0.' && smallest.slice(-8) === '00000001');
+      var largest = format.call(1.7976931348623157e308, 2);
+      check(largest.length === 1024 && largest.slice(0, 53) === '11111111111111111111111111111111111111111111111111111' && largest.slice(-8) === '00000000');
       print('number toString ok');
     "#;
     assert_eq!(

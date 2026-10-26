@@ -4344,6 +4344,217 @@ pub fn generate_module() -> WatModule {
             return memory_to_string(offset, length);
         }
 
+        // Fixed-size, little-endian 24-bit limbs. A binary64 and its rounding
+        // interval require at most 1,082 bits during base normalization;
+        // 64 limbs provide 1,536 bits and bound every temporary allocation.
+        fn fs_radix_capacity_error() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Radix conversion capacity exceeded")));
+        }
+
+        fn fs_radix_big_set_shift(out: I32Array, value: i64, shift: i32) {
+            let remaining: i64 = value;
+            let index: i32 = shift / 24;
+            let bits: i32 = shift - index * 24;
+            let multiplier: i64 = 1;
+            let i: i32 = 0;
+            while i < bits { multiplier = multiplier * (2 as i64); i += 1; }
+            let carry: i64 = 0;
+            let limb: i64 = 16777216 as i64;
+            while remaining != (0 as i64) || carry != (0 as i64) {
+                if index >= 64 { fs_radix_capacity_error(); }
+                let next: i64 = remaining / limb;
+                let part: i64 = remaining - next * limb;
+                let combined: i64 = part * multiplier + carry;
+                carry = combined / limb;
+                out[index] = (combined - carry * limb) as i32;
+                remaining = next;
+                index += 1;
+            }
+        }
+
+        fn fs_radix_big_copy(out: I32Array, value: I32Array) {
+            array_copy(I32Array, I32Array, out, 0, value, 0, 64);
+        }
+
+        fn fs_radix_big_mul(value: I32Array, factor: i32) {
+            let carry: i32 = 0;
+            let i: i32 = 0;
+            while i < 64 {
+                // factor <= 36, so the intermediate fits in signed i32.
+                let product: i32 = value[i] * factor + carry;
+                carry = product / 16777216;
+                value[i] = product - carry * 16777216;
+                i += 1;
+            }
+            if carry != 0 { fs_radix_capacity_error(); }
+        }
+
+        fn fs_radix_big_compare(left: I32Array, right: I32Array) -> i32 {
+            let i: i32 = 63;
+            while i >= 0 {
+                if left[i] < right[i] { return -1; }
+                if left[i] > right[i] { return 1; }
+                i -= 1;
+            }
+            return 0;
+        }
+
+        // Caller ensures left >= right.
+        fn fs_radix_big_sub(left: I32Array, right: I32Array) {
+            let borrow: i32 = 0;
+            let i: i32 = 0;
+            while i < 64 {
+                let difference: i32 = left[i] - right[i] - borrow;
+                borrow = 0;
+                if difference < 0 { difference += 16777216; borrow = 1; }
+                left[i] = difference;
+                i += 1;
+            }
+        }
+
+        fn fs_radix_big_add(out: I32Array, left: I32Array, right: I32Array) {
+            let carry: i32 = 0;
+            let i: i32 = 0;
+            while i < 64 {
+                let sum: i32 = left[i] + right[i] + carry;
+                carry = 0;
+                if sum >= 16777216 { sum -= 16777216; carry = 1; }
+                out[i] = sum;
+                i += 1;
+            }
+            if carry != 0 { fs_radix_capacity_error(); }
+        }
+
+        // Exact interval digit generation for nondecimal finite binary64s.
+        // The lower and upper margins represent half the adjacent binary64
+        // spacing; powers of two have an asymmetric lower margin except at
+        // the normal/subnormal boundary. Even significands include endpoints.
+        fn fs_number_radix_to_string(value: f64, radix: i32) -> String {
+            let negative: i32 = value < 0.0;
+            let scaled: f64 = value;
+            if negative { scaled = -value; }
+            let exponent: i32 = 0;
+            while scaled < 4503599627370496.0 { scaled = scaled * 2.0; exponent -= 1; }
+            while scaled >= 9007199254740992.0 { scaled = scaled / 2.0; exponent += 1; }
+            while exponent < -1074 { scaled = scaled / 2.0; exponent += 1; }
+            let mantissa: i64 = scaled as i64;
+            let inclusive: i32 = mantissa - (mantissa / (2 as i64)) * (2 as i64) == (0 as i64);
+
+            let r: I32Array = [0; 64];
+            let s: I32Array = [0; 64];
+            let lower: I32Array = [0; 64];
+            let upper: I32Array = [0; 64];
+            let scratch: I32Array = [0; 64];
+            let numerator_shift: i32 = 0;
+            let denominator_shift: i32 = 0;
+            if exponent >= 2 { numerator_shift = exponent - 2; }
+            else { denominator_shift = 2 - exponent; }
+            fs_radix_big_set_shift(r, mantissa * (4 as i64), numerator_shift);
+            fs_radix_big_set_shift(s, 1 as i64, denominator_shift);
+            let lower_margin: i64 = 2 as i64;
+            if scaled == 4503599627370496.0 && exponent > -1074 { lower_margin = 1 as i64; }
+            fs_radix_big_set_shift(lower, lower_margin, numerator_shift);
+            fs_radix_big_set_shift(upper, 2 as i64, numerator_shift);
+
+            // Normalize the value into [1, radix), scaling margins together
+            // with the numerator when the original magnitude is below one.
+            let n: i32 = 1;
+            if fs_radix_big_compare(r, s) >= 0 {
+                while 1 == 1 {
+                    fs_radix_big_copy(scratch, s);
+                    fs_radix_big_mul(scratch, radix);
+                    if fs_radix_big_compare(r, scratch) < 0 { break; }
+                    fs_radix_big_copy(s, scratch);
+                    n += 1;
+                }
+            } else {
+                while fs_radix_big_compare(r, s) < 0 {
+                    fs_radix_big_mul(r, radix);
+                    fs_radix_big_mul(lower, radix);
+                    fs_radix_big_mul(upper, radix);
+                    n -= 1;
+                }
+            }
+
+            let digits: I32Array = [0; 64];
+            let count: i32 = 0;
+            let parity: i32 = 0;
+            while 1 == 1 {
+                let digit: i32 = 0;
+                while fs_radix_big_compare(r, s) >= 0 {
+                    fs_radix_big_sub(r, s);
+                    digit += 1;
+                }
+                if digit >= radix { fs_radix_capacity_error(); }
+                if count >= 64 { fs_radix_capacity_error(); }
+                digits[count] = digit;
+                count += 1;
+                parity = parity * radix + digit;
+                parity = parity - (parity / 2) * 2;
+
+                let lower_cmp: i32 = fs_radix_big_compare(r, lower);
+                let down: i32 = lower_cmp < 0 || (inclusive && lower_cmp == 0);
+                fs_radix_big_add(scratch, r, upper);
+                let upper_cmp: i32 = fs_radix_big_compare(scratch, s);
+                let up: i32 = upper_cmp > 0 || (inclusive && upper_cmp == 0);
+                if down || up {
+                    let round_up: i32 = 0;
+                    if up {
+                        if !down { round_up = 1; }
+                        else {
+                            fs_radix_big_copy(scratch, r);
+                            fs_radix_big_mul(scratch, 2);
+                            let midpoint: i32 = fs_radix_big_compare(scratch, s);
+                            if midpoint > 0 || (midpoint == 0 && parity != 0) { round_up = 1; }
+                        }
+                    }
+                    if round_up {
+                        let i: i32 = count - 1;
+                        while i >= 0 {
+                            digits[i] = digits[i] + 1;
+                            if digits[i] < radix { break; }
+                            digits[i] = 0;
+                            i -= 1;
+                        }
+                        if i < 0 { digits[0] = 1; count = 1; n += 1; }
+                    }
+                    while count > 1 {
+                        if digits[count - 1] != 0 { break; }
+                        count -= 1;
+                    }
+                    break;
+                }
+                fs_radix_big_mul(r, radix);
+                fs_radix_big_mul(lower, radix);
+                fs_radix_big_mul(upper, radix);
+            }
+
+            let length: i32 = count;
+            if n <= 0 { length = 2 - n + count; }
+            else if n >= count { length = n; }
+            else { length = count + 1; }
+            length += negative;
+            if length > 1080 { fs_radix_capacity_error(); }
+            let out: I32Array = [0; length];
+            let pos: i32 = 0;
+            if negative { out[pos] = '-'; pos += 1; }
+            if n <= 0 {
+                out[pos] = '0'; out[pos + 1] = '.'; pos += 2;
+                let zeros: i32 = -n;
+                while zeros > 0 { out[pos] = '0'; pos += 1; zeros -= 1; }
+            }
+            let i: i32 = 0;
+            while i < count {
+                if n > 0 && i == n { out[pos] = '.'; pos += 1; }
+                let digit: i32 = digits[i];
+                let code: i32 = '0' + digit;
+                if digit >= 10 { code = 'a' + digit - 10; }
+                out[pos] = code; pos += 1; i += 1;
+            }
+            while i < n { out[pos] = '0'; pos += 1; i += 1; }
+            return String { data: out, length: length };
+        }
+
         fn Number_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return fs_this_number_value(this);
@@ -4371,12 +4582,12 @@ pub fn generate_module() -> WatModule {
             if value == f64::INFINITY { return new_static_string(data!("Infinity"), 8); }
             if value == f64::NEG_INFINITY { return new_static_string(data!("-Infinity"), 9); }
             if radix == 10 { return NumberToString(number, radix); }
-            // Compare against exactly representable 2^53; safe integers are
-            // strictly inside this interval.
-            if value >= 9007199254740992.0 || value <= -9007199254740992.0 || value != trunc!(value) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Nondecimal number formatting requires a shortest-round-trip converter")));
+            // Preserve the existing compact integer fast path; all other
+            // finite nondecimal values use exact interval digit generation.
+            if value < 9007199254740992.0 && value > -9007199254740992.0 && value == trunc!(value) {
+                return fs_number_safe_integer_to_string(value, radix);
             }
-            return fs_number_safe_integer_to_string(value, radix);
+            return fs_number_radix_to_string(value, radix);
         }
 
         fn BigInt_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
