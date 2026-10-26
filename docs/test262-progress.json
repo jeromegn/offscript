@@ -3288,5 +3288,216 @@
     "files_all_variants_pass": 2,
     "introducing_commit": "f2cce9f9677d27b245030a5fdbe90c16e27c8dc3",
     "source_commit": "d6ef09357e8bdf6288a4af1e7630dde54f84c40c"
+  },
+  {
+    "id": "caac8d34a1c4c0de1ab89a629eb18690456f0213adeefc9265c9c823ecef20bb",
+    "label": "DataView BigInt before",
+    "reference_only": false,
+    "source_revision": "0609972e9f908d2c97058292f6ac9a84174f59a4",
+    "recorded_utc": "2026-10-26T22:37:34.206368+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "569e55168b82c9e90f7aeed18730efff7402d6e237a9bbb243667e2813d47e07",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-dataview-bigint-equality-base",
+    "binary_sha256": "f2b5aaf4787622cdbe73d5cd86dc2fb86a69c28312dd1579cfff69cd666765d2",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "runtime-failure": 22,
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 22
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "0609972e9f908d2c97058292f6ac9a84174f59a4"
+  },
+  {
+    "id": "90ed4efb1b8110a8a27a9e489d9dc985123c0e2e4cf6f0e731986488b37d0403",
+    "label": "DataView BigInt isolated",
+    "reference_only": false,
+    "source_revision": "89ea4ede7cfc69a02b63960380f0df2d7a8136aa",
+    "recorded_utc": "2026-10-26T22:37:34.257421+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "569e55168b82c9e90f7aeed18730efff7402d6e237a9bbb243667e2813d47e07",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-dataview-bigint-after",
+    "binary_sha256": "8c80c49fded5e2cd8c32d0d7906d19097f57055aaa33cc9e29d1538cc7fbcdae",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 20,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 20,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "89ea4ede7cfc69a02b63960380f0df2d7a8136aa"
+  },
+  {
+    "id": "d8aa5d3fd6f52934529a6cd414e9f01e3bc278c06125b86a13d9ff1f4a722c17",
+    "label": "DataView BigInt with truthiness isolated",
+    "reference_only": false,
+    "source_revision": "bbd217d39c43c0af239a89c8d9d77897d206c61f",
+    "recorded_utc": "2026-10-26T22:37:34.294015+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "569e55168b82c9e90f7aeed18730efff7402d6e237a9bbb243667e2813d47e07",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-dataview-bigint-truth",
+    "binary_sha256": "e8ee9e6e7c34ec93cd8422ff83b738080ecbda658aa2dd3d6b460578000394e5",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "bbd217d39c43c0af239a89c8d9d77897d206c61f"
+  },
+  {
+    "id": "b36b51c85d14c30bbd2084b2543b467d1dc20da9d095b8b2af707df1f04de409",
+    "label": "BigInt truthiness before",
+    "reference_only": false,
+    "source_revision": "89ea4ede7cfc69a02b63960380f0df2d7a8136aa",
+    "recorded_utc": "2026-10-26T22:37:34.328687+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "27ed19eba818e505da5f3a71457a7ab6d023449ce977ad621c30cae15aba6c19",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-bigint-truth-before",
+    "binary_sha256": "8c80c49fded5e2cd8c32d0d7906d19097f57055aaa33cc9e29d1538cc7fbcdae",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "runtime-failure": 2
+    },
+    "positive": {
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "89ea4ede7cfc69a02b63960380f0df2d7a8136aa"
+  },
+  {
+    "id": "0c16e6c46726e02c31bda1eda9ecceb1442ffc700d3512229cd1cc056e59a45e",
+    "label": "BigInt truthiness isolated",
+    "reference_only": false,
+    "source_revision": "bbd217d39c43c0af239a89c8d9d77897d206c61f",
+    "recorded_utc": "2026-10-26T22:37:34.364003+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "27ed19eba818e505da5f3a71457a7ab6d023449ce977ad621c30cae15aba6c19",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-bigint-truth-after",
+    "binary_sha256": "e8ee9e6e7c34ec93cd8422ff83b738080ecbda658aa2dd3d6b460578000394e5",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "bbd217d39c43c0af239a89c8d9d77897d206c61f"
+  },
+  {
+    "id": "41b3cb6f7d90aaadcfbba54feb0324be4604e3b2ff6956732c9e8cef40a6bc2b",
+    "label": "Mixed block functions integrated",
+    "reference_only": false,
+    "source_revision": "f2cce9f9677d27b245030a5fdbe90c16e27c8dc3",
+    "recorded_utc": "2026-10-26T22:38:06.403699+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "735705e25b932c4d23e4d14033d7cec129ff924a1371b878b968cbffc3e7e0c5",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-block-closures-integrated",
+    "binary_sha256": "e9da88d40e9b63bf123cdcbc1e90340cf30fd8ba4df32f5a6f343b857393e7e1",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "pass": 5,
+      "runtime-failure": 1
+    },
+    "positive": {
+      "pass": 5,
+      "runtime-failure": 1
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "f2cce9f9677d27b245030a5fdbe90c16e27c8dc3"
+  },
+  {
+    "id": "9e93112feb85db651abebe1179fb3901e75f4f7a6b536393b78ea11f61f1cd4f",
+    "label": "Block environments integrated",
+    "reference_only": false,
+    "source_revision": "f2cce9f9677d27b245030a5fdbe90c16e27c8dc3",
+    "recorded_utc": "2026-10-26T22:39:42.090060+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8b51a63fbb093846f7906f5939a58ab18a75fd0e679a12fe8b0a01524f56e035",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-block-scope-integrated",
+    "binary_sha256": "e9da88d40e9b63bf123cdcbc1e90340cf30fd8ba4df32f5a6f343b857393e7e1",
+    "result_integrity": "sha256",
+    "files": 18,
+    "variants": 36,
+    "statuses": {
+      "pass": 24,
+      "unsupported-compiler": 12
+    },
+    "positive": {
+      "pass": 24,
+      "unsupported-compiler": 12
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": "6da112bb6f24b71c035907c40eedaf0f71677293",
+    "source_commit": "f2cce9f9677d27b245030a5fdbe90c16e27c8dc3"
   }
 ]
