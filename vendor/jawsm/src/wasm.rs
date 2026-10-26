@@ -7883,6 +7883,24 @@ pub fn generate_module() -> WatModule {
                 return (num1.value == num2.value) as i31ref;
             }
 
+            // BigInt is a primitive value; separately allocated boxes with the
+            // same canonical sign and limbs compare equal.
+            if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                let first: BigInt = arg1 as BigInt;
+                let second: BigInt = arg2 as BigInt;
+                if first.negative != second.negative { return 0 as i31ref; }
+                let first_digits: I32Array = first.digits;
+                let second_digits: I32Array = second.digits;
+                let count: i32 = len!(first_digits);
+                if count != len!(second_digits) { return 0 as i31ref; }
+                let digit: i32 = 0;
+                while digit < count {
+                    if first_digits[digit] != second_digits[digit] { return 0 as i31ref; }
+                    digit += 1;
+                }
+                return 1 as i31ref;
+            }
+
             if ref_test!(arg1, i31ref) && ref_test!(arg2, i31ref) {
                 return ((arg1 as i31ref) == (arg2 as i31ref)) as i31ref;
             }

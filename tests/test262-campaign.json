@@ -96,7 +96,8 @@
         "Number IEEE-754 constants with intrinsic property attributes",
         "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
-        "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace"
+        "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",
+        "BigInt strict equality compares normalized sign and limbs as primitive values"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
