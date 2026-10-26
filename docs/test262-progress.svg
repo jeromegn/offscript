@@ -518,10 +518,13 @@
 <circle cx="120.0" cy="10633.57142857143" r="5" fill="#34d399"><title>Number formatting before: 24/84; introducing commit b09375f90e; measured checkpoint</title></circle>
 <text x="120.0" y="10621.57142857143" font-size="13" text-anchor="middle">24</text>
 <text x="120.0" y="10700" font-size="12" text-anchor="middle">Number formatting before</text>
-<circle cx="1000.0" cy="10530.0" r="5" fill="#34d399"><title>Number formatting isolated: 84/84; introducing commit b09375f90e; measured checkpoint</title></circle>
+<circle cx="560.0" cy="10530.0" r="5" fill="#34d399"><title>Number formatting isolated: 84/84; introducing commit b09375f90e; measured checkpoint</title></circle>
+<text x="560.0" y="10518.0" font-size="13" text-anchor="middle">84</text>
+<text x="560.0" y="10700" font-size="12" text-anchor="middle">Number formatting isolated</text>
+<circle cx="1000.0" cy="10530.0" r="5" fill="#34d399"><title>Number formatting integrated: 84/84; introducing commit working tr; measured checkpoint</title></circle>
 <text x="1000.0" y="10518.0" font-size="13" text-anchor="middle">84</text>
-<text x="1000.0" y="10700" font-size="12" text-anchor="middle">Number formatting isolated</text>
-<polyline points="120.0,10633.57142857143 1000.0,10530.0" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="10700" font-size="12" text-anchor="middle">Number formatting integrated</text>
+<polyline points="120.0,10633.57142857143 560.0,10530.0 1000.0,10530.0" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="10765" font-size="16">36 variants · structured · timeout 90.0s</text>
 <path d="M 90 10790 V 10935 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="10939.0" font-size="12" text-anchor="end">0</text>
