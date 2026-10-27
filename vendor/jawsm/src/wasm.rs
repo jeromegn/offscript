@@ -7260,6 +7260,14 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Arrow, async, and ordinary method functions are not constructors and
+        // have no own prototype. Generator functions remain nonconstructible
+        // but do have one, so this must be separate from fs_nonconstructible.
+        fn fs_nonconstructible_without_prototype(function: Function) -> Function {
+            function.builtin = function.builtin | 2 | 8;
+            return function;
+        }
+
         fn fs_constructible_property(property: Property) -> Property {
             let function: Function = property.value as Function;
             function.builtin = function.builtin & 1;
@@ -7404,8 +7412,10 @@ pub fn generate_module() -> WatModule {
                     propertymap_set(properties, data!("name"), Property { value: ToString(offset_to_string(data!(""))), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
-                    propertymap_set(properties, data!("prototype"), create_property(prototype));
-                    propertymap_set(prototype.properties, data!("constructor"), create_property(function));
+                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                    if function.builtin & 2 == 0 { constructor_flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
+                    propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags, key: 0 });
                 }
             }
             if function.builtin & 32 == 0 && function.builtin & 64 != 0 {
@@ -7413,8 +7423,10 @@ pub fn generate_module() -> WatModule {
                 if function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
                     let properties: PropertyMap = function.properties as PropertyMap;
-                    propertymap_set(properties, data!("prototype"), create_property(prototype));
-                    propertymap_set(prototype.properties, data!("constructor"), create_property(function));
+                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                    if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
+                    propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
                 }
             }
             return function.properties as PropertyMap;

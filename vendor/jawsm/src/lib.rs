@@ -947,7 +947,7 @@ impl WasmTranslator {
         body: &FunctionBody,
     ) -> InstructionsList {
         let mut result = self.translate_function_generic(name, params, body);
-        result.push(W::call("$fs_nonconstructible"));
+        result.push(W::call("$fs_nonconstructible_without_prototype"));
         result
     }
 
@@ -1484,7 +1484,7 @@ impl WasmTranslator {
         vec![
             ..self.translate_async_function(f.name(), f.parameters(), f.body()),
             ..bind_instructions,
-            W::call("$fs_nonconstructible"),
+            W::call("$fs_nonconstructible_without_prototype"),
         ]
     }
 
@@ -2178,7 +2178,7 @@ impl WasmTranslator {
         let mut result = self.translate_function_body(name, params, body, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
-        result.push(W::call("$fs_nonconstructible"));
+        result.push(W::call("$fs_nonconstructible_without_prototype"));
         result
     }
 
@@ -2571,7 +2571,7 @@ impl WasmTranslator {
                 false,
             ),
             ..bind_instructions,
-            W::call("$fs_nonconstructible"),
+            W::call("$fs_nonconstructible_without_prototype"),
         ]
     }
 

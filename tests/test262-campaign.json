@@ -90,6 +90,7 @@
         "computed class methods and accessors use string or symbol property keys and non-enumerable own descriptors",
         "Bound function invocation and construction with bound arguments, receiver and new.target",
         "lazy function length metadata for ordinary, arrow, method, generator, async and bound functions",
+        "ordinary and generator function prototype descriptors, with no own prototype on arrow, async and method functions",
         "for-in and for-of lexical head TDZ, per-iteration bindings and scope restoration",
         "three-clause lexical loop TDZ, per-iteration let environments and completion cleanup",
         "nonlexical three-clause loop scope cleanup on continue, break and exceptions",
