@@ -20,6 +20,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("log10", "hostLog10", vec![T::F64], T::F64),
         ("exp", "hostExp", vec![T::F64], T::F64),
         ("cbrt", "hostCbrt", vec![T::F64], T::F64),
+        ("atan2", "hostAtan2", vec![T::F64, T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         (
             "format",
@@ -52,7 +53,14 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         function.add_result(T::Anyref);
         let math_builtin = matches!(
             name,
-            "random" | "log" | "log2" | "log10" | "exp" | "cbrt" | "pow"
+            "random"
+                | "log"
+                | "log2"
+                | "log10"
+                | "exp"
+                | "cbrt"
+                | "atan2"
+                | "pow"
         );
         if math_builtin {
             function.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
@@ -263,6 +271,14 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
     )?;
     linker.func_wrap(
         "ferroscript:js",
+        "atan2",
+        |mut caller: Caller<'_, crate::host::Host>, y: f64, x: f64| {
+            caller.data_mut().import_calls += 1;
+            ecmascript_atan2(y, x)
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
         "sqrt",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
@@ -313,6 +329,51 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         },
     )?;
     Ok(())
+}
+
+fn ecmascript_atan2(y: f64, x: f64) -> f64 {
+    use std::f64::consts::PI;
+
+    if y.is_nan() || x.is_nan() {
+        return f64::NAN;
+    }
+    let negative_y = y.is_sign_negative();
+    let signed = |magnitude: f64| {
+        if negative_y {
+            -magnitude
+        } else {
+            magnitude
+        }
+    };
+    if y == 0.0 {
+        return if x.is_sign_negative() {
+            signed(PI)
+        } else {
+            y
+        };
+    }
+    if x == 0.0 {
+        return signed(PI / 2.0);
+    }
+    if y.is_infinite() {
+        return if x.is_infinite() {
+            signed(if x.is_sign_negative() {
+                3.0 * PI / 4.0
+            } else {
+                PI / 4.0
+            })
+        } else {
+            signed(PI / 2.0)
+        };
+    }
+    if x.is_infinite() {
+        return if x.is_sign_negative() {
+            signed(PI)
+        } else {
+            signed(0.0)
+        };
+    }
+    y.atan2(x)
 }
 
 // Exact binary64 -> decimal rounding. ECMAScript breaks ties toward the larger
