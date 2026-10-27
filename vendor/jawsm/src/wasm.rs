@@ -4780,6 +4780,15 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("trimLeft"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(object, data!("trimRight"), Property { value: trim_end, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
+            set_property(object, data!("isWellFormed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_isWellFormed, null), data!("isWellFormed"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("toWellFormed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_toWellFormed, null), data!("toWellFormed"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("substring"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_substring, null), data!("substring"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -5301,6 +5310,64 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(end_argument, null) { end = fs_slice_position(fs_indexed_integer(end_argument), length); }
             if end < start { end = start; }
             return fs_indexed_slice(text, start, end, length);
+        }
+
+        // The first malformed UTF-16 code unit, or length when all are paired.
+        fn fs_first_unpaired_surrogate(text: anyref, length: i32) -> i32 {
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = fs_regex_string_code(text, i);
+                if code >= 0xd800 && code <= 0xdbff {
+                    if i + 1 >= length { return i; }
+                    let next: i32 = fs_regex_string_code(text, i + 1);
+                    if next < 0xdc00 || next > 0xdfff { return i; }
+                    i += 2;
+                } else {
+                    if code >= 0xdc00 && code <= 0xdfff { return i; }
+                    i += 1;
+                }
+            }
+            return length;
+        }
+
+        fn String_isWellFormed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            return new_boolean(fs_first_unpaired_surrogate(text, length) == length);
+        }
+
+        fn String_toWellFormed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let first: i32 = fs_first_unpaired_surrogate(text, length);
+            if first == length { return text; }
+            let output: I32Array = [0; length];
+            if ref_test!(text, String) {
+                let source: String = text as String;
+                array_copy(I32Array, I32Array, output, 0, source.data, 0, length);
+            } else {
+                let j: i32 = 0;
+                while j < length { output[j] = fs_regex_string_code(text, j); j += 1; }
+            }
+            let i: i32 = first;
+            while i < length {
+                let code: i32 = output[i];
+                if code >= 0xd800 && code <= 0xdbff {
+                    let paired: i32 = 0;
+                    if i + 1 < length {
+                        let next: i32 = output[i + 1];
+                        if next >= 0xdc00 && next <= 0xdfff { paired = 1; }
+                    }
+                    if paired != 0 { i += 2; }
+                    else { output[i] = 0xfffd; i += 1; }
+                } else {
+                    if code >= 0xdc00 && code <= 0xdfff { output[i] = 0xfffd; }
+                    i += 1;
+                }
+            }
+            return String { data: output, length: length };
         }
 
         fn String_substring(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
