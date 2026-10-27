@@ -166,6 +166,7 @@ jobs:
           output="target/test262-shard-${shard_index}"
           python3 scripts/test262.py \
             --fetch --adapter structured --engines ferro \
+            --prepared-manifest target/test262-manifest \
             --ferro "$(pwd)/target/test262-cli/ferroscript" \
             --output "$output" --scopes $TEST262_SCOPES \
             --sample-per-group "${{ needs.prepare.outputs.sample_per_group }}" \

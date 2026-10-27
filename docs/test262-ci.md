@@ -25,6 +25,13 @@ workflow emits an incomplete report with no pass-rate claim. Reports label the
 selection as either a full pinned inventory or a cap-1 sample; sample results
 are not described as a full-suite pass rate.
 
+Workers reuse the prepared manifest's hashed inventory and selection. They
+still verify and extract the pinned archive, confirm the manifest's runner,
+pin, grouping, selection, and inventory snapshots, and verify the selected
+test sources and extracted harness hashes. This skips repeated Test262 frontmatter parsing and inventory
+construction in every shard while preserving the aggregate's independent
+manifest and shard checks.
+
 Push runs automatically select the newest successful push run on the same
 branch whose commit is a verified ancestor and whose summary artifact is
 available. This can fall back past a parent commit whose run is still queued or

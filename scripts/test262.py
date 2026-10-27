@@ -84,7 +84,7 @@ def dump(path, value):
     temporary.replace(path)
 
 
-def fetch(download=True):
+def fetch(download=True, verify_files=True):
     """Verify the archive and extract only the pinned checkout, preserving bytes."""
     archive = ROOT / 'target/tools' / ('test262-' + PIN['revision'][:8] + '.tar.gz')
     archive.parent.mkdir(parents=True, exist_ok=True)
@@ -107,12 +107,13 @@ def fetch(download=True):
             bundle.extractall(SUITE.parent, filter='data')
         # Do not trust an existing checkout just because its directory is named
         # after a revision. Check all upstream files against the verified archive.
-        for member in members:
-            if member.isfile():
-                path = SUITE.parent / member.name
-                with bundle.extractfile(member) as source:
-                    if not path.is_file() or file_hash(path) != digest(source.read()):
-                        raise ValueError(f'modified/missing pinned suite file: {path}')
+        if verify_files:
+            for member in members:
+                if member.isfile():
+                    path = SUITE.parent / member.name
+                    with bundle.extractfile(member) as source:
+                        if not path.is_file() or file_hash(path) != digest(source.read()):
+                            raise ValueError(f'modified/missing pinned suite file: {path}')
     return SUITE
 
 
@@ -577,6 +578,65 @@ def harness_hashes(suite, selected):
     return {str(path.relative_to(root)): file_hash(path) for path in sorted(paths)}
 
 
+def prepared_snapshot_hash(report, name):
+    matches = {value for path, value in report.get('hashes', {}).items()
+               if Path(path).name == name}
+    if len(matches) != 1:
+        raise ValueError(f'prepared manifest has missing/ambiguous {name} hash')
+    return next(iter(matches))
+
+
+def load_prepared_manifest(directory, args):
+    """Load the already validated inventory selection without reparsing metadata."""
+    directory = Path(directory)
+    report_path = directory / 'report.json'
+    report = json.loads(report_path.read_text())
+    settings = report.get('settings', {})
+    if not report.get('complete') or not settings.get('inventory_only'):
+        raise ValueError('prepared manifest must be a complete inventory-only run')
+    if settings.get('shard_count', 1) != 1 or settings.get('shard_index', 0) != 0:
+        raise ValueError('prepared manifest must contain the complete unsharded selection')
+    if settings.get('engines') != ['ferro'] or settings.get('adapter') != 'structured':
+        raise ValueError('prepared manifest must use structured Ferro inventory')
+    if report.get('pin') != PIN:
+        raise ValueError('prepared manifest Test262 pin mismatch')
+    for name in ('runner.py', 'pin.json', 'test262_groups.py', 'inventory.jsonl', 'selection.json'):
+        path = directory / name
+        if not path.is_file() or stream_file_hash(path) != prepared_snapshot_hash(report, name):
+            raise ValueError(f'prepared manifest {name} checksum mismatch')
+    if (directory / 'runner.py').read_bytes() != Path(__file__).read_bytes():
+        raise ValueError('prepared manifest runner differs from current runner')
+    if (directory / 'pin.json').read_bytes() != PIN_PATH.read_bytes():
+        raise ValueError('prepared manifest pin snapshot differs from current pin')
+    groups_path = Path(__file__).with_name('test262_groups.py')
+    if (directory / 'test262_groups.py').read_bytes() != groups_path.read_bytes():
+        raise ValueError('prepared manifest grouping snapshot differs from current code')
+    if report.get('adapter_sha256') != adapter_hash(Path(__file__).read_text()):
+        raise ValueError('prepared manifest adapter implementation differs from current runner')
+    for key, actual in (('scopes', args.scopes), ('sample_per_group', args.sample_per_group),
+                        ('seed', args.seed), ('group', args.group), ('path', args.path),
+                        ('jobs', args.jobs), ('timeout', args.timeout)):
+        if settings.get(key) != actual:
+            raise ValueError(f'prepared manifest setting mismatch for {key}')
+    selection = json.loads((directory / 'selection.json').read_text())
+    variants_count = sum(len(entry['variants']) for entry in selection)
+    if (len(selection) != report.get('selected_files') or
+            variants_count != report.get('selected_variants_per_engine')):
+        raise ValueError('prepared manifest selection denominator mismatch')
+    return report, selection
+
+
+def verify_selected_sources(suite, selected):
+    """Check worker inputs against the authenticated manifest without hashing unrelated files."""
+    root = suite.resolve()
+    for entry in selected:
+        path = (suite / 'test' / entry['path']).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError(f'invalid/missing selected Test262 source: {entry["path"]}')
+        if stream_file_hash(path) != entry['sha256']:
+            raise ValueError(f'selected Test262 source checksum mismatch: {entry["path"]}')
+
+
 def previous_harness_hashes(report):
     """Extract the helper snapshot from current or pre-snapshot reports."""
     if 'harness_hashes' in report:
@@ -705,6 +765,8 @@ def main():
     p.add_argument('--inventory-only', action='store_true')
     p.add_argument('--adapter', choices=['legacy', 'structured'], default='structured', help='structured requires the test262 CLI entrypoint; legacy preserves earlier baselines')
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--prepared-manifest', type=Path,
+                   help='reuse a verified inventory-only manifest instead of reparsing Test262 metadata')
     p.add_argument('--engines', nargs='+', choices=['ferro', 'quickjs'], default=['ferro'])
     p.add_argument('--reuse-results', type=Path, help='reuse completed matching results from an earlier/interrupted run')
     p.add_argument('--merge-results', nargs='+', type=Path, default=[], help='merge disjoint completed shards; execute any remaining selected cases')
@@ -730,32 +792,54 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():
         p.error('choose a fresh output directory')
-    suite = fetch(download=args.fetch)
+    suite = fetch(download=args.fetch, verify_files=args.prepared_manifest is None)
     if not suite.is_dir():
         p.error('pinned suite missing; use --fetch')
     started = time.time()
-    entries = inventory(suite)
-    selected = select(entries, args.scopes, args.sample_per_group, args.seed, args.path)
-    if args.group:
-        selected = [e for e in selected if e['work_group'] in args.group]
+    manifest_report = None
+    if args.prepared_manifest:
+        manifest_report, entries = load_prepared_manifest(args.prepared_manifest, args)
+        selected = entries
+    else:
+        entries = inventory(suite)
+        selected = select(entries, args.scopes, args.sample_per_group, args.seed, args.path)
+        if args.group:
+            selected = [e for e in selected if e['work_group'] in args.group]
     selected = shard(selected, args.shard_index, args.shard_count)
     if not selected:
         p.error('no selected tests')
-    with (out / 'inventory.jsonl').open('w') as file:
-        for entry in entries:
-            file.write(json.dumps(entry) + '\n')
+    if manifest_report is not None:
+        verify_selected_sources(suite, selected)
+    if manifest_report is None:
+        with (out / 'inventory.jsonl').open('w') as file:
+            for entry in entries:
+                file.write(json.dumps(entry) + '\n')
+    else:
+        manifest_inventory = Path(args.prepared_manifest) / 'inventory.jsonl'
+        if args.inventory_only:
+            shutil.copyfile(manifest_inventory, out / 'inventory.jsonl')
+        else:
+            try:
+                os.link(manifest_inventory, out / 'inventory.jsonl')
+            except OSError:
+                # Different filesystems cannot share a hard link; keep the
+                # report snapshot path local to the shard in that case.
+                shutil.copyfile(manifest_inventory, out / 'inventory.jsonl')
     dump(out / 'selection.json', selected)
     (out / 'runner.py').write_bytes(Path(__file__).read_bytes())
     (out / 'pin.json').write_bytes(PIN_PATH.read_bytes())
     groups_path = Path(__file__).with_name('test262_groups.py')
     (out / groups_path.name).write_bytes(groups_path.read_bytes())
+    inventory_path = out / 'inventory.jsonl'
     hashes = {str(PIN_PATH): file_hash(PIN_PATH), str(Path(__file__)): file_hash(__file__),
               str(out / 'runner.py'): file_hash(out / 'runner.py'), str(out / 'pin.json'): file_hash(out / 'pin.json'),
-              str(out / 'inventory.jsonl'): file_hash(out / 'inventory.jsonl'),
+              str(inventory_path): file_hash(inventory_path),
               str(out / 'selection.json'): file_hash(out / 'selection.json')}
     hashes[str(groups_path)] = file_hash(groups_path)
     hashes[str(out / groups_path.name)] = file_hash(out / groups_path.name)
-    helpers = harness_hashes(suite, selected)
+    helpers = harness_hashes(suite, entries if manifest_report is not None else selected)
+    if manifest_report is not None and helpers != manifest_report.get('harness_hashes'):
+        raise ValueError('prepared manifest harness files differ from extracted pinned suite')
     for name, value in helpers.items():
         hashes[str((suite / 'harness' / name).resolve())] = value
     binaries = {'ferro': args.ferro.resolve(), 'quickjs': args.quickjs.resolve()}
@@ -785,9 +869,12 @@ def main():
               'started_unix': started, 'hashes': hashes, 'adapter_sha256': adapter_hash(Path(__file__).read_text()),
               'reused_variants': reused_count,
               'reused_integrity': dict(reused_integrity),
-              'harness_hashes': helpers, 'inventory_files': len(entries),
-              'inventory_scopes': dict(Counter(e['scope'] for e in entries)),
-              'inventory_metadata_errors': [e for e in entries if 'metadata_error' in e],
+              'harness_hashes': helpers,
+              'inventory_files': (manifest_report['inventory_files'] if manifest_report else len(entries)),
+              'inventory_scopes': (manifest_report['inventory_scopes'] if manifest_report else
+                                   dict(Counter(e['scope'] for e in entries))),
+              'inventory_metadata_errors': (manifest_report['inventory_metadata_errors'] if manifest_report else
+                                            [e for e in entries if 'metadata_error' in e]),
               'selected_files': len(selected), 'selected_variants_per_engine': sum(len(e['variants']) for e in selected),
               'work_groups': {group: {'title': title,
                   'files': sum(e['work_group'] == group for e in selected),
@@ -802,7 +889,7 @@ def main():
                   'Each variant/engine is a fresh process. Resource usage is per-process peak, not live guest memory.',
                   'Parallel conformance execution is not a performance benchmark.'], 'engines': {}}
     dump(out / 'report.json', report)
-    print(f'Inventory: {len(entries)} files; selected {len(selected)} files / {report["selected_variants_per_engine"]} variants per engine', flush=True)
+    print(f'Inventory: {report["inventory_files"]} files; selected {len(selected)} files / {report["selected_variants_per_engine"]} variants per engine', flush=True)
     if not args.inventory_only:
         time_tool = shutil.which('time')
         if not time_tool:

@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
@@ -10,6 +11,11 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/test262-report.py'
 SPEC = importlib.util.spec_from_file_location('test262_report', SCRIPT)
 test262_report = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(test262_report)
+RUNNER_SCRIPT = SCRIPT.with_name('test262.py')
+sys.path.insert(0, str(RUNNER_SCRIPT.parent))
+RUNNER_SPEC = importlib.util.spec_from_file_location('test262_runner', RUNNER_SCRIPT)
+test262_runner = importlib.util.module_from_spec(RUNNER_SPEC)
+RUNNER_SPEC.loader.exec_module(test262_runner)
 
 
 def digest(data):
@@ -83,7 +89,7 @@ class ReportFixture:
             'engines': ['ferro'],
             'adapter': 'structured',
             'scopes': ['core'],
-            'sample_per_group': 0,
+            'sample_per_group': 1,
             'seed': 'seed-v1',
             'timeout': 90.0,
             'group': [],
@@ -150,7 +156,7 @@ class ReportFixture:
                 'engines': ['ferro'],
                 'adapter': 'structured',
                 'scopes': ['core'],
-                'sample_per_group': 0,
+                'sample_per_group': 1,
                 'seed': 'seed-v1',
                 'timeout': 90.0,
                 'group': [],
@@ -207,6 +213,7 @@ class Test262ReportTests(unittest.TestCase):
             manifest_report_path = fixture.manifest / 'report.json'
             manifest_report = json.loads(manifest_report_path.read_text())
             manifest_report['settings']['path'] = ['test/language/selected']
+            manifest_report['settings']['sample_per_group'] = 0
             manifest_report_path.write_text(json.dumps(manifest_report))
 
             _, markdown = fixture.aggregate()
@@ -225,6 +232,89 @@ class Test262ReportTests(unittest.TestCase):
             self.assertEqual(report['missing_variants'], 2)
             self.assertIn('INCOMPLETE', markdown)
 
+
+class PreparedManifestTests(unittest.TestCase):
+    def make_manifest(self, root):
+        root = Path(root)
+        groups_path = RUNNER_SCRIPT.with_name('test262_groups.py')
+        snapshots = {
+            'runner.py': RUNNER_SCRIPT.read_bytes(),
+            'pin.json': test262_runner.PIN_PATH.read_bytes(),
+            'test262_groups.py': groups_path.read_bytes(),
+            'inventory.jsonl': b'{"path":"language/example.js"}\n',
+        }
+        selection = [{
+            'path': 'language/example.js', 'sha256': digest(b'example'),
+            'category': 'language/example', 'scope': 'core', 'flags': [],
+            'features': [], 'includes': [], 'negative': None,
+            'variants': ['sloppy'], 'work_group': 'other',
+        }]
+        (root / 'selection.json').write_text(json.dumps(selection, sort_keys=True) + '\n')
+        hashes = {}
+        for name, content in snapshots.items():
+            (root / name).write_bytes(content)
+            hashes[str(root / name)] = digest(content)
+        hashes[str(root / 'selection.json')] = digest((root / 'selection.json').read_bytes())
+        settings = {
+            'inventory_only': True, 'engines': ['ferro'], 'adapter': 'structured',
+            'scopes': ['core'], 'sample_per_group': 1, 'seed': 'seed-v1',
+            'timeout': 90.0, 'group': [], 'path': [], 'jobs': 2,
+            'shard_count': 1, 'shard_index': 0,
+        }
+        report = {
+            'complete': True, 'pin': test262_runner.PIN, 'settings': settings,
+            'hashes': hashes, 'adapter_sha256': test262_runner.adapter_hash(RUNNER_SCRIPT.read_text()),
+            'inventory_files': 1, 'inventory_scopes': {'core': 1},
+            'inventory_metadata_errors': [], 'selected_files': 1,
+            'selected_variants_per_engine': 1,
+        }
+        (root / 'report.json').write_text(json.dumps(report))
+        return settings
+
+    def test_prepared_manifest_loads_without_metadata_inventory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = self.make_manifest(temporary)
+            args = type('Args', (), settings)()
+            report, selection = test262_runner.load_prepared_manifest(temporary, args)
+            self.assertTrue(report['complete'])
+            self.assertEqual([entry['path'] for entry in selection], ['language/example.js'])
+
+    def test_prepared_manifest_rejects_corrupt_inventory_and_setting_mismatch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = self.make_manifest(temporary)
+            args = type('Args', (), settings)()
+            (Path(temporary) / 'inventory.jsonl').write_text('corrupt')
+            with self.assertRaisesRegex(ValueError, 'inventory.jsonl checksum mismatch'):
+                test262_runner.load_prepared_manifest(temporary, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = self.make_manifest(temporary)
+            args = type('Args', (), {**settings, 'seed': 'other-seed'})()
+            with self.assertRaisesRegex(ValueError, 'setting mismatch for seed'):
+                test262_runner.load_prepared_manifest(temporary, args)
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = self.make_manifest(temporary)
+            report_path = Path(temporary) / 'report.json'
+            report = json.loads(report_path.read_text())
+            report['settings']['shard_count'] = 2
+            report_path.write_text(json.dumps(report))
+            args = type('Args', (), settings)()
+            with self.assertRaisesRegex(ValueError, 'complete unsharded selection'):
+                test262_runner.load_prepared_manifest(temporary, args)
+
+    def test_selected_source_hash_is_checked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            suite = Path(temporary) / 'suite'
+            source = suite / 'test' / 'language' / 'example.js'
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b'example')
+            entry = {'path': 'language/example.js', 'sha256': digest(b'example')}
+            test262_runner.verify_selected_sources(suite, [entry])
+            source.write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'source checksum mismatch'):
+                test262_runner.verify_selected_sources(suite, [entry])
+
+
+class Test262ReportIntegrityTests(unittest.TestCase):
     def test_corrupt_completed_results_are_rejected_as_a_missing_shard(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = ReportFixture(temporary)
