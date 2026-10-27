@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import html
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -19,6 +20,15 @@ def sha(path):
         for chunk in iter(lambda: source.read(1024 * 1024), b''):
             hasher.update(chunk)
     return hasher.hexdigest()
+
+
+def snapshot_binary_hash(hashes, setting):
+    """Find the recorded executable even if its original path is now a symlink."""
+    path = Path(setting)
+    for candidate in (str(path.resolve()), os.path.abspath(path)):
+        if candidate in hashes:
+            return hashes[candidate]
+    raise ValueError('recorded executable path missing from report')
 
 
 def record(directory, label, reference, source_revision=None):
@@ -62,7 +72,7 @@ def record(directory, label, reference, source_revision=None):
     counts = dict(counts)
     if counts != engine['statuses']:
         raise ValueError('report counts disagree with raw results')
-    binary = str(Path(report['settings']['ferro']).resolve())
+    binary_hash = snapshot_binary_hash(report['hashes'], report['settings']['ferro'])
     series = {'pin':report['pin']['revision'], 'selection':sha(directory/'selection.json'),
               'adapter':report['adapter_sha256'], 'protocol':report['settings'].get('adapter','legacy'),
               'timeout':report['settings']['timeout']}
@@ -75,7 +85,7 @@ def record(directory, label, reference, source_revision=None):
         'source_revision': source_revision or ('pre-git' if reference else 'introducing-commit'),
         'recorded_utc':datetime.now(timezone.utc).isoformat(), 'series':series,
         'report':str(directory.relative_to(ROOT)) if directory.is_relative_to(ROOT) else str(directory),
-        'binary_sha256':report['hashes'][binary],
+        'binary_sha256':binary_hash,
         'result_integrity':'sha256' if result_digest is not None and not origins['legacy-unhashed'] else 'legacy-unhashed',
         'files':engine['files'], 'variants':engine['variants'],
         'statuses':counts, 'positive':engine['breakdown']['phase'].get('positive',{}),

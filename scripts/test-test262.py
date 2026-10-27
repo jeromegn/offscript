@@ -12,6 +12,9 @@ import unittest
 spec = importlib.util.spec_from_file_location('runner', Path(__file__).with_name('test262.py'))
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
+progress_spec = importlib.util.spec_from_file_location('progress', Path(__file__).with_name('test262-progress.py'))
+progress = importlib.util.module_from_spec(progress_spec)
+progress_spec.loader.exec_module(progress)
 
 
 def process(phase='compile', code=0, stdout='', stderr='', timeout=False):
@@ -260,6 +263,29 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'completed results changed'):
                 r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
                                 'structured', helpers)
+
+    def test_reuse_accepts_relocated_executable_only_when_hash_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, executable, selected, helpers, report = self._reuse_fixture(root)
+            relocated = root / 'relocated'; executable.rename(relocated)
+            executable.symlink_to(relocated)
+            rows = r.reuse_results(old, selected, ['ferro'], {'ferro': relocated}, 60, {},
+                                   'structured', helpers)
+            self.assertEqual(len(rows), 1)
+            relocated.write_bytes(b'different executable')
+            with self.assertRaisesRegex(ValueError, 'different executable'):
+                r.reuse_results(old, selected, ['ferro'], {'ferro': relocated}, 60, {},
+                                'structured', helpers)
+
+    def test_progress_finds_recorded_hash_after_checkpoint_relocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); original = root / 'ferro'; original.write_bytes(b'checkpoint')
+            hashes = {str(original): progress.sha(original)}
+            relocated = root / 'elsewhere'; original.rename(relocated); original.symlink_to(relocated)
+            self.assertEqual(progress.snapshot_binary_hash(hashes, str(original)), hashes[str(original)])
+            with self.assertRaisesRegex(ValueError, 'missing from report'):
+                progress.snapshot_binary_hash({}, str(original))
 
     def test_reuse_legacy_harness_hashes_and_raw_modes(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -576,6 +576,15 @@ def previous_harness_hashes(report):
     return result
 
 
+def snapshot_binary_hash(hashes, setting):
+    """Find the recorded executable even if its original path is now a symlink."""
+    path = Path(setting)
+    for candidate in (str(path.resolve()), os.path.abspath(path)):
+        if candidate in hashes:
+            return hashes[candidate]
+    raise ValueError('recorded executable path missing from report')
+
+
 def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy', current_harness=None):
     previous = previous.resolve()
     old = json.loads((previous / 'report.json').read_text())
@@ -595,8 +604,8 @@ def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, a
     if result_digest is not None and stream_file_hash(previous / 'results.jsonl') != result_digest:
         raise ValueError('previous completed results changed')
     for engine in engines:
-        old_binary = str(Path(old['settings'][engine]).resolve())
-        if stream_file_hash(binaries[engine]) != old['hashes'].get(old_binary):
+        old_hash = snapshot_binary_hash(old['hashes'], old['settings'][engine])
+        if stream_file_hash(binaries[engine]) != old_hash:
             raise ValueError('cannot reuse results from a different executable')
     for filename in ('report.json', 'runner.py', 'results.jsonl'):
         hashes[str(previous / filename)] = stream_file_hash(previous / filename)
