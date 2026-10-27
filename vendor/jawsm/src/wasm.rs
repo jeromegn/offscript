@@ -684,8 +684,10 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("from"),
                 create_property_function(global_scope as Scope, Array_from, null));
 
-            set_property(constructor, data!("isArray"),
-                create_property_function(global_scope as Scope, Array_isArray, null));
+            set_property(constructor, data!("isArray"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_isArray, null), data!("isArray"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
 
         fn setup_symbol_constructor(symbol_constructor: Function) {
@@ -801,10 +803,20 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             let result: i31ref;
-            if ref_test!(first_argument_or_null(arguments), Array) {
+            let value: anyref = first_argument_or_null(arguments);
+            if ref_test!(value, Array) {
                 result = 1 as i31ref;
                 return result;
+            }
+            // The intrinsic Array.prototype currently uses Object storage, but
+            // its observable IsArray result is true.
+            if ref_test!(value, Object) && !ref_test!(global_array_prototype, null) {
+                if (value as Object) == (global_array_prototype as Object) {
+                    result = 1 as i31ref;
+                    return result;
+                }
             }
 
             result = 0 as i31ref;
