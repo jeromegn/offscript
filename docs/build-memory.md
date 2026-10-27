@@ -1,0 +1,54 @@
+# Build memory
+
+`scripts/cargo-memory-guard.sh` runs the pinned Cargo wrapper in a Linux
+systemd user scope. By default the scope is limited to 8 GiB of memory and no
+swap, and Cargo uses four jobs. Set `FERROSCRIPT_CARGO_MEMORY_MAX`,
+`FERROSCRIPT_CARGO_SWAP_MAX`, or `CARGO_BUILD_JOBS` to override these defaults.
+The script requires a working `systemd-run --user`; it fails rather than
+silently running without a limit. A build exceeding the limit can be killed.
+The limit applies to one invocation and its children, so separate invocations
+still need a shared concurrency budget.
+
+For conformance development, use the debug profile and a target directory on
+the larger filesystem. Run only one build group at a time, and cap test
+concurrency separately, for example:
+
+```sh
+RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' \
+  CARGO_TARGET_DIR=/data/ferroscript-target \
+  RUST_TEST_THREADS=1 scripts/cargo-memory-guard.sh test --test conformance
+```
+
+## Investigation, 2026-10-27
+
+Two unguarded, concurrent release builds were started during conformance work.
+The kernel killed rustc processes whose anonymous RSS had reached approximately
+39.8 GiB and 42.8 GiB. The second compiler was using a JAWSM release target;
+both targets had JAWSM compilation in flight. The full Test262 sweep and other
+builds contributed memory pressure. The project release profile uses ThinLTO,
+while the dev profile already disables debug information.
+
+In an isolated experiment with an uncommitted string-method change, a complete
+release CLI built successfully in an 8 GiB, no-swap scope using three Cargo
+jobs, these overrides, and the existing partially populated target directory:
+
+```sh
+CARGO_BUILD_JOBS=3 NIX_HARDENING_ENABLE='' \
+  CARGO_TARGET_DIR=/data/ferro-string-html-target \
+  scripts/cargo-memory-guard.sh build --release --bin ferroscript \
+  --config 'profile.release.package.jawsm.opt-level=0' \
+  --config 'profile.release.lto=false'
+```
+
+The build took 2m44s. Systemd reported a 7.9 GiB group peak, including the
+build's children and cgroup-accounted memory. A rustc wrapper measured the
+JAWSM compiler process at 6,610,972 KiB maximum RSS. The resulting CLI ran the
+`parse-int.js` smoke test. The two profile changes were tested together, not
+independently, and this is not a runtime-performance or full-conformance
+comparison. They are not the project's default release settings.
+
+JAWSM's `wasm!` invocation generates Rust code that constructs the entire
+runtime module in one function. Splitting that generated builder, or encoding
+the generated module more compactly, may reduce the large compiler workload;
+that architectural hypothesis requires a measured implementation and checks
+that generated Wasm behavior is preserved.
