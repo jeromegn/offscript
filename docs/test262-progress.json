@@ -6187,5 +6187,73 @@
     "files_all_variants_pass": 4,
     "introducing_commit": "0066b1a202af84c1dbb78ca9469a20bc4e77fdc5",
     "source_commit": "d9e174204baded60ed3334c40e8387be2216dd97"
+  },
+  {
+    "id": "72876b1d9dd982b479387c9131ea6eb9957ae0f719014ba2e2d1e0e49044655a",
+    "label": "Iterator next lookup before",
+    "reference_only": false,
+    "source_revision": "08f47f6fb1362f5c78eb6b54526dfebcf5f93661",
+    "recorded_utc": "2026-10-27T00:26:22.452808+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "bc976bbbc0752a4782ab81fcecc1216c8a59f4944de786550f9ff976de00cea0",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-iterator-next-before",
+    "binary_sha256": "5fb328cd70b0f6be98db9894db0ca9071c1d207d09c45433f0b3808ee4f18035",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "pass": 20,
+      "runtime-failure": 2,
+      "unsupported-compiler": 2,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "pass": 20,
+      "runtime-crash": 2,
+      "runtime-failure": 2,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "f929f8026b67a1fee0f0d9b06d81d7c0065feaf1",
+    "source_commit": "08f47f6fb1362f5c78eb6b54526dfebcf5f93661"
+  },
+  {
+    "id": "c153b329250d3cfab86f4410559ae08e07827345f246b67c93f1e8fdd707501c",
+    "label": "Iterator next lookup",
+    "reference_only": false,
+    "source_revision": "6863f497d4695cc901c0d12a730d703d12dc5d2c",
+    "recorded_utc": "2026-10-27T00:26:22.490216+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "bc976bbbc0752a4782ab81fcecc1216c8a59f4944de786550f9ff976de00cea0",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-iterator-next-after",
+    "binary_sha256": "6cdc5aec6b6f228bf5ce6d6a8ea2ef59b992fc030d1abd3c8296783cc73eba61",
+    "result_integrity": "sha256",
+    "files": 13,
+    "variants": 26,
+    "statuses": {
+      "pass": 22,
+      "unsupported-compiler": 2,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "pass": 22,
+      "runtime-crash": 2,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": "f929f8026b67a1fee0f0d9b06d81d7c0065feaf1",
+    "source_commit": "6863f497d4695cc901c0d12a730d703d12dc5d2c"
   }
 ]
