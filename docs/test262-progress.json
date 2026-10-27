@@ -14214,7 +14214,7 @@
       "runtime-failure": 16
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "e07941ec63047ac6a9929fce636a4aff29500625",
     "source_commit": "63e064c21f95fb0314bad6ef01c0d51392b25c89"
   },
   {
@@ -14243,6 +14243,70 @@
       "pass": 22
     },
     "files_all_variants_pass": 12,
+    "introducing_commit": "e07941ec63047ac6a9929fce636a4aff29500625",
+    "source_commit": "e07941ec63047ac6a9929fce636a4aff29500625"
+  },
+  {
+    "id": "fd91310f44b59f5e2d6889f4ed26c9a593b3498965c280670677c4ed6ecd6557",
+    "label": "Set.isDisjointFrom baseline",
+    "reference_only": false,
+    "source_revision": "e07941ec63047ac6a9929fce636a4aff29500625",
+    "recorded_utc": "2026-10-27T22:47:56.664364+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "98aed3e48a151c49329f831ea0bf968bf8751c25d8c487f61469be7651629d11",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-disjoint-baseline",
+    "binary_sha256": "f3e383fbee259c938d4cdf8254264a07f3b120ec2c9918c9018502f6b2227797",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "runtime-failure": 36,
+      "pass": 10,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 36,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": null,
+    "source_commit": "e07941ec63047ac6a9929fce636a4aff29500625"
+  },
+  {
+    "id": "c25f074d6a911695075793d228e919921c5e6bd943c7644f311f15177e2ff202",
+    "label": "Set.isDisjointFrom",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T22:47:59.441486+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "98aed3e48a151c49329f831ea0bf968bf8751c25d8c487f61469be7651629d11",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-disjoint-after",
+    "binary_sha256": "ead7f99e32025495ace1437a8a2c72d8621f3dfbcfe010fab0eb51df87bc26eb",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "pass": 46,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "pass": 46,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 23,
     "introducing_commit": null,
     "source_commit": null
   }
