@@ -8182,5 +8182,67 @@
     "files_all_variants_pass": 1,
     "introducing_commit": "77624745a06a8867071eb9a7c2423294e3d3a5b1",
     "source_commit": "85bfce7918cb94b23cdee965c31021102db9667e"
+  },
+  {
+    "id": "8cd6c09e0201ca76af9343d722f3df3060e5a9e5966478112265d1c2336c1fc1",
+    "label": "BigInt Number comparison before",
+    "reference_only": false,
+    "source_revision": "4d85081935bbe180e0fe6e36ff8c5a108049c70d",
+    "recorded_utc": "2026-10-27T02:34:29.758060+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d3cac810124cb2f0d2763e088dcef50b8a194634e492df6112d7e15630ac8f03",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-async-conformance/test262-comparison-before",
+    "binary_sha256": "28ee213c698d5624a50cae81822ef39ffbebee1cf9e4ac6bd3b0e733f76019bb",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "runtime-failure": 28,
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 28
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "02ae45c771bfe26a13c563b73c8b49a2f0c85c61",
+    "source_commit": "4d85081935bbe180e0fe6e36ff8c5a108049c70d"
+  },
+  {
+    "id": "45bb5ab3269c5c0fe5329e83498aaf6f2cbd6bebe176873a741317c3525ef3de",
+    "label": "BigInt Number comparison",
+    "reference_only": false,
+    "source_revision": "99a99463f1ef255209cb1e49df973435e53d8f09",
+    "recorded_utc": "2026-10-27T02:34:32.177009+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d3cac810124cb2f0d2763e088dcef50b8a194634e492df6112d7e15630ac8f03",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-async-conformance/test262-comparison-after",
+    "binary_sha256": "4b515a06039c178af72f929ee561fba42a6e2b1e7ada4447824271ffc2623587",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "runtime-failure": 2,
+      "pass": 28
+    },
+    "positive": {
+      "pass": 28,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 14,
+    "introducing_commit": "02ae45c771bfe26a13c563b73c8b49a2f0c85c61",
+    "source_commit": "99a99463f1ef255209cb1e49df973435e53d8f09"
   }
 ]
