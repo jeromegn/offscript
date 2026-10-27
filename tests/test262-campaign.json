@@ -239,7 +239,8 @@
         "Float32Array and Float64Array views with IEEE storage and same-type NaN payload-preserving copies",
         "BigInt64Array and BigUint64Array views with 64-bit wrapping, shared buffers and content-type checks",
         "TypedArray.prototype.set with ordered coercion, overlapping copies and numeric/BigInt content checks",
-        "Uint8ClampedArray with ties-to-even conversion and shared byte views"
+        "Uint8ClampedArray with ties-to-even conversion and shared byte views",
+        "DataView Float16 reads and writes with direct binary64 rounding, endian handling and resize checks"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",

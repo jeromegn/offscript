@@ -13145,6 +13145,66 @@
         "unsupported-compiler": 32
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "ce8443896d790ed7accd8641922207bb8d555f41445bea32dcd3f9397d632acc",
+      "label": "DataView Float16 baseline",
+      "reference_only": false,
+      "source_revision": "a4ab46b756cfde7a5c785120d1ec90a9bed5048b",
+      "recorded_utc": "2026-10-27T22:30:06.225399+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "3c1a2b1ea964af11e722e693702d6dcfd2ebae74234fca289d2029f156b38f62",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-dataview-f16-baseline",
+      "binary_sha256": "bb1e748c5e3901b5556f868f246c66c31d3a432bbf26b2cde3f6fe9e544aa470",
+      "result_integrity": "sha256",
+      "files": 44,
+      "variants": 88,
+      "statuses": {
+        "harness-blocked": 14,
+        "runtime-failure": 60,
+        "pass": 14
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 14,
+        "runtime-failure": 60
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "f2abf544bf8aa02b6991c10c7aa376c5aaa2b09ef2900f92e02833bab9321150",
+      "label": "DataView Float16",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T22:30:08.448770+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "3c1a2b1ea964af11e722e693702d6dcfd2ebae74234fca289d2029f156b38f62",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-dataview-f16-after",
+      "binary_sha256": "84ced099af58487a9e17b2ca49d55e4a1f4e4f627f48f8a74da24c2a7fc925c4",
+      "result_integrity": "sha256",
+      "files": 44,
+      "variants": 88,
+      "statuses": {
+        "harness-blocked": 14,
+        "pass": 74
+      },
+      "positive": {
+        "harness-blocked": 14,
+        "pass": 74
+      },
+      "files_all_variants_pass": 37
     }
   ]
 }

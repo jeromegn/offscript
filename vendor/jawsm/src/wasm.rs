@@ -4699,6 +4699,29 @@ pub fn generate_module() -> WatModule {
             let value: f32 = f32_from_bits!(bits);
             return new_number(value as f64);
         }
+        fn fs_dataview_float16_to_f64(bits: i32) -> f64 {
+            let sign: i32 = (bits & 32768) << 16;
+            let exponent: i32 = (bits >> 10) & 31;
+            let fraction: i32 = bits & 1023;
+            let output: i32 = sign;
+            if exponent == 0 {
+                if fraction == 0 { return f32_from_bits!(output) as f64; }
+                let normalized: i32 = fraction;
+                let unbiased: i32 = -14;
+                while normalized < 1024 { normalized = normalized << 1; unbiased -= 1; }
+                output = sign | ((unbiased + 127) << 23) | ((normalized & 1023) << 13);
+            } else if exponent == 31 {
+                output = sign | 2139095040 | (fraction << 13);
+            } else {
+                output = sign | ((exponent + 112) << 23) | (fraction << 13);
+            }
+            return f32_from_bits!(output) as f64;
+        }
+        fn DataView_getFloat16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i32 = fs_dataview_get_integer(this, arguments, 2) as i32;
+            return new_number(fs_dataview_float16_to_f64(bits));
+        }
         fn DataView_getFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let bits: i64 = fs_dataview_get_integer(this, arguments, 8);
@@ -4714,6 +4737,63 @@ pub fn generate_module() -> WatModule {
             let rounded: f32 = value as f32;
             let bits: i32 = f32_to_bits!(rounded);
             fs_dataview_write_bits(view, index, 4, little, bits as i64);
+            return null;
+        }
+        fn fs_dataview_number_to_float16_bits(value: f64) -> i32 {
+            let bits: i64 = f64_to_bits!(value);
+            // Keep these as explicitly typed i64 locals. The wasm! parser
+            // otherwise parses the unsuffixed literals as i32 before seeing
+            // the surrounding bitwise expression, which overflows at macro
+            // expansion time.
+            let fraction_mask: i64 = 4503599627370495;
+            let implicit_bit: i64 = 4503599627370496;
+            let normal_remainder_mask: i64 = 4398046511103;
+            let normal_halfway: i64 = 2199023255552;
+            let sign: i32 = ((bits >> 48) & 32768) as i32;
+            let exponent_bits: i32 = ((bits >> 52) & 2047) as i32;
+            if exponent_bits == 2047 {
+                if (bits & fraction_mask) != 0 { return 32256; }
+                return sign | 31744;
+            }
+            if value == 0.0 { return sign; }
+            if exponent_bits == 0 { return sign; }
+            let exponent: i32 = exponent_bits - 1023;
+            if exponent > 15 { return sign | 31744; }
+            let mantissa: i64 = (bits & fraction_mask) | implicit_bit;
+            if exponent >= -14 {
+                let significand: i32 = (mantissa >> 42) as i32;
+                let remainder: i64 = mantissa & normal_remainder_mask;
+                let rounded: i32 = significand;
+                if remainder > normal_halfway || (remainder == normal_halfway && (significand & 1) != 0) { rounded += 1; }
+                if rounded == 2048 {
+                    rounded = 1024;
+                    exponent += 1;
+                }
+                if exponent > 15 { return sign | 31744; }
+                return sign | ((exponent + 15) << 10) | (rounded - 1024);
+            }
+            if exponent < -25 { return sign; }
+            let shift: i32 = 28 - exponent;
+            let shift_wide: i64 = shift as i64;
+            let significand: i32 = (mantissa >> shift_wide) as i32;
+            let one: i64 = 1 as i64;
+            let mask: i64 = (one << shift_wide) - one;
+            let remainder: i64 = mantissa & mask;
+            let halfway: i64 = one << (shift_wide - one);
+            let rounded: i32 = significand;
+            if remainder > halfway || (remainder == halfway && (significand & 1) != 0) { rounded += 1; }
+            if rounded == 0 { return sign; }
+            if rounded >= 1024 { return sign | 1024; }
+            return sign | rounded;
+        }
+        fn DataView_setFloat16(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: DataViewRecord = fs_dataview_record(this);
+            let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            let value: f64 = ToNumber(second_argument_or_null(arguments)).value;
+            let little: i32 = 0;
+            if len!(arguments) > 2 { little = is_true(ToBoolean(arguments[2])); }
+            fs_dataview_write_bits(view, index, 2, little, fs_dataview_number_to_float16_bits(value) as i64);
             return null;
         }
         fn DataView_setFloat64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -5559,7 +5639,9 @@ pub fn generate_module() -> WatModule {
             set_property(dataview_prototype, data!("setUint32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setUint32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setInt32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setInt32, null), data!("setInt32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("getFloat32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat32, null), data!("getFloat32"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("getFloat16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat16, null), data!("getFloat16"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("getFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getFloat64, null), data!("getFloat64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(dataview_prototype, data!("setFloat16"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat16, null), data!("setFloat16"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setFloat32"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat32, null), data!("setFloat32"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("setFloat64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_setFloat64, null), data!("setFloat64"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(dataview_prototype, data!("getBigInt64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, DataView_getBigInt64, null), data!("getBigInt64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
