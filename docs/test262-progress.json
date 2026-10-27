@@ -5823,5 +5823,67 @@
     "files_all_variants_pass": 12,
     "introducing_commit": "a8131d056caec99c8d7be5b60f72e865d42a592b",
     "source_commit": "a8131d056caec99c8d7be5b60f72e865d42a592b"
+  },
+  {
+    "id": "779c9e096ffe5864c96d4ac79486c6c5c395ff2a0d50e8b57a50bf8e7b663d8b",
+    "label": "Nonlexical loop cleanup before",
+    "reference_only": false,
+    "source_revision": "c39e77312c8177cdb8e11aa881a24e2325802640",
+    "recorded_utc": "2026-10-27T00:09:23.602200+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d4ae8dde799f0a2db984d765c02ab97319a0ef04727af846497a5eaca394af87",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-nonlex-before",
+    "binary_sha256": "e8c2bb0c0b8e8988efcd27eef6194c1de01bf8847ffa20ec84030faa5777d376",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 26,
+    "statuses": {
+      "pass": 18,
+      "unsupported-compiler": 8
+    },
+    "positive": {
+      "pass": 14,
+      "unsupported-compiler": 8
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "eec36911001af9e5b1f99809d1ed55f3326977df",
+    "source_commit": "c39e77312c8177cdb8e11aa881a24e2325802640"
+  },
+  {
+    "id": "1c84ab1127338ada2f8ac910fa750178186cef329cc0c4e55c36f9437072a156",
+    "label": "Nonlexical loop cleanup",
+    "reference_only": false,
+    "source_revision": "2256053cda97302cc551b324aed500661490e7a7",
+    "recorded_utc": "2026-10-27T00:09:23.634684+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d4ae8dde799f0a2db984d765c02ab97319a0ef04727af846497a5eaca394af87",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-nonlex-min-after",
+    "binary_sha256": "b9a237467a3de47c2daf91200dfd2b5447145def424b37cb1df64591cec418d2",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 26,
+    "statuses": {
+      "pass": 18,
+      "unsupported-compiler": 8
+    },
+    "positive": {
+      "pass": 14,
+      "unsupported-compiler": 8
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "eec36911001af9e5b1f99809d1ed55f3326977df",
+    "source_commit": "2256053cda97302cc551b324aed500661490e7a7"
   }
 ]
