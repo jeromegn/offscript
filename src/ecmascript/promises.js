@@ -17,7 +17,7 @@ function __fsDrain() {
 }
 // Promise reactions always run at a microtask checkpoint, including adoption.
 function Promise(executor) {
-  if (!(this instanceof Promise)) throw new TypeError('Promise constructor requires new');
+  if (!new.target) throw new TypeError('Promise constructor requires new');
   if (typeof executor !== 'function') throw new TypeError('Promise executor');
   this._state = 0; this._value = undefined; this._reactions = null;
   var self = this, called = false;
@@ -30,6 +30,7 @@ function Promise(executor) {
 }
 // Keep the intrinsic identity independent of the mutable global binding.
 var __fsIntrinsicPromise = Promise;
+__es.promise_constructor(Promise);
 // Internal capabilities do not need an executor or two resolver closures.
 // Allocate reaction storage only when a pending promise actually gets a subscriber.
 function __fsNewPromise() {

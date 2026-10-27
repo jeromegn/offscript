@@ -124,6 +124,71 @@ fn aggregate_error_abrupt_message_cause_and_iterator_completions_keep_order() {
 }
 
 #[test]
+fn reflect_construct_uses_new_target_and_intrinsic_default_prototypes() {
+    let result = run(
+        concat!(
+            "var own={tag:'newTarget'}; function NewTarget(){} NewTarget.prototype=own; ",
+            "function Target(a){this.value=a;} var result=Reflect.construct(Target,[17],NewTarget); ",
+            "if(result.value!==17||Object.getPrototypeOf(result)!==own)throw 1; ",
+            "function PrimitiveProto(){} PrimitiveProto.prototype=1; ",
+            "var ordinary=Reflect.construct(Target,[19],PrimitiveProto); ",
+            "if(ordinary.value!==19||Object.getPrototypeOf(ordinary)!==Object.prototype)throw 2; ",
+            "var array=Reflect.construct(Array,[2],PrimitiveProto); ",
+            "if(!Array.isArray(array)||array.length!==2||Object.getPrototypeOf(array)!==Array.prototype)throw 3; ",
+            "var custom=Reflect.construct(Array,[1,2],NewTarget); ",
+            "if(custom.length!==2||custom[0]!==1||Object.getPrototypeOf(custom)!==own)throw 4; ",
+            "var error=Reflect.construct(AggregateError,[[3],'x'],NewTarget); ",
+            "if(error.message!=='x'||error.errors[0]!==3||Object.getPrototypeOf(error)!==own)throw 5; ",
+            "var basicError=Reflect.construct(Error,['x'],PrimitiveProto); ",
+            "if(basicError.message!=='x'||Object.getPrototypeOf(basicError)!==Error.prototype)throw 14; ",
+            "var existing={kept:true}; var objectResult=Reflect.construct(Object,[existing],NewTarget); ",
+            "if(objectResult===existing||objectResult.kept!==undefined||Object.getPrototypeOf(objectResult)!==own)throw 15; ",
+            "var d=Object.getOwnPropertyDescriptor(Reflect,'construct'); ",
+            "if(Reflect.construct.name!=='construct'||Reflect.construct.length!==2||d.enumerable!==false||d.writable!==true||d.configurable!==true)throw 6; ",
+            "try{Reflect.construct(Target);throw 7;}catch(e){if(!(e instanceof TypeError))throw 8;} ",
+            "try{Reflect.construct({},[],Target);throw 9;}catch(e){if(!(e instanceof TypeError))throw 10;} ",
+            "try{Reflect.construct(Target,[],{});throw 11;}catch(e){if(!(e instanceof TypeError))throw 12;} ",
+            "var reads=[]; var list={get length(){reads.push('length');return 1;},get 0(){reads.push('zero');return 4;}}; ",
+            "var constructed=Reflect.construct(Target,list); if(constructed.value!==4||reads.join(',')!=='length,zero')throw 13; ",
+            "var order=[], Bound=Target.bind(null), protoMarker={}, desiredPrototype={}; var throwPrototype=null; ",
+            "Object.defineProperty(Function.prototype,'prototype',{configurable:true,get:function(){order.push('prototype');if(throwPrototype!==null)throw throwPrototype;return desiredPrototype;}}); ",
+            "var orderedList={get length(){order.push('length');return 0;}}; Reflect.construct(Target,orderedList,Bound); ",
+            "if(order.join(',')!=='length,prototype')throw 16; ",
+            "order=[];throwPrototype=protoMarker; try{Reflect.construct(Array,[-1],Bound);throw 17;}catch(e){if(e!==protoMarker)throw 18;} ",
+            "if(order.join(',')!=='prototype')throw 19; throwPrototype=null; ",
+            "order=[];var emptyString=Reflect.construct(String,[],Bound); ",
+            "if(order.join(',')!=='prototype'||Object.getPrototypeOf(emptyString)!==desiredPrototype||String.prototype.valueOf.call(emptyString)!=='')throw 20; ",
+            "order=[];var numberInput={valueOf:function(){order.push('convert');return 5;}}; ",
+            "var numberWrapper=Reflect.construct(Number,[numberInput],Bound); ",
+            "if(order.join(',')!=='convert,prototype'||Object.getPrototypeOf(numberWrapper)!==desiredPrototype)throw 21; ",
+            "order=[];var stringInput={toString:function(){order.push('convert');return 's';}}; ",
+            "var stringWrapper=Reflect.construct(String,[stringInput],Bound); ",
+            "if(order.join(',')!=='convert,prototype'||Object.getPrototypeOf(stringWrapper)!==desiredPrototype)throw 22; ",
+            "order=[];try{Reflect.construct(Promise,[null],Bound);throw 23;}catch(e){if(!(e instanceof TypeError))throw 24;} ",
+            "if(order.length!==0)throw 25; try{Promise();throw 26;}catch(e){if(!(e instanceof TypeError))throw 27;} ",
+            "order=[];var promise=Reflect.construct(Promise,[function(resolve){order.push('executor');resolve(1);}],Bound); ",
+            "if(order.join(',')!=='prototype,executor'||Object.getPrototypeOf(promise)!==desiredPrototype)throw 28; ",
+            "var outerExecutor=function(){order.push('outer-executor');}; var innerExecutor=function(){order.push('inner-executor');}; ",
+            "var innerBoundPromise=Promise.bind(null,innerExecutor), outerBoundPromise=innerBoundPromise.bind(null,outerExecutor); ",
+            "order=[];var boundPromise=Reflect.construct(outerBoundPromise,[null],Bound); ",
+            "if(order.join(',')!=='prototype,inner-executor'||Object.getPrototypeOf(boundPromise)!==desiredPrototype)throw 29; ",
+            "var validInner=Promise.bind(null,innerExecutor), invalidOuter=validInner.bind(null,null); order=[]; ",
+            "var innerWins=Reflect.construct(invalidOuter,[outerExecutor],Bound); ",
+            "if(order.join(',')!=='prototype,inner-executor'||Object.getPrototypeOf(innerWins)!==desiredPrototype)throw 30; ",
+            "var invalidInner=Promise.bind(null,null), validOuter=invalidInner.bind(null,outerExecutor); order=[]; ",
+            "try{Reflect.construct(validOuter,[outerExecutor],Bound);throw 31;}catch(e){if(!(e instanceof TypeError))throw 32;} ",
+            "if(order.length!==0)throw 36; ",
+            "class SubPromise extends Promise{} var subclass=new SubPromise(function(){}); ",
+            "if(!(subclass instanceof Promise)||!(subclass instanceof SubPromise))throw 33; ",
+            "var capability=Promise.withResolvers(); if(!(capability.promise instanceof Promise))throw 34; ",
+            "async function asyncPromise(){return 1;} var asyncResult=asyncPromise(); if(!(asyncResult instanceof Promise))throw 35;"
+        ),
+        "",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+}
+
+#[test]
 fn structured_phases_distinguish_user_syntax_harness_and_execution() {
     let result = run("var = ;", "");
     assert_eq!(

@@ -57,6 +57,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin ref.null any",
         ),
         (
+            "promise_constructor",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) call $fs_register_promise_shim_constructor ref.null any",
+        ),
+        (
             "string_slice_builtin",
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_slice_builtin",

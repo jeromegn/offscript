@@ -387,6 +387,10 @@ pub fn generate_module() -> WatModule {
         static fs_compact_properties_enabled: i32 = 0;
         static mut global_scope: Nullable<Scope> = null;
         static mut promise_prototype: Nullable<Object> = null;
+        // The guest Promise shim registers once during runtime installation.
+        // Keep its identity in the runtime, rather than looking up a mutable
+        // global binding during Reflect.construct.
+        static mut fs_promise_shim_constructor: Nullable<Function> = null;
         static mut generator_prototype: Nullable<Object> = null;
         static mut async_generator_prototype: Nullable<Object> = null;
         static mut global_generator_constructor: Nullable<Function> = null;
@@ -394,6 +398,19 @@ pub fn generate_module() -> WatModule {
         static mut global_object_prototype: Nullable<Object> = null;
         static mut global_array_prototype: Nullable<Object> = null;
         static mut global_function_prototype: Nullable<Function> = null;
+        static mut fs_object_constructor: Nullable<Function> = null;
+        static mut fs_function_constructor: Nullable<Function> = null;
+        static mut fs_array_constructor: Nullable<Function> = null;
+        static mut fs_number_constructor: Nullable<Function> = null;
+        static mut fs_boolean_constructor: Nullable<Function> = null;
+        static mut fs_string_constructor: Nullable<Function> = null;
+        static mut fs_promise_constructor: Nullable<Function> = null;
+        static mut fs_arraybuffer_constructor: Nullable<Function> = null;
+        static mut fs_dataview_constructor: Nullable<Function> = null;
+        static mut fs_typedarray_constructor: Nullable<Function> = null;
+        static mut fs_uint8array_constructor: Nullable<Function> = null;
+        static mut fs_int8array_constructor: Nullable<Function> = null;
+        static mut fs_uint8clampedarray_constructor: Nullable<Function> = null;
         static mut fs_builtin_apply: Nullable<Function> = null;
         static mut global_number_prototype: Nullable<Object> = null;
         static mut global_boolean_prototype: Nullable<Object> = null;
@@ -413,6 +430,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_syntax_error_constructor: Nullable<Function> = null;
         static mut fs_eval_error_constructor: Nullable<Function> = null;
         static mut fs_uri_error_constructor: Nullable<Function> = null;
+        static mut fs_error_constructor: Nullable<Function> = null;
+        static mut fs_aggregate_error_constructor: Nullable<Function> = null;
+        static mut fs_error_prototype: Nullable<Object> = null;
         static mut fs_reference_error_prototype: Nullable<Object> = null;
         static mut fs_type_error_prototype: Nullable<Object> = null;
         static mut fs_range_error_prototype: Nullable<Object> = null;
@@ -1168,6 +1188,76 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Prototype must be an object or null")));
             }
             return new_boolean(fs_set_prototype_checked(target, prototype));
+        }
+
+        // CreateListFromArrayLike reads length once and indexed properties in
+        // order. Keep the implementation limit before allocation/narrowing and
+        // reuse the same dense-array/prototype-aware index reader as apply.
+        fn fs_create_list_from_array_like(source: anyref) -> JSArgs {
+            if !is_object(source) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("argumentsList must be an object")));
+            }
+            let mut length: f64;
+            if ref_test!(source, Array) {
+                length = (source as Array).length as f64;
+            } else {
+                let length_value: Number = ToIntegerOrInfinity(get_property_value(source, data!("length")));
+                length = length_value.value;
+            }
+            if length > 65536.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("construct supports at most 65536 arguments")));
+            }
+            let size: i32 = 0;
+            if length > 0.0 { size = length as i32; }
+            let list: JSArgs = [null; size];
+            let mut i: i32 = 0;
+            while i < size {
+                list[i] = fs_apply_get_index(source, i);
+                i += 1;
+            }
+            return list;
+        }
+
+        fn Reflect_construct(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: Function = fs_require_constructor(first_argument_or_null(arguments));
+            let new_target: Function = target;
+            if len!(arguments) > 2 { new_target = fs_require_constructor(arguments[2]); }
+
+            // Reflect.construct validates both constructors before observing
+            // argumentsList. The newTarget prototype is read only after list
+            // creation, as in the target's [[Construct]] path.
+            let list: JSArgs = fs_create_list_from_array_like(second_argument_or_null(arguments));
+            let intrinsic_target: Function = fs_unwrap_bound_constructor(target);
+            // The Promise shim checks executor callability before
+            // OrdinaryCreateFromConstructor. This Reflect.construct path must
+            // do the same before reading an observable newTarget.prototype.
+            // Bound arguments are considered in their nested prepend order.
+            if fs_is_promise_shim(intrinsic_target) {
+                let executor: anyref = fs_first_bound_argument(target, list);
+                if !ref_test!(executor, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise executor")));
+                }
+            }
+            if intrinsic_target == fs_object_constructor as Function && fs_same_constructor(target, new_target) == 0 {
+                let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
+                let object_result: Object = create_object();
+                initialize_instance_prototype(object_result, prototype);
+                return object_result;
+            }
+            if fs_is_intrinsic_constructor(intrinsic_target) && !fs_is_error_constructor(intrinsic_target) {
+                // These intrinsic constructors allocate and return their own
+                // result. Avoid a throwaway receiver object for that path.
+                return call_function(target, null, list, create_function_metadata(new_target));
+            }
+            let instance: Object = create_object();
+            // Error constructors initialize their receiver; ordinary
+            // constructors use this same preinitialized receiver.
+            let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
+            if !is_object(prototype) { prototype = fs_intrinsic_default_prototype(intrinsic_target); }
+            initialize_instance_prototype(instance, prototype);
+            let result: anyref = call_function(target, instance, list, create_function_metadata(new_target));
+            return constructor_result(result, instance);
         }
 
 
@@ -4166,6 +4256,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_setup_binary_globals() {
             let arraybuffer: Function = fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_constructor, null), data!("ArrayBuffer"), 1);
+            fs_arraybuffer_constructor = arraybuffer;
             arraybuffer.builtin = 1;
             let arraybuffer_prototype: Object = create_object();
             global_arraybuffer_prototype = arraybuffer_prototype;
@@ -4180,6 +4271,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("ArrayBuffer"), arraybuffer, VARIABLE_VAR);
 
             let dataview: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_constructor, null), data!("DataView"), 1);
+            fs_dataview_constructor = dataview;
             dataview.builtin = 1;
             let dataview_prototype: Object = create_object();
             global_dataview_prototype = dataview_prototype;
@@ -4212,6 +4304,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("DataView"), dataview, VARIABLE_VAR);
 
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
+            fs_typedarray_constructor = typedarray;
             typedarray.builtin = 1;
             let iterator_prototype: Object = create_object();
             let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
@@ -4238,6 +4331,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
+            fs_uint8array_constructor = uint8array;
             uint8array.builtin = 1;
             uint8array.own_prototype = typedarray;
             let uint8array_prototype: Object = create_object();
@@ -4250,6 +4344,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("Uint8Array"), uint8array, VARIABLE_VAR);
 
             let int8array: Function = fs_named_builtin(new_function(global_scope as Scope, Int8Array_constructor, null), data!("Int8Array"), 3);
+            fs_int8array_constructor = int8array;
             int8array.builtin = 1;
             int8array.own_prototype = typedarray;
             let int8array_prototype: Object = create_object();
@@ -4262,6 +4357,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("Int8Array"), int8array, VARIABLE_VAR);
 
             let uint8clampedarray: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8ClampedArray_constructor, null), data!("Uint8ClampedArray"), 3);
+            fs_uint8clampedarray_constructor = uint8clampedarray;
             uint8clampedarray.builtin = 1;
             uint8clampedarray.own_prototype = typedarray;
             let uint8clampedarray_prototype: Object = create_object();
@@ -5082,6 +5178,10 @@ pub fn generate_module() -> WatModule {
 
         fn Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let count: i32 = len!(arguments);
+            // Array performs GetPrototypeFromConstructor before validating a
+            // single numeric length, and uses that same result for allocation.
+            let prototype: anyref = global_array_prototype;
+            if is_new_target(meta) { prototype = fs_binary_prototype(meta, global_array_prototype); }
             // Only a single Number argument denotes a length. Other single
             // values and every multi-argument call denote actual elements.
             if count == 1 {
@@ -5091,11 +5191,14 @@ pub fn generate_module() -> WatModule {
                     if length != length || length < 0.0 || length > max_length || length != trunc!(length) {
                         throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
                     }
-                    return create_array(length as i32);
+                    let result: Array = create_array(length as i32);
+                    if is_new_target(meta) { result.own_prototype = prototype; }
+                    return result;
                 }
             }
             let result: Array = create_array(count);
             array_copy(AnyrefArray, JSArgs, result.array, 0, arguments, 0, count);
+            if is_new_target(meta) { result.own_prototype = prototype; }
             return result;
         }
 
@@ -5110,14 +5213,20 @@ pub fn generate_module() -> WatModule {
             // An omitted value is the empty string; explicit undefined remains
             // an ordinary argument and converts to "undefined".
             if len!(arguments) == 0 {
-                if is_new_target(meta) { return fs_box_string(create_empty_string()); }
+                if is_new_target(meta) {
+                    let result: Object = fs_box_string(create_empty_string());
+                    result.own_prototype = fs_binary_prototype(meta, global_string_prototype);
+                    return result;
+                }
                 return new_static_string(data!(""), 0);
             }
             let arg: anyref = first_argument_or_null(arguments);
             let str: String = ToString(arg);
 
             if is_new_target(meta) {
-                return fs_box_string(str);
+                let result: Object = fs_box_string(str);
+                result.own_prototype = fs_binary_prototype(meta, global_string_prototype);
+                return result;
             }
 
             return str;
@@ -5129,6 +5238,37 @@ pub fn generate_module() -> WatModule {
             }
 
             return !ref_test!((meta as FunctionMetadata).new_target, null);
+        }
+
+        fn fs_register_promise_shim_constructor(constructor: Function) {
+            fs_promise_shim_constructor = constructor;
+        }
+
+        fn fs_is_promise_shim(constructor: Function) -> i32 {
+            if ref_test!(fs_promise_shim_constructor, null) { return 0; }
+            return constructor == fs_promise_shim_constructor as Function;
+        }
+
+        // BoundFunction [[Construct]] prepends its arguments before forwarding.
+        // Nested inner wrappers run later and prepend ahead of outer arguments,
+        // so retain the last nonempty list while walking outer-to-inner.
+        fn fs_first_bound_argument(function: Function, arguments: JSArgs) -> anyref {
+            let target: Function = function;
+            let first: anyref = null;
+            let found: i32 = 0;
+            while target.builtin & 16 != 0 {
+                let entries: EntriesArray = target.scope.entries;
+                let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
+                let bound_arguments: JSArgs = bound.bound_arguments;
+                if len!(bound_arguments) > 0 {
+                    first = bound_arguments[0];
+                    found = 1;
+                }
+                target = bound.target;
+            }
+            if found != 0 { return first; }
+            if len!(arguments) > 0 { return arguments[0]; }
+            return null;
         }
 
         fn fs_box_number_object(value: Number, prototype: anyref) -> Object {
@@ -5147,7 +5287,7 @@ pub fn generate_module() -> WatModule {
             else { num = ToNumber(primitive); }
 
             if is_new_target(meta) {
-                return fs_box_number_object(num as Number, global_number_prototype);
+                return fs_box_number_object(num as Number, fs_binary_prototype(meta, global_number_prototype));
             }
 
             return num;
@@ -7497,7 +7637,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Promise_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let promise: Promise = create_new_promise();
+            if !is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise constructor requires new")));
+            }
             let resolve_func: Function;
             let reject_func: Function;
             let callback_arguments: JSArgs;
@@ -7505,31 +7647,27 @@ pub fn generate_module() -> WatModule {
             let reject_args: JSArgs;
             let offset: i32 = data!("Promise resolver undefined is not a function");
 
-            if len!(arguments) == 0 {
-                throw!(JSException, new_static_string(offset, 32));
+            if len!(arguments) == 0 || !ref_test!(arguments[0], Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise resolver undefined is not a function")));
             }
 
             let arg1: anyref = arguments[0];
-            if ref_test!(arg1, Function) {
-                resolve_func = new_function(global_scope as Scope, Promise_resolve, promise);
-                reject_func = new_function(global_scope as Scope, Promise_reject, promise);
-                callback_arguments = create_arguments_2(resolve_func, reject_func);
+            let promise: Promise = create_new_promise();
+            promise.own_prototype = fs_binary_prototype(meta, promise_prototype);
+            resolve_func = new_function(global_scope as Scope, Promise_resolve, promise);
+            reject_func = new_function(global_scope as Scope, Promise_reject, promise);
+            callback_arguments = create_arguments_2(resolve_func, reject_func);
 
-                try {
-                    resolver = arg1 as Function;
-                    call_function(resolver, null, callback_arguments, null);
-                }
-                catch(JSException, err: anyref) {
-                    reject_args = create_arguments_1(err);
-                    Promise_reject(scope, promise, reject_args, null);
-                }
-
-                return promise;
-            } else {
-                throw!(JSException, new_static_string(offset, 32));
+            try {
+                resolver = arg1 as Function;
+                call_function(resolver, null, callback_arguments, null);
+            }
+            catch(JSException, err: anyref) {
+                reject_args = create_arguments_1(err);
+                Promise_reject(scope, promise, reject_args, null);
             }
 
-            return null;
+            return promise;
         }
 
         fn first_argument_or_null(arguments: JSArgs) -> anyref {
@@ -8119,12 +8257,82 @@ pub fn generate_module() -> WatModule {
         // Direct new on a bound constructor delegates allocation to the
         // target; a bound function's own prototype property is irrelevant.
         fn fs_constructor_prototype(function: Function) -> anyref {
+            let target: Function = fs_unwrap_bound_constructor(function);
+            return get_property_value(target, data!("prototype"));
+        }
+
+        fn fs_reflect_new_target_prototype(target: Function, new_target: Function) -> anyref {
+            if target == new_target { return fs_constructor_prototype(new_target); }
+            return get_property_value(new_target, data!("prototype"));
+        }
+
+        fn fs_unwrap_bound_constructor(function: Function) -> Function {
             let target: Function = function;
             while target.builtin & 16 != 0 {
                 let entries: EntriesArray = target.scope.entries;
                 target = (entries[0] as BoundFunctionRecord).target;
             }
-            return get_property_value(target, data!("prototype"));
+            return target;
+        }
+
+        fn fs_same_constructor(left: Function, right: Function) -> i32 {
+            return (left == right) as i32;
+        }
+
+        fn fs_is_error_constructor(constructor: Function) -> i32 {
+            return constructor == fs_error_constructor as Function ||
+                constructor == fs_reference_error_constructor as Function ||
+                constructor == fs_type_error_constructor as Function ||
+                constructor == fs_range_error_constructor as Function ||
+                constructor == fs_syntax_error_constructor as Function ||
+                constructor == fs_eval_error_constructor as Function ||
+                constructor == fs_uri_error_constructor as Function ||
+                constructor == fs_aggregate_error_constructor as Function;
+        }
+
+        fn fs_is_intrinsic_constructor(constructor: Function) -> i32 {
+            return constructor == fs_object_constructor as Function ||
+                constructor == fs_function_constructor as Function ||
+                constructor == fs_array_constructor as Function ||
+                constructor == fs_number_constructor as Function ||
+                constructor == fs_boolean_constructor as Function ||
+                constructor == fs_string_constructor as Function ||
+                constructor == fs_promise_constructor as Function ||
+                fs_is_error_constructor(constructor) ||
+                constructor == fs_arraybuffer_constructor as Function ||
+                constructor == fs_dataview_constructor as Function ||
+                constructor == fs_typedarray_constructor as Function ||
+                constructor == fs_uint8array_constructor as Function ||
+                constructor == fs_int8array_constructor as Function ||
+                constructor == fs_uint8clampedarray_constructor as Function;
+        }
+
+        // Ordinary user functions fall back to Object.prototype when
+        // newTarget.prototype is not an object. Supported intrinsic
+        // constructors have their own specification default prototype.
+        fn fs_intrinsic_default_prototype(constructor: Function) -> anyref {
+            if constructor == fs_object_constructor as Function { return global_object_prototype; }
+            if constructor == fs_function_constructor as Function { return global_function_prototype; }
+            if constructor == fs_array_constructor as Function { return global_array_prototype; }
+            if constructor == fs_number_constructor as Function { return global_number_prototype; }
+            if constructor == fs_boolean_constructor as Function { return global_boolean_prototype; }
+            if constructor == fs_string_constructor as Function { return global_string_prototype; }
+            if constructor == fs_promise_constructor as Function { return promise_prototype; }
+            if constructor == fs_error_constructor as Function { return fs_error_prototype; }
+            if constructor == fs_reference_error_constructor as Function { return fs_reference_error_prototype; }
+            if constructor == fs_type_error_constructor as Function { return fs_type_error_prototype; }
+            if constructor == fs_range_error_constructor as Function { return fs_range_error_prototype; }
+            if constructor == fs_syntax_error_constructor as Function { return fs_syntax_error_prototype; }
+            if constructor == fs_eval_error_constructor as Function { return fs_eval_error_prototype; }
+            if constructor == fs_uri_error_constructor as Function { return fs_uri_error_prototype; }
+            if constructor == fs_aggregate_error_constructor as Function { return fs_aggregate_error_prototype; }
+            if constructor == fs_arraybuffer_constructor as Function { return global_arraybuffer_prototype; }
+            if constructor == fs_dataview_constructor as Function { return global_dataview_prototype; }
+            if constructor == fs_typedarray_constructor as Function { return global_typedarray_prototype; }
+            if constructor == fs_uint8array_constructor as Function { return global_uint8array_prototype; }
+            if constructor == fs_int8array_constructor as Function { return global_int8array_prototype; }
+            if constructor == fs_uint8clampedarray_constructor as Function { return global_uint8clampedarray_prototype; }
+            return global_object_prototype;
         }
 
         fn create_object() -> Object {
@@ -13266,6 +13474,7 @@ pub fn generate_module() -> WatModule {
             setup_math_namespace();
 
             let function_constructor: Function = new_function(global_scope as Scope, Function_constructor, null);
+            fs_function_constructor = function_constructor;
             function_constructor.properties = create_propertymap();
             function_constructor.builtin = 1;
             set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
@@ -13350,6 +13559,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("set"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_set, null), data!("set"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("construct"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_construct, null), data!("construct"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
@@ -13453,6 +13667,15 @@ pub fn generate_module() -> WatModule {
             fs_eval_error_prototype = eval_error_prototype;
             fs_uri_error_prototype = uri_error_prototype;
             fs_aggregate_error_prototype = aggregate_error_prototype;
+            fs_error_prototype = error_prototype;
+            fs_error_constructor = error_constructor;
+            fs_aggregate_error_constructor = aggregate_error_constructor;
+            fs_object_constructor = object_constructor;
+            fs_array_constructor = array_constructor;
+            fs_number_constructor = number_constructor;
+            fs_boolean_constructor = boolean_constructor;
+            fs_string_constructor = string_constructor;
+            fs_promise_constructor = promise_constructor;
             fs_error_cause_key = create_string_from_array("cause");
 
             declare_variable(global_scope as Scope, data!("Promise"), promise_constructor, VARIABLE_CONST);
