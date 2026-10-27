@@ -7044,5 +7044,67 @@
     "files_all_variants_pass": 22,
     "introducing_commit": "251950e2bd0f3659f5471daf34fbc147bf671424",
     "source_commit": "a34b5de616f638aa842d4267b415cee2b8849589"
+  },
+  {
+    "id": "a80f446ea7b7857dac4b98ff7c35848fbc92e78c2591c863078955bcaef7ad4f",
+    "label": "Array.isArray before",
+    "reference_only": false,
+    "source_revision": "376af9cec57741e04cdcf30b4ba66c15708a00f1",
+    "recorded_utc": "2026-10-27T01:02:01.170896+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "474480ebdffb237642cefc0c1ab81280251d36864ed2779a3fa6a098269eb1fc",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-array-is-before",
+    "binary_sha256": "4218bc9d0ee66819074ecfc839e7d76763faf898f8c91d2e81930069304cf1d8",
+    "result_integrity": "sha256",
+    "files": 29,
+    "variants": 58,
+    "statuses": {
+      "pass": 46,
+      "runtime-failure": 12
+    },
+    "positive": {
+      "pass": 46,
+      "runtime-failure": 12
+    },
+    "files_all_variants_pass": 23,
+    "introducing_commit": "449e67f6f5065a20c5531ab13777746db735873b",
+    "source_commit": "376af9cec57741e04cdcf30b4ba66c15708a00f1"
+  },
+  {
+    "id": "c870fad7fbd9886f4a24cf67997ab59c2833831879ddd374fabf760d2c65596b",
+    "label": "Array.isArray",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T01:02:01.205570+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "474480ebdffb237642cefc0c1ab81280251d36864ed2779a3fa6a098269eb1fc",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-array-is-after",
+    "binary_sha256": "bd0588cbfb7ea0adae8335bc45251c620ef831bed02fbbd4ab9902acd2b2d36c",
+    "result_integrity": "sha256",
+    "files": 29,
+    "variants": 58,
+    "statuses": {
+      "pass": 52,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 52,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 26,
+    "introducing_commit": "449e67f6f5065a20c5531ab13777746db735873b",
+    "source_commit": "449e67f6f5065a20c5531ab13777746db735873b"
   }
 ]
