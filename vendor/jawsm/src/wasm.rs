@@ -9041,7 +9041,8 @@ pub fn generate_module() -> WatModule {
             } else { name = key as String; }
             if prefix == 1 { name = add_strings(create_string_from_array("get "), name as String); }
             else if prefix == 2 { name = add_strings(create_string_from_array("set "), name as String); }
-            set_property(callable, data!("name"), Property { value: name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+            let name_value: anyref = name;
+            fs_set_function_name(callable, name_value);
         }
 
         fn fs_define_literal_method(target: Object, key: anyref, callable: Function) {
@@ -9049,8 +9050,16 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_property(target, key, callable);
         }
 
+        fn fs_define_literal_method_named(target: Object, key: i32, callable: Function) {
+            fs_define_literal_method(target, offset_to_string(key), callable);
+        }
+
         fn fs_define_literal_accessor(target: Object, key: anyref, callable: Function, is_set: i32) {
             fs_define_accessor(target, key, callable, is_set, 1);
+        }
+
+        fn fs_define_literal_accessor_named(target: Object, key: i32, callable: Function, is_set: i32) {
+            fs_define_literal_accessor(target, offset_to_string(key), callable, is_set);
         }
 
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {

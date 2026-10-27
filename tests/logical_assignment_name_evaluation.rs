@@ -123,6 +123,45 @@ fn logical_assignment_applies_named_evaluation_to_anonymous_definitions() {
       simpleAssignment = function () {};
       check(simpleAssignment.name === 'simpleAssignment', 'simple assignment named evaluation');
 
+      let inferredVariableName = function () { return inferredVariableName; };
+      var savedVariableFunction = inferredVariableName;
+      inferredVariableName = 'outer binding updated';
+      check(savedVariableFunction.name === 'inferredVariableName', 'variable initializer infers function name');
+      check(savedVariableFunction() === 'outer binding updated', 'variable initializer does not create a private function name binding');
+      let { inferredObjectBinding = function () { return inferredObjectBinding; } } = {};
+      var savedObjectBindingFunction = inferredObjectBinding;
+      inferredObjectBinding = 'object binding updated';
+      check(savedObjectBindingFunction.name === 'inferredObjectBinding' && savedObjectBindingFunction() === 'object binding updated', 'destructuring default infers a name without a private binding');
+      let [inferredArrayBinding = function () { return inferredArrayBinding; }] = [];
+      var savedArrayBindingFunction = inferredArrayBinding;
+      inferredArrayBinding = 'array binding updated';
+      check(savedArrayBindingFunction.name === 'inferredArrayBinding' && savedArrayBindingFunction() === 'array binding updated', 'array default infers a name without a private binding');
+      let inferredVariableClass = class { static observed = this.name; };
+      check(inferredVariableClass.name === 'inferredVariableClass' && inferredVariableClass.observed === 'inferredVariableClass', 'variable initializer infers class name before static initialization');
+      var forwardClassInitializerRead = forwardClassInitializer;
+      var forwardClassInitializer = class { static observed = this.name; };
+      check(forwardClassInitializerRead === undefined, 'class initializer leaves a forward var read undefined');
+      check(forwardClassInitializer.name === 'forwardClassInitializer' && forwardClassInitializer.observed === 'forwardClassInitializer', 'var class initializer preserves inferred name and static initialization');
+
+      var inferredPropertyName = 'outer property binding';
+      var inferredObjectProperty = {
+        inferredPropertyName: function () { return inferredPropertyName; }
+      };
+      check(inferredObjectProperty.inferredPropertyName.name === 'inferredPropertyName', 'object literal property infers function name');
+      check(inferredObjectProperty.inferredPropertyName() === 'outer property binding', 'object literal inference does not create a private function name binding');
+      var computedMethodKey = 'computedObjectMethod';
+      var computedObjectMethod = { [computedMethodKey]() {} };
+      var computedObjectGetter = { get [computedMethodKey]() { return 1; } };
+      var computedObjectSetter = { set [computedMethodKey](value) { this.value = value; } };
+      check(computedObjectMethod[computedMethodKey].name === computedMethodKey, 'computed method gets its function name');
+      check(Object.getOwnPropertyDescriptor(computedObjectGetter, computedMethodKey).get.name === 'get ' + computedMethodKey, 'computed accessor gets its prefixed function name');
+      check(Object.getOwnPropertyDescriptor(computedObjectSetter, computedMethodKey).set.name === 'set ' + computedMethodKey, 'computed setter gets its prefixed function name');
+      var computedObjectClass = { [computedMethodKey]: class { static observed = this.name; } };
+      check(computedObjectClass[computedMethodKey].name === computedMethodKey && computedObjectClass[computedMethodKey].observed === computedMethodKey, 'computed object property infers class name before static initialization');
+      var computedSymbolKey = Symbol('description');
+      var computedSymbolFunction = { [computedSymbolKey]: function () {} };
+      check(computedSymbolFunction[computedSymbolKey].name === '[description]', 'computed symbol property infers bracketed function name');
+
       var sameNameExplicit;
       sameNameExplicit = function sameNameExplicit() { return sameNameExplicit; };
       check(sameNameExplicit.name === 'sameNameExplicit', 'explicit function name is retained');

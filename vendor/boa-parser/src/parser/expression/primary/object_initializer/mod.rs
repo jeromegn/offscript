@@ -320,14 +320,8 @@ where
 
         //  PropertyName[?Yield, ?Await] : AssignmentExpression[+In, ?Yield, ?Await]
         if cursor.next_if(Punctuator::Colon, interner)?.is_some() {
-            let mut value = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
+            let value = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
                 .parse(cursor, interner)?;
-
-            if let Some(name) = property_name.literal() {
-                if name != Sym::__PROTO__ {
-                    value.set_anonymous_function_definition_name(&Identifier::new(name));
-                }
-            }
 
             return Ok(PropertyDefinitionNode::Property(property_name, value));
         }

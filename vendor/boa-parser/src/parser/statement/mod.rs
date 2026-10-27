@@ -632,13 +632,12 @@ where
                                     if let Some(peek_token) = cursor.peek(0, interner)? {
                                         match peek_token.kind() {
                                             TokenKind::Punctuator(Punctuator::Assign) => {
-                                                let mut init = Initializer::new(
+                                                let init = Initializer::new(
                                                     true,
                                                     self.allow_yield,
                                                     self.allow_await,
                                                 )
                                                 .parse(cursor, interner)?;
-                                                init.set_anonymous_function_definition_name(&ident);
                                                 patterns.push(ObjectPatternElement::SingleName {
                                                     ident,
                                                     name: property_name,
@@ -662,10 +661,9 @@ where
                             .parse(cursor, interner)?;
                         match cursor.peek(0, interner)?.map(Token::kind) {
                             Some(TokenKind::Punctuator(Punctuator::Assign)) => {
-                                let mut init =
+                                let init =
                                     Initializer::new(true, self.allow_yield, self.allow_await)
                                         .parse(cursor, interner)?;
-                                init.set_anonymous_function_definition_name(&name);
                                 patterns.push(ObjectPatternElement::SingleName {
                                     ident: name,
                                     name: name.sym().into(),
@@ -860,10 +858,9 @@ where
                         .parse(cursor, interner)?;
                     match cursor.peek(0, interner).or_abrupt()?.kind() {
                         TokenKind::Punctuator(Punctuator::Assign) => {
-                            let mut init =
+                            let init =
                                 Initializer::new(true, self.allow_yield, self.allow_await)
                                     .parse(cursor, interner)?;
-                            init.set_anonymous_function_definition_name(&ident);
                             patterns.push(ArrayPatternElement::SingleName {
                                 ident,
                                 default_init: Some(init),

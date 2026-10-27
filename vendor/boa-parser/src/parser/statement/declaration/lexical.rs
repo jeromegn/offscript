@@ -374,10 +374,9 @@ where
                     .filter(|t| *t.kind() == TokenKind::Punctuator(Punctuator::Assign))
                     .is_some()
                 {
-                    let mut init =
+                    let init =
                         Initializer::new(self.allow_in, self.allow_yield, self.allow_await)
                             .parse(cursor, interner)?;
-                    init.set_anonymous_function_definition_name(&ident);
                     Some(init)
                 } else {
                     None
