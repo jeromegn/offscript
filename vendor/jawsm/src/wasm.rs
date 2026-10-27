@@ -4421,6 +4421,87 @@ pub fn generate_module() -> WatModule {
                 fs_typedarray_store_integer(bytes, offset, view.length_tracking, converted as i64);
             }
         }
+        fn fs_typedarray_set_from_typedarray(target: Uint8ArrayRecord, target_offset: Number, source: Uint8ArrayRecord) {
+            let target_bytes: ArrayBufferBytes = fs_arraybuffer_record(target.buffer).bytes;
+            let target_length: i32 = fs_uint8array_length_for(target, target_bytes);
+            if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let source_bytes: ArrayBufferBytes = fs_arraybuffer_record(source.buffer).bytes;
+            let source_length: i32 = fs_uint8array_length_for(source, source_bytes);
+            if source_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            if is_infinity(target_offset) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
+            if target_offset.value + (source_length as f64) > target_length as f64 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Source is too large")));
+            }
+            let target_is_bigint: i32 = target.length_tracking & 768 != 0;
+            let source_is_bigint: i32 = source.length_tracking & 768 != 0;
+            if target_is_bigint != source_is_bigint { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types"))); }
+
+            let target_element_size: i32 = fs_uint8array_element_size(target);
+            let source_element_size: i32 = fs_uint8array_element_size(source);
+            let source_byte_length: i32 = source_length * source_element_size;
+            let source_start: i32 = source.byte_offset;
+            let target_start: i32 = target.byte_offset + (target_offset.value as i32) * target_element_size;
+            let same_type: i32 = (target.length_tracking & 1014) == (source.length_tracking & 1014);
+            // BigInt64 and BigUint64 differ only in interpretation: their
+            // modulo-2^64 byte representation is identical for typed-array set.
+            if same_type || target_is_bigint {
+                if source_byte_length != 0 {
+                    array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target_start, source_bytes, source_start, source_byte_length);
+                }
+                return;
+            }
+
+            let copy_source: ArrayBufferBytes = source_bytes;
+            let copy_source_offset: i32 = source_start;
+            let ranges_overlap: i32 = target.buffer == source.buffer &&
+                target_start < source_start + source_byte_length &&
+                source_start < target_start + source_length * target_element_size;
+            if ranges_overlap && source_byte_length != 0 {
+                let snapshot: ArrayBufferBytes = [0; source_byte_length];
+                array_copy(ArrayBufferBytes, ArrayBufferBytes, snapshot, 0, source_bytes, source_start, source_byte_length);
+                copy_source = snapshot;
+                copy_source_offset = 0;
+            }
+            let index: i32 = 0;
+            while index < source_length {
+                let source_offset: i32 = copy_source_offset + index * source_element_size;
+                let target_offset_bytes: i32 = target_start + index * target_element_size;
+                let number: f64 = fs_typedarray_read_number(source, copy_source, source_offset, source_element_size);
+                fs_typedarray_write_number(target_bytes, target_offset_bytes, target.length_tracking, number);
+                index += 1;
+            }
+        }
+        fn fs_typedarray_set_from_arraylike(target: Uint8ArrayRecord, target_offset: Number, source: anyref) {
+            let target_bytes: ArrayBufferBytes = fs_arraybuffer_record(target.buffer).bytes;
+            let target_length: i32 = fs_uint8array_length_for(target, target_bytes);
+            if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let source_object: anyref = ToObject(source);
+            let source_length: Number = LengthOfArrayLike(source_object);
+            if is_infinity(target_offset) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
+            if target_offset.value + source_length.value > target_length as f64 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Source is too large")));
+            }
+            let index: i32 = 0;
+            let count: i32 = source_length.value as i32;
+            while index < count {
+                let value: anyref = fs_apply_get_index(source_object, index);
+                fs_uint8array_set_index(target, target_offset.value + (index as f64), value);
+                index += 1;
+            }
+        }
+        fn TypedArray_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: Uint8ArrayRecord = fs_uint8array_record(this);
+            let target_offset: Number = ToIntegerOrInfinity(second_argument_or_null(arguments));
+            if target_offset.value < 0.0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
+            let source: anyref = first_argument_or_null(arguments);
+            if fs_is_uint8array(source) {
+                fs_typedarray_set_from_typedarray(target, target_offset, fs_uint8array_record(source));
+            } else {
+                fs_typedarray_set_from_arraylike(target, target_offset, source);
+            }
+            return null;
+        }
         fn fs_uint8array_new_buffer(length: i32) -> Object {
             let bytes: ArrayBufferBytes = fs_empty_binary_bytes;
             if length != 0 { bytes = [0; length]; }
@@ -4887,6 +4968,7 @@ pub fn generate_module() -> WatModule {
             set_property_sym(typedarray_prototype, symbol_iterator as Symbol, Property { value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("keys"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_keys, null), data!("keys"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
