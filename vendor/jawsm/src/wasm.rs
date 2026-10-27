@@ -10998,7 +10998,68 @@ pub fn generate_module() -> WatModule {
                 return Number_lessThan(nx as Number, ny as Number);
             }
 
+            if ref_test!(nx, BigInt) && ref_test!(ny, Number) {
+                let order: i32 = fs_bigint_compare_number(nx as BigInt, ny as Number);
+                if order == -2 { return -1; }
+                return order < 0;
+            }
+            if ref_test!(nx, Number) && ref_test!(ny, BigInt) {
+                let reverse_order: i32 = fs_bigint_compare_number(ny as BigInt, nx as Number);
+                if reverse_order == -2 { return -1; }
+                return reverse_order > 0;
+            }
+
             throw!(JSException, create_string_from_array("not implemented: comparing bigints and numbers"));
+        }
+
+        // Compare the mathematical values, without rounding the BigInt to f64.
+        // Return -1, 0 or 1, or -2 for an unordered NaN comparison. Each
+        // finite f64 has at most 43 base-2^24 limbs; no scratch arrays or
+        // Number/BigInt boxes are allocated on this path.
+        fn fs_bigint_compare_number(bigint: BigInt, number: Number) -> i32 {
+            let value: f64 = number.value;
+            if value != value { return -2; }
+            if value == f64::INFINITY { return -1; }
+            if value == f64::NEG_INFINITY { return 1; }
+
+            let limbs: I32Array = bigint.digits;
+            let length: i32 = len!(limbs);
+            let negative_bigint: i32 = bigint.negative != 0 && length != 0;
+            let negative_number: i32 = value < 0.0;
+            if negative_bigint != negative_number {
+                if negative_bigint { return -1; }
+                return 1;
+            }
+            // A canonical 44-limb magnitude exceeds every finite f64.
+            if length > 43 {
+                if negative_bigint { return -1; }
+                return 1;
+            }
+            let magnitude: f64 = value;
+            if negative_number { magnitude = -value; }
+            let integral: f64 = trunc!(magnitude);
+            let fractional: i32 = integral != magnitude;
+            let order: i32 = 0;
+            let index: i32 = 0;
+            while integral >= 1.0 {
+                let quotient: f64 = integral / 16777216.0;
+                quotient = trunc!(quotient);
+                let number_limb: i32 = (integral - quotient * 16777216.0) as i32;
+                let bigint_limb: i32 = 0;
+                if index < length { bigint_limb = limbs[index]; }
+                // Higher limbs are visited later, and therefore dominate.
+                if bigint_limb < number_limb { order = -1; }
+                else if bigint_limb > number_limb { order = 1; }
+                integral = quotient;
+                index += 1;
+            }
+            while index < length {
+                if limbs[index] != 0 { order = 1; }
+                index += 1;
+            }
+            if order == 0 && fractional { order = -1; }
+            if negative_bigint { return -order; }
+            return order;
         }
 
         fn Number_lessThan(x: Number, y: Number) -> i32 {

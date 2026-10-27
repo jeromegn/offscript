@@ -120,6 +120,7 @@
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
         "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",
         "BigInt strict equality compares normalized sign and limbs as primitive values",
+        "exact mixed BigInt/Number relational comparison, including NaN and infinity",
         "BigInt wrapper objects, prototype value methods and radix 2–36 formatting with shared immutable limbs",
         "Number toString receiver, radix validation and safe integer radix formatting",
         "BigInt zero is falsy and nonzero BigInts are truthy",
