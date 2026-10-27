@@ -614,8 +614,10 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(object, data!("valueOf"),
-                create_property_function(global_scope as Scope, Object_valueOf, null));
+            set_property(object, data!("valueOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_valueOf, null), data!("valueOf"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             object.own_prototype = null;
             return object;
@@ -975,6 +977,7 @@ pub fn generate_module() -> WatModule {
                 let inner: anyref = (this as Object).value;
                 if is_boolean(inner) { builtin = new_static_string(data!("Boolean"), 7); }
                 else if ref_test!(inner, Number) { builtin = new_static_string(data!("Number"), 6); }
+                else if ref_test!(inner, String) || ref_test!(inner, StaticString) { builtin = new_static_string(data!("String"), 6); }
             }
             let tag: anyref = get_property_value_sym(this, symbol_to_string_tag as Symbol);
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
@@ -2782,14 +2785,16 @@ pub fn generate_module() -> WatModule {
             return new_number(array.length as f64);
         }
 
-        fn String_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if ref_test!(this, String) {
-                return new_number((this as String).length as f64);
-            } else if ref_test!(this, StaticString) {
-                return new_number((this as StaticString).length as f64);
-            }
-
+        // Kept separate from the legacy getter entry point so direct primitive
+        // reads share the optional immutable-string length-box cache.
+        fn fs_primitive_string_length(this: anyref) -> anyref {
+            if ref_test!(this, String) { return new_number((this as String).length as f64); }
+            if ref_test!(this, StaticString) { return new_number((this as StaticString).length as f64); }
             return new_number(0 as f64);
+        }
+
+        fn String_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_primitive_string_length(this);
         }
 
         fn fs_array_checked_length(value: anyref) -> i32 {
@@ -4591,6 +4596,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn String_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // An omitted value is the empty string; explicit undefined remains
+            // an ordinary argument and converts to "undefined".
+            if len!(arguments) == 0 {
+                if is_new_target(meta) { return fs_box_string(create_empty_string()); }
+                return new_static_string(data!(""), 0);
+            }
             let arg: anyref = first_argument_or_null(arguments);
             let str: String = ToString(arg);
 
@@ -5207,9 +5218,13 @@ pub fn generate_module() -> WatModule {
 
         fn create_string_prototype() -> Object {
             let object: Object = create_object();
+            // String.prototype is itself a String exotic object with [[StringData]] "".
+            object.value = new_static_string(data!(""), 0);
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, String_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             let trim: Function = fs_named_builtin(new_function(global_scope as Scope, String_trim, null), data!("trim"), 0);
             let trim_start: Function = fs_named_builtin(new_function(global_scope as Scope, String_trimStart, null), data!("trimStart"), 0);
@@ -5247,8 +5262,10 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(object, data!("valueOf"),
-                create_property_function(global_scope as Scope, String_valueOf, null));
+            set_property(object, data!("valueOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_valueOf, null), data!("valueOf"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("charAt"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_charAt, null), data!("charAt"), 1),
@@ -5302,14 +5319,6 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
-
-            let length_getter: Function = new_function(global_scope as Scope, String_length, null);
-            set_property(object, data!("length"),
-                Property {
-                    value: AccessorMethod { get: length_getter, set: null },
-                    flags: PROPERTY_IS_GETTER,
-                    key: 0
-                });
 
             return object;
         }
@@ -6074,20 +6083,18 @@ pub fn generate_module() -> WatModule {
         }
 
         fn String_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             return fs_string_wrapper_value(this);
         }
 
         fn String_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             return fs_string_wrapper_value(this);
         }
 
         fn Object_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if ref_test!(this, Object) {
-                if !ref_test!((this as Object).value, null) && is_primitive((this as Object).value) {
-                    return (this as Object).value;
-                }
-            }
-            return this;
+            fs_require_call(meta);
+            return ToObject(this);
         }
 
         fn fs_this_boolean_value(this: anyref) -> i31ref {
@@ -8465,6 +8472,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_value(target: anyref, offset: i32) -> anyref {
+            // Primitive strings have an own immutable length. Avoid creating a
+            // descriptor on ordinary reads and do not consult the prototype.
+            if offset == data!("length") && (ref_test!(target, String) || ref_test!(target, StaticString)) {
+                return fs_primitive_string_length(target);
+            }
             if ref_test!(target, Object) {
                 if !ref_test!((target as Object).properties.shape, null) {
                     return fs_get_compact_property_value(target, offset);
@@ -8661,6 +8673,9 @@ pub fn generate_module() -> WatModule {
         fn get_own_property(target: anyref, name: i32) -> Nullable<Property> {
             let mut result: Nullable<Property> = null;
 
+            if name == data!("length") && (ref_test!(target, String) || ref_test!(target, StaticString)) {
+                return Property { value: new_number(fs_regex_string_length(target) as f64), flags: 0, key: 0 };
+            }
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 let inner: anyref = object.value;

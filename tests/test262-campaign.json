@@ -115,6 +115,7 @@
         "Number IEEE-754 constants with intrinsic property attributes",
         "ordinary Number wrappers use the intrinsic prototype and inherit their constructor",
         "Symbol wrappers inherit the intrinsic constructor without consulting the mutable global binding",
+        "String wrapper value methods, primitive length access and Object.prototype.valueOf boxing",
         "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
         "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",

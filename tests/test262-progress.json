@@ -7476,6 +7476,182 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 20
+    },
+    {
+      "id": "a2c3b7d339ac9482c8a5d5af4c55a6bf8833d7598afee8435b93e328fe506ad3",
+      "label": "String wrappers before",
+      "reference_only": false,
+      "source_revision": "65d8d073d5ffdf5087352db705f32d661e0e5f0b",
+      "recorded_utc": "2026-10-27T02:30:04.588159+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2fa488371bddeae21b5766b04255f81e41b5e177672f1f02ff9702cbcdc07c0a",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-wrapper-exact-before",
+      "binary_sha256": "054a9cec632ba9b93fa7d7697f9c67e9382d0a02ccde8e25758d7d497a81f96b",
+      "result_integrity": "sha256",
+      "files": 17,
+      "variants": 34,
+      "statuses": {
+        "runtime-failure": 14,
+        "harness-blocked": 4,
+        "pass": 16
+      },
+      "positive": {
+        "harness-blocked": 4,
+        "pass": 16,
+        "runtime-failure": 14
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "f8d1149323d7a445f594d3772c4b2b3af21dea551359361f2cb7474c99e050c0",
+      "label": "String wrappers",
+      "reference_only": false,
+      "source_revision": "85bfce7918cb94b23cdee965c31021102db9667e",
+      "recorded_utc": "2026-10-27T02:30:06.841024+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2fa488371bddeae21b5766b04255f81e41b5e177672f1f02ff9702cbcdc07c0a",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-wrapper-final",
+      "binary_sha256": "51602f8a0f7e72edf0b3fa9926cf09ff579bf25157fb8e5499f81ebbd8feb29c",
+      "result_integrity": "sha256",
+      "files": 17,
+      "variants": 34,
+      "statuses": {
+        "pass": 30,
+        "harness-blocked": 4
+      },
+      "positive": {
+        "harness-blocked": 4,
+        "pass": 30
+      },
+      "files_all_variants_pass": 15
+    },
+    {
+      "id": "9572d3b05954265c13ec12b5870e6dfae35e5162f5eb1ce1147d1ff383a7e448",
+      "label": "Object valueOf before",
+      "reference_only": false,
+      "source_revision": "65d8d073d5ffdf5087352db705f32d661e0e5f0b",
+      "recorded_utc": "2026-10-27T02:30:13.049586+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "37ee31d77fb2bf0f3f1e0fea96b884f7ae1a8801e3468317082150aeb15fdb03",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-valueof-wrapper-exact-before",
+      "binary_sha256": "054a9cec632ba9b93fa7d7697f9c67e9382d0a02ccde8e25758d7d497a81f96b",
+      "result_integrity": "sha256",
+      "files": 20,
+      "variants": 40,
+      "statuses": {
+        "runtime-failure": 24,
+        "pass": 14,
+        "adapter-protocol-failure": 2
+      },
+      "positive": {
+        "adapter-protocol-failure": 2,
+        "pass": 14,
+        "runtime-failure": 24
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "4d126ac11e2525bec3a2057e3e12e32ca9024e10fc5411d8714cf175ad1f0041",
+      "label": "Object valueOf",
+      "reference_only": false,
+      "source_revision": "85bfce7918cb94b23cdee965c31021102db9667e",
+      "recorded_utc": "2026-10-27T02:30:17.194406+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "37ee31d77fb2bf0f3f1e0fea96b884f7ae1a8801e3468317082150aeb15fdb03",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-object-valueof-wrapper-final",
+      "binary_sha256": "51602f8a0f7e72edf0b3fa9926cf09ff579bf25157fb8e5499f81ebbd8feb29c",
+      "result_integrity": "sha256",
+      "files": 20,
+      "variants": 40,
+      "statuses": {
+        "pass": 38,
+        "adapter-protocol-failure": 2
+      },
+      "positive": {
+        "adapter-protocol-failure": 2,
+        "pass": 38
+      },
+      "files_all_variants_pass": 19
+    },
+    {
+      "id": "ff6852fdeccfda4a3b78f3469c485fb51a14755bfd1145dc9aeb09e4a8f6be4c",
+      "label": "String wrapper tag before",
+      "reference_only": false,
+      "source_revision": "65d8d073d5ffdf5087352db705f32d661e0e5f0b",
+      "recorded_utc": "2026-10-27T02:30:20.996408+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "869995e54201770b20dc662358eb4d5e07d2edc6eeefa284178573437da18b9e",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-wrapper-tag-before",
+      "binary_sha256": "054a9cec632ba9b93fa7d7697f9c67e9382d0a02ccde8e25758d7d497a81f96b",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "runtime-failure": 4
+      },
+      "positive": {
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "d8b85f23b04360d6e012353ee58ecc7bdc6f3c348f6b8f2aaf56ea6bd4e6811a",
+      "label": "String wrapper tag",
+      "reference_only": false,
+      "source_revision": "85bfce7918cb94b23cdee965c31021102db9667e",
+      "recorded_utc": "2026-10-27T02:30:23.952083+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "869995e54201770b20dc662358eb4d5e07d2edc6eeefa284178573437da18b9e",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-wrapper-tag-final",
+      "binary_sha256": "51602f8a0f7e72edf0b3fa9926cf09ff579bf25157fb8e5499f81ebbd8feb29c",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 2,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 1
     }
   ]
 }
