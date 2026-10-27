@@ -13222,7 +13222,7 @@
       "unsupported-compiler": 16
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "9b33bc993ecc2051627991cc3b548401c81adbc6",
     "source_commit": "3977f8dec5ffb521c0c8d03f2368f093e773cf0a"
   },
   {
@@ -13253,6 +13253,64 @@
       "pass": 12
     },
     "files_all_variants_pass": 7,
+    "introducing_commit": "9b33bc993ecc2051627991cc3b548401c81adbc6",
+    "source_commit": "9b33bc993ecc2051627991cc3b548401c81adbc6"
+  },
+  {
+    "id": "4d11fe2c6c3da7bb817e022737531b7a14695dc836bb62d3b76749bab54e308e",
+    "label": "Math.f16round before",
+    "reference_only": false,
+    "source_revision": "9b33bc993ecc2051627991cc3b548401c81adbc6",
+    "recorded_utc": "2026-10-27T20:58:10.461552+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ad7314ee6ac8f43da6b7f3384209286d9afc0a13b0f366c2d952979968ba16ba",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-f16round-before",
+    "binary_sha256": "923b2ae5a21976a4c78be3c16a7645cf0350ffa187120e5bcd694166489de457",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "runtime-failure": 10
+    },
+    "positive": {
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "9b33bc993ecc2051627991cc3b548401c81adbc6"
+  },
+  {
+    "id": "aa384992296eb7bf951e2e4e068189e6969ebfec1b8d135e5b03af0c9a220b4a",
+    "label": "Math.f16round exact half rounding",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T20:58:15.056115+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ad7314ee6ac8f43da6b7f3384209286d9afc0a13b0f366c2d952979968ba16ba",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-f16round-after",
+    "binary_sha256": "59e16e892a1e384c3cfa4a7046cfe35643a6857931cfd8cc8e4502316957ff0d",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10
+    },
+    "files_all_variants_pass": 5,
     "introducing_commit": null,
     "source_commit": null
   }

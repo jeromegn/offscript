@@ -301,6 +301,130 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         W::i32_const(sqrt_key as i32), W::i32_const(1), W::call("$fs_named_builtin"),
         W::i32_const(5), W::i32_const(0), W::struct_new("$Property"), W::call("$set_property"),
     ]);
+    // Round binary64 directly to binary16, then widen the exact half value
+    // back to binary64. This uses the source significand bits so an f32
+    // intermediate cannot introduce double rounding around half-way cases.
+    let mut f16round = WatFunction::new("fs_js_math_f16round");
+    for (name, ty) in [
+        ("$scope", scope.clone()),
+        ("$this", T::Anyref),
+        ("$arguments", args.clone()),
+        ("$meta", T::Anyref),
+    ] {
+        f16round.add_param(name, &ty);
+    }
+    f16round.add_result(T::Anyref);
+    for (name, ty) in [
+        ("$number", T::Ref("$Number".into(), Nullable::False)),
+        ("$value", T::F64),
+        ("$bits", T::I64),
+        ("$sign", T::I64),
+        ("$expbits", T::I32),
+        ("$exponent", T::I32),
+        ("$shift", T::I32),
+        ("$mantissa", T::I64),
+        ("$remainder", T::I64),
+        ("$halfway", T::I64),
+        ("$significand", T::I32),
+        ("$wide_exp", T::I32),
+        ("$result_bits", T::I64),
+    ] {
+        f16round.add_local_exact(name, ty);
+    }
+    f16round.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
+    f16round.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+        local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber local.set $number
+        local.get $number struct.get $Number $value local.tee $value
+        i64.reinterpret_f64 local.tee $bits
+        i64.const -9223372036854775808 i64.and local.set $sign
+        local.get $bits i64.const 52 i64.shr_u i64.const 2047 i64.and i32.wrap_i64 local.set $expbits
+        local.get $expbits i32.const 2047 i32.eq
+        if local.get $number return end
+        local.get $value f64.const 0 f64.eq
+        if local.get $number return end
+        local.get $expbits i32.eqz
+        if
+            local.get $sign f64.reinterpret_i64 call $new_number return
+        end
+        local.get $expbits i32.const 1023 i32.sub local.set $exponent
+        local.get $exponent i32.const 15 i32.gt_s
+        if
+            local.get $sign i64.const 9218868437227405312 i64.or f64.reinterpret_i64 call $new_number return
+        end
+        local.get $bits i64.const 4503599627370495 i64.and
+        i64.const 4503599627370496 i64.or local.set $mantissa
+        local.get $exponent i32.const -14 i32.ge_s
+        if
+            local.get $mantissa i64.const 42 i64.shr_u i32.wrap_i64 local.set $significand
+            local.get $mantissa i64.const 4398046511103 i64.and local.set $remainder
+            local.get $remainder i64.const 2199023255552 i64.gt_u
+            local.get $remainder i64.const 2199023255552 i64.eq
+            local.get $significand i32.const 1 i32.and i32.const 1 i32.eq i32.and
+            i32.or
+            if local.get $significand i32.const 1 i32.add local.set $significand end
+            local.get $significand i32.const 2048 i32.eq
+            if
+                i32.const 1024 local.set $significand
+                local.get $exponent i32.const 1 i32.add local.set $exponent
+            end
+            local.get $exponent i32.const 15 i32.gt_s
+            if
+                local.get $sign i64.const 9218868437227405312 i64.or f64.reinterpret_i64 call $new_number return
+            end
+            local.get $exponent i32.const 1023 i32.add i64.extend_i32_u
+            i64.const 52 i64.shl
+            local.get $significand i32.const 1024 i32.sub i64.extend_i32_u
+            i64.const 42 i64.shl i64.or
+            local.get $sign i64.or local.set $result_bits
+            local.get $result_bits local.get $bits i64.eq
+            if local.get $number return end
+            local.get $result_bits f64.reinterpret_i64 call $new_number return
+        end
+        local.get $exponent i32.const -25 i32.lt_s
+        if local.get $sign f64.reinterpret_i64 call $new_number return end
+        i32.const 28 local.get $exponent i32.sub local.set $shift
+        local.get $mantissa local.get $shift i64.extend_i32_u i64.shr_u
+        i32.wrap_i64 local.set $significand
+        local.get $mantissa
+        i64.const 1 local.get $shift i64.extend_i32_u i64.shl i64.const 1 i64.sub i64.and
+        local.set $remainder
+        i64.const 1 local.get $shift i32.const 1 i32.sub i64.extend_i32_u i64.shl local.set $halfway
+        local.get $remainder local.get $halfway i64.gt_u
+        local.get $remainder local.get $halfway i64.eq
+        local.get $significand i32.const 1 i32.and i32.const 1 i32.eq i32.and
+        i32.or
+        if local.get $significand i32.const 1 i32.add local.set $significand end
+        local.get $significand i32.eqz
+        if local.get $sign f64.reinterpret_i64 call $new_number return end
+        i32.const -14 local.set $wide_exp
+        block $normalized
+            loop $normalize
+                local.get $significand i32.const 1024 i32.ge_u br_if $normalized
+                local.get $significand i32.const 1 i32.shl local.set $significand
+                local.get $wide_exp i32.const 1 i32.sub local.set $wide_exp
+                br $normalize
+            end
+        end
+        local.get $wide_exp i32.const 1023 i32.add i64.extend_i32_u
+        i64.const 52 i64.shl
+        local.get $significand i32.const 1024 i32.sub i64.extend_i32_u
+        i64.const 42 i64.shl i64.or
+        local.get $sign i64.or local.set $result_bits
+        local.get $result_bits local.get $bits i64.eq
+        if local.get $number return end
+        local.get $result_bits f64.reinterpret_i64 call $new_number
+    "#)));
+    translator.module.add_function(f16round);
+    let (f16round_key, _) = translator.module.add_data(utf16("f16round"));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::i32_const(math_namespace as i32), W::call("$get_variable"),
+        W::i32_const(f16round_key as i32),
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::ref_func("$fs_js_math_f16round"), W::ref_null_any(), W::call("$new_function"),
+        W::i32_const(f16round_key as i32), W::i32_const(1), W::call("$fs_named_builtin"),
+        W::i32_const(5), W::i32_const(0), W::struct_new("$Property"), W::call("$set_property"),
+    ]);
     // Replace the standalone JAWSM TypeError stub with Ferroscript's Number
     // host operation and shared BigInt implementation. The base runtime itself
     // never references Ferroscript-only host imports.

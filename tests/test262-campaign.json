@@ -152,6 +152,7 @@
         "String.replaceAll literal replacement, substitution tokens and @@replace dispatch",
         "Boolean wrapper internal values and prototype receiver validation",
         "Math.abs and Math.sign with numeric coercion and signed zero",
+        "Math.f16round with direct binary16 ties-to-even rounding",
         "String substring, at and codePointAt with UTF-16 and coercion semantics",
         "Math.ceil with numeric coercion and signed-zero preservation",
         "Math floor, trunc and round builtin names, arities and constructor rejection",
