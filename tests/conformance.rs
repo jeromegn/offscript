@@ -29,6 +29,46 @@ fn structured_errors_are_not_classified_from_names_or_messages() {
 }
 
 #[test]
+fn native_error_intrinsics_have_constructor_call_and_inheritance_semantics() {
+    let result = run(
+        concat!(
+            "var calls=0; var input={toString:function(){calls++;return 'message';}}; ",
+            "var receiver={}; var called=EvalError.call(receiver,input); ",
+            "var constructed=new URIError(input); class SubError extends EvalError{} ",
+            "var sub=new SubError(); var ep=Object.getOwnPropertyDescriptor(EvalError,'prototype'); ",
+            "var mp=Object.getOwnPropertyDescriptor(called,'message'); ",
+            "var np=Object.getOwnPropertyDescriptor(EvalError.prototype,'name'); ",
+            "if(typeof EvalError!=='function'||typeof URIError!=='function'||EvalError.name!=='EvalError'||URIError.name!=='URIError'||EvalError.length!==1||URIError.length!==1)throw 1; ",
+            "if(calls!==2||called===receiver||called.message!=='message'||constructed.message!=='message')throw 2; ",
+            "if(Object.getPrototypeOf(EvalError)!==Error||Object.getPrototypeOf(URIError)!==Error||Object.getPrototypeOf(EvalError.prototype)!==Error.prototype||Object.getPrototypeOf(URIError.prototype)!==Error.prototype)throw 3; ",
+            "if(Object.getPrototypeOf(called)!==EvalError.prototype||Object.getPrototypeOf(constructed)!==URIError.prototype||Object.getPrototypeOf(sub)!==SubError.prototype)throw 4; ",
+            "if(ep.writable!==false||ep.enumerable!==false||ep.configurable!==false||mp.writable!==true||mp.enumerable!==false||mp.configurable!==true)throw 5; ",
+            "if(np.value!=='EvalError'||np.writable!==true||np.enumerable!==false||np.configurable!==true)throw 6; ",
+            "if(Object.prototype.hasOwnProperty.call(EvalError(), 'message')||Object.prototype.hasOwnProperty.call(URIError(undefined), 'message'))throw 7;",
+        ),
+        "",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+
+    let result = run(
+        "try { EvalError(Symbol()); throw 0; } catch (error) { if (!(error instanceof TypeError)) throw 1; }",
+        "",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+
+    let result = run(
+        "var e=new EvalError('runtime'); e.name='URIError'; throw e;",
+        "",
+    );
+    assert_eq!(result.error_type.as_deref(), Some("EvalError"));
+    let result = run(
+        "var e=URIError('runtime'); e.name='EvalError'; throw e;",
+        "",
+    );
+    assert_eq!(result.error_type.as_deref(), Some("URIError"));
+}
+
+#[test]
 fn structured_phases_distinguish_user_syntax_harness_and_execution() {
     let result = run("var = ;", "");
     assert_eq!(

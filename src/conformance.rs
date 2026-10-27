@@ -135,6 +135,8 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
         "reference_error",
         "range_error",
         "syntax_error",
+        "eval_error",
+        "uri_error",
     ]
     .iter()
     .enumerate()
@@ -255,6 +257,8 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
                 "ReferenceError",
                 "RangeError",
                 "SyntaxError",
+                "EvalError",
+                "URIError",
             ][kind as usize - 1]
                 .into(),
         );

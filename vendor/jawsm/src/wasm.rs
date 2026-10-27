@@ -404,10 +404,14 @@ pub fn generate_module() -> WatModule {
         static mut fs_type_error_constructor: Nullable<Function> = null;
         static mut fs_range_error_constructor: Nullable<Function> = null;
         static mut fs_syntax_error_constructor: Nullable<Function> = null;
+        static mut fs_eval_error_constructor: Nullable<Function> = null;
+        static mut fs_uri_error_constructor: Nullable<Function> = null;
         static mut fs_reference_error_prototype: Nullable<Object> = null;
         static mut fs_type_error_prototype: Nullable<Object> = null;
         static mut fs_range_error_prototype: Nullable<Object> = null;
         static mut fs_syntax_error_prototype: Nullable<Object> = null;
+        static mut fs_eval_error_prototype: Nullable<Object> = null;
+        static mut fs_uri_error_prototype: Nullable<Object> = null;
         static mut pollables: PollablesArray = [null; 2];
         static mut current_string_lookup: Nullable<String> = null;
         static mut global_this: Nullable<GlobalThis>  = null;
@@ -2310,10 +2314,12 @@ pub fn generate_module() -> WatModule {
             else if constructor_offset == data!("TypeError") { intrinsic = fs_type_error_constructor; prototype = fs_type_error_prototype; }
             else if constructor_offset == data!("RangeError") { intrinsic = fs_range_error_constructor; prototype = fs_range_error_prototype; }
             else if constructor_offset == data!("SyntaxError") { intrinsic = fs_syntax_error_constructor; prototype = fs_syntax_error_prototype; }
+            else if constructor_offset == data!("EvalError") { intrinsic = fs_eval_error_constructor; prototype = fs_eval_error_prototype; }
+            else if constructor_offset == data!("URIError") { intrinsic = fs_uri_error_constructor; prototype = fs_uri_error_prototype; }
             if ref_test!(intrinsic, null) { intrinsic = get_variable(global_scope as Scope, constructor_offset) as Function; }
             let constructor: Function = intrinsic as Function;
             let new_instance: Object = create_object();
-            call_function(constructor, new_instance, create_arguments_1(message), null);
+            call_function(constructor, new_instance, create_arguments_1(message), create_function_metadata(constructor));
 
             if ref_test!(prototype, null) { new_instance.own_prototype = get_property_value(constructor, data!("prototype")); }
             else { new_instance.own_prototype = prototype; }
@@ -5022,6 +5028,39 @@ pub fn generate_module() -> WatModule {
             set_property_value(this, data!("name"), new_static_string(data!("SyntaxError"), 11));
 
             return this;
+        }
+
+        // NativeError constructors return a fresh intrinsic error object when
+        // called as functions and preserve the already allocated receiver on
+        // [[Construct]], including a subclass's newTarget-derived prototype.
+        fn fs_native_error(this: anyref, arguments: JSArgs, meta: anyref, prototype: Object) -> anyref {
+            let error: anyref;
+            if is_new_target(meta) {
+                error = this;
+            } else {
+                let object: Object = create_object();
+                object.own_prototype = prototype;
+                error = object;
+            }
+            if len!(arguments) > 0 {
+                let message: anyref = arguments[0];
+                if !ref_test!(message, null) {
+                    set_property(error, data!("message"), Property {
+                        value: ToString(message),
+                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                        key: 0
+                    });
+                }
+            }
+            return error;
+        }
+
+        fn EvalError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_native_error(this, arguments, meta, fs_eval_error_prototype as Object);
+        }
+
+        fn URIError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_native_error(this, arguments, meta, fs_uri_error_prototype as Object);
         }
 
         fn Math_fround(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -12278,6 +12317,12 @@ pub fn generate_module() -> WatModule {
             let type_error_constructor: Function = new_function(global_scope as Scope, TypeError_constructor, null);
             let range_error_constructor: Function = new_function(global_scope as Scope, RangeError_constructor, null);
             let syntax_error_constructor: Function = new_function(global_scope as Scope, SyntaxError_constructor, null);
+            let eval_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, EvalError_constructor, null), data!("EvalError"), 1);
+            let uri_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, URIError_constructor, null), data!("URIError"), 1);
+            eval_error_constructor.builtin = eval_error_constructor.builtin & -3;
+            uri_error_constructor.builtin = uri_error_constructor.builtin & -3;
+            eval_error_constructor.own_prototype = error_constructor;
+            uri_error_constructor.own_prototype = error_constructor;
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
@@ -12369,31 +12414,55 @@ pub fn generate_module() -> WatModule {
             });
 
             let error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(global_object_prototype), null) as Object;
-            set_property_value(error_prototype, data!("constructor"), error_constructor);
-            set_property_value(error_constructor, data!("prototype"), error_prototype);
+            set_property(error_prototype, data!("constructor"), Property { value: error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_prototype, data!("name"), Property { value: new_static_string(data!("Error"), 5), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_constructor, data!("prototype"), create_bare_property(error_prototype));
 
             let reference_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
-            set_property_value(reference_error_prototype, data!("constructor"), reference_error_constructor);
-            set_property_value(reference_error_constructor, data!("prototype"), reference_error_prototype);
+            set_property(reference_error_prototype, data!("constructor"), Property { value: reference_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(reference_error_prototype, data!("name"), Property { value: new_static_string(data!("ReferenceError"), 14), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(reference_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(reference_error_constructor, data!("prototype"), create_bare_property(reference_error_prototype));
 
             let type_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
-            set_property_value(type_error_prototype, data!("constructor"), type_error_constructor);
-            set_property_value(type_error_constructor, data!("prototype"), type_error_prototype);
+            set_property(type_error_prototype, data!("constructor"), Property { value: type_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(type_error_prototype, data!("name"), Property { value: new_static_string(data!("TypeError"), 9), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(type_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(type_error_constructor, data!("prototype"), create_bare_property(type_error_prototype));
 
             let range_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
-            set_property_value(range_error_prototype, data!("constructor"), range_error_constructor);
-            set_property_value(range_error_constructor, data!("prototype"), range_error_prototype);
+            set_property(range_error_prototype, data!("constructor"), Property { value: range_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(range_error_prototype, data!("name"), Property { value: new_static_string(data!("RangeError"), 10), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(range_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(range_error_constructor, data!("prototype"), create_bare_property(range_error_prototype));
             let syntax_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
-            set_property_value(syntax_error_prototype, data!("constructor"), syntax_error_constructor);
-            set_property_value(syntax_error_constructor, data!("prototype"), syntax_error_prototype);
+            set_property(syntax_error_prototype, data!("constructor"), Property { value: syntax_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(syntax_error_prototype, data!("name"), Property { value: new_static_string(data!("SyntaxError"), 11), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(syntax_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(syntax_error_constructor, data!("prototype"), create_bare_property(syntax_error_prototype));
+            let eval_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
+            set_property(eval_error_prototype, data!("constructor"), Property { value: eval_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(eval_error_prototype, data!("name"), Property { value: new_static_string(data!("EvalError"), 9), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(eval_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(eval_error_constructor, data!("prototype"), create_bare_property(eval_error_prototype));
+            let uri_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
+            set_property(uri_error_prototype, data!("constructor"), Property { value: uri_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uri_error_prototype, data!("name"), Property { value: new_static_string(data!("URIError"), 8), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uri_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uri_error_constructor, data!("prototype"), create_bare_property(uri_error_prototype));
             fs_reference_error_constructor = reference_error_constructor;
             fs_type_error_constructor = type_error_constructor;
             fs_range_error_constructor = range_error_constructor;
             fs_syntax_error_constructor = syntax_error_constructor;
+            fs_eval_error_constructor = eval_error_constructor;
+            fs_uri_error_constructor = uri_error_constructor;
             fs_reference_error_prototype = reference_error_prototype;
             fs_type_error_prototype = type_error_prototype;
             fs_range_error_prototype = range_error_prototype;
             fs_syntax_error_prototype = syntax_error_prototype;
+            fs_eval_error_prototype = eval_error_prototype;
+            fs_uri_error_prototype = uri_error_prototype;
 
             declare_variable(global_scope as Scope, data!("Promise"), promise_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Object"), object_constructor, VARIABLE_CONST);
@@ -12409,6 +12478,8 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("TypeError"), type_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("RangeError"), range_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("SyntaxError"), syntax_error_constructor, VARIABLE_CONST);
+            declare_variable(global_scope as Scope, data!("EvalError"), eval_error_constructor, VARIABLE_CONST);
+            declare_variable(global_scope as Scope, data!("URIError"), uri_error_constructor, VARIABLE_CONST);
             let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
             parse_int.builtin = 2;
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);

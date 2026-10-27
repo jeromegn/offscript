@@ -69,7 +69,8 @@
         "Object.hasOwn and own-property checks for dense array indices and string exotic indices",
         "function-body and parameter TDZ with separate environments for observable defaults",
         "global lexical TDZ and prevalidated script instantiation across REPL cells",
-        "Object.is using SameValue semantics without coercion"
+        "Object.is using SameValue semantics without coercion",
+        "EvalError and URIError globals with callable/constructible metadata, NativeError prototype inheritance, message coercion and runtime error identity"
       ],
       "remaining": [
         "complete global declaration instantiation, temporal dead zones and deletion semantics",
