@@ -7282,6 +7282,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_match, null), data!("match"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("replace"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_replace, null), data!("replace"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("replaceAll"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_replaceAll, null), data!("replaceAll"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -7550,6 +7554,60 @@ pub fn generate_module() -> WatModule {
                 if consumed == 0 { out[output_offset + written] = current; written += 1; index += 1; }
             }
             return written;
+        }
+
+        fn String_replace(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let search_value: anyref = first_argument_or_null(arguments);
+            // Only object search values take part in @@replace dispatch. For
+            // primitive values the algorithm proceeds directly to string
+            // conversion, even if their boxed prototypes define the symbol.
+            if is_object(search_value) {
+                let replace_method: anyref = get_property_value_sym(search_value, symbol_replace as Symbol);
+                if !is_null_or_undefined(replace_method) {
+                    if !ref_test!(replace_method, Function) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String replace protocol method is not callable")));
+                    }
+                    return call_function(replace_method as Function, search_value, create_arguments_2(this, second_argument_or_null(arguments)), null);
+                }
+            }
+
+            let input: anyref = ToString(this);
+            let replacement_arg: anyref = second_argument_or_null(arguments);
+            let replacement_function: i32 = ref_test!(replacement_arg, Function);
+            let replacement_string: anyref = null;
+            if !replacement_function { replacement_string = ToString(replacement_arg); }
+            let search: anyref = ToString(search_value);
+            let match_start: i32 = fs_string_index_of(input, search, 0);
+            if match_start < 0 { return input; }
+            let search_length: i32 = fs_regex_string_length(search);
+            let replacement_length: i32 = 0;
+            let functional_replacement: anyref = null;
+            if replacement_function {
+                let callback_args: JSArgs = create_arguments_3(search, new_number(match_start as f64), input);
+                functional_replacement = ToString(fs_call_explicit(replacement_arg as Function, null, callback_args, null));
+                replacement_length = fs_regex_string_length(functional_replacement);
+            } else {
+                replacement_length = fs_string_replacement_length(input, replacement_string, match_start, search_length);
+            }
+            let output_length: i64 = match_start as i64 + replacement_length as i64 +
+                (fs_regex_string_length(input) - match_start - search_length) as i64;
+            if output_length > 2147483647 as i64 { fs_generated_string_limit(); }
+            let output: I32Array = [0; output_length as i32];
+            fs_string_copy_range(output, 0, input, 0, match_start);
+            let output_cursor: i32 = match_start;
+            if replacement_function {
+                fs_string_copy_range(output, output_cursor, functional_replacement, 0, replacement_length);
+            } else {
+                fs_string_write_replacement(output, output_cursor, input, replacement_string, match_start, search_length);
+            }
+            let suffix_start: i32 = match_start + search_length;
+            let suffix_length: i32 = fs_regex_string_length(input) - suffix_start;
+            fs_string_copy_range(output, output_cursor + replacement_length, input, suffix_start, suffix_length);
+            return String { data: output, length: output_length as i32 };
         }
 
         fn String_replaceAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

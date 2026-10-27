@@ -13497,7 +13497,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
+    "introducing_commit": "0eed9307ecc858329a62a5085f387629e5ac0a55",
     "source_commit": "6178d5ae3b480adfb233dcf02bdbcade3e4d674d"
   },
   {
@@ -13528,6 +13528,70 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 9,
+    "introducing_commit": "0eed9307ecc858329a62a5085f387629e5ac0a55",
+    "source_commit": "0eed9307ecc858329a62a5085f387629e5ac0a55"
+  },
+  {
+    "id": "873e912717781848fcd7f6057113e6fc130e9f740c929ce65e6e88f2185ad7a6",
+    "label": "String replace before",
+    "reference_only": false,
+    "source_revision": "0eed9307ecc858329a62a5085f387629e5ac0a55",
+    "recorded_utc": "2026-10-27T21:37:12.561604+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5eadda54128de9feab4fcf2c81a8c3035a22a38c498b30b9e6a3fb220e180b8e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-string-replace-before",
+    "binary_sha256": "79f87659e9c662f29b929e2299cc125183b477e04cfcb7f00b75ff586d2f9702",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 24,
+      "unsupported-compiler": 4,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 24,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "0eed9307ecc858329a62a5085f387629e5ac0a55"
+  },
+  {
+    "id": "21f0d2ee0411b6419faefd8551cdfa5ec77f57afcb8c01469ebd92997a0af31f",
+    "label": "String replace literal and protocol",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T21:37:16.566010+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5eadda54128de9feab4fcf2c81a8c3035a22a38c498b30b9e6a3fb220e180b8e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-string-replace-after",
+    "binary_sha256": "3ce7f135425ebf8dbf2104e266c886ebe5858cd834925f8f38ca3fc50f5d24ae",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 28,
+      "unsupported-compiler": 4
+    },
+    "positive": {
+      "pass": 28,
+      "unsupported-compiler": 4
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }
