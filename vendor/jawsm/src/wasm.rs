@@ -910,7 +910,7 @@ pub fn generate_module() -> WatModule {
             // named or symbol properties have been touched at that point.
             if fs_is_uint8array(target) {
                 if fs_uint8array_length(fs_uint8array_record(target)) > 0 {
-                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot freeze a nonempty typed array")));
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot change integrity of a nonempty typed array")));
                 }
             }
             let map: PropertyMap = fs_ensure_propertymap(target) as PropertyMap;
