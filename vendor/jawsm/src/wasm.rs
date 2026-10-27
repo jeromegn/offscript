@@ -4363,22 +4363,27 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Math_floor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
             let number: Number = ToNumber(target);
             let value: f64 = number.value;
-
-            return new_number(floor!(value));
+            let result: f64 = floor!(value);
+            if result == value || value != value { return number; }
+            return new_number(result);
         }
 
         fn Math_trunc(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
             let number: Number = ToNumber(target);
             let value: f64 = number.value;
-
-            return new_number(trunc!(value));
+            let result: f64 = trunc!(value);
+            if result == value || value != value { return number; }
+            return new_number(result);
         }
 
         fn Math_round(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             let number: Number = ToNumber(first_argument_or_null(arguments));
             let value: f64 = number.value;
             let lower: f64 = floor!(value);
@@ -10746,14 +10751,18 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(Math, data!("floor"),
-                create_property_function(global_scope as Scope, Math_floor, null));
-
-            set_property(Math, data!("trunc"),
-                create_property_function(global_scope as Scope, Math_trunc, null));
-
-            set_property(Math, data!("round"),
-                create_property_function(global_scope as Scope, Math_round, null));
+            set_property(Math, data!("floor"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_floor, null), data!("floor"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("trunc"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_trunc, null), data!("trunc"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("round"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_round, null), data!("round"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
 
         fn install_globals() {

@@ -117,7 +117,8 @@
         "Boolean wrapper internal values and prototype receiver validation",
         "Math.abs and Math.sign with numeric coercion and signed zero",
         "String substring, at and codePointAt with UTF-16 and coercion semantics",
-        "Math.ceil with numeric coercion and signed-zero preservation"
+        "Math.ceil with numeric coercion and signed-zero preservation",
+        "Math floor, trunc and round builtin names, arities and constructor rejection"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

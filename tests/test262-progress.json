@@ -5387,6 +5387,62 @@
         "pass": 4
       },
       "files_all_variants_pass": 2
+    },
+    {
+      "id": "26912f755ba2c7b1d8399227ebe3cf6b866fc5174c54d90aaf50706f7c479ca3",
+      "label": "Math rounding builtin metadata before",
+      "reference_only": false,
+      "source_revision": "3ac3ae3b98b2798c199c45c7fe8ddeb971b85d21",
+      "recorded_utc": "2026-10-27T00:09:14.010436+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "113e55b65f433982b38bcfcd4c68ce748aa631b8f14a7476bc40b23b2ef4262c",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-math-metadata-before",
+      "binary_sha256": "ebac9aa99bd20d8f77fc0b4dab362b8740ac3ee247dc6f2d5e47ef3ba0d6082f",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "runtime-failure": 12,
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 12
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "4eb0340abc1c8fdfbb1591a671a7ca5672d7e18d282d1364888ef2622165ab99",
+      "label": "Math rounding builtin metadata",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T00:09:14.042798+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "113e55b65f433982b38bcfcd4c68ce748aa631b8f14a7476bc40b23b2ef4262c",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-math-metadata-after",
+      "binary_sha256": "9e390fba26dd65850ff40657f3673d1745e3c4fe9d4b516ff7e2a2e3abbe91af",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "pass": 24
+      },
+      "positive": {
+        "pass": 24
+      },
+      "files_all_variants_pass": 12
     }
   ]
 }
