@@ -8988,5 +8988,94 @@
     "files_all_variants_pass": 22,
     "introducing_commit": "5681e8cd4985cac3f53bf72c1da8de87df8aab37",
     "source_commit": "d6f3c9365d01d5b0f809e5be6fd4a62c1217f146"
+  },
+  {
+    "id": "c17826ee8d3766665247a99c389c30a1111b5fd4b7dfecc6959c55a49d2b48e3",
+    "label": "BigInt division and remainder before",
+    "reference_only": false,
+    "source_revision": "00cb11cf194ecbbd7bcd7f7deb1c574c116e97e6",
+    "recorded_utc": "2026-10-27T04:21:16.272292+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "61dcf98c780e752ceeab30a72d78f3aa5f3b6a54215dd0bd0bf159a6678f6911",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-bigint-division-focused-before",
+    "binary_sha256": "6e9a2805481d21b5ceb8a70cdf4a957cb5d5deb836d1b1e87d74eb5a9b7322ee",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 8,
+      "runtime-failure": 16
+    },
+    "positive": {
+      "pass": 8,
+      "runtime-failure": 16
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": "8d2f33d4fb9d43c73aeadcce7246e5e0ecaab79f",
+    "source_commit": "00cb11cf194ecbbd7bcd7f7deb1c574c116e97e6"
+  },
+  {
+    "id": "4a1d15800b1f6dcfeb2a29544a7eb8b3090f00c6130d79fde80908484a6ad25c",
+    "label": "BigInt division and remainder candidate",
+    "reference_only": false,
+    "source_revision": "5e1a7a5a756bff6e935b6de9e0014f4ffa8d8769",
+    "recorded_utc": "2026-10-27T04:21:16.308998+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "61dcf98c780e752ceeab30a72d78f3aa5f3b6a54215dd0bd0bf159a6678f6911",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-bigint-division-focused-final-after",
+    "binary_sha256": "fd7774e652e145bdd5a735db6018f67a6e36eab34b0d113f444462af623516ae",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": "8d2f33d4fb9d43c73aeadcce7246e5e0ecaab79f",
+    "source_commit": "5e1a7a5a756bff6e935b6de9e0014f4ffa8d8769"
+  },
+  {
+    "id": "ea94eebb7ba34ebfac159c9a1a6aea4daa742661f38596c925c930fd07d61f99",
+    "label": "BigInt division and remainder merged",
+    "reference_only": false,
+    "source_revision": "8d2f33d4fb9d43c73aeadcce7246e5e0ecaab79f",
+    "recorded_utc": "2026-10-27T04:26:51.380292+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "61dcf98c780e752ceeab30a72d78f3aa5f3b6a54215dd0bd0bf159a6678f6911",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-bigint-division-merged",
+    "binary_sha256": "58e5ffe6ef3ef3f88767310e0edeba82b4d9978d3f26c963092c0af80cd10b5a",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": "8d2f33d4fb9d43c73aeadcce7246e5e0ecaab79f"
   }
 ]
