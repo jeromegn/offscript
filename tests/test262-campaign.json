@@ -246,6 +246,7 @@
         "Promise.resolve checks the receiver and uses intrinsic Promise branding and constructor identity",
         "Promise.finally honors species, abstract PromiseResolve and lazy nonconstructible callback metadata",
         "Promise.catch forwards generic receivers and exposes correct builtin metadata and descriptors",
+        "Promise.try forwards arguments and uses abstract PromiseResolve or a rejection capability",
         "thenable adoption invokes then without observable Function.prototype.call",
         "generic Promise.reject and Promise.withResolvers, with lazily reflected nonconstructible resolving functions"
       ],

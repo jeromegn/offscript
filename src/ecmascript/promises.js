@@ -222,14 +222,39 @@ Object.defineProperty(Promise, 'withResolvers', {writable: true, configurable: t
     return __fsPromiseCapability(this);
   }
 });
+var __fsPromiseTry = function (callback) {
+  'use strict';
+  var C = this;
+  if (C === null || (typeof C !== 'object' && typeof C !== 'function'))
+    throw new TypeError('Promise.try receiver must be an object');
+  var value, rejected = false, reason;
+  try {
+    value = __es.promise_try_call(callback, undefined, arguments);
+  } catch (error) {
+    rejected = true;
+    reason = error;
+  }
+  if (rejected) {
+    var capability = __fsPromiseCapability(C);
+    __es.call1(capability.reject, undefined, reason);
+    return capability.promise;
+  }
+  return __es.call1(__fsPromiseResolve, C, value);
+};
+Object.defineProperty(Promise, 'try', {writable: true, configurable: true,
+  value: __fsPromiseTry
+});
 __es.promise_static_builtin(Promise.reject);
 __es.promise_static_builtin(Promise.withResolvers);
+__es.promise_static_builtin(__fsPromiseTry);
 // These functions are installed once, so explicitly attach their builtin
 // metadata without adding work to individual calls or promise instances.
 Object.defineProperty(Promise.reject, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.reject, 'name', {value: 'reject', configurable: true});
 Object.defineProperty(Promise.withResolvers, 'length', {value: 0, configurable: true});
 Object.defineProperty(Promise.withResolvers, 'name', {value: 'withResolvers', configurable: true});
+Object.defineProperty(__fsPromiseTry, 'length', {value: 1, configurable: true});
+Object.defineProperty(__fsPromiseTry, 'name', {value: 'try', configurable: true});
 function __fsPromiseResolveMethod(C) {
   var method = C.resolve;
   if (typeof method !== 'function') throw new TypeError('Promise resolve must be callable');

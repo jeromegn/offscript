@@ -6509,6 +6509,28 @@ pub fn generate_module() -> WatModule {
             return call_function(method, target, create_arguments_2(this_arg, object), null);
         }
 
+        // Promise.try consumes the tail of its private arguments snapshot and
+        // calls the callback with the exact undefined receiver. Avoid building
+        // a second guest Array and consulting mutable Function.prototype.apply.
+        fn fs_promise_try_call(callback: anyref, this_value: anyref, argument_list: anyref) -> anyref {
+            if !ref_test!(callback, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise.try callback must be callable")));
+            }
+            if !ref_test!(argument_list, ArgumentsObject) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid Promise.try arguments")));
+            }
+            let source: JSArgs = (argument_list as ArgumentsObject).values as JSArgs;
+            let total: i32 = len!(source);
+            if total == 0 {
+                let empty: JSArgs = [null; 0];
+                return fs_call_explicit(callback as Function, this_value, empty, null);
+            }
+            let count: i32 = total - 1;
+            let forwarded: JSArgs = [null; count];
+            if count != 0 { array_copy(JSArgs, JSArgs, forwarded, 0, source, 1, count); }
+            return fs_call_explicit(callback as Function, this_value, forwarded, null);
+        }
+
         fn fs_check_call_receiver(target: anyref) {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read method of null or undefined")));
