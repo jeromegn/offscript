@@ -2392,8 +2392,13 @@ pub fn generate_module() -> WatModule {
             return iterator;
         }
 
-        fn get_iterator_next(iterator: anyref) -> anyref {
-            let next_func: anyref = get_property_value(iterator, data!("next"));
+        // GetIteratorFromMethod retrieves next once; callability is checked
+        // only when the iteration step calls the cached value.
+        fn get_iterator_next_method(iterator: anyref) -> anyref {
+            return get_property_value(iterator, data!("next"));
+        }
+
+        fn get_iterator_next(iterator: anyref, next_func: anyref) -> anyref {
             if !ref_test!(next_func, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
             }

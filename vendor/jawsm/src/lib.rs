@@ -2964,6 +2964,9 @@ impl WasmTranslator {
         let iterator_result = self
             .current_function()
             .add_local("$iterator-result", WasmType::Anyref);
+        let next_method = self
+            .current_function()
+            .add_local("$iterator-next", WasmType::Anyref);
 
         let initializer = match for_of_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
@@ -3044,7 +3047,7 @@ impl WasmTranslator {
         };
 
         let mut block_instructions = vec![
-            W::local_get(&iterator),
+            W::local_get(&iterator), W::local_get(&next_method),
             W::call("$get_iterator_next"),
             W::local_tee(&iterator_result),
             W::call("$is_iterator_done"),
@@ -3078,6 +3081,7 @@ impl WasmTranslator {
             W::call("$get_iterator"),
             W::local_set(&iterator),
             W::ref_null_any(), W::local_set(&iterable),
+            W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
             W::r#loop(
                 &current_loop_name,
                 vec![W::block(
@@ -3095,6 +3099,7 @@ impl WasmTranslator {
                 W::ref_null_any(), W::local_set(&iterable),
                 W::ref_null_any(), W::local_set(&current),
                 W::ref_null_any(), W::local_set(&iterator_result),
+                W::ref_null_any(), W::local_set(&next_method),
                 W::local_get(&close_needed),
                 W::r#if(vec![
                     W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
