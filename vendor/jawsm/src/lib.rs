@@ -399,7 +399,13 @@ impl WasmTranslator {
         let mut selected = var_instructions;
         if let Some(init) = init {
             let value = self.current_function().add_local("$binding_value", WasmType::Anyref);
-            let mut fallback = self.translate_expression(init, true);
+            let mut fallback = match binding {
+                Binding::Identifier(identifier) => {
+                    let name = self.interner.resolve_expect(identifier.sym()).to_string();
+                    self.translate_named_evaluation(init, &name)
+                }
+                Binding::Pattern(_) => self.translate_expression(init, true),
+            };
             fallback.push(W::local_set(&value));
             selected.extend([W::local_set(&value), W::local_get(&value), W::RefTest(WasmType::NullRef),
                 W::r#if(fallback, None), W::local_get(&value)]);

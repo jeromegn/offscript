@@ -101,6 +101,7 @@
         "computed class methods and accessors use string or symbol property keys and non-enumerable own descriptors",
         "identifier assignment named evaluation and class static initialization ordering with lazy function names",
         "variable, destructuring and object-literal name inference with lazy method and accessor names",
+        "identifier parameter-default function and class name inference",
         "Bound function invocation and construction with bound arguments, receiver and new.target",
         "lazy function length metadata for ordinary, arrow, method, generator, async and bound functions",
         "ordinary and generator function prototype descriptors, with no own prototype on arrow, async and method functions",
