@@ -10235,7 +10235,7 @@
       "compiler-crash": 2
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "180800c06693e71b0d92b8d8a04272c863071a66",
     "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
   },
   {
@@ -10264,6 +10264,64 @@
       "pass": 2
     },
     "files_all_variants_pass": 2,
+    "introducing_commit": "180800c06693e71b0d92b8d8a04272c863071a66",
+    "source_commit": "180800c06693e71b0d92b8d8a04272c863071a66"
+  },
+  {
+    "id": "41e4485f4c6984f72ca12e5222587f3b8de6a8f514ade5fc223edfa943e3d1c1",
+    "label": "Math.hypot before",
+    "reference_only": false,
+    "source_revision": "5416a17a293cec56a7efa8ef9da836f25962db82",
+    "recorded_utc": "2026-10-27T15:23:54.728318+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f1fca4cdb7584ab5f61b4580f59d9df591d2016e7b02e5ae692deef7bacbd207",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hypot-before-5416a17",
+    "binary_sha256": "f770a8ff1f4f0d4d0d33beafe77412c1c3986ce0020f6276187755a91091cb4e",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "runtime-failure": 24
+    },
+    "positive": {
+      "runtime-failure": 24
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
+  },
+  {
+    "id": "7760a9e816f7882ccf88e3d3d2f6003d99c4e7244ba2b4bcfefdbcc88d4871f4",
+    "label": "Math.hypot after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T15:23:56.983033+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f1fca4cdb7584ab5f61b4580f59d9df591d2016e7b02e5ae692deef7bacbd207",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hypot-after-180800c",
+    "binary_sha256": "48034cdade58c8bd8c3a5a5014da5440f2e1e55e0fa31b64f9610b58c3661cc6",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24
+    },
+    "files_all_variants_pass": 12,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -172,6 +172,79 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             W::call("$set_property"),
         ]);
     }
+    // A scaled sum of squares avoids intermediate overflow and underflow while
+    // retaining one guest-side pass and no temporary argument collection.
+    let mut hypot = WatFunction::new("fs_js_math_hypot");
+    for (name, ty) in [
+        ("$scope", scope.clone()),
+        ("$this", T::Anyref),
+        ("$arguments", args.clone()),
+        ("$meta", T::Anyref),
+    ] {
+        hypot.add_param(name, &ty);
+    }
+    hypot.add_result(T::Anyref);
+    hypot.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
+    for (name, ty) in [
+        ("$i", T::I32),
+        ("$length", T::I32),
+        ("$nan", T::I32),
+        ("$infinite", T::I32),
+        ("$value", T::F64),
+        ("$magnitude", T::F64),
+        ("$scale", T::F64),
+        ("$sum", T::F64),
+        ("$ratio", T::F64),
+    ] {
+        hypot.add_local_exact(name, ty);
+    }
+    hypot.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+        local.get $arguments array.len local.set $length
+        block $done loop $values
+            local.get $i local.get $length i32.ge_u br_if $done
+            local.get $arguments local.get $i array.get $JSArgs
+            call $ToNumber struct.get $Number $value local.set $value
+            local.get $value local.get $value f64.ne
+            if i32.const 1 local.set $nan end
+            local.get $value f64.abs local.tee $magnitude
+            f64.const inf f64.eq
+            if
+                i32.const 1 local.set $infinite
+            else
+                local.get $magnitude f64.const 0 f64.gt
+                if
+                    local.get $magnitude local.get $scale f64.gt
+                    if
+                        local.get $scale local.get $magnitude f64.div local.set $ratio
+                        local.get $ratio local.get $ratio f64.mul
+                        local.get $sum f64.mul f64.const 1 f64.add local.set $sum
+                        local.get $magnitude local.set $scale
+                    else
+                        local.get $magnitude local.get $scale f64.div local.set $ratio
+                        local.get $ratio local.get $ratio f64.mul
+                        local.get $sum f64.add local.set $sum
+                    end
+                end
+            end
+            local.get $i i32.const 1 i32.add local.set $i br $values
+        end end
+        local.get $infinite if f64.const inf call $new_number return end
+        local.get $nan if f64.const nan call $new_number return end
+        local.get $scale local.get $sum f64.sqrt f64.mul call $new_number
+    "#)));
+    translator.module.add_function(hypot);
+    let (hypot_key, _) = translator.module.add_data(utf16("hypot"));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::i32_const(math_namespace as i32), W::call("$get_variable"),
+        W::i32_const(hypot_key as i32),
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::ref_func("$fs_js_math_hypot"), W::ref_null_any(),
+        W::call("$new_function"), W::i32_const(hypot_key as i32),
+        W::i32_const(2), W::call("$fs_named_builtin"),
+        W::i32_const(5), W::i32_const(0), W::struct_new("$Property"),
+        W::call("$set_property"),
+    ]);
     // Square root is a core Wasm operation; avoid a host crossing per call.
     let mut sqrt = WatFunction::new("fs_js_math_sqrt");
     for (name, ty) in [
