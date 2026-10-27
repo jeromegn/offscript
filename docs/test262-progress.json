@@ -7622,5 +7622,71 @@
     "files_all_variants_pass": 10,
     "introducing_commit": "66ff5c3cd5bf10bd493cda770f288545c83f80e9",
     "source_commit": "c6bf5a71f38b7388d17a6b86e75ce128317a0751"
+  },
+  {
+    "id": "e376091dd776a37dd09005cdd4944f290fac09a77e5de269410074e95fb3ba84",
+    "label": "Array indexOf before",
+    "reference_only": false,
+    "source_revision": "841af7cf50c5a10eb843a9d2d60ea6b206147498",
+    "recorded_utc": "2026-10-27T02:03:08.049319+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1acb5233e47af18ee76e7ae0c0a742227a574a3eb962ca355f672ee0c5468d0f",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-array-index-of-before",
+    "binary_sha256": "5240741a3a15e7c89d1205db8ee44aa206e0dc9f491dfc46d6e9c7415b136a38",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 28,
+      "harness-setup-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "pass": 28,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 14,
+    "introducing_commit": "1013aaa3448f2965ae676f477556f724210d4631",
+    "source_commit": "841af7cf50c5a10eb843a9d2d60ea6b206147498"
+  },
+  {
+    "id": "c060a3c182a91ed3bb8d86d69b4932957106a234b6eadac8a226581ecced04fd",
+    "label": "Array indexOf",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T02:04:12.657639+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1acb5233e47af18ee76e7ae0c0a742227a574a3eb962ca355f672ee0c5468d0f",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-array-index-of-after",
+    "binary_sha256": "50d3be0d8cbbecfb356bbc94280a33d52bc69aa1c16d5822892399e52ffb0cee",
+    "result_integrity": "sha256",
+    "files": 21,
+    "variants": 42,
+    "statuses": {
+      "pass": 36,
+      "runtime-failure": 2,
+      "harness-setup-failure": 4
+    },
+    "positive": {
+      "harness-setup-failure": 4,
+      "pass": 36,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 18,
+    "introducing_commit": "1013aaa3448f2965ae676f477556f724210d4631",
+    "source_commit": "1013aaa3448f2965ae676f477556f724210d4631"
   }
 ]
