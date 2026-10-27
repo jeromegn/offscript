@@ -1927,21 +1927,24 @@
 <path d="M 90 42250 V 42395 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="42399.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="42254.0" font-size="12" text-anchor="end">56</text>
-<circle cx="120.0" cy="42275.892857142855" r="5" fill="#34d399"><title>Bitwise operator sample before: 46/56; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="42275.892857142855" r="5" fill="#34d399"><title>Bitwise operator sample before: 46/56; introducing commit e03dbc327f; measured checkpoint</title></circle>
 <text x="120.0" y="42263.892857142855" font-size="13" text-anchor="middle">46</text>
 <text x="120.0" y="42420" font-size="12" text-anchor="middle">Bitwise operator sample before</text>
-<circle cx="1000.0" cy="42255.17857142857" r="5" fill="#34d399"><title>Bitwise operator sample after: 54/56; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="560.0" cy="42255.17857142857" r="5" fill="#34d399"><title>Bitwise operator sample after: 54/56; introducing commit e03dbc327f; measured checkpoint</title></circle>
+<text x="560.0" y="42243.17857142857" font-size="13" text-anchor="middle">54</text>
+<text x="560.0" y="42420" font-size="12" text-anchor="middle">Bitwise operator sample after</text>
+<circle cx="1000.0" cy="42255.17857142857" r="5" fill="#34d399"><title>Bitwise sample with split builder: 54/56; introducing commit working tr; measured checkpoint</title></circle>
 <text x="1000.0" y="42243.17857142857" font-size="13" text-anchor="middle">54</text>
-<text x="1000.0" y="42420" font-size="12" text-anchor="middle">Bitwise operator sample after</text>
-<polyline points="120.0,42275.892857142855 1000.0,42255.17857142857" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="42420" font-size="12" text-anchor="middle">Bitwise sample with split builder</text>
+<polyline points="120.0,42275.892857142855 560.0,42255.17857142857 1000.0,42255.17857142857" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="42485" font-size="16">4 variants · structured · timeout 90.0s</text>
 <path d="M 90 42510 V 42655 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="42659.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="42514.0" font-size="12" text-anchor="end">4</text>
-<circle cx="120.0" cy="42655.0" r="5" fill="#34d399"><title>BigInt bitwise focused before: 0/4; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="42655.0" r="5" fill="#34d399"><title>BigInt bitwise focused before: 0/4; introducing commit e03dbc327f; measured checkpoint</title></circle>
 <text x="120.0" y="42643.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="42680" font-size="12" text-anchor="middle">BigInt bitwise focused before</text>
-<circle cx="1000.0" cy="42510.0" r="5" fill="#34d399"><title>BigInt bitwise focused after: 4/4; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="42510.0" r="5" fill="#34d399"><title>BigInt bitwise focused after: 4/4; introducing commit e03dbc327f; measured checkpoint</title></circle>
 <text x="1000.0" y="42498.0" font-size="13" text-anchor="middle">4</text>
 <text x="1000.0" y="42680" font-size="12" text-anchor="middle">BigInt bitwise focused after</text>
 <polyline points="120.0,42655.0 1000.0,42510.0" fill="none" stroke="#34d399" stroke-width="2"/>

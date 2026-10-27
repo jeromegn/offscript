@@ -72,5 +72,21 @@ warm CLI build and link peaked at 1.4 GiB for the entire scope and took 1m15s;
 it reused the prebuilt JAWSM library and other cached dependencies. The CLI
 passed the `parse-float.js` and `bigint-submul.js` smoke tests. The earlier
 unsplit runs used a slightly different source tree, and full generated-module
-equivalence and broader conformance have not yet been checked. This prototype
-is not merged or enabled by default.
+equivalence and broader conformance have not yet been checked.
+
+The function-builder split is now enabled. On the BigInt bitwise source at
+`e03dbc3`, a single-job, non-incremental `test262` profile build with warm
+dependencies reached a systemd scope peak of approximately 7.24 GiB under an
+8 GiB/no-swap limit. A 7 GiB attempt on the immediately preceding version
+was killed within its scope. With the split, a build of the same runtime
+completed under 7 GiB/no-swap and the observed scope peak was approximately 0.91 GiB;
+the build step took 45 seconds, versus 49 seconds for the unsplit 8 GiB run.
+These are local cgroup measurements, including Cargo, rustc, and cached pages,
+not a clean-build benchmark or a measurement on GitHub-hosted runners. The
+unsplit command ran several targeted test binaries; the split command ran one.
+
+The split preserves generated function insertion order. Its macro regression,
+representative execution tests, and a 56-variant Test262 bitwise selection
+passed with the same structured outcomes as the unsplit binary. The generated
+Wasm bytes are not deterministic across repeated invocations even without the
+split, so byte-for-byte comparisons do not establish equivalence here.

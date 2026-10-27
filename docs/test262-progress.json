@@ -11347,7 +11347,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 23,
-    "introducing_commit": null,
+    "introducing_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2",
     "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
   },
   {
@@ -11378,8 +11378,8 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 27,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2",
+    "source_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2"
   },
   {
     "id": "a3a15ae4453f2fe3c16a780ed2a4982b9ed2366eed2f8e3c24e141b06494782e",
@@ -11407,7 +11407,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2",
     "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
   },
   {
@@ -11436,6 +11436,37 @@
       "pass": 4
     },
     "files_all_variants_pass": 2,
+    "introducing_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2",
+    "source_commit": "e03dbc327f3ed326e4b702a0694a95fde86d9ba2"
+  },
+  {
+    "id": "c1133df36a4ea6f5e3908248a0a7a5217edd576972defba1562d0e1a24f38b17",
+    "label": "Bitwise sample with split builder",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:45:02.409616+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d1edc7813bb67b14310ca360883f13d92856a4c1254e74caa4b869a06ed7625e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bitwise-sample-builder-split",
+    "binary_sha256": "fffd68f310f953003a4dc293ec79e2cce581fc87445d54d647cc1e59471789e5",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "pass": 54,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 54,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 27,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -4085,11 +4085,14 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                 None
             } else {
                 let our = OurWatFunction(f.clone());
-                Some(quote! {
-                    #our
-
-                    module.add_function(function);
-                })
+                Some(quote! {{
+                    #[inline(never)]
+                    fn build_wasm_function() -> tarnik_ast::WatFunction {
+                        #our
+                        function
+                    }
+                    module.add_function(build_wasm_function());
+                }})
             }
         })
         .flatten();
