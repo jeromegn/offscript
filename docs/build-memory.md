@@ -47,6 +47,13 @@ JAWSM compiler process at 6,610,972 KiB maximum RSS. The resulting CLI ran the
 independently, and this is not a runtime-performance or full-conformance
 comparison. They are not the project's default release settings.
 
+These `rustc` figures are for building Ferroscript, not for compiling user
+JavaScript. Compiling the 4,782-byte `bigint-submul.js` fixture to Wasm with
+the experimental release CLI took 0.76s and peaked at 68,028 KiB process RSS;
+the debug CLI took 5.68s and peaked at 88,352 KiB. These are single small-input
+measurements, include the complete Ferroscript process, and do not measure
+larger projects or Wasm execution. Output modules were about 0.5 MB.
+
 JAWSM's `wasm!` invocation generates Rust code that constructs the entire
 runtime module in one function. Splitting that generated builder, or encoding
 the generated module more compactly, may reduce the large compiler workload;
