@@ -122,6 +122,7 @@
         "String wrapper value methods, primitive length access and Object.prototype.valueOf boxing",
         "String.raw with ordered coercion, lazy piece collection and UTF-16 bulk copies",
         "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
+        "global and Number.parseFloat share one builtin and parse decimal prefixes",
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
         "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",
         "BigInt strict equality compares normalized sign and limbs as primitive values",

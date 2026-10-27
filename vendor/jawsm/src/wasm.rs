@@ -1854,6 +1854,78 @@ pub fn generate_module() -> WatModule {
             return fs_bigint_number(big);
         }
 
+        fn Global_parseFloat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // Find the longest decimal or Infinity prefix, then use the shared
+            // string-to-number conversion.
+            let text: String = ToString(first_argument_or_null(arguments));
+            let data: I32Array = text.data;
+            let length: i32 = text.length;
+            let start: i32 = 0;
+            let end: i32;
+            let i: i32;
+            let digits: i32 = 0;
+            let exponent_digits: i32 = 0;
+            let negative: i32 = 0;
+            let candidate: String;
+            if length == 0 { return new_number(f64::NAN); }
+            while start < length {
+                if !fs_is_whitespace(data[start]) { break; }
+                start += 1;
+            }
+            i = start;
+            if i < length {
+                if data[i] == '+' { i += 1; }
+                else if data[i] == '-' { negative = 1; i += 1; }
+            }
+            if length - i >= 8 {
+                if data[i] == 'I' && data[i+1] == 'n' && data[i+2] == 'f' && data[i+3] == 'i' && data[i+4] == 'n' && data[i+5] == 'i' && data[i+6] == 't' && data[i+7] == 'y' {
+                    if negative != 0 { return new_number(f64::NEG_INFINITY); }
+                    return new_number(f64::INFINITY);
+                }
+            }
+            while i < length {
+                if data[i] < '0' || data[i] > '9' { break; }
+                digits += 1;
+                i += 1;
+            }
+            if i < length {
+                if data[i] == '.' {
+                    i += 1;
+                    while i < length {
+                        if data[i] < '0' || data[i] > '9' { break; }
+                        digits += 1;
+                        i += 1;
+                    }
+                }
+            }
+            if digits == 0 { return new_number(f64::NAN); }
+            end = i;
+            if i < length {
+                if data[i] == 'e' || data[i] == 'E' {
+                    i += 1;
+                    if i < length {
+                        if data[i] == '+' || data[i] == '-' { i += 1; }
+                    }
+                    while i < length {
+                        if data[i] < '0' || data[i] > '9' { break; }
+                        exponent_digits += 1;
+                        i += 1;
+                    }
+                    if exponent_digits > 0 { end = i; }
+                }
+            }
+            candidate = text;
+            if start != 0 || end != length { candidate = fs_parse_float_slice(text, start, end); }
+            return ToNumber(candidate);
+        }
+
+        fn fs_parse_float_slice(text: String, start: i32, end: i32) -> String {
+            let data: I32Array = text.data;
+            let output: I32Array = [0; end - start];
+            array_copy(I32Array, I32Array, output, 0, data, start, end - start);
+            return String { data: output, length: end - start };
+        }
+
         fn reverse_i32_array(array: I32Array) -> I32Array {
             let len: i32 = len!(array);
             let reversed: I32Array = [0; len];
@@ -13045,6 +13117,9 @@ pub fn generate_module() -> WatModule {
             parse_int.builtin = 2;
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
             set_property(number_constructor, data!("parseInt"), create_property(parse_int));
+            let parse_float: Function = fs_named_builtin(new_function(global_scope as Scope, Global_parseFloat, null), data!("parseFloat"), 1);
+            declare_variable(global_scope as Scope, data!("parseFloat"), parse_float, VARIABLE_VAR);
+            set_property(number_constructor, data!("parseFloat"), Property { value: parse_float, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("isNaN"), fs_named_builtin(new_function(global_scope as Scope, Global_isNaN, null), data!("isNaN"), 1), VARIABLE_VAR);
             declare_variable(global_scope as Scope, data!("isFinite"), fs_named_builtin(new_function(global_scope as Scope, Global_isFinite, null), data!("isFinite"), 1), VARIABLE_VAR);
             set_property(number_constructor, data!("isNaN"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Number_isNaN, null), data!("isNaN"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });

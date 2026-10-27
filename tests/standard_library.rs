@@ -28,6 +28,11 @@ fn integer_parsing_preserves_radices_rounding_and_coercion() {
 }
 
 #[test]
+fn floating_parsing_preserves_prefix_grammar_rounding_and_coercion() {
+    check(include_str!("fixtures/parse-float.js"), "parse float ok\n");
+}
+
+#[test]
 fn minimum_and_random_preserve_basic_numeric_semantics() {
     check(
         r#"
