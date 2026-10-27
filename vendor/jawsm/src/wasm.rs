@@ -746,6 +746,23 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            set_property(object, data!("__defineGetter__"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineGetter, null), data!("__defineGetter__"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("__defineSetter__"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineSetter, null), data!("__defineSetter__"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("__lookupGetter__"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_lookupGetter, null), data!("__lookupGetter__"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("__lookupSetter__"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_lookupSetter, null), data!("__lookupSetter__"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             object.own_prototype = null;
             return object;
         }
@@ -8762,6 +8779,78 @@ pub fn generate_module() -> WatModule {
         fn Object_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return ToObject(this);
+        }
+
+        fn fs_object_define_legacy_accessor(this: anyref, arguments: JSArgs, is_getter: i32) {
+            let object: anyref = ToObject(this);
+            let accessor: anyref = second_argument_or_null(arguments);
+            if !ref_test!(accessor, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Accessor must be callable")));
+            }
+            let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
+            let getter: anyref = null;
+            let setter: anyref = null;
+            if is_getter { getter = accessor; }
+            else { setter = accessor; }
+            if !fs_apply_property_descriptor(
+                object, key,
+                1, 1,
+                1, 1,
+                0, null,
+                0, 0,
+                is_getter, getter,
+                !is_getter, setter) {
+                fs_invalid_descriptor();
+            }
+        }
+
+        fn Object_defineGetter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_object_define_legacy_accessor(this, arguments, 1);
+            return null;
+        }
+
+        fn Object_defineSetter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_object_define_legacy_accessor(this, arguments, 0);
+            return null;
+        }
+
+        fn fs_object_lookup_legacy_accessor(this: anyref, key_argument: anyref, is_getter: i32) -> anyref {
+            let object: anyref = ToObject(this);
+            let key: anyref = ToPropertyKey(key_argument);
+            let current: anyref = object;
+            while !ref_test!(current, null) {
+                let property: Nullable<Property> = null;
+                if ref_test!(key, Symbol) { property = get_own_property_sym(current, key as Symbol); }
+                else { property = get_own_property_str(current, key); }
+                if !ref_test!(property, null) {
+                    let entry: Property = property as Property;
+                    if entry.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER) != 0 &&
+                        ref_test!(entry.value, AccessorMethod) {
+                        let accessor: AccessorMethod = entry.value as AccessorMethod;
+                        if is_getter { return accessor.get; }
+                        return accessor.set;
+                    }
+                    return null;
+                }
+                // Dense array elements and binary/string exotic indices are
+                // not stored in the property map, but still shadow ancestors.
+                if fs_has_own_key(current, key) { return null; }
+                if ref_test!(current, Array) { current = (current as Array).own_prototype; }
+                else { current = get_own_prototype(current); }
+            }
+            return null;
+        }
+
+        fn Object_lookupGetter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_object_lookup_legacy_accessor(this, first_argument_or_null(arguments), 1);
+        }
+
+        fn Object_lookupSetter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_object_lookup_legacy_accessor(this, first_argument_or_null(arguments), 0);
         }
 
         fn fs_this_boolean_value(this: anyref) -> i31ref {

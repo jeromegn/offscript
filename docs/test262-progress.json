@@ -14365,7 +14365,7 @@
       "unsupported-compiler": 22
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "9a0612e7cf5366c2e4ac2025650652a2bd3f618e",
     "source_commit": "ee7e653f12c77f791ef2819932f75a9859928f5e"
   },
   {
@@ -14394,6 +14394,66 @@
       "pass": 22
     },
     "files_all_variants_pass": 11,
+    "introducing_commit": "9a0612e7cf5366c2e4ac2025650652a2bd3f618e",
+    "source_commit": "9a0612e7cf5366c2e4ac2025650652a2bd3f618e"
+  },
+  {
+    "id": "bce26fb4580516bf4ac087aa5990f060fceb91994a5f9928559ad58c282608e8",
+    "label": "Legacy Object accessors baseline",
+    "reference_only": false,
+    "source_revision": "9a0612e7cf5366c2e4ac2025650652a2bd3f618e",
+    "recorded_utc": "2026-10-27T23:24:13.212137+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9c537000acb2ec8b22a5c7a819f55277f911ab5b243fddedc3877558f9c465be",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-legacy-accessors-baseline",
+    "binary_sha256": "964c14ea552e42d610272299d6e37da48de69c6b9e2331a4a7f90aeafd60cdf2",
+    "result_integrity": "sha256",
+    "files": 54,
+    "variants": 108,
+    "statuses": {
+      "runtime-failure": 108
+    },
+    "positive": {
+      "runtime-failure": 108
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "9a0612e7cf5366c2e4ac2025650652a2bd3f618e"
+  },
+  {
+    "id": "79c7eb3c86f2ca02a67e58c7d76ed741b97790016ee8e9b11960c172d61e1078",
+    "label": "Legacy Object accessors",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T23:24:15.466193+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9c537000acb2ec8b22a5c7a819f55277f911ab5b243fddedc3877558f9c465be",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-legacy-accessors-after",
+    "binary_sha256": "4808301214c6a199b0229011010cf8d195d6d565086d4d6111093518279c83cf",
+    "result_integrity": "sha256",
+    "files": 54,
+    "variants": 108,
+    "statuses": {
+      "runtime-failure": 20,
+      "pass": 88
+    },
+    "positive": {
+      "pass": 88,
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 44,
     "introducing_commit": null,
     "source_commit": null
   }
