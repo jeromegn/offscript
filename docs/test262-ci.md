@@ -1,16 +1,15 @@
 # Test262 CI
 
-`.github/workflows/test262.yml` runs a cap-1 stratified sample on every branch
-push. It can also be started manually or called by another workflow. Manual
-runs default to the full pinned inventory; choose `sample` for one deterministic
-member of each category/negative-phase stratum. A reusable workflow caller may
-pass `mode` as `full` or `sample`.
+`.github/workflows/test262.yml` is temporarily manual-only to conserve hosted
+runner minutes. It runs a cap-1 stratified sample: one deterministic member of
+each category/negative-phase stratum. Pushes do not start jobs, and the workflow
+does not offer full-suite or reusable-workflow runs. Starting even a manual
+sample consumes hosted-runner minutes.
 
 The workflow prepares and verifies the pinned Test262 archive and inventory,
 builds one Ferro CLI with the dedicated `test262` Cargo profile, then shares
-that exact binary with all workers. Full runs use 64 deterministic file shards,
-each with two Test262 workers, a 90 second process timeout, and eight shards
-running concurrently. Module loading and unsupported host hooks remain
+that exact binary with the single sample shard. The shard uses two Test262
+workers and a 90 second process timeout. Module loading and unsupported host hooks remain
 classified as adapter blockers. QuickJS is never run.
 
 Every shard uploads its structured results and the exact runner, selection,
@@ -51,21 +50,17 @@ the per-process stderr diagnostics and counters. The aggregate does not record
 whether every cache initialization succeeded, so it makes no cache activation
 or speedup claim.
 
-Push runs automatically select the newest successful push run on the same
-branch whose commit is a verified ancestor and whose summary artifact is
-available. This can fall back past a parent commit whose run is still queued or
-running. The report shows the selected commit and workflow run ID. For a manual
-or reusable run, supply an earlier workflow run ID in `baseline_run_id`. The
+For a manual run, supply an earlier workflow run ID in `baseline_run_id`. The
 report only computes deltas when the pinned suite, archive, selection, adapter,
 harness, scopes, seed, and timeout match. An unavailable or incompatible
 baseline is reported as not comparable. Shard, input, and binary artifacts are
 retained for 7 days; summary reports are kept for 90 days.
 
-The 64-shard full suite is a substantial hosted workload. A previous 559-variant
+The former 64-shard full suite was a substantial hosted workload. A previous 559-variant
 sample ran about 8.1 times faster with the named profile and produced identical
 statuses, but that sample is not a precise full-suite runtime estimate. Full
-runs remain manual; review actual minutes and shard balance before considering
-an automatic full-suite cadence.
+runs are disabled in this workflow; review actual minutes and shard balance
+before restoring a full-suite cadence.
 
 The hosted build uses one Cargo job and disables incremental compilation to
 limit peak memory. On the project host, that configuration completed a clean

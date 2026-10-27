@@ -1,32 +1,12 @@
 name: Test262
 
 on:
-  push:
-    branches: ['**']
   workflow_dispatch:
     inputs:
-      mode:
-        description: Test262 selection
-        type: choice
-        options: [full, sample]
-        default: full
-        required: true
       baseline_run_id:
         description: Optional earlier Test262 workflow run ID to compare
         type: string
         required: false
-  workflow_call:
-    inputs:
-      mode:
-        description: Test262 selection
-        type: string
-        required: false
-        default: full
-      baseline_run_id:
-        description: Optional earlier Test262 workflow run ID to compare
-        type: string
-        required: false
-        default: ''
 
 permissions:
   contents: read
@@ -37,7 +17,6 @@ env:
   TEST262_JOBS: 2
   TEST262_TIMEOUT: 90
   TEST262_SEED: ferroscript-test262-v1
-  TEST262_FULL_SHARDS: 64
 
 jobs:
   prepare:
@@ -57,24 +36,11 @@ jobs:
           python-version: '3.12'
       - id: config
         shell: bash
-        env:
-          REQUESTED_MODE: ${{ inputs.mode || 'full' }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            requested_mode=sample
-          else
-            requested_mode="$REQUESTED_MODE"
-          fi
-          case "$requested_mode" in
-            full) shard_count="$TEST262_FULL_SHARDS"; sample=0 ;;
-            sample) shard_count=1; sample=1 ;;
-            *) echo 'mode must be full or sample' >&2; exit 2 ;;
-          esac
-          echo "shard_count=$shard_count" >> "$GITHUB_OUTPUT"
-          echo "sample_per_group=$sample" >> "$GITHUB_OUTPUT"
-          matrix="$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$shard_count")"
-          echo "shard_matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo 'shard_count=1' >> "$GITHUB_OUTPUT"
+          echo 'sample_per_group=1' >> "$GITHUB_OUTPUT"
+          echo 'shard_matrix=[0]' >> "$GITHUB_OUTPUT"
       - name: Create pinned full inventory manifest and fetch archive
         shell: bash
         run: |
@@ -214,9 +180,7 @@ jobs:
         if: always()
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
           INPUT_BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
-          EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
           run_id="$INPUT_BASELINE_RUN_ID"
@@ -227,34 +191,6 @@ jobs:
           fi
           if [[ -n "$run_id" ]]; then
             lookup_status=manual-run-requested
-          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            candidates=''
-            if candidates="$(gh api --method GET \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/test262.yml/runs" \
-              -f "branch=$GITHUB_REF_NAME" -f event=push -f status=completed -F per_page=100 \
-              --jq '.workflow_runs[] | select(.conclusion == "success") | [.head_sha, (.id | tostring)] | @tsv')"; then
-              lookup_status=no-successful-ancestor-with-artifact
-            else
-              lookup_status=workflow-runs-api-error
-            fi
-            while IFS=$'\t' read -r candidate_sha candidate_id; do
-              [[ -n "$candidate_sha" && -n "$candidate_id" ]] || continue
-              [[ "$lookup_status" != workflow-runs-api-error ]] || break
-              if ! git merge-base --is-ancestor "$candidate_sha" "$GITHUB_SHA"; then
-                continue
-              fi
-              if ! has_report="$(gh api --method GET \
-                "repos/$GITHUB_REPOSITORY/actions/runs/$candidate_id/artifacts" -F per_page=100 \
-                --jq 'any(.artifacts[]; .name == "test262-summary" and (.expired | not))')"; then
-                lookup_status=artifacts-api-error
-                break
-              fi
-              if [[ "$has_report" == true ]]; then
-                run_id="$candidate_id"
-                lookup_status=selected-successful-ancestor
-                break
-              fi
-            done <<< "$candidates"
           fi
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           echo "lookup_status=$lookup_status" >> "$GITHUB_OUTPUT"
