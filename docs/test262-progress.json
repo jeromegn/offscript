@@ -5616,5 +5616,65 @@
     "files_all_variants_pass": 44,
     "introducing_commit": "93a68062f222f32d4360964878922a174c239de6",
     "source_commit": "5ca99e131d1bf500d0b1c07c8edd0457d7639714"
+  },
+  {
+    "id": "efc7627f17f0611db48fa3d8da6956bb6ca6ae725dd1a8272a9fe3ffecf7ec5a",
+    "label": "Three-clause lexical loops before",
+    "reference_only": false,
+    "source_revision": "c62ffd7fe32c7daaa85c6c11a3847d7acd2806f5",
+    "recorded_utc": "2026-10-27T00:00:50.529283+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8669a587806c7e2a0d0e14f499c1d2cc0819f5603413ccbf78ada6c065772611",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-classic-lexical-before",
+    "binary_sha256": "5034a92b9e85df3df3e13a9a58090deb3df9317837202d7b68ca07681a24e050",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 16,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 8,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": "4d18c8870b834041cb8ee7300f120cbe4132d764",
+    "source_commit": "c62ffd7fe32c7daaa85c6c11a3847d7acd2806f5"
+  },
+  {
+    "id": "4591062104778b02b9974da00feda7f98c67ca2adf46f0676017beef03633981",
+    "label": "Three-clause lexical loops",
+    "reference_only": false,
+    "source_revision": "c39e77312c8177cdb8e11aa881a24e2325802640",
+    "recorded_utc": "2026-10-27T00:00:50.564206+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8669a587806c7e2a0d0e14f499c1d2cc0819f5603413ccbf78ada6c065772611",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/ferro-test262-classic-lexical-after",
+    "binary_sha256": "e8c2bb0c0b8e8988efcd27eef6194c1de01bf8847ffa20ec84030faa5777d376",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 20
+    },
+    "positive": {
+      "pass": 12
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "4d18c8870b834041cb8ee7300f120cbe4132d764",
+    "source_commit": "c39e77312c8177cdb8e11aa881a24e2325802640"
   }
 ]
