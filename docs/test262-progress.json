@@ -9648,5 +9648,63 @@
     "files_all_variants_pass": 11,
     "introducing_commit": "9674c6796c36c2711b75a8a4509f4b3d6b4a936d",
     "source_commit": "d7c474df0ec00c50a2d1c7e8189017fb13b7cadd"
+  },
+  {
+    "id": "6f236a29f3c3cc6245a0c9e7584433ba860c3934f380c27dd26b20b72146bb7f",
+    "label": "Static data offsets before",
+    "reference_only": false,
+    "source_revision": "901be7f87e7f46e46439ea33b9d9cc4a58781dc8",
+    "recorded_utc": "2026-10-27T12:24:02.312890+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a214bb2da85f039025cd087905c5efb09bc2a2bbc239232a2688ed9c368d3452",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-static-data-results/before",
+    "binary_sha256": "f66572de4a1c34a86c0c4ce11c7d841126d68bef4a3d3bd5fa367f6348826309",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "05cd9798b2e34fc46378c2bcc49e7dd70141bf3b",
+    "source_commit": "901be7f87e7f46e46439ea33b9d9cc4a58781dc8"
+  },
+  {
+    "id": "d87ba674a5bc37ee8457ff2fa78e63038a0ededd6840280dc68ae90c7c0557fd",
+    "label": "Static data offsets after",
+    "reference_only": false,
+    "source_revision": "3940485e1a8608f3e5459c1b9d1cb094c83b19cc",
+    "recorded_utc": "2026-10-27T12:24:06.155896+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a214bb2da85f039025cd087905c5efb09bc2a2bbc239232a2688ed9c368d3452",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-static-data-results/after",
+    "binary_sha256": "0956e87e3d30f600a1236bf14fbed272f5f75d2a7356cdc510c04e15c1946ebe",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "05cd9798b2e34fc46378c2bcc49e7dd70141bf3b",
+    "source_commit": "3940485e1a8608f3e5459c1b9d1cb094c83b19cc"
   }
 ]
