@@ -5671,6 +5671,118 @@
         "pass": 40
       },
       "files_all_variants_pass": 20
+    },
+    {
+      "id": "502ff6cffdaa9b88fe21878367c1de51b49fffcb284f6415b1c49b8d613510e7",
+      "label": "Array indexed descriptors before",
+      "reference_only": false,
+      "source_revision": "b3c8d46b5b337d0dd9f14fb1b13379efb31ee45f",
+      "recorded_utc": "2026-10-27T00:26:14.680862+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c5935bb85bec95622b9007252578af2e1ba0d696010247e09f48862449fc57f7",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-array-index-before",
+      "binary_sha256": "b5e571877e9a96d057a6eb7b1b95727b0a2a9c4068e54744ad3a1682645a6d5a",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 10,
+        "runtime-failure": 8
+      },
+      "positive": {
+        "pass": 10,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 5
+    },
+    {
+      "id": "2eaa4de2cc88aa9d2b4d4a4005dc18ee8f00fd41d218b7e5974b1710b48e6c70",
+      "label": "Array indexed descriptors",
+      "reference_only": false,
+      "source_revision": "d9e174204baded60ed3334c40e8387be2216dd97",
+      "recorded_utc": "2026-10-27T00:26:14.717859+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c5935bb85bec95622b9007252578af2e1ba0d696010247e09f48862449fc57f7",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-array-index-after",
+      "binary_sha256": "72ec33b31c6a6c95bc2ef31c36e07e9f68d23e5ca37932c81b4377b72c3c3be8",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 18
+      },
+      "positive": {
+        "pass": 18
+      },
+      "files_all_variants_pass": 9
+    },
+    {
+      "id": "850c5c7af576a2f915092ca4c53dc6d66aa042ba3080401e2949a50807824a15",
+      "label": "Array locked-length descriptors before",
+      "reference_only": false,
+      "source_revision": "b3c8d46b5b337d0dd9f14fb1b13379efb31ee45f",
+      "recorded_utc": "2026-10-27T00:26:14.762943+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "f4894fbba8124aa351a331350d20fd1e77f1e1f80a18b7b91d0f1098ad222e20",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-array-locked-before",
+      "binary_sha256": "b5e571877e9a96d057a6eb7b1b95727b0a2a9c4068e54744ad3a1682645a6d5a",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "pass": 4,
+        "runtime-failure": 4
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "ee8c29ef005bbc39bac5c96e13e50637a02630b325a229e29bd42e97efd0dab9",
+      "label": "Array locked-length descriptors",
+      "reference_only": false,
+      "source_revision": "d9e174204baded60ed3334c40e8387be2216dd97",
+      "recorded_utc": "2026-10-27T00:26:14.798482+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "f4894fbba8124aa351a331350d20fd1e77f1e1f80a18b7b91d0f1098ad222e20",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-array-locked-after",
+      "binary_sha256": "72ec33b31c6a6c95bc2ef31c36e07e9f68d23e5ca37932c81b4377b72c3c3be8",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8
+      },
+      "files_all_variants_pass": 4
     }
   ]
 }

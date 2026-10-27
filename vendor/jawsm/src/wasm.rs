@@ -342,6 +342,9 @@ pub fn generate_module() -> WatModule {
         static mut data_offsets_offset: i32 = 0;
         // Ferroscript replaces these constants when lookup acceleration is on.
         // Slot caches contain indices only: every hit rechecks the live entry.
+        // Once an indexed property appears on an intrinsic array prototype,
+        // holes take the general prototype-aware path for the instance lifetime.
+        static mut fs_array_indexed_prototype_clean: i32 = 1;
         static fs_lookup_cache_enabled: i32 = 0;
         static fs_string_index_offset: i32 = 0;
         static fs_string_index_mask: i32 = 0;
@@ -2027,6 +2030,18 @@ pub fn generate_module() -> WatModule {
             let existing: Nullable<Property>;
             if ref_test!(key, Symbol) { existing = get_own_property_sym(target, key as Symbol); }
             else { existing = get_own_property_str(target, key); }
+            // Dense array elements have the ordinary default data descriptor;
+            // synthesize it only when reflection actually asks for it.
+            if ref_test!(existing, null) && ref_test!(target, Array) && ref_test!(key, String) {
+                let array: Array = target as Array;
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    if is_array_element_available(array, index as i32) {
+                        let data: AnyrefArray = array.array;
+                        existing = create_property(data[index as i32]);
+                    }
+                }
+            }
             let flags: i32 = 0;
             let result_value: anyref = null;
             let was_accessor: i32 = 0;
@@ -2077,6 +2092,18 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let property: Property = Property { value: result_value, flags: flags, key: 0 };
+            if ref_test!(target, Array) && ref_test!(key, String) {
+                let index: i64 = fs_array_index_key(key as String);
+                if index >= (0 as i64) && index < (2147483647 as i64) {
+                    let array: Array = target as Array;
+                    if index >= (array.length as i64) { array_set_length(array, (index as i32) + 1); }
+                    // An exceptional descriptor lives in the map. A hole in
+                    // dense storage prevents the fast path from bypassing it.
+                    let data: AnyrefArray = array.array;
+                    let hole: i31ref = 3 as i31ref;
+                    data[index as i32] = hole;
+                }
+            }
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
             else { set_property_str(target, key, property); }
             return 1;
@@ -2286,7 +2313,9 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
                     let array: Array = receiver as Array;
                     let data: AnyrefArray = array.array;
-                    if index < (array.length as i64) { data[index as i32] = value; }
+                    if index < (array.length as i64) {
+                        if !is_empty(data[index as i32]) { data[index as i32] = value; }
+                    }
                 }
                 return 1;
             }
@@ -8067,18 +8096,40 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        fn fs_array_plain_hole_safe(array: Array) -> i32 {
+            if fs_array_indexed_prototype_clean == 0 || !ref_test!(array.properties, null) { return 0; }
+            if ref_test!(array.own_prototype, Object) && !ref_test!(global_array_prototype, null) {
+                return (array.own_prototype as Object) == (global_array_prototype as Object);
+            }
+            return 0;
+        }
+
+        fn fs_invalidate_array_indexed_prototype(target: anyref, name: i32) {
+            if fs_array_indexed_prototype_clean == 0 || ref_test!(global_this, null) || !ref_test!(target, Object) { return; }
+            let object: Object = target as Object;
+            let intrinsic: i32 = 0;
+            if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { intrinsic = 1; } }
+            if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { intrinsic = 1; } }
+            if !intrinsic { return; }
+            let text: Nullable<String> = null;
+            if name == 0 { text = current_string_lookup; }
+            else { text = offset_to_string(name); }
+            if !ref_test!(text, null) {
+                if fs_array_index_key(text as String) >= (0 as i64) { fs_array_indexed_prototype_clean = 0; }
+            }
+        }
+
         fn get_array_element(obj: anyref, i: i32) -> anyref {
             if ref_test!(obj, Array) {
                 let array: AnyrefArray = (obj as Array).array;
                 if i >= 0 && i < (obj as Array).length {
-                    if is_empty(array[i]) {
-                        return null;
-                    } else {
-                        return array[i];
-                    }
+                    if !is_empty(array[i]) { return array[i]; }
+                }
+                if i >= 0 {
+                    if fs_array_plain_hole_safe(obj as Array) { return null; }
+                    return fs_apply_get_index(obj, i);
                 }
             }
-
             return null;
         }
 
@@ -8121,10 +8172,9 @@ pub fn generate_module() -> WatModule {
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
                     let data: AnyrefArray = array.array;
                     let value: anyref = data[index as i32];
-                    if !ref_test!(value, null) && ref_test!(value, i31ref) {
-                        if value as i31ref == 3 {
-                            return null;
-                        }
+                    if is_empty(value) {
+                        if fs_array_plain_hole_safe(array) { return null; }
+                        return fs_apply_get_index(target, index as i32);
                     }
                     return value;
                 }
@@ -8138,8 +8188,10 @@ pub fn generate_module() -> WatModule {
                 let array: Array = target as Array;
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
                     let data: AnyrefArray = array.array;
-                    data[index as i32] = value;
-                    return;
+                    if !is_empty(data[index as i32]) || fs_array_plain_hole_safe(array) {
+                        data[index as i32] = value;
+                        return;
+                    }
                 }
             }
             if fs_is_uint8array(target) { fs_uint8array_set_index(fs_uint8array_record(target), index, value); return; }
@@ -8171,10 +8223,9 @@ pub fn generate_module() -> WatModule {
                 if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
                     let fast_data: AnyrefArray = fast_array.array;
                     let fast_value: anyref = fast_data[fast_index as i32];
-                    if !ref_test!(fast_value, null) && ref_test!(fast_value, i31ref) {
-                        if fast_value as i31ref == 3 {
-                            return null;
-                        }
+                    if is_empty(fast_value) {
+                        if fs_array_plain_hole_safe(fast_array) { return null; }
+                        return fs_apply_get_index(target, fast_index as i32);
                     }
                     return fast_value;
                 }
@@ -8241,7 +8292,11 @@ pub fn generate_module() -> WatModule {
                 let fast_index: f64 = (prop_name as Number).value;
                 if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
                     let fast_data: AnyrefArray = fast_array.array;
-                    fast_data[fast_index as i32] = value;
+                    if !is_empty(fast_data[fast_index as i32]) || fs_array_plain_hole_safe(fast_array) {
+                        fast_data[fast_index as i32] = value;
+                        return;
+                    }
+                    set_array_element(target, fast_index as i32, value);
                     return;
                 }
                 let dense_limit: f64 = 2147483647.0;
@@ -8290,16 +8345,26 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_array_element(target: anyref, index: i32, value: anyref) {
-            let mut array: Array = target as Array;
-
-            if index > array.length - 1 {
-                if array.length_writable == 0 { fs_assignment_rejected(); return; }
-                array = array_set_length(array, index + 1);
+            let array: Array = target as Array;
+            if index >= 0 && index < array.length {
+                let data: AnyrefArray = array.array;
+                if !is_empty(data[index]) { data[index] = value; return; }
             }
-
-            let raw_array: AnyrefArray = array.array;
-
-            raw_array[index] = value;
+            // A pristine intrinsic chain has no indexed descriptors, so new
+            // dense elements need neither a key nor a descriptor allocation.
+            if index >= 0 && fs_array_plain_hole_safe(array) {
+                if index >= array.length {
+                    if array.length_writable == 0 { fs_assignment_rejected(); return; }
+                    array_set_length(array, index + 1);
+                }
+                let data: AnyrefArray = array.array;
+                data[index] = value;
+                return;
+            }
+            // Holes and descriptor-backed indices must honor inherited setters
+            // and receiver semantics. Populated dense cells remain allocation-free.
+            let key: String = NumberToString(new_number(index as f64), 10);
+            if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
         }
 
         fn destructure_property_single_name(target: anyref, property_name: i32, var_name: i32, scope: Scope, init: anyref, var_type_index: i32) {
@@ -8383,10 +8448,15 @@ pub fn generate_module() -> WatModule {
                 if index >= 0.0 && index < length as f64 && index == floor!(index) {
                     if are_strings_eq(ToString(new_number(index)), name) {
                         if is_a_string(target) { return fs_delete_result(0); }
-                        let data: AnyrefArray = (target as Array).array;
-                        let hole: i31ref = 3 as i31ref;
-                        data[index as i32] = hole;
-                        return 1 as i31ref;
+                        let own: Nullable<Property> = get_own_property_str(target, name);
+                        if ref_test!(own, null) {
+                            let data: AnyrefArray = (target as Array).array;
+                            let hole: i31ref = 3 as i31ref;
+                            data[index as i32] = hole;
+                            return 1 as i31ref;
+                        }
+                        // Descriptor-backed indices must obey configurable and
+                        // remove the map entry using the general path below.
                     }
                 }
             }
@@ -8539,6 +8609,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property(target: anyref, name: i32, property: Property) {
+            fs_invalidate_array_indexed_prototype(target, name);
             if ref_test!(target, Object) {
                 propertymap_set((target as Object).properties, name, property);
                 return;
@@ -8834,6 +8905,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_try_compact_assignment(target: Object, name: i32, value: anyref) -> i32 {
+            fs_invalidate_array_indexed_prototype(target, name);
             let map: PropertyMap = target.properties;
             if ref_test!(map.shape, null) { return 0; }
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
@@ -9781,6 +9853,9 @@ pub fn generate_module() -> WatModule {
             while is_object(current) {
                 if fs_same_prototype_object(current, target) { return 0; }
                 current = get_own_prototype(current);
+            }
+            if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
+                if (target as Object) == (global_array_prototype as Object) { fs_array_indexed_prototype_clean = 0; }
             }
             if is_null(prototype) { set_own_prototype(target, null); }
             else { set_own_prototype(target, prototype); }
