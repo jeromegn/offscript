@@ -228,6 +228,7 @@
       "implemented": [
         "iterable Promise.all and Promise.race with generic constructor and resolve lookup",
         "Promise.allSettled with generic constructors, guarded element callbacks and iterator closing",
+        "Promise.any with generic constructors, ordered AggregateError reasons and iterator closing",
         "thenable adoption invokes then without observable Function.prototype.call",
         "generic Promise.reject and Promise.withResolvers, with lazily reflected nonconstructible resolving functions"
       ],

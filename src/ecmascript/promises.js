@@ -135,6 +135,21 @@ function __fsPromiseResolveMethod(C) {
   if (typeof method !== 'function') throw new TypeError('Promise resolve must be callable');
   return method;
 }
+// AggregateError normally copies its input iterable. Promise.any already owns
+// an ordered errors array, so pass a private empty iterable and install that
+// array directly to avoid a second O(n) copy after all inputs reject.
+var __fsMakeAggregateError = (function () {
+  var Constructor = AggregateError;
+  var done = {done: true};
+  var iterator = {next: function () { return done; }};
+  var emptyIterable = {};
+  emptyIterable[Symbol.iterator] = function () { return iterator; };
+  return function (errors) {
+    var error = new Constructor(emptyIterable);
+    error.errors = errors;
+    return error;
+  };
+})();
 Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
   value: function all(iterable) {
     'use strict';
@@ -188,6 +203,31 @@ Object.defineProperty(Promise, 'allSettled', {writable: true, configurable: true
     return capability.promise;
   }
 });
+Object.defineProperty(Promise, 'any', {writable: true, configurable: true,
+  value: function any(iterable) {
+    'use strict';
+    var C = this, capability = __fsPromiseCapability(C);
+    try {
+      var resolve = __fsPromiseResolveMethod(C), errors = [], remaining = 1, index = 0;
+      function watch(value) {
+        var i = index++, called = false;
+        remaining++;
+        var next = __es.call1(resolve, C, value);
+        var rejectElement = function (reason) {
+          if (called) return;
+          called = true;
+          __es.define_array_data_property(errors, i, reason);
+          if (--remaining === 0) __es.call1(capability.reject, undefined, __fsMakeAggregateError(errors));
+        };
+        __es.promise_resolver(rejectElement);
+        next.then(capability.resolve, rejectElement);
+      }
+      __fsEach(iterable, watch);
+      if (--remaining === 0) __es.call1(capability.reject, undefined, __fsMakeAggregateError(errors));
+    } catch (e) { __es.call1(capability.reject, undefined, e); }
+    return capability.promise;
+  }
+});
 Object.defineProperty(Promise, 'race', {writable: true, configurable: true,
   value: function race(iterable) {
     'use strict';
@@ -206,6 +246,9 @@ __es.builtin(Promise.all);
 __es.promise_static_builtin(Promise.allSettled);
 Object.defineProperty(Promise.allSettled, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.allSettled, 'name', {value: 'allSettled', configurable: true});
+__es.promise_static_builtin(Promise.any);
+Object.defineProperty(Promise.any, 'length', {value: 1, configurable: true});
+Object.defineProperty(Promise.any, 'name', {value: 'any', configurable: true});
 __es.builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
 
