@@ -69,6 +69,11 @@ pub fn generate_module() -> WatModule {
             length: i32
         }
 
+        struct StringIteratorRecord {
+            target: mut anyref,
+            next_index: mut i32
+        }
+
         struct InternedString {
             value: String,
             offset: i32,
@@ -421,6 +426,8 @@ pub fn generate_module() -> WatModule {
         static mut global_int8array_prototype: Nullable<Object> = null;
         static mut global_uint8clampedarray_prototype: Nullable<Object> = null;
         static mut global_array_iterator_prototype: Nullable<Object> = null;
+        static mut global_iterator_prototype: Nullable<Object> = null;
+        static mut global_string_iterator_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
         static mut global_arraybuffer_prototype: Nullable<Object> = null;
         static mut global_dataview_prototype: Nullable<Object> = null;
@@ -4190,6 +4197,12 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return this;
         }
+        fn create_iterator_prototype() -> Object {
+            let prototype: Object = create_object();
+            let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
+            set_property_sym(prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return prototype;
+        }
         fn fs_iterator_result(value: anyref, done: i32) -> Object {
             // A result object must be distinct on each call. Compact own
             // properties avoid materializing descriptors in the common case.
@@ -4245,6 +4258,47 @@ pub fn generate_module() -> WatModule {
             elements[0] = new_number(index as f64);
             elements[1] = value;
             return fs_iterator_result(pair, 0);
+        }
+
+        fn String_iterator(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype[Symbol.iterator] called on null or undefined")));
+            }
+            let text: anyref = this;
+            if !ref_test!(this, String) && !ref_test!(this, StaticString) { text = ToString(this); }
+            let iterator: Object = create_object();
+            iterator.own_prototype = global_string_iterator_prototype;
+            iterator.value = StringIteratorRecord { target: text, next_index: 0 };
+            return iterator;
+        }
+
+        fn StringIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String iterator receiver required")));
+            }
+            let state: anyref = (this as Object).value;
+            if !ref_test!(state, StringIteratorRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String iterator receiver required")));
+            }
+            let iterator: StringIteratorRecord = state as StringIteratorRecord;
+            let text: anyref = iterator.target;
+            if ref_test!(text, null) { return fs_iterator_result(null, 1); }
+            let length: i32 = fs_regex_string_length(text);
+            let start: i32 = iterator.next_index;
+            if start >= length {
+                iterator.target = null;
+                return fs_iterator_result(null, 1);
+            }
+            let end: i32 = start + 1;
+            let first: i32 = fs_regex_string_code(text, start);
+            if first >= 0xd800 && first <= 0xdbff && end < length {
+                let second: i32 = fs_regex_string_code(text, end);
+                if second >= 0xdc00 && second <= 0xdfff { end += 1; }
+            }
+            iterator.next_index = end;
+            return fs_iterator_result(fs_indexed_slice(text, start, end, length), 0);
         }
 
         fn fs_binary_getter(target: Object, name: i32, getter: Function) {
@@ -4306,9 +4360,7 @@ pub fn generate_module() -> WatModule {
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
             fs_typedarray_constructor = typedarray;
             typedarray.builtin = 1;
-            let iterator_prototype: Object = create_object();
-            let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
-            set_property_sym(iterator_prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let iterator_prototype: Object = global_iterator_prototype as Object;
             let array_iterator_prototype: Object = create_object();
             array_iterator_prototype.own_prototype = iterator_prototype;
             global_array_iterator_prototype = array_iterator_prototype;
@@ -5970,6 +6022,21 @@ pub fn generate_module() -> WatModule {
             let object: Object = create_object();
             // String.prototype is itself a String exotic object with [[StringData]] "".
             object.value = new_static_string(data!(""), 0);
+
+            let iterator_prototype: Object = create_object();
+            iterator_prototype.own_prototype = global_iterator_prototype;
+            global_string_iterator_prototype = iterator_prototype;
+            set_property(iterator_prototype, data!("next"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, StringIterator_next, null), data!("next"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(iterator_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("String Iterator"), 15), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(object, symbol_iterator as Symbol, Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_iterator, null), data!("[Symbol.iterator]"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("toString"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_toString, null), data!("toString"), 0),
@@ -13581,6 +13648,10 @@ pub fn generate_module() -> WatModule {
                 value: number_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             global_boolean_prototype = create_boolean_prototype(boolean_constructor);
+            // String iterators are initialized before binary globals. Materialize
+            // their shared base prototype here so string prototype construction
+            // does not depend on the later typed-array setup order.
+            global_iterator_prototype = create_iterator_prototype();
             global_string_prototype = create_string_prototype();
             set_property(global_string_prototype as Object, data!("constructor"), Property {
                 value: string_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0

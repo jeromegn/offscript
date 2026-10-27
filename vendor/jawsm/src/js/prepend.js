@@ -32,10 +32,6 @@ Error.prototype.toString = function () {
     value: iteratorFunction
   });
 
-  Object.defineProperty(String.prototype, Symbol.iterator, {
-    value: iteratorFunction
-  });
-
   const floor = Math.floor;
   const trunc = Math.trunc;
   const $TypeError = TypeError;

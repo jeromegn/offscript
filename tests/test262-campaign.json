@@ -175,6 +175,7 @@
       "variants": 11512,
       "status": "partial",
       "implemented": [
+        "String iterators with code point advancement, receiver branding and a shared base with typed-array iterators",
         "Array constructor preserves non-Number single arguments and all multi-argument element lists",
         "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",
         "synchronous for-of IteratorClose on abrupt completion, with original throw precedence",

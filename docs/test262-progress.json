@@ -10293,7 +10293,7 @@
       "runtime-failure": 24
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "bd72dd65b8dc8d360b3a64a57aef46aece5ecacb",
     "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
   },
   {
@@ -10322,6 +10322,130 @@
       "pass": 24
     },
     "files_all_variants_pass": 12,
+    "introducing_commit": "bd72dd65b8dc8d360b3a64a57aef46aece5ecacb",
+    "source_commit": "bd72dd65b8dc8d360b3a64a57aef46aece5ecacb"
+  },
+  {
+    "id": "3c568ab2d6b53626be7d23fd94aae0ae78b9f63bcbd19ede5d2a42a353fb740c",
+    "label": "String iterator prototype before",
+    "reference_only": false,
+    "source_revision": "5416a17a293cec56a7efa8ef9da836f25962db82",
+    "recorded_utc": "2026-10-27T15:29:31.238982+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b5a70d12a003e0fd0440a96f3e4f07cc6d6622151975fdfe81438c928f935157",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-stringiterator-before-5416a17",
+    "binary_sha256": "f770a8ff1f4f0d4d0d33beafe77412c1c3986ce0020f6276187755a91091cb4e",
+    "result_integrity": "sha256",
+    "files": 7,
+    "variants": 14,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
+  },
+  {
+    "id": "cc8054380857e668eab514517f609720de06a2a095ce6d5c088ab013438854fa",
+    "label": "String iterator prototype after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T15:29:35.235248+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b5a70d12a003e0fd0440a96f3e4f07cc6d6622151975fdfe81438c928f935157",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-stringiterator-after-bd72dd6",
+    "binary_sha256": "7c7547b9fd566e75bf47f719bd9a918d03041f6cc3df3c5a257969cb4eb55f0b",
+    "result_integrity": "sha256",
+    "files": 7,
+    "variants": 14,
+    "statuses": {
+      "runtime-failure": 4,
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "da05680d4cbd7070f093cc85d8e259bf63ce070abdc251755745a82bd417644a",
+    "label": "String iterator method before",
+    "reference_only": false,
+    "source_revision": "5416a17a293cec56a7efa8ef9da836f25962db82",
+    "recorded_utc": "2026-10-27T15:29:39.553665+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f9dab426dbdd9baf97a54a611c387c2fe122f07b015bb2efff863b20a3327e84",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-string-iterator-method-before-5416a17",
+    "binary_sha256": "f770a8ff1f4f0d4d0d33beafe77412c1c3986ce0020f6276187755a91091cb4e",
+    "result_integrity": "sha256",
+    "files": 6,
+    "variants": 12,
+    "statuses": {
+      "pass": 2,
+      "runtime-failure": 10
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
+  },
+  {
+    "id": "a5ff7d4979eb7c100931ea2c93960bb1bac1d9df974c0b3274f9256041f170c0",
+    "label": "String iterator method after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T15:29:42.837240+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f9dab426dbdd9baf97a54a611c387c2fe122f07b015bb2efff863b20a3327e84",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-string-iterator-method-after-bd72dd6",
+    "binary_sha256": "7c7547b9fd566e75bf47f719bd9a918d03041f6cc3df3c5a257969cb4eb55f0b",
+    "result_integrity": "sha256",
+    "files": 6,
+    "variants": 12,
+    "statuses": {
+      "pass": 10,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 5,
     "introducing_commit": null,
     "source_commit": null
   }
