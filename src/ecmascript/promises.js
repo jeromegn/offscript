@@ -21,6 +21,7 @@ function __fsDrain() {
 function Promise(executor) {
   if (!new.target) throw new TypeError('Promise constructor requires new');
   if (typeof executor !== 'function') throw new TypeError('Promise executor');
+  __es.mark_promise_object(this);
   this._state = 0; this._value = undefined; this._reactions = null;
   var self = this, called = false;
   function resolve(value) { if (!called) { called = true; __fsAdopt(self, value); } }
@@ -33,10 +34,16 @@ function Promise(executor) {
 // Keep the intrinsic identity independent of the mutable global binding.
 var __fsIntrinsicPromise = Promise;
 __es.promise_constructor(Promise);
+var __fsSpeciesGetter = function () { 'use strict'; return this; };
+__es.promise_static_builtin(__fsSpeciesGetter);
+Object.defineProperty(__fsSpeciesGetter, 'length', {value: 0, configurable: true});
+Object.defineProperty(__fsSpeciesGetter, 'name', {value: 'get [Symbol.species]', configurable: true});
+Object.defineProperty(Promise, Symbol.species, {configurable: true, get: __fsSpeciesGetter});
 // Internal capabilities do not need an executor or two resolver closures.
 // Allocate reaction storage only when a pending promise actually gets a subscriber.
 function __fsNewPromise() {
   var p = Object.create(__fsIntrinsicPromise.prototype);
+  __es.mark_promise_object(p);
   p._state = 0; p._value = undefined; p._reactions = null;
   return p;
 }
@@ -63,19 +70,49 @@ function __fsAdopt(p, value) {
   __fsSettle(p, 1, value);
 }
 function __fsReaction(p, r) {
-  r[4] = p;
+  if (r.length > 4) r[4] = p;
+  else __es.define_array_data_property(r, 4, p);
   __fsQueue(__fsRunReaction, r, r[3]);
 }
 function __fsRunReaction(r) {
   var p = r[4], child = r[2], fn = p._state === 1 ? r[0] : r[1];
+  var custom = r.length > 5, resolve = custom ? r[5] : null, reject = custom ? r[6] : null;
   if (typeof fn !== 'function') {
-    if (p._state === 1) __fsAdopt(child, p._value); else __fsSettle(child, 2, p._value);
+    if (resolve === null) {
+      if (p._state === 1) __fsAdopt(child, p._value); else __fsSettle(child, 2, p._value);
+    } else __es.call1(p._state === 1 ? resolve : reject, undefined, p._value);
     return;
   }
-  try { __fsAdopt(child, fn(p._value)); } catch (e) { __fsSettle(child, 2, e); }
+  var value;
+  try {
+    value = fn(p._value);
+  } catch (e) {
+    if (resolve === null) __fsSettle(child, 2, e);
+    else __es.call1(reject, undefined, e);
+    return;
+  }
+  if (resolve === null) __fsAdopt(child, value);
+  else __es.call1(resolve, undefined, value);
 }
-Promise.prototype.then = function (ok, bad) {
-  var child = __fsNewPromise(), r = [ok, bad, child, __fsOwner];
+function __fsSpeciesConstructor(promise) {
+  var C = promise.constructor;
+  if (C === undefined) return __fsIntrinsicPromise;
+  if (C === null || (typeof C !== 'object' && typeof C !== 'function'))
+    throw new TypeError('Promise constructor must be an object');
+  var S = C[Symbol.species];
+  if (S === null || S === undefined) return __fsIntrinsicPromise;
+  if (!__es.is_constructor(S)) throw new TypeError('Promise species must be a constructor');
+  return S;
+}
+var __fsThen = function then(ok, bad) {
+  if (!__es.is_promise_object(this)) throw new TypeError('Promise.prototype.then called on incompatible receiver');
+  var C = __fsSpeciesConstructor(this), child, resolve = null, reject = null;
+  if (C === __fsIntrinsicPromise) child = __fsNewPromise();
+  else {
+    var capability = __fsPromiseCapability(C);
+    child = capability.promise; resolve = capability.resolve; reject = capability.reject;
+  }
+  var r = resolve === null ? [ok, bad, child, __fsOwner] : [ok, bad, child, __fsOwner, null, resolve, reject];
   if (this._state) __fsReaction(this, r);
   else {
     if (!this._reactions) this._reactions = [];
@@ -83,6 +120,10 @@ Promise.prototype.then = function (ok, bad) {
   }
   return child;
 };
+__es.promise_static_builtin(__fsThen);
+Object.defineProperty(__fsThen, 'length', {value: 2, configurable: true});
+Object.defineProperty(__fsThen, 'name', {value: 'then', configurable: true});
+Object.defineProperty(Promise.prototype, 'then', {writable: true, configurable: true, value: __fsThen});
 Promise.prototype.catch = function (bad) { return this.then(undefined, bad); };
 Promise.prototype.finally = function (fn) {
   if (typeof fn !== 'function') return this.then(fn, fn);

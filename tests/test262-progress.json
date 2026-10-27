@@ -10889,6 +10889,128 @@
         "pass": 4
       },
       "files_all_variants_pass": 2
+    },
+    {
+      "id": "1c9c862965f2589026c1fa3a061c2193aaaa2a8dfb0d038141a3ff7fcd8c5e49",
+      "label": "Promise.then sample before",
+      "reference_only": false,
+      "source_revision": "0bc567433bfdc1d12225fb1f2cdaa3d6db111f38",
+      "recorded_utc": "2026-10-27T17:11:06.159852+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e75c2f81d0b90cb273999629f738e349464a8aaa3efc7a6aa8815ee571cb3c75",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-then-before-0bc5674",
+      "binary_sha256": "cdad86f6962a4fcc53c29e9204b114d8ce35795504355565117fbeb53e24a3c0",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "runtime-failure": 6,
+        "unsupported-compiler": 2,
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8,
+        "runtime-failure": 6,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 4
+    },
+    {
+      "id": "44562b25e780ceddc2bd7c5614bed8b1188985eade3faff4d53039098ca8a6de",
+      "label": "Promise.then sample after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T17:11:22.660685+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e75c2f81d0b90cb273999629f738e349464a8aaa3efc7a6aa8815ee571cb3c75",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-then-after-0bc5674",
+      "binary_sha256": "9cba9e7613762f07c27f2451c243c357a2380659284331a43c801d6c968b912f",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "runtime-failure": 2,
+        "unsupported-compiler": 2,
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 2,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "7c01fd4fe998628b31a3e2b192943980ca9fec1111ba4858c3e2d3ad993960bf",
+      "label": "Promise.then constructor protocols before",
+      "reference_only": false,
+      "source_revision": "0bc567433bfdc1d12225fb1f2cdaa3d6db111f38",
+      "recorded_utc": "2026-10-27T17:11:33.518245+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a68f72155d9d5234e306f3dc4c5d22d4c660927aeb92f5f9598b038708b06598",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-then-critical-before-0bc5674",
+      "binary_sha256": "cdad86f6962a4fcc53c29e9204b114d8ce35795504355565117fbeb53e24a3c0",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "unsupported-compiler": 4,
+        "runtime-failure": 8,
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 8,
+        "unsupported-compiler": 4
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "56c0dce928ac8ef147bbfce1f84db95a8a7355455065d64619e8444bc377bb63",
+      "label": "Promise.then constructor protocols after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T17:11:40.767939+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a68f72155d9d5234e306f3dc4c5d22d4c660927aeb92f5f9598b038708b06598",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-then-critical-after-0bc5674",
+      "binary_sha256": "9cba9e7613762f07c27f2451c243c357a2380659284331a43c801d6c968b912f",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "unsupported-compiler": 4,
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10,
+        "unsupported-compiler": 4
+      },
+      "files_all_variants_pass": 5
     }
   ]
 }

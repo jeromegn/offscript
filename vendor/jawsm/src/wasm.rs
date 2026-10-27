@@ -5563,6 +5563,22 @@ pub fn generate_module() -> WatModule {
             return constructor == fs_promise_shim_constructor as Function;
         }
 
+        fn fs_is_promise_object(value: anyref) -> i32 {
+            if !ref_test!(value, Object) { return 0; }
+            let marker: anyref = (value as Object).value;
+            if !ref_test!(marker, Object) { return 0; }
+            if ref_test!(promise_prototype, null) { return 0; }
+            return ((marker as Object) == (promise_prototype as Object)) as i32;
+        }
+
+        fn fs_mark_promise_object(value: anyref) {
+            if !ref_test!(value, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise receiver is not an object")));
+            }
+            let marker: Object = promise_prototype as Object;
+            (value as Object).value = marker;
+        }
+
         // BoundFunction [[Construct]] prepends its arguments before forwarding.
         // Nested inner wrappers run later and prepend ahead of outer arguments,
         // so retain the last nonempty list while walking outer-to-inner.
@@ -8582,6 +8598,12 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not a constructor")));
             }
             return function;
+        }
+
+        fn fs_is_constructor(value: anyref) -> i32 {
+            if !ref_test!(value, Function) { return 0; }
+            let function: Function = value as Function;
+            return (function.builtin & 2 == 0) as i32;
         }
 
         // Direct new on a bound constructor delegates allocation to the

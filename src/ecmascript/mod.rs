@@ -74,6 +74,21 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Function) call $fs_register_promise_shim_constructor ref.null any",
         ),
         (
+            "is_constructor",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_is_constructor call $new_boolean",
+        ),
+        (
+            "is_promise_object",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_is_promise_object call $new_boolean",
+        ),
+        (
+            "mark_promise_object",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_mark_promise_object ref.null any",
+        ),
+        (
             "string_slice_builtin",
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_slice_builtin",
