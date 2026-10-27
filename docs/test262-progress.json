@@ -9106,7 +9106,65 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "0867b8782501d7932392d25a69f982db2a9f18bb",
     "source_commit": "8d2f33d4fb9d43c73aeadcce7246e5e0ecaab79f"
+  },
+  {
+    "id": "c029118c984e847caa5d3057e394315555360b9fbb1f3884a1b7375a6fb4a408",
+    "label": "parseFloat before",
+    "reference_only": false,
+    "source_revision": "edeeb1f246942d53e8557b844e8f6a58a2bc899b",
+    "recorded_utc": "2026-10-27T04:28:31.525202+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "303b545fc7402dbcd601a05673361059b656dc085d88606a5af1fc722e066998",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "legacy",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/tmp/ferroscript-number-static-baseline/number-parsefloat-report-60s",
+    "binary_sha256": "85ef3f501fbcfa7b45735616547b72cade551cc1a841c368bd759d7a56584a64",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "runtime-failure": 20
+    },
+    "positive": {
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "66644da59b11ab453ca6b77ebf741f69133d3435",
+    "source_commit": "edeeb1f246942d53e8557b844e8f6a58a2bc899b"
+  },
+  {
+    "id": "62b294423725769e14ffca3c768fcdeca68a428b1af119f8fc54e60cbc4c1317",
+    "label": "parseFloat candidate",
+    "reference_only": false,
+    "source_revision": "b7aaefd8144f5dbdda63728f4ffaa04b48f005cf",
+    "recorded_utc": "2026-10-27T04:28:31.577372+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "303b545fc7402dbcd601a05673361059b656dc085d88606a5af1fc722e066998",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "legacy",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/tmp/ferroscript-number-static/number-parsefloat-report-60s",
+    "binary_sha256": "4f9e275d2b54e4ea532ae3d87084f3d5e9854ef8e3200d25f250b29697fabf2a",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 20
+    },
+    "positive": {
+      "pass": 20
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "66644da59b11ab453ca6b77ebf741f69133d3435",
+    "source_commit": "b7aaefd8144f5dbdda63728f4ffaa04b48f005cf"
   }
 ]
