@@ -38,6 +38,7 @@ Error.prototype.toString = function () {
 
   const floor = Math.floor;
   const trunc = Math.trunc;
+  const $TypeError = TypeError;
   const wrapArray = function(maybeArray) {
     if (Array.isArray(maybeArray)) {
       return maybeArray;
@@ -50,7 +51,10 @@ Error.prototype.toString = function () {
   // TODO: in core-js they split string, but I'm not sure why would that be needed
   const IndexedObject = function(arg) { return arg; };
   const lengthOfArrayLike = JAWSM.LengthOfArrayLike;
-  const bind = function(callback, that) { return callback.bind(that); };
+  // Capture the call/bind intrinsics before user code can replace either
+  // property. Applying bind through the captured call avoids consulting
+  // callback.bind (or the bind intrinsic's mutable .call property).
+  const bind = Function.prototype.call.bind(Function.prototype.bind);
   // TODO: this will differ once we implement more array types
   const arraySpeciesCreate = function(that, length) { return Array(length); };
   const push = function(target, value) {
@@ -95,7 +99,8 @@ Error.prototype.toString = function () {
   const max = function(arg1, arg2) { return arg1 >= arg2 ? arg1 : arg2; };
   const aCallable = function (argument) {
     if (isCallable(argument)) return argument;
-    throw new $TypeError(tryToString(argument) + ' is not a function');
+    // IsCallable does not coerce the rejected value or invoke its conversion hooks.
+    throw new $TypeError('Value is not a function');
   };
   const requireObjectCoercible = function(it) {
     if (isNullOrUndefined(it)) throw new $TypeError("Can't call method on " + it);
@@ -132,7 +137,11 @@ Error.prototype.toString = function () {
       var O = toObject($this);
       var self = IndexedObject(O);
       var length = lengthOfArrayLike(self);
-      var boundFunction = bind(callbackfn, that);
+      aCallable(callbackfn);
+      // Calling a function identifier already supplies undefined as this;
+      // binding only matters for a non-undefined thisArg and avoids one
+      // wrapper allocation in the common omitted/undefined case.
+      var boundFunction = that === undefined ? callbackfn : bind(callbackfn, that);
       var index = 0;
       var create = specificCreate || arraySpeciesCreate;
       var target = IS_MAP ? create($this, length) : IS_FILTER || IS_FILTER_REJECT ? create($this, 0) : undefined;
@@ -339,11 +348,15 @@ Error.prototype.toString = function () {
     }
   });
 
-  let every = createIterationMethod(4);
+  let everyIteration = createIterationMethod(4);
+  let everyMethod = { every(callbackFn) {
+    "use strict";
+    return everyIteration(this, callbackFn, arguments.length > 1 ? arguments[1] : undefined);
+  }}.every;
+  Object.defineProperty(everyMethod, "name", { value: "every", configurable: true });
   Object.defineProperty(Array.prototype, "every", {
-    value: function(callbackFn, thisArg) {
-      return every(this, callbackFn, thisArg);
-    }
+    writable: true, configurable: true,
+    value: everyMethod
   });
 
   let find = createIterationMethod(5);
