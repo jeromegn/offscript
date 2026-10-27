@@ -130,7 +130,8 @@
         "Math.fround using Wasm single-precision conversion and signed-zero preservation",
         "Math.sqrt builtin metadata and native Wasm square-root instruction",
         "String.concat with ordered coercion and exact-size UTF-16 output",
-        "Math.log, pow and random builtin metadata and constructor rejection"
+        "Math.log, pow and random builtin metadata and constructor rejection",
+        "eight immutable Math numeric constants with correct descriptors"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

@@ -6408,6 +6408,62 @@
         "pass": 24
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "668c477075d05387ae6365e310c8b67ec6eb7b25b722507ab541de4f7a030f1e",
+      "label": "Math constants before",
+      "reference_only": false,
+      "source_revision": "bf8fc899e534d1bc08c5f7bda199324c22c58218",
+      "recorded_utc": "2026-10-27T00:51:12.084954+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5f0eccd744d3f7bf143d6e5881ecfe8ee4f548d9b7b57a52dadfb9aa77a18767",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-math-constants-before",
+      "binary_sha256": "ada138e71b8edd49b34b3cffea50fbfa07677d5c313f9ef155ef0c2d142c152e",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 2,
+        "runtime-failure": 30
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 30
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "34e9c015ffb6a5c397dccf2967cc980bc3b810481421c8e3fdc59ad9bee9ae0f",
+      "label": "Math constants",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T00:51:12.134534+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5f0eccd744d3f7bf143d6e5881ecfe8ee4f548d9b7b57a52dadfb9aa77a18767",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/test262-math-constants-after",
+      "binary_sha256": "6f68407489a8858b0289308aff9b349296f5c3bdae375f1258dc4807f302c615",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
     }
   ]
 }

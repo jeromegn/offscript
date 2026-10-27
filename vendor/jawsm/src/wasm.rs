@@ -11069,6 +11069,17 @@ pub fn generate_module() -> WatModule {
             let Math: anyref = create_object();
             declare_variable(global_scope as Scope, data!("Math"), Math, VARIABLE_CONST);
 
+            // Immutable intrinsic constants are shared by all accesses in this
+            // instance and have non-writable, non-enumerable descriptors.
+            set_property(Math, data!("E"), create_bare_property(new_number(2.718281828459045 as f64)));
+            set_property(Math, data!("PI"), create_bare_property(new_number(3.141592653589793 as f64)));
+            set_property(Math, data!("LN2"), create_bare_property(new_number(0.6931471805599453 as f64)));
+            set_property(Math, data!("LN10"), create_bare_property(new_number(2.302585092994046 as f64)));
+            set_property(Math, data!("LOG2E"), create_bare_property(new_number(1.4426950408889634 as f64)));
+            set_property(Math, data!("LOG10E"), create_bare_property(new_number(0.4342944819032518 as f64)));
+            set_property(Math, data!("SQRT2"), create_bare_property(new_number(1.4142135623730951 as f64)));
+            set_property(Math, data!("SQRT1_2"), create_bare_property(new_number(0.7071067811865476 as f64)));
+
             set_property(Math, data!("fround"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Math_fround, null), data!("fround"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
