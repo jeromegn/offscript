@@ -3278,8 +3278,82 @@ impl WasmTranslator {
         result
     }
 
+    // A three-clause lexical loop starts in a TDZ environment. Mutable head
+    // bindings are copied into a sibling environment before the first test and
+    // before each update, so closures retain the value from their own iteration.
+    fn translate_lexical_for_loop(
+        &mut self,
+        for_loop: &ForLoop,
+        declaration: &LexicalDeclaration,
+    ) -> InstructionsList {
+        let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
+        let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
+        let kind = if declaration.is_const() { VarType::Const } else { VarType::Let };
+        let mut predeclared = vec![];
+        let mut offsets = vec![];
+        for name in boa_ast::operations::bound_names(declaration) {
+            let offset = self.add_identifier(&name);
+            offsets.push(offset);
+            predeclared.extend([
+                W::local_get("$scope"), W::i32_const(offset),
+                W::i32_const(kind.to_i32()), W::call("$fs_predeclare_lexical"),
+            ]);
+        }
+        let mut next_iteration = vec![];
+        if !declaration.is_const() {
+            next_iteration.extend([
+                W::local_get("$scope"), W::local_set(&previous),
+                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+            ]);
+            for offset in offsets {
+                next_iteration.extend([
+                    W::local_get("$scope"), W::i32_const(offset),
+                    W::local_get(&previous), W::ref_cast(WasmType::r#ref("$Scope")),
+                    W::i32_const(offset), W::call("$get_variable"),
+                    W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable"),
+                ]);
+            }
+            next_iteration.extend([W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous)]);
+        }
+        let initializer = self.translate_lexical(declaration);
+        let current_loop_break_name = self.current_loop_break_name();
+        let current_continue_block_name = self.current_continue_block_name();
+        let current_loop_name = self.current_loop_name();
+        let condition = match for_loop.condition() {
+            Some(expr) => vec![
+                ..self.translate_expression(expr, true), W::call("$cast_ref_to_i32_bool"),
+                W::i32_eqz(), W::br_if(&current_loop_break_name),
+            ],
+            None => vec![],
+        };
+        let update = for_loop.final_expr().map(|expr| self.translate_expression(expr, false)).unwrap_or_default();
+        let body = self.translate_statement(for_loop.body());
+        let evaluation = vec![
+            W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+            ..predeclared, ..initializer, ..next_iteration.clone(),
+            W::r#loop(&current_loop_name, vec![W::block(
+                &current_loop_break_name, Signature::default(), vec![
+                    ..condition,
+                    W::block(&current_continue_block_name, Signature::default(), body),
+                    ..next_iteration, ..update, W::br(&current_loop_name),
+                ],
+            )]),
+        ];
+        let cleanup = vec![
+            W::local_get(&outer), W::local_set("$scope"),
+            W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous),
+        ];
+        vec![W::local_get("$scope"), W::local_set(&outer),
+            ..finally::lower(self.current_function(), evaluation, cleanup)]
+    }
+
     fn translate_for_loop(&mut self, for_loop: &ForLoop) -> InstructionsList {
         self.enter_block();
+        if let Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(decl)) = for_loop.init() {
+            let result = self.translate_lexical_for_loop(for_loop, decl.declaration());
+            self.exit_block();
+            return result;
+        }
 
         let current_loop_break_name = self.current_loop_break_name();
         let current_continue_block_name = self.current_continue_block_name();
