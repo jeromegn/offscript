@@ -63,3 +63,14 @@ runtime module in one function. Splitting that generated builder, or encoding
 the generated module more compactly, may reduce the large compiler workload;
 that architectural hypothesis requires a measured implementation and checks
 that generated Wasm behavior is preserved.
+
+An isolated prototype based on `614e00d` split the generated Wasm-function
+constructors into individual non-inlined Rust functions. With the normal
+release optimization and ThinLTO settings, a JAWSM library compilation
+finished in 14 seconds and its rustc peaked at 1,411,136 KiB RSS. A subsequent
+warm CLI build and link peaked at 1.4 GiB for the entire scope and took 1m15s;
+it reused the prebuilt JAWSM library and other cached dependencies. The CLI
+passed the `parse-float.js` and `bigint-submul.js` smoke tests. The earlier
+unsplit runs used a slightly different source tree, and full generated-module
+equivalence and broader conformance have not yet been checked. This prototype
+is not merged or enabled by default.
