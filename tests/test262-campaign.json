@@ -126,7 +126,8 @@
         "String.isWellFormed and toWellFormed UTF-16 surrogate handling",
         "String.fromCodePoint with ordered numeric coercion and surrogate encoding",
         "Math.fround using Wasm single-precision conversion and signed-zero preservation",
-        "Math.sqrt builtin metadata and native Wasm square-root instruction"
+        "Math.sqrt builtin metadata and native Wasm square-root instruction",
+        "String.concat with ordered coercion and exact-size UTF-16 output"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

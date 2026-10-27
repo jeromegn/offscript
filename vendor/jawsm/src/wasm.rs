@@ -4782,6 +4782,11 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            set_property(object, data!("concat"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_concat, null), data!("concat"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("substring"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_substring, null), data!("substring"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -5361,6 +5366,76 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return String { data: output, length: length };
+        }
+
+        // Keep already-string arguments in their existing representation.
+        fn fs_concat_string(value: anyref) -> anyref {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
+            return ToString(value);
+        }
+
+        fn fs_concat_copy(text: anyref, output: I32Array, offset: i32) -> i32 {
+            let length: i32 = fs_regex_string_length(text);
+            if ref_test!(text, String) {
+                let source: String = text as String;
+                array_copy(I32Array, I32Array, output, offset, source.data, 0, length);
+            } else {
+                let i: i32 = 0;
+                while i < length { output[offset + i] = fs_regex_string_code(text, i); i += 1; }
+            }
+            return offset + length;
+        }
+
+        fn String_concat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let first: anyref = fs_indexed_string_receiver(this);
+            let total: i32 = fs_regex_string_length(first);
+            let count: i32 = len!(arguments);
+            if count == 0 { return first; }
+            if count == 1 {
+                let second: anyref = fs_concat_string(arguments[0]);
+                let length: i32 = fs_regex_string_length(second);
+                if length == 0 { return first; }
+                if total == 0 { return second; }
+                if length > 2147483647 - total {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+                }
+                let output: I32Array = [0; total + length];
+                let offset: i32 = fs_concat_copy(first, output, 0);
+                fs_concat_copy(second, output, offset);
+                return create_string_from_array(output);
+            }
+            // Only materialize a segment list once two non-empty strings exist.
+            // It remains rooted solely for this call, preserving conversion order
+            // and avoiding repeat ToString calls and repeated concatenation.
+            let segments: anyref = null;
+            let used: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                let piece: anyref = fs_concat_string(arguments[i]);
+                let length: i32 = fs_regex_string_length(piece);
+                if length != 0 {
+                    if length > 2147483647 - total {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+                    }
+                    if total == 0 { first = piece; }
+                    else {
+                        if ref_test!(segments, null) { let allocated: JSArgs = [null; count]; segments = allocated; }
+                        let list: JSArgs = segments as JSArgs;
+                        list[used] = piece;
+                        used += 1;
+                    }
+                    total += length;
+                }
+                i += 1;
+            }
+            if used == 0 { return first; }
+            let output: I32Array = [0; total];
+            let offset: i32 = fs_concat_copy(first, output, 0);
+            let list: JSArgs = segments as JSArgs;
+            i = 0;
+            while i < used { offset = fs_concat_copy(list[i], output, offset); i += 1; }
+            return create_string_from_array(output);
         }
 
         fn String_substring(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
