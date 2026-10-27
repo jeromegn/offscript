@@ -753,6 +753,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_isExtensible, null), data!("isExtensible"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(constructor, data!("isFrozen"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_isFrozen, null), data!("isFrozen"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_setPrototypeOf, null), data!("setPrototypeOf"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -827,6 +831,75 @@ pub fn generate_module() -> WatModule {
             let target: anyref = first_argument_or_null(arguments);
             if !is_object(target) { return new_boolean(0); }
             return new_boolean(fs_is_extensible(target));
+        }
+
+        // Integrity queries inspect descriptors, never their getters. Compact
+        // named properties all have writable/configurable data attributes;
+        // dense array elements have the same attributes until materialized.
+        fn fs_is_frozen_descriptor(property: Property) -> i32 {
+            if property.flags & PROPERTY_CONFIGURABLE != 0 { return 0; }
+            if !ref_test!(property.value, AccessorMethod) && property.flags & PROPERTY_WRITABLE != 0 { return 0; }
+            return 1;
+        }
+
+        fn Object_isFrozen(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { return new_boolean(1); }
+            if fs_is_extensible(target) { return new_boolean(0); }
+
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                // Array.length is an own non-configurable data property.
+                if array.length_writable != 0 { return new_boolean(0); }
+                let i: i32 = 0;
+                while i < array.length {
+                    if is_array_element_available(array, i) { return new_boolean(0); }
+                    i += 1;
+                }
+            }
+            // Integer-indexed elements of a nonempty typed array are writable
+            // even though such a view can be non-extensible.
+            if fs_is_uint8array(target) {
+                if fs_uint8array_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
+            }
+
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(maybe_map, null) { return new_boolean(1); }
+            let map: PropertyMap = maybe_map as PropertyMap;
+            // Array.prototype is currently Object-backed and its intrinsic
+            // length may be absent. Never report a false success until that
+            // descriptor exists; if explicitly represented, inspect it like
+            // any other own data property.
+            let needs_array_proto_length: i32 = 0;
+            let saw_array_proto_length: i32 = 0;
+            if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
+                if (target as Object) == (global_array_prototype as Object) { needs_array_proto_length = 1; }
+            }
+            if !ref_test!(map.shape, null) {
+                if map.size != 0 { return new_boolean(0); }
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                let i: i32 = 0;
+                while i < map.size {
+                    let property: Property = entries[i] as Property;
+                    if property.key == data!("length") { saw_array_proto_length = 1; }
+                    if !fs_is_frozen_descriptor(property) { return new_boolean(0); }
+                    i += 1;
+                }
+            }
+            if needs_array_proto_length && !saw_array_proto_length { return new_boolean(0); }
+            if !ref_test!(map.interner, null) {
+                let cold: Interner = map.interner as Interner;
+                let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
+                let j: i32 = 0;
+                while j < cold.sym_size {
+                    let entry: SymPropertyMapEntry = symbol_entries[j] as SymPropertyMapEntry;
+                    if !fs_is_frozen_descriptor(entry.value) { return new_boolean(0); }
+                    j += 1;
+                }
+            }
+            return new_boolean(1);
         }
         fn Reflect_preventExtensions(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
