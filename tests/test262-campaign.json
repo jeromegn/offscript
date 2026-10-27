@@ -213,7 +213,8 @@
         "Array.isArray builtin metadata and intrinsic Array.prototype identity",
         "Set.difference with Set-like protocol, receiver snapshots and size-based paths",
         "Array.indexOf and lastIndexOf with dense fast paths, generic inherited properties and ordered conversions",
-        "Set.intersection with set-like protocol, smaller-side iteration and direct iterators"
+        "Set.intersection with set-like protocol, smaller-side iteration and direct iterators",
+        "Set.isSubsetOf with set-like protocol, size short-circuit and live receiver traversal"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

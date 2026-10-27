@@ -200,6 +200,26 @@ Set.prototype.intersection = ({intersection(other) {
   return result;
 }}).intersection;
 
+Set.prototype.isSubsetOf = ({isSubsetOf(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.isSubsetOf requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+  if (thisState.size > otherSize) return false;
+  var sequence = 0, node;
+  while ((node = __fsCollectionNext(thisState,sequence)) !== undefined) {
+    sequence = node.sequence;
+    if (!__es.call1(otherHas,other,node.key)) return false;
+  }
+  return true;
+}}).isSubsetOf;
+
 // Standard method descriptors; state remains an internal GC slot.
 function __fsCollectionMethods(constructor, names) {
   for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
@@ -207,4 +227,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection','isSubsetOf']);
