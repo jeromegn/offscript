@@ -7190,6 +7190,60 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 18
+    },
+    {
+      "id": "2044d655c03f29eb33f60bef384e326b73312bbef0f713045c533f985e290b27",
+      "label": "Symbol boxing before",
+      "reference_only": false,
+      "source_revision": "853d794a640a66bf9e949266dad5055b0ecc5f51",
+      "recorded_utc": "2026-10-27T02:04:43.086359+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "d746e9b2b1ec3a7ad5e311fc5b09a10379af0a4999984bf224cf4c760495ea7b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-symbol-boxing-exact-before",
+      "binary_sha256": "0989e4ca17561073f35d71f5887562fc748c860fe89b8ef5489acf8ec1ac8cd1",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8
+      },
+      "files_all_variants_pass": 4
+    },
+    {
+      "id": "a8b7d9c37f9427be57fb9959812c3b58c7cb19f8eed6ec863ea625eda9cbefd2",
+      "label": "Symbol boxing after",
+      "reference_only": false,
+      "source_revision": "65d8d073d5ffdf5087352db705f32d661e0e5f0b",
+      "recorded_utc": "2026-10-27T02:04:45.256629+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "d746e9b2b1ec3a7ad5e311fc5b09a10379af0a4999984bf224cf4c760495ea7b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-symbol-boxing-exact-final",
+      "binary_sha256": "054a9cec632ba9b93fa7d7697f9c67e9382d0a02ccde8e25758d7d497a81f96b",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8
+      },
+      "files_all_variants_pass": 4
     }
   ]
 }

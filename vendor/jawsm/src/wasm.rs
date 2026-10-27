@@ -3888,11 +3888,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_symbol_object(value: Symbol) -> anyref {
-            // TODO: et constructor
             let obj: Object = create_object();
             obj.own_prototype = global_symbol_prototype;
             obj.value = value;
-            set_property_value(obj, data!("constructor"), get_variable(global_scope as Scope, data!("Symbol")));
             return obj;
         }
 
