@@ -56,6 +56,7 @@
         "ordinary property descriptor fields, ordered reads and non-configurable redefinition checks",
         "Object.prototype.constructor shares identity and attributes with the intrinsic Object constructor",
         "Object.defineProperties validates and snapshots descriptors before target mutation",
+        "Object.assign snapshots own keys, rechecks enumerability and invokes target setters",
         "Object.prototype.propertyIsEnumerable with own descriptor and property-key conversion",
         "Object.prototype.isPrototypeOf traverses live prototype chains with ordered receiver coercion",
         "Object.prototype.toString recognizes Arguments objects, exposes builtin metadata and builds its result once",

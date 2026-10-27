@@ -874,6 +874,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn setup_object_constructor(constructor: Function) {
+            set_property(constructor, data!("assign"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_assign, null), data!("assign"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("is"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_is, null), data!("is"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -966,6 +970,85 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
+        }
+
+        fn Object_assign(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(first_argument_or_null(arguments));
+            // Reuse one fixed argument vector for each [[Set]] operation; do
+            // not allocate a JSArgs array per copied property.
+            let set_arguments: JSArgs = [null; 3];
+            set_arguments[0] = target;
+            let source_index: i32 = 1;
+            while source_index < len!(arguments) {
+                let source_value: anyref = arguments[source_index];
+                source_index += 1;
+                // Keep the nullish skip as an explicit guard. Tarnik's
+                // `continue` lowering here can escape the source loop's
+                // intended control flow in nested generated code.
+                if !is_null_or_undefined(source_value) {
+                let source: anyref = ToObject(source_value);
+
+                // OwnPropertyKeys is snapshotted before any source getter runs.
+                // Keep symbol keys in a private Wasm array so mutations by
+                // string-key getters cannot add, remove, or reorder the list.
+                let string_keys: StringArray = get_own_property_names(source);
+                let symbol_keys: AnyrefArray = fs_empty_array_elements;
+                let symbol_count: i32 = 0;
+                let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(source);
+                if !ref_test!(maybe_properties, null) {
+                    let source_properties: PropertyMap = maybe_properties as PropertyMap;
+                    if !ref_test!(source_properties.interner, null) {
+                        let interner: Interner = source_properties.interner as Interner;
+                        symbol_count = interner.sym_size;
+                        if symbol_count > 0 {
+                            symbol_keys = [null; symbol_count];
+                            let entries: SymPropertyEntriesArray = interner.sym_entries;
+                            let symbol_index: i32 = 0;
+                            while symbol_index < symbol_count {
+                                symbol_keys[symbol_index] = (entries[symbol_index] as SymPropertyMapEntry).key;
+                                symbol_index += 1;
+                            }
+                        }
+                    }
+                }
+
+                let key_index: i32 = 0;
+                while key_index < len!(string_keys) {
+                    let string_key: String = string_keys[key_index] as String;
+                    if fs_is_own_enumerable_string(source, string_key) {
+                        let value: anyref = get_property_or_array_value(source, string_key);
+                        set_arguments[1] = string_key;
+                        set_arguments[2] = value;
+                        if !is_true(Reflect_set(scope, null, set_arguments, null)) {
+                            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to target property")));
+                        }
+                    }
+                    key_index += 1;
+                }
+
+                let symbol_index: i32 = 0;
+                while symbol_index < symbol_count {
+                    let symbol_key: Symbol = symbol_keys[symbol_index] as Symbol;
+                    let property: Nullable<Property> = get_own_property_sym(source, symbol_key);
+                    // Tarnik's `&&` evaluates both operands, so keep the
+                    // descriptor cast behind a real null guard. A preceding
+                    // string getter may have deleted this snapshotted symbol.
+                    if !ref_test!(property, null) {
+                        if (property as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                            let value: anyref = get_property_value_sym(source, symbol_key);
+                            set_arguments[1] = symbol_key;
+                            set_arguments[2] = value;
+                            if !is_true(Reflect_set(scope, null, set_arguments, null)) {
+                                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to target property")));
+                            }
+                        }
+                    }
+                    symbol_index += 1;
+                }
+                }
+            }
+            return target;
         }
 
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
