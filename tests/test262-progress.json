@@ -9076,6 +9076,60 @@
         "pass": 4
       },
       "files_all_variants_pass": 2
+    },
+    {
+      "id": "d84c46b90cf1b668d5509339a51dca0b6ec8edd3cf53bbf72bf324cfbf4ab626",
+      "label": "Math.log2 before",
+      "reference_only": false,
+      "source_revision": "d7c474df0ec00c50a2d1c7e8189017fb13b7cadd",
+      "recorded_utc": "2026-10-27T12:34:40.494873+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "1d2e9f083d5db9f62aa318c05cd903cb49dd9b322bcc0c94cf5227405a6a1e72",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-math-log2-test262-before",
+      "binary_sha256": "e04a1106877461272e74cb54678755d599110353b88a5a611bb2bc1885b7448d",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "runtime-failure": 10
+      },
+      "positive": {
+        "runtime-failure": 10
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "fe5e02e64e8eb8bf096c904930f13ddd3c38e82af6440c75de083b5d39778c43",
+      "label": "Math.log2 after",
+      "reference_only": false,
+      "source_revision": "4cb060fe0838d0e663153c209f0fd6cf2bf0c888",
+      "recorded_utc": "2026-10-27T12:34:43.008576+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "1d2e9f083d5db9f62aa318c05cd903cb49dd9b322bcc0c94cf5227405a6a1e72",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-math-log2-test262-after",
+      "binary_sha256": "2cfd80216cdfa5be292137189121680d98f908d359ee16a9b0b1d826fa1b886c",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10
+      },
+      "files_all_variants_pass": 5
     }
   ]
 }
