@@ -1,7 +1,7 @@
-//! Internal, non-escaping representation for a dynamic addition result.
+//! Internal, non-escaping representation for a dynamic arithmetic result.
 //!
-//! `(number, null)` is a Number; `(0, string)` is a String. Only the current
-//! runtime's checked Number-or-String addition contract permits this encoding.
+//! `(number, null)` is a Number; `(0, other)` is a nonnull String or BigInt.
+//! The checked arithmetic runtime contracts permit this encoding.
 //! Unknown input values (including JS undefined/null) retain their boxed ABI.
 //! Each addition still executes before later operands are evaluated; only its
 //! result allocation is removed. Helpers materialize values on slow paths.
@@ -108,13 +108,15 @@ impl Helper {
             repr.add_params(&mut function, name);
         }
         let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
-        let add = self.operation == "$add";
-        assert!(!self.split_result || add);
+        let dynamic_arithmetic = matches!(self.operation.as_str(), "$add" | "$sub" | "$mul");
+        let guaranteed_number = numeric
+            && (self.operation == "$div" || self.inputs.contains(&Repr::Number));
+        assert!(!self.split_result || dynamic_arithmetic);
         function.results = if self.split_result {
             vec![T::F64, T::Anyref]
-        } else if numeric {
+        } else if guaranteed_number {
             vec![T::F64]
-        } else if add {
+        } else if dynamic_arithmetic {
             vec![T::Anyref]
         } else {
             vec![T::I31Ref]
@@ -129,7 +131,7 @@ impl Helper {
         fast.push(crate::numeric_locals::operation(&self.operation).unwrap());
         if self.split_result {
             fast.push(W::ref_null_any());
-        } else if add {
+        } else if dynamic_arithmetic && !guaranteed_number {
             fast.push(W::call("$new_number"));
         } else if !numeric {
             fast.push(W::RefI31);
@@ -160,7 +162,7 @@ impl Helper {
                 W::F64Const(0.0),
                 W::local_get("$result"),
             ]);
-        } else if numeric {
+        } else if guaranteed_number {
             function.add_instructions(vec![
                 W::ref_cast(T::r#ref("$Number")),
                 W::struct_get("$Number", "$value"),

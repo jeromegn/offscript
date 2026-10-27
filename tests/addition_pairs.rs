@@ -94,3 +94,16 @@ fn numeric_addition_chain_allocates_only_its_escaping_return() {
         );
     }
 }
+
+#[test]
+fn dynamic_multiplication_chain_avoids_intermediate_number_boxes() {
+    for optimize_additions in [false, true] {
+        let artifact = compile_javascript_with_options(
+            "function chain(a,b,c,d) { return a*b+c*d; } print(chain(1000,2000,3000,4000));",
+            JavascriptOptions { optimize_additions, ..Default::default() },
+        ).unwrap();
+        let instrumented = wat::parse_str(count_chain_allocations(&artifact.wat)).unwrap();
+        assert_eq!(execute_javascript(&instrumented).unwrap(),
+            if optimize_additions { "1\n14000000\n" } else { "3\n14000000\n" });
+    }
+}

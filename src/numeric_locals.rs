@@ -36,7 +36,7 @@ pub(crate) struct Stats {
 struct Value {
     number: bool,
     producer: usize,
-    addition: Option<[Repr; 2]>,
+    addition: Option<(&'static str, [Repr; 2])>,
 }
 
 struct Pass<'a> {
@@ -211,11 +211,11 @@ impl Pass<'_> {
         if value.number {
             self.unbox(value, groups);
             Repr::Number
-        } else if let Some(inputs) = value.addition {
+        } else if let Some((operation, inputs)) = value.addition {
             // This value has one stack consumer, which accepts the pair. No
             // actual operation or operand evaluation moves from its old site.
             let helper = PairHelper {
-                operation: "$add".into(),
+                operation: operation.into(),
                 inputs,
                 split_result: true,
             };
@@ -344,7 +344,9 @@ impl Pass<'_> {
                 }
                 W::Call(name) => {
                     number = matches!(name.as_str(), "$new_number" | "$ToNumber")
-                        || numeric_result(name)
+                        || (name == "$div")
+                        || (matches!(name.as_str(), "$sub" | "$mul")
+                            && args.iter().any(|v| v.number))
                         || (name == "$add" && args.iter().all(|v| v.number))
                         || (name == "$ToNumeric" && args[0].number)
                         || (matches!(name.as_str(), "$increment_number" | "$decrement_number")
@@ -362,13 +364,16 @@ impl Pass<'_> {
                         self.unbox(args[0], &mut groups);
                         code = vec![W::call("$fs_number_to_int32")];
                         self.stats.integer_conversions += 1;
-                    } else if self.rewrite && operation(name).is_some() {
+                    } else if self.rewrite && operation(name).is_some()
+                        && (self.additions || !matches!(name.as_str(), "$sub" | "$mul")
+                            || args.iter().any(|v| v.number))
+                    {
                         let representations = [
                             self.representation(args[0], &mut groups),
                             self.representation(args[1], &mut groups),
                         ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
-                        if representations.contains(&Repr::Sum) || mask != 0 || numeric_result(name)
+                        if representations.contains(&Repr::Sum) || mask != 0 || name == "$div"
                         {
                             if representations.contains(&Repr::Sum) {
                                 let helper = PairHelper {
@@ -396,8 +401,14 @@ impl Pass<'_> {
                                 self.stats.comparisons += 1;
                             }
                         }
-                        if self.additions && name == "$add" && !number {
-                            addition = Some(representations);
+                        if self.additions && !number {
+                            let pending = match name.as_str() {
+                                "$add" => Some("$add"),
+                                "$sub" => Some("$sub"),
+                                "$mul" => Some("$mul"),
+                                _ => None,
+                            };
+                            if let Some(pending) = pending { addition = Some((pending, representations)); }
                         }
                     } else if self.rewrite
                         && number
@@ -550,19 +561,28 @@ fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
     Ok(helper)
 }
 
-// Fail closed if these runtime helpers acquire a non-Number result (e.g.
-// future BigInt support). The current bodies return fresh Numbers or throw.
-fn check_numeric_returns(input: &[W]) -> Result<()> {
+// Numeric specializations may cast a slow result only when an operand is
+// proven Number; a BigInt/Number pair must throw, not reach that cast.
+fn check_numeric_returns(input: &[W], bigint_return: Option<&str>, both_bigints: bool) -> Result<()> {
     for (i, w) in input.iter().enumerate() {
         match w {
             W::Return => ensure!(
-                i > 0 && input[i - 1] == W::call("$new_number"),
+                i > 0 && (input[i - 1] == W::call("$new_number")
+                    || (both_bigints && bigint_return.is_some_and(|name| input[i - 1] == W::call(name)))),
                 "numeric runtime result changed"
             ),
             W::If { then, r#else } => {
-                check_numeric_returns(&then.borrow())?;
+                // A specialized slow path may cast its result to Number only
+                // because a BigInt result requires *both* converted operands
+                // to be BigInts. Fail closed if that guard changes.
+                let guard = [
+                    W::local_get("$arg1"), W::ref_test(T::r#ref("$BigInt")),
+                    W::local_get("$arg2"), W::ref_test(T::r#ref("$BigInt")), W::I32And,
+                ];
+                let guarded = i >= guard.len() && input[i - guard.len()..i] == guard;
+                check_numeric_returns(&then.borrow(), bigint_return, both_bigints || guarded)?;
                 if let Some(other) = r#else {
-                    check_numeric_returns(&other.borrow())?;
+                    check_numeric_returns(&other.borrow(), bigint_return, both_bigints)?;
                 }
             }
             W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::ReturnCall(_) => {
@@ -580,7 +600,16 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     }
     for name in ["sub", "mul", "div"] {
         let f = module.get_function(name).unwrap();
-        check_numeric_returns(&f.body.borrow())?;
+        let bigint_return = match name {
+            "sub" => Some("$fs_bigint_sub"),
+            "mul" => Some("$fs_bigint_mul"),
+            _ => None,
+        };
+        check_numeric_returns(&f.body.borrow(), bigint_return, false)?;
+        if let Some(helper) = bigint_return {
+            ensure!(module.get_function(helper.trim_start_matches('$')).unwrap().results == [T::r#ref("$BigInt")],
+                "BigInt arithmetic must return a nonnull BigInt");
+        }
         ensure!(
             matches!(f.body.borrow().last(), Some(W::Throw(_))),
             "numeric runtime fallthrough changed"

@@ -8230,6 +8230,62 @@
         "unsupported-compiler": 2
       },
       "files_all_variants_pass": 92
+    },
+    {
+      "id": "4f1f732b7fda95344e7d4c7cf3a9c7c7cfab95c7f6dcc67b4b743b5fbc503bdf",
+      "label": "BigInt subtraction and multiplication before",
+      "reference_only": false,
+      "source_revision": "b7676e8fb6e69f7c590a4509249d901110932b7b",
+      "recorded_utc": "2026-10-27T04:10:55.622348+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5188a4dc0d04df697e398dc9c54cc57c81605945a622f6f39590d790e1591a43",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-async-conformance/test262-submul-before",
+      "binary_sha256": "38d5ad9bee46570f4a46c2fb318099996e219a15eec364c5b6a0277dfd2466c6",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "pass": 12,
+        "runtime-failure": 12
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 12
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "caa5540ea60170f179fbace30e52fda46a3bd410ce312feeab951d15d605a611",
+      "label": "BigInt subtraction and multiplication after",
+      "reference_only": false,
+      "source_revision": "00cb11cf194ecbbd7bcd7f7deb1c574c116e97e6",
+      "recorded_utc": "2026-10-27T04:10:58.577056+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5188a4dc0d04df697e398dc9c54cc57c81605945a622f6f39590d790e1591a43",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-async-conformance/test262-submul-paired2",
+      "binary_sha256": "2f1e1cc653d1fc9349df432d302ba9079e61ae0b6febb4e8e594a9bf7e57ab4d",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "pass": 24
+      },
+      "positive": {
+        "pass": 24
+      },
+      "files_all_variants_pass": 12
     }
   ]
 }

@@ -10582,13 +10582,24 @@ pub fn generate_module() -> WatModule {
         // may share its digits. Allocate a larger/trimmed array only when a
         // carry or cancellation changes the canonical length.
         fn fs_bigint_add(left: BigInt, right: BigInt) -> BigInt {
+            return fs_bigint_sum_signed(left, right, right.negative);
+        }
+
+        fn fs_bigint_sub(left: BigInt, right: BigInt) -> BigInt {
+            return fs_bigint_sum_signed(left, right, 1 - right.negative);
+        }
+
+        fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {
             let a: I32Array = left.digits;
             let b: I32Array = right.digits;
             let a_len: i32 = len!(a);
             let b_len: i32 = len!(b);
-            if a_len == 0 { return right; }
             if b_len == 0 { return left; }
-            if left.negative == right.negative {
+            if a_len == 0 {
+                if right.negative == right_negative { return right; }
+                return BigInt { negative: right_negative, digits: b };
+            }
+            if left.negative == right_negative {
                 let length: i32 = a_len;
                 if b_len > length { length = b_len; }
                 let sum: I32Array = [0; length];
@@ -10629,7 +10640,7 @@ pub fn generate_module() -> WatModule {
             let bigger: I32Array = a;
             let smaller: I32Array = b;
             let negative: i32 = left.negative;
-            if order < 0 { bigger = b; smaller = a; negative = right.negative; }
+            if order < 0 { bigger = b; smaller = a; negative = right_negative; }
             let big_len: i32 = len!(bigger);
             let small_len: i32 = len!(smaller);
             let result: I32Array = [0; big_len];
@@ -10652,6 +10663,64 @@ pub fn generate_module() -> WatModule {
             if used != big_len {
                 let trimmed: I32Array = [0; used];
                 array_copy(I32Array, I32Array, trimmed, 0, result, 0, used);
+                result = trimmed;
+            }
+            return BigInt { negative: negative, digits: result };
+        }
+
+        fn fs_bigint_mul(left: BigInt, right: BigInt) -> BigInt {
+            let a: I32Array = left.digits;
+            let b: I32Array = right.digits;
+            let a_len: i32 = len!(a);
+            let b_len: i32 = len!(b);
+            if a_len == 0 || b_len == 0 { return fs_zero_bigint; }
+            let negative: i32 = left.negative ^ right.negative;
+            // Multiplication by one can share the immutable magnitude.
+            if a_len == 1 && a[0] == 1 {
+                if negative == right.negative { return right; }
+                return BigInt { negative: negative, digits: b };
+            }
+            if b_len == 1 && b[0] == 1 {
+                if negative == left.negative { return left; }
+                return BigInt { negative: negative, digits: a };
+            }
+            // Single-limb values avoid allocating a second array for trimming.
+            if a_len == 1 && b_len == 1 {
+                let product: i64 = (a[0] as i64) * (b[0] as i64);
+                let high: i32 = (product >> (24 as i64)) as i32;
+                if high == 0 {
+                    let single: I32Array = [0; 1];
+                    single[0] = product as i32;
+                    return BigInt { negative: negative, digits: single };
+                }
+                let pair: I32Array = [0; 2];
+                pair[0] = (product & (0xffffff as i64)) as i32;
+                pair[1] = high;
+                return BigInt { negative: negative, digits: pair };
+            }
+            let size: i64 = (a_len as i64) + (b_len as i64);
+            if size > (2147483647 as i64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            let length: i32 = size as i32;
+            let result: I32Array = [0; length];
+            let i: i32 = 0;
+            while i < a_len {
+                let carry: i64 = 0;
+                let j: i32 = 0;
+                while j < b_len {
+                    let position: i32 = i + j;
+                    let product: i64 = (a[i] as i64) * (b[j] as i64) + (result[position] as i64) + carry;
+                    result[position] = (product & (0xffffff as i64)) as i32;
+                    carry = product >> (24 as i64);
+                    j += 1;
+                }
+                result[i + b_len] = carry as i32;
+                i += 1;
+            }
+            if result[length - 1] == 0 {
+                let trimmed: I32Array = [0; length - 1];
+                array_copy(I32Array, I32Array, trimmed, 0, result, 0, length - 1);
                 result = trimmed;
             }
             return BigInt { negative: negative, digits: result };
@@ -10719,9 +10788,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 let result: f64 = (arg1 as Number).value - (arg2 as Number).value;
                 return new_number(result);
-            } else if ref_test!(arg1, BigInt) || ref_test!(arg2, BigInt) {
-                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Not yet implemented: BigInt sub"));
-                throw!(JSException, error);
+            } else if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return fs_bigint_sub(arg1 as BigInt, arg2 as BigInt);
             }
 
             let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for subtraction, use explicit conversion"));
@@ -10738,9 +10806,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 let result: f64 = (arg1 as Number).value * (arg2 as Number).value;
                 return new_number(result);
-            } else if ref_test!(arg1, BigInt) || ref_test!(arg2, BigInt) {
-                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Not yet implemented: BigInt mul"));
-                throw!(JSException, error);
+            } else if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return fs_bigint_mul(arg1 as BigInt, arg2 as BigInt);
             }
 
             let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for multiplication, use explicit conversion"));
