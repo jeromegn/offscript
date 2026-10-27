@@ -341,6 +341,36 @@ class RunnerTests(unittest.TestCase):
                 r.reuse_results(old, selected, ['ferro'], {'ferro':executable}, 60, {},
                                 'structured', helpers)
 
+    def test_interrupted_reuse_authenticates_checkpointed_prefix_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
+            path = old / 'results.jsonl'
+            prefix = path.read_bytes()
+            report['complete'] = False
+            report['results_bytes'] = len(prefix)
+            (old / 'report.json').write_text(json.dumps(report))
+            # Complete and partial rows written after the report checkpoint
+            # have no authenticated provenance and must not be reused.
+            path.write_bytes(prefix + prefix + b'{"path":"partial')
+            def reuse():
+                return r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                       'structured', helpers)
+            rows = reuse()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['reused_integrity'], 'sha256')
+            path.write_bytes(b'X' + prefix[1:] + prefix)
+            with self.assertRaisesRegex(ValueError, 'results changed'):
+                reuse()
+            path.write_bytes(prefix[:-1])
+            with self.assertRaisesRegex(ValueError, 'truncated results checkpoint'):
+                reuse()
+            path.write_bytes(prefix)
+            report['results_bytes'] = len(prefix) - 1
+            report['results_sha256'] = r.stream_prefix_hash(path, len(prefix) - 1)
+            (old / 'report.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'row boundary'):
+                reuse()
+
     def test_incremental_summary_handles_multiple_variants_and_engines(self):
         base = {'category':'language/x','scope':'core','features':[], 'negative':None}
         rows = [dict(base, engine='ferro', path='a', mode='sloppy', status='pass'),

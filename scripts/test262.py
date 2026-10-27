@@ -62,6 +62,22 @@ def stream_file_hash(path):
     return hasher.hexdigest()
 
 
+def stream_prefix_hash(path, size):
+    """Hash exactly a checkpointed prefix, rejecting a truncated log."""
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise ValueError('invalid results checkpoint size')
+    hasher = hashlib.sha256()
+    with Path(path).open('rb') as source:
+        remaining = size
+        while remaining:
+            chunk = source.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise ValueError('truncated results checkpoint')
+            hasher.update(chunk)
+            remaining -= len(chunk)
+    return hasher.hexdigest()
+
+
 def dump(path, value):
     temporary = path.with_name(path.name + '.tmp')
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
@@ -601,7 +617,14 @@ def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, a
         raise ValueError('cannot reuse results without a current harness snapshot')
     old_harness = previous_harness_hashes(old)
     result_digest = old.get('results_sha256')
-    if result_digest is not None and stream_file_hash(previous / 'results.jsonl') != result_digest:
+    prefix_bytes = old.get('results_bytes')
+    if prefix_bytes is not None:
+        if old.get('complete') or result_digest is None:
+            raise ValueError('invalid results checkpoint')
+        actual_digest = stream_prefix_hash(previous / 'results.jsonl', prefix_bytes)
+    else:
+        actual_digest = stream_file_hash(previous / 'results.jsonl') if result_digest is not None else None
+    if result_digest is not None and actual_digest != result_digest:
         raise ValueError('previous completed results changed')
     for engine in engines:
         old_hash = snapshot_binary_hash(old['hashes'], old['settings'][engine])
@@ -611,8 +634,15 @@ def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, a
         hashes[str(previous / filename)] = stream_file_hash(previous / filename)
     wanted = {(e['path'], mode, engine): e for e in selected for mode in e['variants'] for engine in engines}
     seen = set()
-    with (previous / 'results.jsonl').open() as source:
-        for line in source:
+    with (previous / 'results.jsonl').open('rb') as source:
+        while prefix_bytes is None or source.tell() < prefix_bytes:
+            limit = -1 if prefix_bytes is None else prefix_bytes - source.tell()
+            raw_line = source.readline(limit)
+            if not raw_line:
+                break
+            if prefix_bytes is not None and not raw_line.endswith(b'\n'):
+                raise ValueError('results checkpoint does not end on a row boundary')
+            line = raw_line.decode('utf-8')
             try:
                 row = json.loads(line)
             except json.JSONDecodeError as error:
@@ -768,7 +798,13 @@ def main():
         completed = reused_count
         with tempfile.TemporaryDirectory(prefix='work-', dir=out) as work, (out / 'results.jsonl').open('w', buffering=1) as log:
             reused_log.seek(0)
-            shutil.copyfileobj(reused_log, log)
+            results_hasher = hashlib.sha256()
+            results_bytes = 0
+            for line in reused_log:
+                log.write(line)
+                encoded = line.encode('utf-8')
+                results_hasher.update(encoded)
+                results_bytes += len(encoded)
             reused_log.close()
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
                 def run(task):
@@ -777,8 +813,15 @@ def main():
                 for row in bounded_results(pool, pending_tasks, run, args.jobs * 2):
                     summary.add(row)
                     completed += 1
-                    log.write(json.dumps(row) + '\n')
+                    line = json.dumps(row) + '\n'
+                    log.write(line)
+                    encoded = line.encode('utf-8')
+                    results_hasher.update(encoded)
+                    results_bytes += len(encoded)
                     if completed % 50 == 0 or completed == len(tasks):
+                        log.flush()
+                        report['results_sha256'] = results_hasher.hexdigest()
+                        report['results_bytes'] = results_bytes
                         report['engines'] = summary.snapshot()
                         report['elapsed_seconds'] = time.time() - started
                         dump(out / 'report.json', report)
@@ -789,6 +832,7 @@ def main():
         reused_log.close()
     else:
         report['results_sha256'] = stream_file_hash(out / 'results.jsonl')
+        report.pop('results_bytes', None)
     for path, expected in hashes.items():
         if stream_file_hash(path) != expected:
             raise ValueError('input changed during run: ' + path)
