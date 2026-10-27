@@ -692,9 +692,6 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(object, data!("constructor"),
-                fs_constructible_property(create_property_function(global_scope as Scope, Object_constructor, null)));
-
             set_property(object, data!("hasOwnProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwnProperty, null), data!("hasOwnProperty"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1475,13 +1472,15 @@ pub fn generate_module() -> WatModule {
 
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let array: anyref = first_argument_or_null(arguments);
-            return array_from(array, this, arguments);
+            let constructor: anyref = null;
+            if ref_test!(this, Function) {
+                let candidate: Function = this as Function;
+                if candidate.builtin & 2 == 0 { constructor = candidate; }
+            }
+            return array_from(array, constructor, arguments);
         }
 
-        fn array_from(array: anyref, constructor: anyref, arguments: JSArgs) -> Array {
-            if is_null_or_undefined(array) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
-            }
+        fn array_from(array: anyref, constructor: anyref, arguments: JSArgs) -> anyref {
             let mapper: anyref = null;
             let mapper_this: anyref = null;
             if len!(arguments) > 1 {
@@ -1491,142 +1490,164 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if len!(arguments) > 2 { mapper_this = arguments[2]; }
-            if is_object(array) || ref_test!(array, String) || ref_test!(array, StaticString) {
-                if ref_test!(array, StaticString) {
-                    array = convert_static_string_to_string(array as StaticString);
-                }
-
-                let iterator_maybe: anyref = get_property_value_sym(array, symbol_iterator as Symbol);
-                if !ref_test!(iterator_maybe, null) && !ref_test!(iterator_maybe, Function) {
+            if is_null_or_undefined(array) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
+            }
+            let iterator_method: anyref = get_property_value_sym(array, symbol_iterator as Symbol);
+            if !is_null_or_undefined(iterator_method) {
+                if !ref_test!(iterator_method, Function) {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.iterator is not callable")));
                 }
-                let values_builtin: Function = global_array_values as Function;
-                let next_builtin: Function = global_array_iterator_next as Function;
-                let intrinsic_array: Function = fs_array_constructor as Function;
-                let iterator_next: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
-                let default_next: i32 = 0;
-                if !ref_test!(iterator_next, null) {
-                    let property: Property = iterator_next as Property;
-                    if ref_test!(property.value, Function) {
-                        if (property.value as Function) == next_builtin { default_next = 1; }
-                    }
-                }
-                if ref_test!(array, Array)
-                    && ref_test!(constructor, Function)
-                    && ref_test!(iterator_maybe, Function)
-                    && ref_test!(mapper, null) && default_next {
-                    let source: Array = array as Array;
-                    if (constructor as Function) == intrinsic_array && (iterator_maybe as Function) == values_builtin {
-                        if source.length >= 16 {
-                            if fs_array_dense_plain(source) {
-                                // The iterator lookup has already run. For a
-                                // plain dense array, the intrinsic path has no
-                                // observable per-element operations.
-                                return clone_array(source);
+                // Keep the exact intrinsic fast path after observable @@iterator
+                // lookup. Mutated next methods and custom constructors fall
+                // through to the general iterator algorithm below.
+                if ref_test!(array, Array) {
+                    if ref_test!(constructor, Function) && ref_test!(mapper, null) {
+                        let intrinsic_array: Function = fs_array_constructor as Function;
+                        let array_constructor: Function = constructor as Function;
+                        let values_builtin: Function = global_array_values as Function;
+                        let iterator_function: Function = iterator_method as Function;
+                        if array_constructor == intrinsic_array && iterator_function == values_builtin {
+                            let next_builtin: Function = global_array_iterator_next as Function;
+                            let iterator_next: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
+                            let default_next: i32 = 0;
+                            if !ref_test!(iterator_next, null) {
+                                let property: Property = iterator_next as Property;
+                                if ref_test!(property.value, Function) {
+                                    let property_function: Function = property.value as Function;
+                                    if property_function == next_builtin { default_next = 1; }
+                                }
+                            }
+                            let source: Array = array as Array;
+                            if default_next != 0 && source.length >= 16 {
+                                if fs_array_dense_plain(source) { return clone_array(source); }
                             }
                         }
                     }
                 }
-                let mut new_array: AnyrefArray = [null; 1];
-                let mut new_array_tmp: AnyrefArray;
-                let mut i: i32 = 0;
-
-                if ref_test!(iterator_maybe, Function) {
-                    let mut iterator: anyref = call_function(iterator_maybe as Function, array, create_arguments_0(), null);
-                    let mut result: anyref = null;
-                    let mut value: anyref = null;
-                    let mut done: anyref = null;
-
-                    if !is_object(iterator) {
-                        let error: anyref = create_error(data!("TypeError"), create_string_from_array("Result of the Symbol.iterator method is not an object"));
-                        throw!(JSException, error);
-                    }
-
-                    let next_function: anyref = get_property_value(iterator, data!("next"));
-
-                    if !ref_test!(next_function, Function) {
-                        let error: anyref = create_error(data!("TypeError"), add_strings(ToString(next_function), create_string_from_array(" is not a function")));
-                        throw!(JSException, error);
-                    }
-
-                    while 1 {
-                        result = call_function(next_function as Function, iterator, create_arguments_0(), null);
-                        if !is_object(result) {
-                            let error: anyref = create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object"));
-                            throw!(JSException, error);
-                        }
-                        done = get_property_value(result, data!("done"));
-                        if is_true(ToBoolean(done)) {
-                            break;
-                        }
-                        value = get_property_value(result, data!("value"));
-                        if ref_test!(mapper, Function) {
-                            try {
-                                value = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(i as f64)), null);
-                            } catch(JSException, exception: anyref) {
-                                fs_iterator_close(iterator, 1);
-                                throw!(JSException, exception);
-                            }
-                        }
-
-                        if i > len!(new_array) - 1 {
-                            // expand array
-                            new_array_tmp = [null; len!(new_array) * 2];
-                            array_copy(AnyrefArray, AnyrefArray, new_array_tmp, 0, new_array, 0, len!(new_array));
-                            new_array = new_array_tmp;
-                        }
-                        new_array[i] = value;
-                        i += 1;
-                    }
-
-                    new_array_tmp = [null; i];
-                    array_copy(AnyrefArray, AnyrefArray, new_array_tmp, 0, new_array, 0, len!(new_array_tmp));
-                    return Array {
-                        array: new_array_tmp,
-                        length: len!(new_array_tmp),
-                        length_writable: 1,
-                        properties: null,
-                        own_prototype: global_array_prototype
-                    };
-                } else {
-                    let length_maybe: anyref = get_property_value(array, data!("length"));
-                    let length_num: Number = ToNumber(length_maybe);
-                    let length: i32 = 0;
-                    if is_nan(length_num) {
-                        return create_empty_array();
-                    }
-
-                    if is_infinity(length_num) {
-                        let error: anyref = create_error(data!("RangeError"), create_string_from_array("Invalid array length"));
-                        throw!(JSException, error);
-                    }
-
-                    length = length_num.value as i32;
-                    new_array = [null; length];
-
-                    while i < length {
-                        if fs_small_index_offset != 0 && i < 32 {
-                            new_array[i] = get_property_value(array, memory[fs_small_index_offset + i * 4]);
-                        } else {
-                            new_array[i] = get_property_value_str(array, NumberToString(new_number(i as f64), 10));
-                        }
-                        if ref_test!(mapper, Function) {
-                            new_array[i] = call_function(mapper as Function, mapper_this, create_arguments_2(new_array[i], new_number(i as f64)), null);
-                        }
-                        i+= 1;
-                    }
-
-                    return Array {
-                        array: new_array,
-                        length: len!(new_array),
-                        length_writable: 1,
-                        properties: null,
-                        own_prototype: global_array_prototype
-                    };
+                let result: anyref = fs_array_from_construct(constructor, create_arguments_0());
+                let iterator: anyref = call_function(iterator_method as Function, array, create_arguments_0(), null);
+                if !is_object(iterator) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object")));
                 }
+                let next_method: anyref = get_property_value(iterator, data!("next"));
+                if !ref_test!(next_method, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
+                }
+                let mut index: f64 = 0.0;
+                while 1 {
+                    let step: anyref = call_function(next_method as Function, iterator, create_arguments_0(), null);
+                    if !is_object(step) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+                    }
+                    let done: anyref = get_property_value(step, data!("done"));
+                    if is_true(ToBoolean(done)) { break; }
+                    let value: anyref = get_property_value(step, data!("value"));
+                    if index >= SAFE_INTEGER {
+                        try {
+                            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from index exceeds the maximum safe integer")));
+                        } catch(JSException, exception: anyref) {
+                            fs_iterator_close(iterator, 1);
+                            throw!(JSException, exception);
+                        }
+                    }
+                    let mapped: anyref = value;
+                    if ref_test!(mapper, Function) {
+                        try {
+                            mapped = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(index)), null);
+                            fs_array_from_create_property(result, index, mapped);
+                        } catch(JSException, exception: anyref) {
+                            fs_iterator_close(iterator, 1);
+                            throw!(JSException, exception);
+                        }
+                    } else {
+                        try {
+                            fs_array_from_create_property(result, index, mapped);
+                        } catch(JSException, exception: anyref) {
+                            fs_iterator_close(iterator, 1);
+                            throw!(JSException, exception);
+                        }
+                    }
+                    index += 1.0;
+                }
+                fs_array_from_set_length(result, index);
+                return result;
             }
 
-            return create_empty_array();
+            let target: anyref = ToObject(array);
+            let length: f64 = LengthOfArrayLike(target).value;
+            let result: anyref = fs_array_from_construct(constructor, create_arguments_1(new_number(length)));
+            let mut index: f64 = 0.0;
+            while index < length {
+                let key: String = NumberToString(new_number(index), 10);
+                let value: anyref = get_property_value_str(target, key);
+                let mapped: anyref = value;
+                if ref_test!(mapper, Function) {
+                    mapped = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(index)), null);
+                }
+                fs_array_from_create_property(result, index, mapped);
+                index += 1.0;
+            }
+            fs_array_from_set_length(result, length);
+            return result;
+        }
+
+        fn fs_array_from_construct(constructor: anyref, arguments: JSArgs) -> anyref {
+            let target: Function = fs_array_constructor as Function;
+            if ref_test!(constructor, Function) { target = constructor as Function; }
+            let intrinsic: Function = fs_unwrap_bound_constructor(target);
+            if fs_is_intrinsic_constructor(intrinsic) {
+                return call_function(target, null, arguments, create_function_metadata(target));
+            }
+            let instance: Object = create_object();
+            let prototype: anyref = fs_reflect_new_target_prototype(target, target);
+            if !is_object(prototype) { prototype = fs_intrinsic_default_prototype(intrinsic); }
+            initialize_instance_prototype(instance, prototype);
+            let returned: anyref = call_function(target, instance, arguments, create_function_metadata(target));
+            return constructor_result(returned, instance);
+        }
+
+        fn fs_array_from_create_property(target: anyref, index: f64, value: anyref) {
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                if ref_test!(array.properties, null) && array.length_writable & 6 == 0 && index >= 0.0 && index < 2147483647.0 && index == trunc!(index) {
+                    let element_index: i32 = index as i32;
+                    if element_index < array.length {
+                        let elements: AnyrefArray = array.array;
+                        if !is_empty(elements[element_index]) {
+                            elements[element_index] = value;
+                            return;
+                        }
+                        if fs_is_extensible(target) {
+                            elements[element_index] = value;
+                            return;
+                        }
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from could not define an element")));
+                    }
+                    if (array.length_writable & 1) != 0 && fs_is_extensible(target) {
+                        array_set_length(array, element_index + 1);
+                        let elements: AnyrefArray = array.array;
+                        elements[element_index] = value;
+                        return;
+                    }
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from could not define an element")));
+                }
+                if index >= 2147483647.0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array.from index exceeds the runtime array limit")));
+                }
+            }
+            let key: String = NumberToString(new_number(index), 10);
+            let success: i32 = fs_apply_property_descriptor(target, key, 1, 1, 1, 1, 1, value, 1, 1, 0, null, 0, null);
+            if !success {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from could not define an element")));
+            }
+        }
+
+        fn fs_array_from_set_length(target: anyref, length: f64) {
+            let success: i32 = fs_reflect_set(target, create_string_from_array("length"), new_number(length), target);
+            if !success {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from could not set length")));
+            }
         }
 
         fn fs_array_dense_plain(array: Array) -> i32 {
@@ -14172,6 +14193,9 @@ pub fn generate_module() -> WatModule {
             set_property(promise_constructor, data!("prototype"), create_bare_property(promise_prototype));
             set_property(async_generator_constructor, data!("prototype"), create_bare_property(async_generator_prototype));
             set_property(object_constructor, data!("prototype"), create_bare_property(global_object_prototype));
+            set_property(global_object_prototype as Object, data!("constructor"), Property {
+                value: object_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             setup_array_constructor(array_constructor);
             set_property(number_constructor, data!("prototype"), create_bare_property(global_number_prototype));
             set_property(boolean_constructor, data!("prototype"), create_bare_property(global_boolean_prototype));
