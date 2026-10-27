@@ -68,7 +68,7 @@ function __fsCollectionIterator(state, kind) {
 }
 // Set-like keys methods return an iterator directly. GetIteratorFromMethod
 // reads `next` once, does not perform a second @@iterator lookup, and the
-// Set difference algorithm propagates IteratorStepValue errors without close.
+// caller propagates IteratorStepValue errors without IteratorClose.
 function __fsCollectionEachIterator(iterator, callback) {
   if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
   var next = iterator.next;
@@ -163,6 +163,43 @@ Set.prototype.difference = ({difference(other) {
 Object.defineProperty(Set.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,1).size;}});
 Object.defineProperty(Set.prototype,Symbol.toStringTag,{value:'Set',configurable:true});
 
+Set.prototype.intersection = ({intersection(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.intersection requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+
+  var result = __fsCollectionObjectCreate(__fsSetPrototype);
+  __fsCollectionNew(result,1);
+  var resultState = __fsCollectionState(result);
+  if (thisState.size <= otherSize) {
+    // Traverse SetData by sequence so mutations from has callbacks are visible
+    // without retaining an array that may become stale after compaction.
+    var sequence = 0, node;
+    while ((node = __fsCollectionNext(thisState,sequence)) !== undefined) {
+      sequence = node.sequence;
+      var value = node.key;
+      if (__es.call1(otherHas,other,value)) __fsCollectionPut(resultState,value,value);
+    }
+  } else {
+    var otherIterator = __es.call0(otherKeys,other);
+    __fsCollectionEachIterator(otherIterator,function(value) {
+      var hash = __fsCollectionHash(value);
+      if (__fsCollectionFind(thisState,value,hash) !== undefined &&
+          __fsCollectionFind(resultState,value,hash) === undefined) {
+        __fsCollectionPut(resultState,value,value);
+      }
+    });
+  }
+  return result;
+}}).intersection;
+
 // Standard method descriptors; state remains an internal GC slot.
 function __fsCollectionMethods(constructor, names) {
   for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
@@ -170,4 +207,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection']);

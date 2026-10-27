@@ -212,7 +212,8 @@
         "iterator done conversion through shared JavaScript truthiness including NaN and BigInt zero",
         "Array.isArray builtin metadata and intrinsic Array.prototype identity",
         "Set.difference with Set-like protocol, receiver snapshots and size-based paths",
-        "Array.indexOf and lastIndexOf with dense fast paths, generic inherited properties and ordered conversions"
+        "Array.indexOf and lastIndexOf with dense fast paths, generic inherited properties and ordered conversions",
+        "Set.intersection with set-like protocol, smaller-side iteration and direct iterators"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",
