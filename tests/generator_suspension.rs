@@ -10,6 +10,29 @@ fn generator_can_throw_after_resuming_from_yield() {
       }
 
       var iterator = values();
+      var generatorPrototype = Object.getPrototypeOf(iterator);
+      while (Object.getOwnPropertyDescriptor(generatorPrototype, 'next') === undefined) {
+        generatorPrototype = Object.getPrototypeOf(generatorPrototype);
+      }
+      var nextMethod = generatorPrototype.next;
+      var nextMethodDescriptor = Object.getOwnPropertyDescriptor(generatorPrototype, 'next');
+      check(nextMethodDescriptor.writable && !nextMethodDescriptor.enumerable && nextMethodDescriptor.configurable, 'next method descriptor');
+      check(nextMethod.name === 'next' && nextMethod.length === 1, 'next function name and length');
+      var nameDescriptor = Object.getOwnPropertyDescriptor(nextMethod, 'name');
+      var lengthDescriptor = Object.getOwnPropertyDescriptor(nextMethod, 'length');
+      check(!nameDescriptor.writable && !nameDescriptor.enumerable && nameDescriptor.configurable, 'next name descriptor');
+      check(!lengthDescriptor.writable && !lengthDescriptor.enumerable && lengthDescriptor.configurable, 'next length descriptor');
+
+      var invalidObjectReceiver = false;
+      try { nextMethod.call({}); } catch (error) { invalidObjectReceiver = error.name === 'TypeError'; }
+      check(invalidObjectReceiver, 'next rejects ordinary object receivers');
+      var invalidNullReceiver = false;
+      try { nextMethod.call(null); } catch (error) { invalidNullReceiver = error.name === 'TypeError'; }
+      check(invalidNullReceiver, 'next rejects null receivers');
+      var constructorRejected = false;
+      try { new nextMethod(); } catch (error) { constructorRejected = error.name === 'TypeError'; }
+      check(constructorRejected, 'next is not constructible');
+
       var first = iterator.next();
       check(first.value === 1 && first.done === false, 'first next suspends at yield');
 
@@ -59,6 +82,29 @@ fn generator_can_throw_after_resuming_from_yield() {
       var overridden = overrideIterator.next();
       check(overridden.value === 4 && overridden.done === true, 'finally return replaces body throw');
       check(overrideIterator.next().done === true, 'finally return leaves generator completed');
+
+      var reentrantIterator;
+      var reentrantCaught = false;
+      function* reentrantValues() {
+        try {
+          reentrantIterator.next();
+        } catch (error) {
+          reentrantCaught = error.name === 'TypeError';
+        }
+        yield reentrantCaught;
+        throw new Error('after reentrant next');
+      }
+      reentrantIterator = reentrantValues();
+      var afterReentry = reentrantIterator.next();
+      check(afterReentry.value === true && afterReentry.done === false, 'reentrant next throws without corrupting the outer resume');
+      var reentryThrow = false;
+      try {
+        reentrantIterator.next();
+      } catch (error) {
+        reentryThrow = error.message === 'after reentrant next';
+      }
+      check(reentryThrow, 'generator remains resumable after caught reentrancy');
+      check(reentrantIterator.next().done === true, 'later throw completes after reentrancy recovery');
 
       console.log('generator suspension and completion ok');
     "#;

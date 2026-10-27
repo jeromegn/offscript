@@ -201,6 +201,7 @@
         "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",
         "synchronous for-of IteratorClose on abrupt completion, with original throw precedence",
         "generator construction locals across yield and completion after a resumed throw",
+        "generator next receiver validation and executing-state reentrancy guard",
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",
         "dense Array own-key enumeration and prototype shadowing in for-in; iteration snapshots keys",
         "ordinary object string keys enumerate array indices first in numeric order, then other keys in insertion order",

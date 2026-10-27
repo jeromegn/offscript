@@ -336,6 +336,7 @@ pub fn generate_module() -> WatModule {
             own_prototype: mut anyref,
             // TODO: not sure if this has to be a Function, maybe just a reference would be enough?
             next_callback: mut Function,
+            executing: mut i32,
         }
 
         struct GeneratorResult {
@@ -629,8 +630,15 @@ pub fn generate_module() -> WatModule {
         fn create_generator_prototype() -> Object {
             let object: Object = create_object();
 
-            set_property(object, data!("next"),
-                create_property_function(global_scope as Scope, Generator_next, null));
+            set_property(object, data!("next"), Property {
+                value: fs_named_builtin(
+                    new_function(global_scope as Scope, Generator_next, null),
+                    data!("next"),
+                    1,
+                ),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
 
             set_property_sym(object, symbol_iterator as Symbol,
                 create_property_function(global_scope as Scope, Generator_iterator, null));
@@ -8943,8 +8951,26 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Generator) {
+                throw!(JSException, create_error(
+                    data!("TypeError"),
+                    create_string_from_array("Generator.prototype.next called on incompatible receiver"),
+                ));
+            }
             // this here is generator
             let generator: Generator = this as Generator;
+
+            // A generator cannot be resumed while its current callback is
+            // running. Check before changing state so a caught reentrant call
+            // leaves the outer resume intact.
+            if generator.executing != 0 {
+                throw!(JSException, create_error(
+                    data!("TypeError"),
+                    create_string_from_array("Generator is already executing"),
+                ));
+            }
+            generator.executing = 1;
 
             let callback: Function = generator.next_callback;
             // Wasm requires a non-nullable reference local to be initialized
@@ -8955,6 +8981,7 @@ pub fn generate_module() -> WatModule {
             try {
                 maybe_generator_result = call_function(callback, null, arguments, null) as GeneratorResult;
             } catch(JSException, exception: anyref) {
+                generator.executing = 0;
                 // An abrupt completion from the generator body completes the
                 // generator, even though the exception still propagates to
                 // the caller. Preserve the error for this call and route later
@@ -8966,6 +8993,7 @@ pub fn generate_module() -> WatModule {
                 );
                 throw!(JSException, exception);
             }
+            generator.executing = 0;
             let generator_result: GeneratorResult = maybe_generator_result as GeneratorResult;
 
             let result: Object = create_object();
@@ -9229,6 +9257,7 @@ pub fn generate_module() -> WatModule {
                 properties: create_propertymap(),
                 own_prototype: generator_prototype,
                 next_callback: callback,
+                executing: 0,
             };
             set_property(generator, data!("constructor"), create_bare_property(global_generator_constructor as Function));
             return generator;
