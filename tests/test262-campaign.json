@@ -121,7 +121,8 @@
         "Math.ceil with numeric coercion and signed-zero preservation",
         "Math floor, trunc and round builtin names, arities and constructor rejection",
         "Math.imul and Math.clz32 with ordered 32-bit conversion",
-        "Math.min and Math.max builtin metadata and constructor rejection with unboxed Wasm folding"
+        "Math.min and Math.max builtin metadata and constructor rejection with unboxed Wasm folding",
+        "String.slice, charAt and charCodeAt coercion and UTF-16 metadata"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

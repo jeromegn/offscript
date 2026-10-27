@@ -1,12 +1,5 @@
 // Shared string operations for scripts, REPL cells and HTTP applications.
 var __fsStringSlice = __es.string_slice_builtin;
-if (__fsStringSlice) {
-  String.prototype.slice = function (start, end) {
-    if (this === null || this === undefined) throw new TypeError('Invalid slice receiver');
-    return __fsStringSlice(this, start, end);
-  };
-  __es.builtin(String.prototype.slice);
-}
 if (__es.string_index_of) {
   var __fsStringIndexOf = __es.string_index_of;
   String.prototype.indexOf = function (search, from) {

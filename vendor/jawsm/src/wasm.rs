@@ -4796,10 +4796,18 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("valueOf"),
                 create_property_function(global_scope as Scope, String_valueOf, null));
 
-            set_property(object, data!("charAt"),
-                create_property_function(global_scope as Scope, String_charAt, null));
-            set_property(object, data!("charCodeAt"),
-                create_property_function(global_scope as Scope, String_charCodeAt, null));
+            set_property(object, data!("charAt"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_charAt, null), data!("charAt"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("charCodeAt"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_charCodeAt, null), data!("charCodeAt"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("slice"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_slice, null), data!("slice"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("includes"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_includes, null), data!("includes"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -5216,32 +5224,23 @@ pub fn generate_module() -> WatModule {
             return value;
         }
 
-        fn fs_string_receiver(this: anyref) -> String {
-            if is_null_or_undefined(this) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
-            }
-            return ToString(this);
-        }
-
         fn String_charCodeAt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let text: String = fs_string_receiver(this);
-            let index: f64 = ToIntegerOrInfinity(first_argument_or_null(arguments)).value;
-            if (index < (0 as f64)) || (index >= (text.length as f64)) {
-                return new_number(f64::NAN);
-            }
-            let data: I32Array = text.data;
-            return new_number(data[index as i32] as f64);
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let index: f64 = fs_indexed_integer(first_argument_or_null(arguments));
+            if index < 0.0 || index >= (length as f64) { return new_number(f64::NAN); }
+            return new_number(fs_regex_string_code(text, index as i32) as f64);
         }
 
         fn String_charAt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let text: String = fs_string_receiver(this);
-            let index: f64 = ToIntegerOrInfinity(first_argument_or_null(arguments)).value;
-            if (index < (0 as f64)) || (index >= (text.length as f64)) {
-                return create_empty_string();
-            }
-            let data: I32Array = text.data;
-            let result: I32Array = [data[index as i32]];
-            return create_string_from_array(result);
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let index: f64 = fs_indexed_integer(first_argument_or_null(arguments));
+            if index < 0.0 || index >= (length as f64) { return new_static_string(data!(""), 0); }
+            let offset: i32 = index as i32;
+            return fs_indexed_slice(text, offset, offset + 1, length);
         }
 
         // Keep literal strings in their static representation where possible;
@@ -5284,6 +5283,24 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return String { data: output, length: count };
+        }
+
+        fn fs_slice_position(value: f64, length: i32) -> i32 {
+            if value < 0.0 { value = (length as f64) + value; }
+            return fs_indexed_clamp(value, length);
+        }
+
+        fn String_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let start: i32 = fs_slice_position(fs_indexed_integer(first_argument_or_null(arguments)), length);
+            let end_argument: anyref = null;
+            if len!(arguments) > 1 { end_argument = arguments[1]; }
+            let end: i32 = length;
+            if !ref_test!(end_argument, null) { end = fs_slice_position(fs_indexed_integer(end_argument), length); }
+            if end < start { end = start; }
+            return fs_indexed_slice(text, start, end, length);
         }
 
         fn String_substring(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

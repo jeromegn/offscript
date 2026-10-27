@@ -101,14 +101,13 @@ fn header_and_slice_primitives_preserve_utf16_validation_and_coercion() {
         var start = {valueOf: function () { trace += 's'; return 1; }};
         var end = {valueOf: function () { trace += 'e'; return 4; }};
         eq(String.prototype.slice.call(receiver, start, end), 'bcd'); eq(trace, 'rse');
-        // Count actual entry into the bulk helpers, including unchanged values.
-        var nativeName = __fsNativeHeaderName, nativeValue = __fsNativeHeaderValue, nativeSlice = __fsStringSlice;
-        var names = 0, vals = 0, slices = 0;
+        // Count actual entry into the header helpers, including unchanged values.
+        var nativeName = __fsNativeHeaderName, nativeValue = __fsNativeHeaderValue;
+        var names = 0, vals = 0;
         __fsNativeHeaderName = function (s) { names++; return nativeName(s); };
         __fsNativeHeaderValue = function (s) { vals++; return nativeValue(s); };
-        __fsStringSlice = function (s, a, b) { slices++; return nativeSlice(s, a, b); };
         eq(__fsHeaderName('X-COUNT'), 'x-count'); eq(__fsHeaderValue(' clean '), 'clean');
-        eq('test'.slice(1, 3), 'es'); eq(names, 1); eq(vals, 1); eq(slices, 1);
+        eq('test'.slice(1, 3), 'es'); eq(names, 1); eq(vals, 1);
         print('HTTP strings ok');
     "#).unwrap();
     assert_eq!(
