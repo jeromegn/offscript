@@ -5802,7 +5802,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn String_fromCharCode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             let length: i32 = len!(arguments);
+            if length == 0 { return new_static_string(data!(""), 0); }
             let data: I32Array = [0; length];
             let i: i32 = 0;
             while i < length {
@@ -11653,8 +11655,10 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("prototype"), create_bare_property(global_number_prototype));
             set_property(boolean_constructor, data!("prototype"), create_bare_property(global_boolean_prototype));
             set_property(string_constructor, data!("prototype"), create_bare_property(global_string_prototype));
-            set_property(string_constructor, data!("fromCharCode"),
-                create_property_function(global_scope as Scope, String_fromCharCode, null));
+            set_property(string_constructor, data!("fromCharCode"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_fromCharCode, null), data!("fromCharCode"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(string_constructor, data!("fromCodePoint"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_fromCodePoint, null), data!("fromCodePoint"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
