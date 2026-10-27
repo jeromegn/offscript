@@ -31,6 +31,25 @@ def snapshot_binary_hash(hashes, setting):
     raise ValueError('recorded executable path missing from report')
 
 
+def recorded_snapshot_hash(report, directory, name):
+    """Find a report's own snapshot digest after the report is relocated."""
+    hashes = report['hashes']
+    current = str(directory / name)
+    if current in hashes:
+        return hashes[current]
+    output = report.get('settings', {}).get('output')
+    if output is not None:
+        parts = Path(output).parts
+        matches = [digest for path, digest in hashes.items()
+                   if Path(path).name == name and
+                   (not parts or Path(path).parent.parts[-len(parts):] == parts)]
+    else:
+        matches = [digest for path, digest in hashes.items() if Path(path).name == name]
+    if not matches or len(set(matches)) != 1:
+        raise ValueError(f'missing or ambiguous recorded {name} snapshot')
+    return matches[0]
+
+
 def record(directory, label, reference, source_revision=None):
     directory = directory.resolve()
     report_path = directory / 'report.json'
@@ -40,7 +59,7 @@ def record(directory, label, reference, source_revision=None):
     # Immutable snapshots remain verifiable after the source tree evolves.
     for name in ['runner.py', 'selection.json', 'pin.json']:
         path = directory / name
-        if sha(path) != report['hashes'][str(path)]:
+        if sha(path) != recorded_snapshot_hash(report, directory, name):
             raise ValueError(f'changed report input: {path}')
     result_path = directory / 'results.jsonl'
     result_digest = report.get('results_sha256')

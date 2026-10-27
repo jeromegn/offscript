@@ -603,11 +603,31 @@ def snapshot_binary_hash(hashes, setting):
     raise ValueError('recorded executable path missing from report')
 
 
+def recorded_snapshot_hash(report, previous, name):
+    """Find a report's own snapshot digest after the report is relocated."""
+    hashes = report['hashes']
+    # Older in-place reports and fixtures may not record the output setting.
+    current = str(previous / name)
+    if current in hashes:
+        return hashes[current]
+    output = report.get('settings', {}).get('output')
+    if output is not None:
+        parts = Path(output).parts
+        matches = [digest for path, digest in hashes.items()
+                   if Path(path).name == name and
+                   (not parts or Path(path).parent.parts[-len(parts):] == parts)]
+    else:
+        matches = [digest for path, digest in hashes.items() if Path(path).name == name]
+    if not matches or len(set(matches)) != 1:
+        raise ValueError(f'missing or ambiguous recorded {name} snapshot')
+    return matches[0]
+
+
 def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy', current_harness=None):
     previous = previous.resolve()
     old = json.loads((previous / 'report.json').read_text())
     snapshot = previous / 'runner.py'
-    if file_hash(snapshot) != old['hashes'][str(snapshot)]:
+    if file_hash(snapshot) != recorded_snapshot_hash(old, previous, 'runner.py'):
         raise ValueError('previous runner snapshot changed')
     if adapter_hash(snapshot.read_text()) != adapter_hash(Path(__file__).read_text()):
         raise ValueError('cannot reuse results from a different adapter implementation')

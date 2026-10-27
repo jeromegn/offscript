@@ -580,7 +580,9 @@ identifiers. `--merge-results DIR...` combines disjoint completed shards after
 checking executable, adapter, suite, relevant harness files and timeout identity;
 `--reuse-results DIR` resumes an interrupted shard. Both reject overlapping result
 keys. Completed reports include a digest of `results.jsonl`; changed result rows
-are rejected. Older reports without this digest remain reusable but are labeled
+are rejected. Report snapshots can be relocated, including between CI jobs;
+their recorded digests are still checked against the original output metadata.
+Older reports without this digest remain reusable but are labeled
 `legacy-unhashed`, since their original rows cannot be verified.
 
 The default adapter uses `ferroscript test262 compile REQUEST.json OUTPUT.wasm`

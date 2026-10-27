@@ -287,6 +287,41 @@ class RunnerTests(unittest.TestCase):
                 r.reuse_results(old, selected, ['ferro'], {'ferro': relocated}, 60, {},
                                 'structured', helpers)
 
+    def test_reuse_authenticates_a_relocated_report_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, executable, selected, helpers, report = self._reuse_fixture(root)
+            report['settings']['output'] = str(old)
+            (old / 'report.json').write_text(json.dumps(report))
+            moved = root / 'downloaded' / 'shard'
+            moved.parent.mkdir()
+            shutil.move(str(old), str(moved))
+            rows = r.reuse_results(moved, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                   'structured', helpers)
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(progress.recorded_snapshot_hash(report, moved, 'runner.py'),
+                             report['hashes'][str(old / 'runner.py')])
+            (moved / 'runner.py').write_text('tampered')
+            with self.assertRaisesRegex(ValueError, 'snapshot changed'):
+                r.reuse_results(moved, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                'structured', helpers)
+
+    def test_relocated_relative_snapshot_rejects_ambiguous_hashes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, executable, selected, helpers, report = self._reuse_fixture(root)
+            report['settings']['output'] = 'reports/old'
+            digest = report['hashes'].pop(str(old / 'runner.py'))
+            report['hashes']['/original/reports/old/runner.py'] = digest
+            (old / 'report.json').write_text(json.dumps(report))
+            self.assertEqual(len(r.reuse_results(old, selected, ['ferro'], {'ferro': executable},
+                                                60, {}, 'structured', helpers)), 1)
+            report['hashes']['/other/reports/old/runner.py'] = 'different'
+            (old / 'report.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                'structured', helpers)
+
     def test_progress_finds_recorded_hash_after_checkpoint_relocation(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); original = root / 'ferro'; original.write_bytes(b'checkpoint')
