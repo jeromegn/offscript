@@ -6113,6 +6113,69 @@ pub fn generate_module() -> WatModule {
             return new_number(code as f64);
         }
 
+        fn String_raw(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let template: anyref = ToObject(first_argument_or_null(arguments));
+            let raw: anyref = ToObject(get_property_value(template, data!("raw")));
+            let literal_count: f64 = LengthOfArrayLike(raw).value;
+            if literal_count == 0.0 { return new_static_string(data!(""), 0); }
+
+            // A piece is either one raw element or, if present, the subsequent
+            // substitution. Materialize a reference list only after the second
+            // nonempty piece; never allocate from untrusted raw.length.
+            let first: anyref = null;
+            let pieces: Nullable<JSArgs> = null;
+            let used: i32 = 0;
+            let total: i32 = 0;
+            let index: f64 = 0 as f64;
+            let substitution_count: i32 = len!(arguments) - 1;
+            while index < literal_count {
+                let piece: anyref = fs_concat_string(fs_get_numeric_index(raw, index));
+                let substitution: i32 = 0;
+                while 1 == 1 {
+                    let length: i32 = fs_regex_string_length(piece);
+                    if length != 0 {
+                        if length > 2147483647 - total { fs_generated_string_limit(); }
+                        if ref_test!(first, null) { first = piece; }
+                        else {
+                            if ref_test!(pieces, null) {
+                                pieces = [null; 4];
+                            } else {
+                                let old: JSArgs = pieces as JSArgs;
+                                if used == len!(old) {
+                                    let capacity: i32 = len!(old);
+                                    let next_capacity: i32 = 2147483647;
+                                    if capacity <= 1073741823 { next_capacity = capacity * 2; }
+                                    let grown: JSArgs = [null; next_capacity];
+                                    array_copy(JSArgs, JSArgs, grown, 0, old, 0, used);
+                                    pieces = grown;
+                                }
+                            }
+                            let list: JSArgs = pieces as JSArgs;
+                            list[used] = piece;
+                            used += 1;
+                        }
+                        total += length;
+                    }
+                    if substitution != 0 { break; }
+                    let next: f64 = index + (1 as f64);
+                    if next >= literal_count || index >= (substitution_count as f64) { break; }
+                    // index is below the signed-i32 argument count here.
+                    piece = fs_concat_string(arguments[(index as i32) + 1]);
+                    substitution = 1;
+                }
+                index += (1 as f64);
+            }
+            if ref_test!(first, null) { return new_static_string(data!(""), 0); }
+            if used == 0 { return first; }
+            let output: I32Array = [0; total];
+            let offset: i32 = fs_concat_copy(first, output, 0);
+            let list: JSArgs = pieces as JSArgs;
+            let j: i32 = 0;
+            while j < used { offset = fs_concat_copy(list[j], output, offset); j += 1; }
+            return create_string_from_array(output);
+        }
+
         fn String_fromCharCode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let length: i32 = len!(arguments);
@@ -12189,6 +12252,10 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("prototype"), create_bare_property(global_number_prototype));
             set_property(boolean_constructor, data!("prototype"), create_bare_property(global_boolean_prototype));
             set_property(string_constructor, data!("prototype"), create_bare_property(global_string_prototype));
+            set_property(string_constructor, data!("raw"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_raw, null), data!("raw"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(string_constructor, data!("fromCharCode"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_fromCharCode, null), data!("fromCharCode"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
