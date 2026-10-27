@@ -1361,7 +1361,12 @@ impl WatModule {
         let len = content.len();
         self.data.push((offset, content.clone()));
         self.data_offsets.insert(content.clone(), offset);
-        let increment = if len % 4 == 0 {
+        // Empty segments still need a unique aligned offset: the generated
+        // data-offset table resolves strings by offset alone, so an empty
+        // string must not share its offset with the next non-empty string.
+        let increment = if len == 0 {
+            4
+        } else if len % 4 == 0 {
             len
         } else {
             // some runtimes expect all data aligned to 4 bytes
@@ -1572,5 +1577,18 @@ mod tests {
             function.unwrap().body.borrow()[0],
             WatInstruction::call("$bar")
         );
+    }
+
+    #[test]
+    fn empty_data_reserves_an_aligned_offset_before_nonempty_data() {
+        let mut module = WatModule::new();
+        let (empty_offset, empty_len) = module.add_data(Vec::new());
+        let (a_offset, a_len) = module.add_data(vec![b'a', 0]);
+
+        assert_eq!(empty_len, 0);
+        assert_eq!(a_len, 2);
+        assert_eq!(a_offset, empty_offset + 4);
+        assert_eq!(module.data_offset, a_offset + 4);
+        assert_eq!(module.data, vec![(100, Vec::new()), (104, vec![b'a', 0])]);
     }
 }
