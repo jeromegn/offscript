@@ -11011,6 +11011,70 @@
         "unsupported-compiler": 4
       },
       "files_all_variants_pass": 5
+    },
+    {
+      "id": "f9baaa019e518467fbf5ae017621d5a75db8fe148a1fa757354945c301ba062a",
+      "label": "Promise.resolve before",
+      "reference_only": false,
+      "source_revision": "47f009ac8b7af9e2ee3d225e259fa06589915e14",
+      "recorded_utc": "2026-10-27T17:18:49.087347+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9a2e4e4bf6f8c652102b372836a24cc195cbf6471301e8ffa67d96f51d95ae29",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-resolve-before-47f009a",
+      "binary_sha256": "9cba9e7613762f07c27f2451c243c357a2380659284331a43c801d6c968b912f",
+      "result_integrity": "sha256",
+      "files": 30,
+      "variants": 60,
+      "statuses": {
+        "pass": 32,
+        "runtime-failure": 24,
+        "unsupported-compiler": 2,
+        "fail-async-completion": 2
+      },
+      "positive": {
+        "fail-async-completion": 2,
+        "pass": 32,
+        "runtime-failure": 24,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 16
+    },
+    {
+      "id": "bb23f42fdd415ed096a0d1b44cae89f5d8ada6c71e418a8114d07cfc70202240",
+      "label": "Promise.resolve after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T17:18:55.097229+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9a2e4e4bf6f8c652102b372836a24cc195cbf6471301e8ffa67d96f51d95ae29",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-resolve-after-47f009a",
+      "binary_sha256": "4b6bf04f0bdd08ff8718ffdb1e0909af5edfefea73574b805b1bbf6f9c5624c8",
+      "result_integrity": "sha256",
+      "files": 30,
+      "variants": 60,
+      "statuses": {
+        "pass": 56,
+        "unsupported-compiler": 2,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 56,
+        "runtime-failure": 2,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 28
     }
   ]
 }

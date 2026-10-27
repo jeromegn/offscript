@@ -130,7 +130,28 @@ Promise.prototype.finally = function (fn) {
   return this.then(function (v) { return Promise.resolve(fn()).then(function () { return v; }); },
     function (e) { return Promise.resolve(fn()).then(function () { throw e; }); });
 };
-Promise.resolve = function (v) { if (v instanceof Promise) return v; var p = __fsNewPromise(); __fsAdopt(p, v); return p; };
+var __fsPromiseResolve = function resolve(value) {
+  'use strict';
+  var C = this;
+  if (C === null || (typeof C !== 'object' && typeof C !== 'function'))
+    throw new TypeError('Promise.resolve receiver must be an object');
+  if (__es.is_promise_object(value)) {
+    var xConstructor = value.constructor;
+    if (xConstructor === C) return value;
+  }
+  if (C === __fsIntrinsicPromise) {
+    var promise = __fsNewPromise();
+    __fsAdopt(promise, value);
+    return promise;
+  }
+  var capability = __fsPromiseCapability(C);
+  __es.call1(capability.resolve, undefined, value);
+  return capability.promise;
+};
+__es.promise_static_builtin(__fsPromiseResolve);
+Object.defineProperty(__fsPromiseResolve, 'length', {value: 1, configurable: true});
+Object.defineProperty(__fsPromiseResolve, 'name', {value: 'resolve', configurable: true});
+Object.defineProperty(Promise, 'resolve', {writable: true, configurable: true, value: __fsPromiseResolve});
 // Create the result through the receiver, including user-defined constructors.
 // Resolve and reject are captured once, just as NewPromiseCapability does.
 function __fsPromiseCapability(C) {
