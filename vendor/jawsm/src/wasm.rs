@@ -875,7 +875,9 @@ pub fn generate_module() -> WatModule {
             else if ref_test!(this, String) || ref_test!(this, StaticString) { builtin = new_static_string(data!("String"), 6); }
             else if is_boolean(this) { builtin = new_static_string(data!("Boolean"), 7); }
             else if ref_test!(this, Object) {
-                if is_boolean((this as Object).value) { builtin = new_static_string(data!("Boolean"), 7); }
+                let inner: anyref = (this as Object).value;
+                if is_boolean(inner) { builtin = new_static_string(data!("Boolean"), 7); }
+                else if ref_test!(inner, Number) { builtin = new_static_string(data!("Number"), 6); }
             }
             let tag: anyref = get_property_value_sym(this, symbol_to_string_tag as Symbol);
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
@@ -3804,7 +3806,7 @@ pub fn generate_module() -> WatModule {
             }
 
             if ref_test!(target, Number) {
-                return Number_constructor(global_scope as Scope, null, create_arguments_1(target), FunctionMetadata { new_target: get_variable(global_scope as Scope, data!("Number")) } );
+                return fs_box_number_object(target as Number, global_number_prototype);
             }
 
             if ref_test!(target, String) || ref_test!(target, StaticString) {
@@ -4451,6 +4453,13 @@ pub fn generate_module() -> WatModule {
             return !ref_test!((meta as FunctionMetadata).new_target, null);
         }
 
+        fn fs_box_number_object(value: Number, prototype: anyref) -> Object {
+            let obj: Object = create_object();
+            obj.own_prototype = prototype;
+            obj.value = value;
+            return obj;
+        }
+
         fn Number_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let arg: anyref = first_argument_or_null(arguments);
             let primitive: anyref = ToPrimitive(arg, TO_PRIMITIVE_NUMBER);
@@ -4460,11 +4469,7 @@ pub fn generate_module() -> WatModule {
             else { num = ToNumber(primitive); }
 
             if is_new_target(meta) {
-                let obj: Object = create_object();
-                obj.own_prototype = global_number_prototype;
-                obj.value = num;
-                set_property_value(obj, data!("constructor"), get_variable(global_scope as Scope, data!("Number")));
-                return obj;
+                return fs_box_number_object(num as Number, global_number_prototype);
             }
 
             return num;
@@ -11668,6 +11673,9 @@ pub fn generate_module() -> WatModule {
             async_generator_prototype = create_async_generator_prototype();
             global_array_prototype = create_array_prototype();
             global_number_prototype = create_number_prototype();
+            set_property(global_number_prototype as Object, data!("constructor"), Property {
+                value: number_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             global_boolean_prototype = create_boolean_prototype(boolean_constructor);
             global_string_prototype = create_string_prototype();
             set_property(global_string_prototype as Object, data!("constructor"), Property {
