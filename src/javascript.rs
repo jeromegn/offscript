@@ -15,7 +15,6 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("now", "hostNow", vec![], T::F64),
         ("random", "hostRandom", vec![], T::F64),
         ("log", "hostLog", vec![T::F64], T::F64),
-        ("sqrt", "hostSqrt", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         (
             "format",
@@ -146,6 +145,34 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             W::call("$set_property"),
         ]);
     }
+    // Square root is a core Wasm operation; avoid a host crossing per call.
+    let mut sqrt = WatFunction::new("fs_js_math_sqrt");
+    for (name, ty) in [
+        ("$scope", scope.clone()),
+        ("$this", T::Anyref),
+        ("$arguments", args.clone()),
+        ("$meta", T::Anyref),
+    ] {
+        sqrt.add_param(name, &ty);
+    }
+    sqrt.add_result(T::Anyref);
+    sqrt.add_instructions(vec![
+        W::local_get("$meta"), W::call("$fs_require_call"),
+        W::local_get("$arguments"), W::i32_const(0), W::call("$get_arguments_element"),
+        W::call("$ToNumber"), W::struct_get("$Number", "$value"),
+        W::Identifier(crate::allocator::flat_body("f64.sqrt")), W::call("$new_number"),
+    ]);
+    translator.module.add_function(sqrt);
+    let (sqrt_key, _) = translator.module.add_data(utf16("sqrt"));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::i32_const(math_namespace as i32), W::call("$get_variable"),
+        W::i32_const(sqrt_key as i32),
+        W::global_get("$global_scope"), W::ref_cast(scope.clone()),
+        W::ref_func("$fs_js_math_sqrt"), W::ref_null_any(), W::call("$new_function"),
+        W::i32_const(sqrt_key as i32), W::i32_const(1), W::call("$fs_named_builtin"),
+        W::i32_const(5), W::i32_const(0), W::struct_new("$Property"), W::call("$set_property"),
+    ]);
     translator.module.add_function(setup);
     translator
         .function_stack

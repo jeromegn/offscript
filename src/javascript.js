@@ -11,7 +11,6 @@ Date.now = JAWSM.hostNow;
 Date.prototype.valueOf = function () { return this.__ferroscriptTime; };
 Date.prototype.getTime = Date.prototype.valueOf;
 Math.log = JAWSM.hostLog;
-Math.sqrt = JAWSM.hostSqrt;
 Math.pow = JAWSM.hostPow;
 Math.random = JAWSM.hostRandom;
 Math.E = 2.718281828459045;
