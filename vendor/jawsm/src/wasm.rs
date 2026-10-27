@@ -952,6 +952,12 @@ pub fn generate_module() -> WatModule {
                 key: 0
             });
 
+            set_property(constructor, data!("groupBy"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_groupBy, null), data!("groupBy"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+
             set_property(constructor, data!("getOwnPropertyDescriptor"),
                 create_property_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null));
 
@@ -2859,6 +2865,70 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return result;
+        }
+
+        fn Object_groupBy(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let items: anyref = first_argument_or_null(arguments);
+            let callback: anyref = second_argument_or_null(arguments);
+            if is_null_or_undefined(items) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.groupBy items must not be null or undefined")));
+            }
+            if !ref_test!(callback, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.groupBy callback must be callable")));
+            }
+            let iterator: anyref = get_iterator(items);
+            let next_method: anyref = get_iterator_next_method(iterator);
+            let groups: Object = create_object();
+            groups.own_prototype = null;
+            let index: i64 = 0;
+            let max_exact_integer: i64 = 9007199254740991;
+
+            while 1 {
+                if index >= max_exact_integer {
+                    try {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.groupBy index exceeds the safe integer limit")));
+                    } catch(JSException, exception: anyref) {
+                        fs_iterator_close(iterator, 1);
+                        throw!(JSException, exception);
+                    }
+                }
+                let step: anyref = get_iterator_next(iterator, next_method);
+                if is_iterator_done(step) { return groups; }
+                let value: anyref = get_iterator_result_value(step);
+
+                try {
+                    let key_value: anyref = fs_call_explicit(callback as Function, null, create_arguments_2(value, new_number(index as f64)), null);
+                    let key: anyref = ToPropertyKey(key_value);
+                    let existing: Nullable<Property> = null;
+                    if ref_test!(key, Symbol) {
+                        existing = get_own_property_sym(groups, key as Symbol);
+                    } else {
+                        existing = get_own_property_str(groups, key);
+                    }
+                    let group: Array;
+                    if ref_test!(existing, null) {
+                        group = create_array(0);
+                        array_set_length(group, 1);
+                        let elements: AnyrefArray = group.array;
+                        elements[0] = value;
+                        fs_define_literal_property(groups, key, group);
+                    } else {
+                        let property: Property = existing as Property;
+                        group = property.value as Array;
+                        let length: i32 = group.length;
+                        if length == 2147483647 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length"))); }
+                        array_set_length(group, length + 1);
+                        let elements: AnyrefArray = group.array;
+                        elements[length] = value;
+                    }
+                } catch(JSException, exception: anyref) {
+                    fs_iterator_close(iterator, 1);
+                    throw!(JSException, exception);
+                }
+                index += 1;
+            }
+            return groups;
         }
 
         fn fs_descriptor_object(value: anyref, flags: i32) -> Object {

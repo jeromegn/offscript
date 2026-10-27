@@ -300,6 +300,7 @@
         "Reflect.deleteProperty with ordered key conversion and strictness-independent deletion status",
         "Object.getOwnPropertySymbols for supported objects, preserving insertion order",
         "Object.getOwnPropertyDescriptors for supported ordinary and exotic own properties",
+        "Object.groupBy with iterator closing and ordered string or symbol groups",
         "Reflect.ownKeys for supported ordinary and exotic objects, with ordered symbols",
         "Object and Reflect.setPrototypeOf for supported extensible objects, with cycle checks",
         "Object and Reflect extensibility controls for supported ordinary and exotic objects; Proxy remains unsupported",
