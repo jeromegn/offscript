@@ -6503,5 +6503,63 @@
     "files_all_variants_pass": 11,
     "introducing_commit": "dff31547ebe6039cd3d9cabe388b4d009b70853e",
     "source_commit": "9ac02691308f8c9652a1b237e9a2eca1a78894dd"
+  },
+  {
+    "id": "4d4a204542fb25185cb68259200b08d160b05a63da4d242253b92d76ec54344c",
+    "label": "Math.fround before",
+    "reference_only": false,
+    "source_revision": "d8a87883814125025427a5d10f0a0ab79007dadd",
+    "recorded_utc": "2026-10-27T00:34:28.076159+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "36c668d03c8e5a643e02315fb39f93b2d45c830a681dc2c6a7d2a2bcb4ccd1dd",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-fround-before",
+    "binary_sha256": "123a63237eadecb637f4f7f28cfaaed685e043080c02f10534f093d0e476fe08",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "runtime-failure": 18
+    },
+    "positive": {
+      "runtime-failure": 18
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "e923a83c027c2ea569aa16e6eb931c153c215d70",
+    "source_commit": "d8a87883814125025427a5d10f0a0ab79007dadd"
+  },
+  {
+    "id": "7310403c1fdab3d30b64472317645fcb264e046640bb3adb28bbbcb666dd77d6",
+    "label": "Math.fround",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T00:34:28.123154+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "36c668d03c8e5a643e02315fb39f93b2d45c830a681dc2c6a7d2a2bcb4ccd1dd",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-fround-after",
+    "binary_sha256": "74b3c0a3c57116cf53a7ab2a7ea76b92b9facf3deafdb6b4c412becf30d77f4d",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "pass": 18
+    },
+    "positive": {
+      "pass": 18
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "e923a83c027c2ea569aa16e6eb931c153c215d70",
+    "source_commit": "e923a83c027c2ea569aa16e6eb931c153c215d70"
   }
 ]
