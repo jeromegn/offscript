@@ -9016,7 +9016,70 @@ pub fn generate_module() -> WatModule {
                 j += 1;
             }
 
-            return names;
+            return fs_order_ordinary_property_names(target, names, count - len!(proto_names));
+        }
+
+        // Ordinary own string keys put canonical array indices first in
+        // ascending numeric order. Keep the insertion-ordered fast path free
+        // of scratch arrays; only allocate sorting storage when an index key
+        // is actually present. `count` excludes inherited names.
+        fn fs_order_ordinary_property_names(target: anyref, names: StringArray, count: i32) -> StringArray {
+            // Arrays merge their dense elements with exceptional indexed
+            // descriptors in fs_array_property_names, which sorts that
+            // combined prefix itself.
+            if ref_test!(target, Array) { return names; }
+            let index_count: i32 = 0;
+            let i: i32 = 0;
+            let seen_non_index: i32 = 0;
+            let previous_index: i64 = -1 as i64;
+            let needs_reorder: i32 = 0;
+            while i < count {
+                let index: i64 = fs_array_index_key(names[i] as String);
+                if index >= (0 as i64) {
+                    index_count += 1;
+                    if seen_non_index || index < previous_index { needs_reorder = 1; }
+                    previous_index = index;
+                } else {
+                    seen_non_index = 1;
+                }
+                i += 1;
+            }
+            // The usual insertion order for ordinary names needs no extra
+            // memory. An already sorted integer prefix also needs no rewrite.
+            if index_count == 0 || !needs_reorder { return names; }
+
+            let indices: I64Array = [0; index_count];
+            let at: i32 = 0;
+            i = 0;
+            while i < count {
+                let index: i64 = fs_array_index_key(names[i] as String);
+                if index >= (0 as i64) {
+                    // Pack the original slot into low bits. Sorting this
+                    // composite key keeps integer keys ascending while making
+                    // lookup of the corresponding String constant time.
+                    indices[at] = (index << 31) | (i as i64);
+                    at += 1;
+                }
+                i += 1;
+            }
+            fs_sort_array_indices(indices, index_count);
+
+            let ordered: StringArray = [null; len!(names)];
+            let out: i32 = 0;
+            let sorted: i32 = 0;
+            while sorted < index_count {
+                ordered[out] = names[(indices[sorted] & 2147483647) as i32];
+                out += 1;
+                sorted += 1;
+            }
+            i = 0;
+            while i < count {
+                let key: String = names[i] as String;
+                if fs_array_index_key(key) < (0 as i64) { ordered[out] = key; out += 1; }
+                i += 1;
+            }
+            while i < len!(names) { ordered[out] = names[i]; out += 1; i += 1; }
+            return ordered;
         }
 
         fn get_property_name(propertymap: PropertyMap, key: i32) -> Nullable<String> {
@@ -10593,7 +10656,7 @@ pub fn generate_module() -> WatModule {
             while i < own_count { names[i] = get_property_name(map, keys[i]); i += 1; }
             let j: i32 = 0;
             while j < len!(inherited) { names[i] = inherited[j]; i += 1; j += 1; }
-            return names;
+            return fs_order_ordinary_property_names(target, names, own_count);
         }
 
         fn fs_compact_enumerable_values(target: anyref, map: PropertyMap) -> AnyrefArray {
