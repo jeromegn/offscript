@@ -125,11 +125,42 @@ Object.defineProperty(__fsThen, 'length', {value: 2, configurable: true});
 Object.defineProperty(__fsThen, 'name', {value: 'then', configurable: true});
 Object.defineProperty(Promise.prototype, 'then', {writable: true, configurable: true, value: __fsThen});
 Promise.prototype.catch = function (bad) { return this.then(undefined, bad); };
-Promise.prototype.finally = function (fn) {
-  if (typeof fn !== 'function') return this.then(fn, fn);
-  return this.then(function (v) { return Promise.resolve(fn()).then(function () { return v; }); },
-    function (e) { return Promise.resolve(fn()).then(function () { throw e; }); });
+function __fsPromiseResolveForFinally(C, value) {
+  // PromiseResolve is an abstract operation: it checks Promise identity and
+  // otherwise creates a capability. It does not read the constructor's
+  // public `resolve` property.
+  return __es.call1(__fsPromiseResolve, C, value);
+}
+function __fsFinallyZeroCallback(fn) {
+  __es.promise_finally_zero_callback(fn);
+  return fn;
+}
+function __fsFinallyCallback(fn) {
+  __es.promise_resolver(fn);
+  return fn;
+}
+var __fsFinally = function (onFinally) {
+  'use strict';
+  if (this === null || (typeof this !== 'object' && typeof this !== 'function'))
+    throw new TypeError('Promise.prototype.finally called on non-object');
+  var C = __fsSpeciesConstructor(this);
+  if (typeof onFinally !== 'function') return this.then(onFinally, onFinally);
+  var thenFinally = __fsFinallyCallback(function (value) {
+    var result = __es.call0(onFinally, undefined);
+    var promise = __fsPromiseResolveForFinally(C, result);
+    return promise.then(__fsFinallyZeroCallback(function () { return value; }));
+  });
+  var catchFinally = __fsFinallyCallback(function (reason) {
+    var result = __es.call0(onFinally, undefined);
+    var promise = __fsPromiseResolveForFinally(C, result);
+    return promise.then(__fsFinallyZeroCallback(function () { throw reason; }));
+  });
+  return this.then(thenFinally, catchFinally);
 };
+__es.promise_static_builtin(__fsFinally);
+Object.defineProperty(__fsFinally, 'length', {value: 1, configurable: true});
+Object.defineProperty(__fsFinally, 'name', {value: 'finally', configurable: true});
+Object.defineProperty(Promise.prototype, 'finally', {writable: true, configurable: true, value: __fsFinally});
 var __fsPromiseResolve = function resolve(value) {
   'use strict';
   var C = this;

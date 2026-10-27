@@ -50,6 +50,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 6 i32.or struct.set $Function $builtin ref.null any",
         ),
+        (
+            "promise_finally_zero_callback",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) call $fs_promise_finally_zero_callback ref.null any",
+        ),
         // CreateDataProperty for the fresh Promise.allSettled result array.
         // It must bypass inherited indexed setters and update Array length.
         (

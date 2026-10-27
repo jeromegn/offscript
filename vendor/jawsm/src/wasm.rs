@@ -8897,6 +8897,12 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Promise.finally's value and throw thunks are anonymous
+        // nonconstructors with a lazily reflected zero length.
+        fn fs_promise_finally_zero_callback(function: Function) {
+            function.builtin = (function.builtin & 63) | 2 | 4 | 8 | 32;
+        }
+
         fn new_function(scope: Scope, function: JSFunc, this: anyref) -> Function {
             return Function {
                 scope: scope,
@@ -8921,7 +8927,9 @@ pub fn generate_module() -> WatModule {
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 }
                 if function.builtin & 4 != 0 {
-                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    if function.builtin & 32 == 0 {
+                        propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                    }
                     propertymap_set(properties, data!("name"), Property { value: ToString(offset_to_string(data!(""))), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
