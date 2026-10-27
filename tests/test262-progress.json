@@ -11075,6 +11075,122 @@
         "unsupported-compiler": 2
       },
       "files_all_variants_pass": 28
+    },
+    {
+      "id": "c2d325a17592e9908c54daca7b3b77c6a8cc2b6cf975b420cab2b0dee50cf500",
+      "label": "16-bit typed array iterators before",
+      "reference_only": false,
+      "source_revision": "e57ef743e6ea16327aa928bbdf603da7d10e1220",
+      "recorded_utc": "2026-10-27T17:25:55.775436+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "563246bdfc4cb61c861ee2a85b63fd9841a15a15c78b4b7887353d05c0151418",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-typed16-iterator-before-e57ef74",
+      "binary_sha256": "4b6bf04f0bdd08ff8718ffdb1e0909af5edfefea73574b805b1bbf6f9c5624c8",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "runtime-failure": 4
+      },
+      "positive": {
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "e4685d8c513582d326cc3d767265b674d3a3478202ce9f57e93e7ad482e5c2fa",
+      "label": "16-bit typed array iterators after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T17:26:01.726786+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "563246bdfc4cb61c861ee2a85b63fd9841a15a15c78b4b7887353d05c0151418",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-typed16-iterator-after-e57ef74",
+      "binary_sha256": "24266a33ed7ce52de1fe2227c785b25354906aa99ce4b1460d35d7ac865b676a",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "793131a0c2fea17b4c9416c5960bb616cc49d17d15a1f3edd299c9dca1d62940",
+      "label": "Array iterator before 16-bit views",
+      "reference_only": false,
+      "source_revision": "e57ef743e6ea16327aa928bbdf603da7d10e1220",
+      "recorded_utc": "2026-10-27T17:26:07.557047+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0cb9af970a2922eb5ff5c5cedf2d7b5efe8d3c7e5f65020409ab3ffb10025427",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-iterator-before-typed16-e57ef74",
+      "binary_sha256": "4b6bf04f0bdd08ff8718ffdb1e0909af5edfefea73574b805b1bbf6f9c5624c8",
+      "result_integrity": "sha256",
+      "files": 27,
+      "variants": 46,
+      "statuses": {
+        "pass": 24,
+        "runtime-failure": 20,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 24,
+        "runtime-failure": 20
+      },
+      "files_all_variants_pass": 12
+    },
+    {
+      "id": "abfc8c9c71e5214ba277e4053fd300eb5a1cff65fa2530cc9d9438ffdbec636e",
+      "label": "Array iterator after 16-bit views",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T17:26:13.390580+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0cb9af970a2922eb5ff5c5cedf2d7b5efe8d3c7e5f65020409ab3ffb10025427",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-iterator-after-typed16-e57ef74",
+      "binary_sha256": "24266a33ed7ce52de1fe2227c785b25354906aa99ce4b1460d35d7ac865b676a",
+      "result_integrity": "sha256",
+      "files": 27,
+      "variants": 46,
+      "statuses": {
+        "pass": 28,
+        "runtime-failure": 16,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 28,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 14
     }
   ]
 }
