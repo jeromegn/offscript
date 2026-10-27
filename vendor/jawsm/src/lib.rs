@@ -434,6 +434,14 @@ impl WasmTranslator {
         pattern: &Pattern,
         var_type: Option<VarType>,
     ) -> InstructionsList {
+        // Without object rest, there is nothing to exclude or copy: every
+        // property must be read from the original receiver, including repeats.
+        let object_without_rest = match pattern {
+            Pattern::Object(object) => !object.bindings().iter().any(|element| matches!(element,
+                boa_ast::pattern::ObjectPatternElement::RestProperty { .. }
+                | boa_ast::pattern::ObjectPatternElement::AssignmentRestPropertyAccess { .. })),
+            _ => false,
+        };
         let current_argument = self
             .current_function()
             .add_local("$current_argument", WasmType::Anyref);
@@ -444,9 +452,11 @@ impl WasmTranslator {
                 W::r#if(vec![..assign, W::local_set(&current_argument)], None),
             ]);
         }
-        result.extend([
-            W::local_get(&current_argument), W::call("$clone"), W::local_set(&current_argument),
-        ]);
+        if !object_without_rest {
+            result.extend([
+                W::local_get(&current_argument), W::call("$clone"), W::local_set(&current_argument),
+            ]);
+        }
         match pattern {
             Pattern::Object(object_pattern) => {
                 use boa_ast::pattern::ObjectPatternElement;
@@ -458,6 +468,29 @@ impl WasmTranslator {
                             default_init,
                         } => {
                             let var_name_offset = self.add_identifier(ident);
+                            if object_without_rest {
+                                let value = match name {
+                                    PropertyName::Literal(sym) => {
+                                        let offset = self.add_symbol(sym.to_owned());
+                                        vec![W::local_get(&current_argument), W::I32Const(offset),
+                                            W::call("$get_property_value")]
+                                    }
+                                    PropertyName::Computed(expression) => vec![
+                                        W::local_get(&current_argument),
+                                        ..self.translate_expression(expression, true), W::call("$to_string"),
+                                        W::call("$get_property_value_str"),
+                                    ],
+                                };
+                                let value = self.translate_pattern_default(value, default_init.as_ref());
+                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend(value);
+                                if let Some(var_type) = &var_type {
+                                    result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                                } else {
+                                    result.push(W::call("$assign_variable"));
+                                }
+                                continue;
+                            }
                             if let Some(init) = default_init {
                                 let value = match name {
                                     PropertyName::Literal(sym) => {
@@ -674,6 +707,9 @@ impl WasmTranslator {
                     }
                 }
             }
+        }
+        if object_without_rest {
+            result.extend([W::ref_null_any(), W::local_set(&current_argument)]);
         }
 
         result
