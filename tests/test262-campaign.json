@@ -217,6 +217,7 @@
         "Uint8Array values, keys, entries and Symbol.iterator with live view state",
         "Int8Array views sharing byte storage with signed indexed reads and iterators",
         "Int16Array and Uint16Array shared-buffer views with aligned little-endian storage and iterators",
+        "Int32Array and Uint32Array shared-buffer views with aligned little-endian storage and cross-width copies",
         "Uint8ClampedArray with ties-to-even conversion and shared byte views"
       ],
       "remaining": [

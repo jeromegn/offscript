@@ -1875,16 +1875,22 @@
 <circle cx="120.0" cy="41069.782608695656" r="5" fill="#34d399"><title>Array iterator prototype before: 8/46; introducing commit 3f7227fd71; measured checkpoint</title></circle>
 <text x="120.0" y="41057.782608695656" font-size="13" text-anchor="middle">8</text>
 <text x="120.0" y="41120" font-size="12" text-anchor="middle">Array iterator prototype before</text>
-<circle cx="413.3333333333333" cy="41019.34782608696" r="5" fill="#34d399"><title>Array iterator prototype after: 24/46; introducing commit 3f7227fd71; measured checkpoint</title></circle>
-<text x="413.3333333333333" y="41007.34782608696" font-size="13" text-anchor="middle">24</text>
-<text x="413.3333333333333" y="41120" font-size="12" text-anchor="middle">Array iterator prototype after</text>
-<circle cx="706.6666666666666" cy="41019.34782608696" r="5" fill="#34d399"><title>Array iterator before 16-bit views: 24/46; introducing commit 6aaadc2601; measured checkpoint</title></circle>
-<text x="706.6666666666666" y="41007.34782608696" font-size="13" text-anchor="middle">24</text>
-<text x="706.6666666666666" y="41120" font-size="12" text-anchor="middle">Array iterator before 16-bit views</text>
-<circle cx="1000.0" cy="41006.739130434784" r="5" fill="#34d399"><title>Array iterator after 16-bit views: 28/46; introducing commit 6aaadc2601; measured checkpoint</title></circle>
-<text x="1000.0" y="40994.739130434784" font-size="13" text-anchor="middle">28</text>
-<text x="1000.0" y="41120" font-size="12" text-anchor="middle">Array iterator after 16-bit views</text>
-<polyline points="120.0,41069.782608695656 413.3333333333333,41019.34782608696 706.6666666666666,41019.34782608696 1000.0,41006.739130434784" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="296.0" cy="41019.34782608696" r="5" fill="#34d399"><title>Array iterator prototype after: 24/46; introducing commit 3f7227fd71; measured checkpoint</title></circle>
+<text x="296.0" y="41007.34782608696" font-size="13" text-anchor="middle">24</text>
+<text x="296.0" y="41120" font-size="12" text-anchor="middle">Array iterator prototype after</text>
+<circle cx="472.0" cy="41019.34782608696" r="5" fill="#34d399"><title>Array iterator before 16-bit views: 24/46; introducing commit 6aaadc2601; measured checkpoint</title></circle>
+<text x="472.0" y="41007.34782608696" font-size="13" text-anchor="middle">24</text>
+<text x="472.0" y="41120" font-size="12" text-anchor="middle">Array iterator before 16-bit views</text>
+<circle cx="648.0" cy="41006.739130434784" r="5" fill="#34d399"><title>Array iterator after 16-bit views: 28/46; introducing commit 6aaadc2601; measured checkpoint</title></circle>
+<text x="648.0" y="40994.739130434784" font-size="13" text-anchor="middle">28</text>
+<text x="648.0" y="41120" font-size="12" text-anchor="middle">Array iterator after 16-bit views</text>
+<circle cx="824.0" cy="41006.739130434784" r="5" fill="#34d399"><title>Array iterator before 32-bit views: 28/46; introducing commit working tr; measured checkpoint</title></circle>
+<text x="824.0" y="40994.739130434784" font-size="13" text-anchor="middle">28</text>
+<text x="824.0" y="41120" font-size="12" text-anchor="middle">Array iterator before 32-bit views</text>
+<circle cx="1000.0" cy="40994.13043478261" r="5" fill="#34d399"><title>Array iterator with 32-bit views: 32/46; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="40982.13043478261" font-size="13" text-anchor="middle">32</text>
+<text x="1000.0" y="41120" font-size="12" text-anchor="middle">Array iterator with 32-bit views</text>
+<polyline points="120.0,41069.782608695656 296.0,41019.34782608696 472.0,41019.34782608696 648.0,41006.739130434784 824.0,41006.739130434784 1000.0,40994.13043478261" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="41185" font-size="16">16 variants · structured · timeout 90.0s</text>
 <path d="M 90 41210 V 41355 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="41359.0" font-size="12" text-anchor="end">0</text>
@@ -2052,10 +2058,10 @@
 <path d="M 90 44850 V 44995 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="44999.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="44854.0" font-size="12" text-anchor="end">58</text>
-<circle cx="120.0" cy="44915.0" r="5" fill="#34d399"><title>Promise finally before: 32/58; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="44915.0" r="5" fill="#34d399"><title>Promise finally before: 32/58; introducing commit da3c77e8ed; measured checkpoint</title></circle>
 <text x="120.0" y="44903.0" font-size="13" text-anchor="middle">32</text>
 <text x="120.0" y="45020" font-size="12" text-anchor="middle">Promise finally before</text>
-<circle cx="1000.0" cy="44885.0" r="5" fill="#34d399"><title>Promise finally species: 44/58; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="44885.0" r="5" fill="#34d399"><title>Promise finally species: 44/58; introducing commit da3c77e8ed; measured checkpoint</title></circle>
 <text x="1000.0" y="44873.0" font-size="13" text-anchor="middle">44</text>
 <text x="1000.0" y="45020" font-size="12" text-anchor="middle">Promise finally species</text>
 <polyline points="120.0,44915.0 1000.0,44885.0" fill="none" stroke="#34d399" stroke-width="2"/>
