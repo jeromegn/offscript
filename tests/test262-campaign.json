@@ -247,7 +247,8 @@
         "Reflect.deleteProperty with ordered key conversion and strictness-independent deletion status",
         "Object and Reflect.setPrototypeOf for supported extensible objects, with cycle checks",
         "Object and Reflect extensibility controls for supported ordinary and exotic objects; Proxy remains unsupported",
-        "Object.isFrozen checks supported own descriptors and nonextensibility without invoking getters"
+        "Object.isFrozen checks supported own descriptors and nonextensibility without invoking getters",
+        "Object.freeze hardens supported descriptors and dense arrays; typed-array partial failures preserve ordering"
       ],
       "remaining": [
         "remaining Reflect operations",

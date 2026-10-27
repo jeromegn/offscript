@@ -84,7 +84,7 @@ Error.prototype.toString = function () {
   };
   const toAbsoluteIndex = JAWSM.ToAbsoluteIndex;
   const deletePropertyOrThrow = function(O, P) {
-    if (!delete O[P]) throw new TypeError('Cannot delete property ' + tryToString(P) + ' of ' + tryToString(O));
+    if (!delete O[P]) throw new TypeError('Cannot delete property');
   };
   const tryToString = function(argument) {
     try {
@@ -400,12 +400,15 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "pop", {
     writable: true, configurable: true,
     value: function() {
-      var O = this;
+      "use strict";
+      var O = toObject(this);
       var len = lengthOfArrayLike(O);
       if (len == 0) {
+        setArrayLength(O, 0);
         return undefined;
       } else {
         const value = O[len - 1];
+        deletePropertyOrThrow(O, len - 1);
         setArrayLength(O, len - 1);
         return value;
       }

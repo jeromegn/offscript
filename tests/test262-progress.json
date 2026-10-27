@@ -7822,6 +7822,120 @@
         "pass": 22
       },
       "files_all_variants_pass": 11
+    },
+    {
+      "id": "c0ae3557ba0f16f35903c97894502503000a0205ad8371a1af959ad3bb7ec1d8",
+      "label": "Object freeze before",
+      "reference_only": false,
+      "source_revision": "bbddaaf1cf337377d1066185a92ef2781c9b1746",
+      "recorded_utc": "2026-10-27T02:57:28.802212+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e1ca94a1e7d0c1221f86fba1050010568527a542a1eff542ff0972552c3a18da",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-object-freeze-test262-before",
+      "binary_sha256": "58024dae13c7dcda510b7f20886c8d760f10f3075160cca7456c667d66c6fec0",
+      "result_integrity": "sha256",
+      "files": 53,
+      "variants": 104,
+      "statuses": {
+        "runtime-failure": 102,
+        "harness-setup-failure": 2
+      },
+      "positive": {
+        "harness-setup-failure": 2,
+        "runtime-failure": 102
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "ae4fc54c356bce5a8032a2d33a6ed88d0961dd1ec9dc1398aa506bc9c9f51788",
+      "label": "Object freeze",
+      "reference_only": false,
+      "source_revision": "81a156af4efaadb26b1ae788946ac8e3a94a099e",
+      "recorded_utc": "2026-10-27T02:57:31.783828+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e1ca94a1e7d0c1221f86fba1050010568527a542a1eff542ff0972552c3a18da",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-object-freeze-test262-after",
+      "binary_sha256": "e6991f98170485fc749b18aac255b84a5a1dbc249737c128c81c6f35013382b6",
+      "result_integrity": "sha256",
+      "files": 53,
+      "variants": 104,
+      "statuses": {
+        "pass": 90,
+        "runtime-failure": 12,
+        "harness-setup-failure": 2
+      },
+      "positive": {
+        "harness-setup-failure": 2,
+        "pass": 90,
+        "runtime-failure": 12
+      },
+      "files_all_variants_pass": 46
+    },
+    {
+      "id": "5b7b232509d5e5a43f767e46334bf6ba09185b77f157dffa13f15e5a178d207a",
+      "label": "Frozen mutators before",
+      "reference_only": false,
+      "source_revision": "bbddaaf1cf337377d1066185a92ef2781c9b1746",
+      "recorded_utc": "2026-10-27T02:59:04.479558+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "315d17fc972f0992842517d1f6f38855341ef1cc4a3ab3feb04bc6d52838295b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-freeze-mutators-before",
+      "binary_sha256": "58024dae13c7dcda510b7f20886c8d760f10f3075160cca7456c667d66c6fec0",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "runtime-failure": 22
+      },
+      "positive": {
+        "runtime-failure": 22
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "69895c808389da2c20a61e5e927d623dfbbad4b963c0110cc3e8191d14892ac4",
+      "label": "Frozen mutators",
+      "reference_only": false,
+      "source_revision": "81a156af4efaadb26b1ae788946ac8e3a94a099e",
+      "recorded_utc": "2026-10-27T02:59:07.234986+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "315d17fc972f0992842517d1f6f38855341ef1cc4a3ab3feb04bc6d52838295b",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-freeze-mutators-after",
+      "binary_sha256": "e6991f98170485fc749b18aac255b84a5a1dbc249737c128c81c6f35013382b6",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "pass": 22
+      },
+      "positive": {
+        "pass": 22
+      },
+      "files_all_variants_pass": 11
     }
   ]
 }

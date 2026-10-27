@@ -340,6 +340,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn freezing_dense_arrays_has_constant_gc_allocation_count() {
+        let artifact = crate::compile_javascript("").unwrap();
+        let mut wat = artifact.wat;
+        wat.insert_str(
+            wat.rfind(')').unwrap(),
+            r#"
+    (global $test_freeze_array (mut (ref null $Array)) (ref.null $Array))
+    (func (export "test_prepare_freeze") (param $size i32)
+      local.get $size call $create_array global.set $test_freeze_array
+      global.get $test_freeze_array ref.as_non_null struct.get $Array $array
+      i32.const 0 i32.const 1 ref.i31 local.get $size array.fill $AnyrefArray)
+    (func (export "test_freeze")
+      global.get $global_scope ref.as_non_null ref.null any
+      global.get $test_freeze_array ref.as_non_null call $create_arguments_1
+      ref.null any call $Object_freeze drop)
+    (global $test_view_buffer (mut (ref null $Object)) (ref.null $Object))
+    (func (export "test_prepare_view_buffer")
+      call $create_object global.set $test_view_buffer)
+    (func (export "test_view_records") (param $size i32) (param $kind i32) (local $i i32)
+      block $done loop $again
+        local.get $i local.get $size i32.ge_u br_if $done
+        local.get $kind
+        if (result anyref)
+          global.get $test_view_buffer ref.as_non_null
+          i32.const 0 i32.const 0 i32.const 8 struct.new $DataViewRecord
+        else
+          global.get $test_view_buffer ref.as_non_null
+          i32.const 0 i32.const 0 i32.const 0 struct.new $Uint8ArrayRecord
+        end
+        drop local.get $i i32.const 1 i32.add local.set $i br $again
+      end end)
+    "#,
+        );
+        let engine = host::engine(false).unwrap();
+        let module = Module::new(&engine, instrument_allocations(&wat)).unwrap();
+        let (mut store, instance) = host::initialize(&engine, &module, false).unwrap();
+        let prepare = instance
+            .get_typed_func::<i32, ()>(&mut store, "test_prepare_freeze")
+            .unwrap();
+        let freeze = instance
+            .get_typed_func::<(), ()>(&mut store, "test_freeze")
+            .unwrap();
+        let mut counts = Vec::new();
+        for size in [1, 100_000] {
+            prepare.call(&mut store, size).unwrap();
+            store.gc(None).unwrap();
+            let count_before = counter(&instance, &mut store, "ferroscript.allocations").unwrap();
+            let bytes_before = store.gc_heap_allocated_bytes();
+            freeze.call(&mut store, ()).unwrap();
+            let count =
+                counter(&instance, &mut store, "ferroscript.allocations").unwrap() - count_before;
+            let bytes = store.gc_heap_allocated_bytes() - bytes_before;
+            eprintln!(
+                "dense freeze size={size} gc_allocation_operations={count} gc_heap_allocated_bytes={bytes}"
+            );
+            counts.push(count);
+        }
+        assert_eq!(
+            counts[0], counts[1],
+            "freezing must not allocate per dense element"
+        );
+        instance
+            .get_typed_func::<(), ()>(&mut store, "test_prepare_view_buffer")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+        let views = instance
+            .get_typed_func::<(i32, i32), ()>(&mut store, "test_view_records")
+            .unwrap();
+        let mut view_sizes = Vec::new();
+        for kind in [0, 1] {
+            store.gc(None).unwrap();
+            let bytes_before = store.gc_heap_allocated_bytes();
+            views.call(&mut store, (1_000, kind)).unwrap();
+            let bytes = store.gc_heap_allocated_bytes() - bytes_before;
+            eprintln!("view kind={kind} records=1000 gc_heap_allocated_bytes={bytes}");
+            view_sizes.push(bytes);
+        }
+        assert_eq!(
+            view_sizes[0], view_sizes[1],
+            "view branding must not change record size"
+        );
+    }
+
+    #[test]
     fn counts_executed_allocations_including_direct_number_construction() {
         let wat = r#"(module
   (type $Number (struct (field $value f64)))

@@ -209,6 +209,9 @@ pub fn generate_module() -> WatModule {
             max_byte_length: i32,
             resizable: i32,
         }
+        // Wasm GC canonicalizes structurally identical types. Bit 3 of the
+        // shared flags field distinguishes DataView from byte-array records
+        // without increasing either view's allocation size.
         struct DataViewRecord {
             buffer: Object,
             byte_offset: i32,
@@ -261,6 +264,8 @@ pub fn generate_module() -> WatModule {
         struct Array {
             array: mut AnyrefArray,
             length: mut i32,
+            // Bit 0: length is writable. Bit 1: populated dense elements
+            // are nonwritable/nonconfigurable after Object.freeze.
             length_writable: mut i32,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
@@ -761,6 +766,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_isFrozen, null), data!("isFrozen"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(constructor, data!("freeze"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_freeze, null), data!("freeze"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_setPrototypeOf, null), data!("setPrototypeOf"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -846,6 +855,77 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
+        fn fs_freeze_descriptor(property: Property) -> Property {
+            if fs_is_frozen_descriptor(property) { return property; }
+            let flags: i32 = property.flags & -5;
+            if !ref_test!(property.value, AccessorMethod) {
+                flags = flags & -2;
+            }
+            // Descriptors can be shared by internal property-map operations.
+            // Replace rather than mutate a possibly shared record.
+            return Property { value: property.value, flags: flags, key: property.key };
+        }
+
+        fn Object_freeze(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { return target; }
+
+            // The Object-backed intrinsic Array.prototype is missing its
+            // mandatory length descriptor; materialize that virtual own
+            // property before applying integrity attributes.
+            if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
+                if (target as Object) == (global_array_prototype as Object) {
+                    let proto_map: PropertyMap = (target as Object).properties;
+                    if ref_test!(propertymap_get(proto_map, data!("length")), null) {
+                        propertymap_set(proto_map, data!("length"), Property { value: new_number(0), flags: PROPERTY_WRITABLE, key: 0 });
+                    }
+                }
+            }
+            if !fs_prevent_extensions(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot prevent extensions")));
+            }
+            // Fixed typed arrays become non-extensible before the first live
+            // integer index rejects making its element nonwritable. No later
+            // named or symbol properties have been touched at that point.
+            if fs_is_uint8array(target) {
+                if fs_uint8array_length(fs_uint8array_record(target)) > 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot freeze a nonempty typed array")));
+                }
+            }
+            let map: PropertyMap = fs_ensure_propertymap(target) as PropertyMap;
+            if !ref_test!(map.shape, null) {
+                let keys: I32Array = (map.shape as PropertyShape).keys;
+                let values: PropertyValuesArray = map.values;
+                let frozen_entries: PropertyEntriesArray = fs_empty_property_entries;
+                if map.size != 0 { frozen_entries = [null; map.size]; }
+                let i: i32 = 0;
+                while i < map.size {
+                    frozen_entries[i] = Property { value: values[i], flags: PROPERTY_ENUMERABLE, key: keys[i] };
+                    i += 1;
+                }
+                map.entries = frozen_entries;
+                map.shape = null;
+                map.values = fs_empty_property_values;
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                let k: i32 = 0;
+                while k < map.size { entries[k] = fs_freeze_descriptor(entries[k] as Property); k += 1; }
+            }
+            if !ref_test!(map.interner, null) {
+                let cold: Interner = map.interner as Interner;
+                let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
+                let j: i32 = 0;
+                while j < cold.sym_size {
+                    let entry: SymPropertyMapEntry = symbol_entries[j] as SymPropertyMapEntry;
+                    entry.value = fs_freeze_descriptor(entry.value);
+                    j += 1;
+                }
+            }
+            if ref_test!(target, Array) { (target as Array).length_writable = 2; }
+            return target;
+        }
+
         fn Object_isFrozen(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
@@ -855,11 +935,13 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
                 // Array.length is an own non-configurable data property.
-                if array.length_writable != 0 { return new_boolean(0); }
-                let i: i32 = 0;
-                while i < array.length {
-                    if is_array_element_available(array, i) { return new_boolean(0); }
-                    i += 1;
+                if (array.length_writable & 1) != 0 { return new_boolean(0); }
+                if array.length_writable & 2 == 0 {
+                    let i: i32 = 0;
+                    while i < array.length {
+                        if is_array_element_available(array, i) { return new_boolean(0); }
+                        i += 1;
+                    }
                 }
             }
             // Integer-indexed elements of a nonempty typed array are writable
@@ -2081,7 +2163,7 @@ pub fn generate_module() -> WatModule {
                 let string: anyref = value;
                 if ref_test!(value, Object) {
                     let inner: anyref = (value as Object).value;
-                    if ref_test!(inner, Uint8ArrayRecord) {
+                    if fs_is_uint8array(value) {
                         let typed_index: i64 = fs_uint8array_index_key(text);
                         if typed_index != (-1 as i64) { return fs_uint8array_valid_index(inner as Uint8ArrayRecord, typed_index); }
                     }
@@ -2351,18 +2433,18 @@ pub fn generate_module() -> WatModule {
                     // inspecting the current, potentially mutated descriptor.
                     if has_value { new_length = fs_array_checked_length(value); }
                     if is_accessor || (has_configurable && configurable) || (has_enumerable && enumerable) { return 0; }
-                    if array.length_writable == 0 {
+                    if (array.length_writable & 1) == 0 {
                         if has_writable && writable { return 0; }
                         if has_value && new_length != array.length { return 0; }
                     }
                     let resized: i32 = 1;
                     if has_value && new_length != array.length { resized = fs_array_resize(array, new_length); }
-                    if has_writable && !writable { array.length_writable = 0; }
+                    if has_writable && !writable { array.length_writable = array.length_writable & 2; }
                     if !resized { return 0; }
                     return 1;
                 }
                 let array: Array = target as Array;
-                if array.length_writable == 0 {
+                if (array.length_writable & 1) == 0 {
                     let index: i64 = fs_array_index_key(key as String);
                     if index >= (array.length as i64) { return 0; }
                 }
@@ -2483,7 +2565,7 @@ pub fn generate_module() -> WatModule {
                 if !symbol && ref_test!(current, Object) {
                     let object: Object = current as Object;
                     let inner: anyref = object.value;
-                    if ref_test!(inner, Uint8ArrayRecord) {
+                    if fs_is_uint8array(current) {
                         let typed_index: i64 = fs_uint8array_index_key(key as String);
                         if typed_index != (-1 as i64) { return fs_uint8array_get_index(inner as Uint8ArrayRecord, typed_index as f64); }
                     }
@@ -2576,9 +2658,9 @@ pub fn generate_module() -> WatModule {
             if len!(arguments) < 4 && ref_test!(target, Array) && ref_test!(key, String) {
                 if get_data_offset_str((key as String).data) == data!("length") {
                     let array: Array = target as Array;
-                    if array.length_writable == 0 { return new_boolean(0); }
+                    if (array.length_writable & 1) == 0 { return new_boolean(0); }
                     let requested: i32 = fs_array_checked_length(value);
-                    if array.length_writable == 0 { return new_boolean(requested == array.length); }
+                    if (array.length_writable & 1) == 0 { return new_boolean(requested == array.length); }
                     return new_boolean(fs_array_resize(array, requested));
                 }
             }
@@ -2657,7 +2739,7 @@ pub fn generate_module() -> WatModule {
                     // Value conversion can make length non-writable, so re-read
                     // the live flag after both required numeric conversions.
                     let requested: i32 = fs_array_checked_length(value);
-                    if array.length_writable == 0 { return requested == array.length; }
+                    if (array.length_writable & 1) == 0 { return requested == array.length; }
                     return fs_array_resize(array, requested);
                 }
                 prop.value = value;
@@ -2687,7 +2769,7 @@ pub fn generate_module() -> WatModule {
                 let array: Array = receiver as Array;
                 let i: i32 = index as i32;
                 if i >= array.length {
-                    if array.length_writable == 0 { return 0; }
+                    if (array.length_writable & 1) == 0 { return 0; }
                     array_set_length(array, i + 1);
                 }
                 let data: AnyrefArray = array.array;
@@ -2827,7 +2909,7 @@ pub fn generate_module() -> WatModule {
 
         fn ArraySetLength(array: Array, value: anyref, throw_on_failure: i32) -> anyref {
             let new_length: i32 = fs_array_checked_length(value);
-            if array.length_writable == 0 && new_length != array.length {
+            if (array.length_writable & 1) == 0 && new_length != array.length {
                 if throw_on_failure { fs_invalid_descriptor(); }
                 fs_assignment_rejected();
                 return array;
@@ -2844,7 +2926,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) {
                 // Let the JS builtin's throwing fallback handle a read-only
                 // length without allocating a descriptor in the common case.
-                if (target as Array).length_writable == 0 { return new_boolean(0); }
+                if ((target as Array).length_writable & 1) == 0 { return new_boolean(0); }
                 ArraySetLength(target as Array, second_argument_or_null(arguments), 1);
                 return new_boolean(1);
             }
@@ -3121,7 +3203,10 @@ pub fn generate_module() -> WatModule {
         fn fs_dataview_record(value: anyref) -> DataViewRecord {
             if ref_test!(value, Object) {
                 let record: anyref = (value as Object).value;
-                if ref_test!(record, DataViewRecord) { return record as DataViewRecord; }
+                if ref_test!(record, DataViewRecord) {
+                    let view: DataViewRecord = record as DataViewRecord;
+                    if view.length_tracking & 8 != 0 { return view; }
+                }
             }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView receiver required")));
         }
@@ -3221,13 +3306,13 @@ pub fn generate_module() -> WatModule {
             }
             let result: Object = create_object();
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
-            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking };
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
             return result;
         }
         fn fs_dataview_length_for(view: DataViewRecord, bytes: ArrayBufferBytes) -> i32 {
             let size: i32 = len!(bytes);
             if view.byte_offset > size { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
-            if view.length_tracking != 0 { return size - view.byte_offset; }
+            if view.length_tracking & 1 != 0 { return size - view.byte_offset; }
             if view.byte_length > size - view.byte_offset { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
             return view.byte_length;
         }
@@ -3448,7 +3533,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_is_uint8array(value: anyref) -> i32 {
-            if ref_test!(value, Object) { return ref_test!((value as Object).value, Uint8ArrayRecord); }
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                if ref_test!(record, Uint8ArrayRecord) {
+                    return ((record as Uint8ArrayRecord).length_tracking & 8) == 0;
+                }
+            }
             return 0;
         }
         fn fs_uint8array_record(value: anyref) -> Uint8ArrayRecord {
@@ -8690,6 +8780,25 @@ pub fn generate_module() -> WatModule {
             if name == data!("length") && (ref_test!(target, String) || ref_test!(target, StaticString)) {
                 return Property { value: new_number(fs_regex_string_length(target) as f64), flags: 0, key: 0 };
             }
+            // Frozen dense slots remain compact. Synthesize their descriptor
+            // only for reflective or inherited-property lookup.
+            if ref_test!(target, Array) {
+                let frozen_array: Array = target as Array;
+                if frozen_array.length_writable & 2 != 0 {
+                    let frozen_text: Nullable<String> = null;
+                    if name == 0 { frozen_text = current_string_lookup; }
+                    else { frozen_text = offset_to_string(name); }
+                    if !ref_test!(frozen_text, null) {
+                        let frozen_index: i64 = fs_array_index_key(frozen_text as String);
+                        if frozen_index >= (0 as i64) && frozen_index < (2147483647 as i64) {
+                            if is_array_element_available(frozen_array, frozen_index as i32) {
+                                let frozen_data: AnyrefArray = frozen_array.array;
+                                return Property { value: frozen_data[frozen_index as i32], flags: PROPERTY_ENUMERABLE, key: 0 };
+                            }
+                        }
+                    }
+                }
+            }
             if ref_test!(target, Object) {
                 let object: Object = target as Object;
                 let inner: anyref = object.value;
@@ -8717,7 +8826,7 @@ pub fn generate_module() -> WatModule {
 
             if ref_test!(target, Array) && name == data!("length") {
                 let flags: i32 = 0;
-                if (target as Array).length_writable != 0 { flags = PROPERTY_WRITABLE; }
+                if ((target as Array).length_writable & 1) != 0 { flags = PROPERTY_WRITABLE; }
                 return Property {
                     value: new_number((target as Array).length as f64),
                     flags: flags,
@@ -9028,6 +9137,7 @@ pub fn generate_module() -> WatModule {
                 let array: Array = target as Array;
                 if index >= 0.0 && index < array.length as f64 && index == floor!(index) {
                     let data: AnyrefArray = array.array;
+                    if !is_empty(data[index as i32]) && array.length_writable & 2 != 0 { fs_assignment_rejected(); return; }
                     if !is_empty(data[index as i32]) || fs_array_plain_hole_safe(array) {
                         data[index as i32] = value;
                         return;
@@ -9132,6 +9242,7 @@ pub fn generate_module() -> WatModule {
                 let fast_index: f64 = (prop_name as Number).value;
                 if fast_index >= 0.0 && fast_index < fast_array.length as f64 && fast_index == floor!(fast_index) {
                     let fast_data: AnyrefArray = fast_array.array;
+                    if !is_empty(fast_data[fast_index as i32]) && fast_array.length_writable & 2 != 0 { fs_assignment_rejected(); return; }
                     if !is_empty(fast_data[fast_index as i32]) || fs_array_plain_hole_safe(fast_array) {
                         fast_data[fast_index as i32] = value;
                         return;
@@ -9188,13 +9299,17 @@ pub fn generate_module() -> WatModule {
             let array: Array = target as Array;
             if index >= 0 && index < array.length {
                 let data: AnyrefArray = array.array;
-                if !is_empty(data[index]) { data[index] = value; return; }
+                if !is_empty(data[index]) {
+                    if array.length_writable & 2 != 0 { fs_assignment_rejected(); return; }
+                    data[index] = value;
+                    return;
+                }
             }
             // A pristine intrinsic chain has no indexed descriptors, so new
             // dense elements need neither a key nor a descriptor allocation.
             if index >= 0 && fs_array_plain_hole_safe(array) {
                 if index >= array.length {
-                    if array.length_writable == 0 { fs_assignment_rejected(); return; }
+                    if (array.length_writable & 1) == 0 { fs_assignment_rejected(); return; }
                     array_set_length(array, index + 1);
                 }
                 let data: AnyrefArray = array.array;
@@ -9320,6 +9435,7 @@ pub fn generate_module() -> WatModule {
                         data[index as i32] = hole;
                         return 1 as i31ref;
                     }
+                    if (own as Property).flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
                     // Descriptor-backed indices must obey configurable and
                     // remove the map entry using the general path below.
                 }
@@ -9519,7 +9635,7 @@ pub fn generate_module() -> WatModule {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }
             if ref_test!(target, Array) && name == data!("length") {
-                if (target as Array).length_writable == 0 { fs_assignment_rejected(); return; }
+                if ((target as Array).length_writable & 1) == 0 { fs_assignment_rejected(); return; }
                 ArraySetLength(target as Array, value, 0);
                 return;
             }
