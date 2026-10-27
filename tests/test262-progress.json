@@ -6303,6 +6303,55 @@
         "pass": 31
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "8852b15c8bc9b861cc14c85c09d6f366b1cbe954882c2e4267e1184610c328a1",
+      "label": "Historical full Test262 baseline (legacy adapter)",
+      "reference_only": true,
+      "source_revision": "pre-git",
+      "recorded_utc": "2026-10-27T00:42:19.556966+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "981e71acd534e8739087f96e8b827f2ca72cf1ffe72159008b4b38cb93c77db8",
+        "adapter": "6f6d30ed8d353348726909a625b038fa644a7845852dc09964eb9a7091268b1c",
+        "protocol": "legacy",
+        "timeout": 20
+      },
+      "report": "target/test262-full-initial-resumed",
+      "binary_sha256": "14a40b4a09407b482eb2e6f679008f2c7a79e852caff70e24f29bcf3a04fc58a",
+      "result_integrity": "legacy-unhashed",
+      "files": 47792,
+      "variants": 91698,
+      "statuses": {
+        "harness-blocked": 2056,
+        "runtime-failure": 37946,
+        "pass": 26090,
+        "compiler-crash": 10088,
+        "harness-setup-failure": 3982,
+        "syntax-rejected": 528,
+        "unsupported-compiler": 9263,
+        "timeout": 2,
+        "compiler-failure": 1287,
+        "fail-async": 223,
+        "fail-async-completion": 4,
+        "fail-expected-parse-error": 213,
+        "output-limit": 16
+      },
+      "positive": {
+        "compiler-crash": 10055,
+        "compiler-failure": 1285,
+        "fail-async": 223,
+        "fail-async-completion": 4,
+        "harness-blocked": 1741,
+        "harness-setup-failure": 3982,
+        "output-limit": 16,
+        "pass": 18530,
+        "runtime-failure": 37946,
+        "syntax-rejected": 528,
+        "timeout": 2,
+        "unsupported-compiler": 9091
+      },
+      "files_all_variants_pass": 13389
     }
   ]
 }

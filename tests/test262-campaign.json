@@ -10,7 +10,7 @@
   "quickjs_conformance": false,
   "performance_benchmarks": "deferred by user; debug correctness loop",
   "initial_sample": "target/test262-shared-builtins-complete/report.json",
-  "full_initial_run": "target/test262-full-initial/report.json",
+  "full_initial_run": "target/test262-full-initial-resumed/report.json",
   "groups": {
     "00-measurement": {
       "files": 0,
@@ -27,14 +27,15 @@
         "raw negative source parsing",
         "known unsupported AST preflight",
         "streaming summary and result-log hashing; harness-aware reuse and legacy provenance",
-        "separate script execution boundaries and per-script var/function hoisting"
+        "separate script execution boundaries and per-script var/function hoisting",
+        "complete pre-git full Test262 reference using legacy adapter and legacy-unhashed reused results"
       ],
       "remaining": [
-        "complete full initial execution",
         "complete host hooks with owning feature groups",
         "fixture-preserving module adapter",
         "exhaustive panic-site elimination",
-        "durable full-run ledger generation"
+        "durable full-run ledger generation",
+        "complete a current full run with the structured adapter and verified result provenance"
       ]
     },
     "01-environment": {
