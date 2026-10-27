@@ -3610,6 +3610,49 @@ pub fn generate_module() -> WatModule {
             return fs_get_own_property_descriptor(target, key);
         }
 
+        fn Reflect_ownKeys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(
+                    data!("TypeError"),
+                    create_string_from_array("Reflect.ownKeys requires an object"),
+                ));
+            }
+
+            let names: StringArray = get_own_property_names(target);
+            let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            let mut own_symbol_entries_local: Nullable<SymPropertyEntriesArray> = null;
+            let mut symbol_count: i32 = 0;
+            if !ref_test!(maybe_properties, null) {
+                let properties: PropertyMap = maybe_properties as PropertyMap;
+                if !ref_test!(properties.interner, null) {
+                    let interner: Interner = properties.interner as Interner;
+                    own_symbol_entries_local = interner.sym_entries;
+                    symbol_count = interner.sym_size;
+                }
+            }
+
+            let result: Array = create_array(len!(names) + symbol_count);
+            let output: AnyrefArray = result.array;
+            let mut index: i32 = 0;
+            while index < len!(names) {
+                output[index] = names[index];
+                index += 1;
+            }
+            if !ref_test!(own_symbol_entries_local, null) {
+                let symbol_entries: SymPropertyEntriesArray = own_symbol_entries_local as SymPropertyEntriesArray;
+                let mut symbol_index: i32 = 0;
+                while symbol_index < symbol_count {
+                    let entry: SymPropertyMapEntry = symbol_entries[symbol_index] as SymPropertyMapEntry;
+                    output[index] = entry.key;
+                    index += 1;
+                    symbol_index += 1;
+                }
+            }
+            return result;
+        }
+
         fn Reflect_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return operator_in(second_argument_or_null(arguments), first_argument_or_null(arguments));
@@ -15495,6 +15538,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("ownKeys"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_ownKeys, null), data!("ownKeys"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
