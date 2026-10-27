@@ -1,0 +1,361 @@
+name: Test262
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Test262 selection
+        type: choice
+        options: [full, sample]
+        default: full
+        required: true
+      baseline_run_id:
+        description: Optional earlier Test262 workflow run ID to compare
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      mode:
+        description: Test262 selection
+        type: string
+        required: false
+        default: full
+      baseline_run_id:
+        description: Optional earlier Test262 workflow run ID to compare
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  TEST262_SCOPES: core annexB proposals intl402 staging harness
+  TEST262_JOBS: 2
+  TEST262_TIMEOUT: 90
+  TEST262_SEED: ferroscript-test262-v1
+  TEST262_FULL_SHARDS: 64
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      shard_count: ${{ steps.config.outputs.shard_count }}
+      shard_matrix: ${{ steps.config.outputs.shard_matrix }}
+      sample_per_group: ${{ steps.config.outputs.sample_per_group }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - id: config
+        shell: bash
+        env:
+          REQUESTED_MODE: ${{ inputs.mode || 'full' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            requested_mode=sample
+          else
+            requested_mode="$REQUESTED_MODE"
+          fi
+          case "$requested_mode" in
+            full) shard_count="$TEST262_FULL_SHARDS"; sample=0 ;;
+            sample) shard_count=1; sample=1 ;;
+            *) echo 'mode must be full or sample' >&2; exit 2 ;;
+          esac
+          echo "shard_count=$shard_count" >> "$GITHUB_OUTPUT"
+          echo "sample_per_group=$sample" >> "$GITHUB_OUTPUT"
+          matrix="$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' "$shard_count")"
+          echo "shard_matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - name: Create pinned full inventory manifest and fetch archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/test262.py \
+            --fetch --inventory-only --adapter structured --engines ferro \
+            --output target/test262-manifest \
+            --scopes $TEST262_SCOPES --sample-per-group "${{ steps.config.outputs.sample_per_group }}" \
+            --seed "$TEST262_SEED" --jobs "$TEST262_JOBS" --timeout "$TEST262_TIMEOUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test262-inputs
+          path: |
+            target/test262-manifest/**
+            target/tools/test262-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.99.0 --profile minimal --no-self-update
+      - name: Build shared optimized conformance CLI
+        shell: bash
+        env:
+          CARGO_BUILD_JOBS: 1
+          CARGO_INCREMENTAL: 0
+          RUSTC_WRAPPER: ''
+          NIX_HARDENING_ENABLE: ''
+        run: |
+          set -euo pipefail
+          scripts/cargo.sh build --locked --profile test262 --bin ferroscript
+          mkdir -p target/test262-cli
+          install -m 0755 target/test262/ferroscript target/test262-cli/ferroscript
+          binary_sha256="$(sha256sum target/test262-cli/ferroscript | cut -d' ' -f1)"
+          build_os="$(uname -s)"
+          architecture="$(uname -m)"
+          target="$(rustup run 1.99.0 rustc -vV | sed -n 's/^host: //p')"
+          printf '{"source_revision":"%s","binary_sha256":"%s","profile":"test262","rust_toolchain":"1.99.0","build_os":"%s","architecture":"%s","target":"%s"}\n' \
+            "$GITHUB_SHA" "$binary_sha256" "$build_os" "$architecture" "$target" > target/test262-cli/provenance.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test262-cli
+          path: target/test262-cli/**
+          if-no-files-found: error
+          retention-days: 7
+
+  shard:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        shard: ${{ fromJSON(needs.prepare.outputs.shard_matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: test262-inputs
+          path: target
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: test262-cli
+          path: target/test262-cli
+      - name: Restore CLI executable bit
+        run: chmod 0755 target/test262-cli/ferroscript
+      - name: Run deterministic Ferro-only shard
+        shell: bash
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          shard_index="${{ matrix.shard }}"
+          shard_count="${{ needs.prepare.outputs.shard_count }}"
+          output="target/test262-shard-${shard_index}"
+          python3 scripts/test262.py \
+            --fetch --adapter structured --engines ferro \
+            --ferro "$(pwd)/target/test262-cli/ferroscript" \
+            --output "$output" --scopes $TEST262_SCOPES \
+            --sample-per-group "${{ needs.prepare.outputs.sample_per_group }}" \
+            --seed "$TEST262_SEED" --shard-count "$shard_count" \
+            --shard-index "$shard_index" --jobs "$TEST262_JOBS" --timeout "$TEST262_TIMEOUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: test262-shard-${{ matrix.shard }}
+          path: |
+            target/test262-shard-${{ matrix.shard }}/report.json
+            target/test262-shard-${{ matrix.shard }}/results.jsonl
+            target/test262-shard-${{ matrix.shard }}/selection.json
+            target/test262-shard-${{ matrix.shard }}/runner.py
+            target/test262-shard-${{ matrix.shard }}/pin.json
+            target/test262-shard-${{ matrix.shard }}/test262_groups.py
+          if-no-files-found: warn
+          retention-days: 7
+
+  aggregate:
+    if: always()
+    needs: [prepare, build, shard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: test262-inputs
+          path: target
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: test262-cli
+          path: target/test262-cli
+      - name: Select previous run for comparison
+        id: baseline
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_BASELINE_RUN_ID: ${{ inputs.baseline_run_id }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          run_id="$INPUT_BASELINE_RUN_ID"
+          lookup_status=none
+          if [[ -n "$run_id" && ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo 'baseline_run_id must contain decimal digits only' >&2
+            exit 2
+          fi
+          if [[ -n "$run_id" ]]; then
+            lookup_status=manual-run-requested
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            candidates=''
+            if candidates="$(gh api --method GET \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/test262.yml/runs" \
+              -f "branch=$GITHUB_REF_NAME" -f event=push -f status=completed -F per_page=100 \
+              --jq '.workflow_runs[] | select(.conclusion == "success") | [.head_sha, (.id | tostring)] | @tsv')"; then
+              lookup_status=no-successful-ancestor-with-artifact
+            else
+              lookup_status=workflow-runs-api-error
+            fi
+            while IFS=$'\t' read -r candidate_sha candidate_id; do
+              [[ -n "$candidate_sha" && -n "$candidate_id" ]] || continue
+              [[ "$lookup_status" != workflow-runs-api-error ]] || break
+              if ! git merge-base --is-ancestor "$candidate_sha" "$GITHUB_SHA"; then
+                continue
+              fi
+              if ! has_report="$(gh api --method GET \
+                "repos/$GITHUB_REPOSITORY/actions/runs/$candidate_id/artifacts" -F per_page=100 \
+                --jq 'any(.artifacts[]; .name == "test262-summary" and (.expired | not))')"; then
+                lookup_status=artifacts-api-error
+                break
+              fi
+              if [[ "$has_report" == true ]]; then
+                run_id="$candidate_id"
+                lookup_status=selected-successful-ancestor
+                break
+              fi
+            done <<< "$candidates"
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "lookup_status=$lookup_status" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        if: always()
+        with:
+          pattern: test262-shard-*
+          path: target/test262-shards
+          merge-multiple: false
+      - name: Download optional comparison report
+        if: always() && steps.baseline.outputs.run_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: test262-summary
+          run-id: ${{ steps.baseline.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: target/test262-baseline
+      - name: Verify shard artifacts and write summary
+        id: summarize
+        if: always() && needs.prepare.result == 'success' && needs.build.result == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline_args=()
+          if [[ -f target/test262-baseline/report.json ]]; then
+            baseline_args+=(--baseline target/test262-baseline/report.json)
+          fi
+          python3 scripts/test262-report.py \
+            --manifest target/test262-manifest \
+            --shard-root target/test262-shards \
+            --shard-count "${{ needs.prepare.outputs.shard_count }}" \
+            --provenance target/test262-cli/provenance.json \
+            --binary target/test262-cli/ferroscript \
+            --source-revision "$GITHUB_SHA" \
+            --output-json target/test262-summary/report.json \
+            --output-markdown target/test262-summary/report.md \
+            "${baseline_args[@]}" \
+            --fail-incomplete
+      - name: Record selected baseline run ID
+        if: always() && steps.baseline.outputs.run_id != '' && hashFiles('target/test262-summary/report.json') != ''
+        shell: bash
+        env:
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          report_path = Path('target/test262-summary/report.json')
+          report = json.loads(report_path.read_text())
+          report['comparison_run_id'] = int(os.environ['BASELINE_RUN_ID'])
+          report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+          with Path('target/test262-summary/report.md').open('a') as summary:
+              summary.write(f"\nBaseline workflow run: #{os.environ['BASELINE_RUN_ID']}.\n")
+          PY
+      - name: Report unavailable build or inventory as incomplete
+        if: always() && (needs.prepare.result != 'success' || needs.build.result != 'success' || hashFiles('target/test262-summary/report.json') == '')
+        shell: bash
+        run: |
+          mkdir -p target/test262-summary
+          cat > target/test262-summary/report.json <<EOF
+          {"schema":1,"complete":false,"source_revision":"$GITHUB_SHA","expected_variants":null,"observed_variants":0,"missing_variants":null,"errors":["inventory preparation, shared binary build, or artifact validation failed before a verified aggregate could be produced"]}
+          EOF
+          cat > target/test262-summary/report.md <<EOF
+          # FerroScript Test262
+
+          **INCOMPLETE — no verified aggregate was produced.**
+
+          Source: \`$GITHUB_SHA\`. Inventory preparation: \`${{ needs.prepare.result }}\`. Shared binary build: \`${{ needs.build.result }}\`.
+
+          No complete verified aggregate was produced, so this run makes no pass-rate claim.
+          EOF
+      - name: Record unavailable requested comparison
+        if: always() && (steps.baseline.outputs.run_id != '' || github.event_name == 'push') && hashFiles('target/test262-baseline/report.json') == '' && hashFiles('target/test262-summary/report.json') != ''
+        shell: bash
+        env:
+          BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          BASELINE_LOOKUP_STATUS: ${{ steps.baseline.outputs.lookup_status }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          run_id = os.environ['BASELINE_RUN_ID']
+          if run_id:
+              reason = f"requested baseline run {run_id} has no accessible summary artifact (missing, expired, or download failed)"
+          else:
+              reason = (f"no verified successful ancestor push report was selected for parent commit "
+                        f"{os.environ['EVENT_BEFORE']} (lookup: {os.environ['BASELINE_LOOKUP_STATUS']})")
+          report_path = Path('target/test262-summary/report.json')
+          report = json.loads(report_path.read_text())
+          report['comparison'] = {'comparable': False, 'reason': reason}
+          report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+          with Path('target/test262-summary/report.md').open('a') as summary:
+              summary.write(f'\n## Commit comparison\n\nComparison unavailable: {reason}.\n')
+          PY
+      - name: Add readable report to job summary
+        if: always() && hashFiles('target/test262-summary/report.md') != ''
+        run: cat target/test262-summary/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && hashFiles('target/test262-summary/report.json') != ''
+        with:
+          name: test262-summary
+          path: target/test262-summary/**
+          if-no-files-found: error
+          retention-days: 90

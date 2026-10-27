@@ -1,0 +1,290 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/test262-report.py'
+SPEC = importlib.util.spec_from_file_location('test262_report', SCRIPT)
+test262_report = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(test262_report)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class ReportFixture:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.manifest = self.root / 'manifest'
+        self.manifest.mkdir()
+        self.shards_root = self.root / 'shards'
+        self.shards_root.mkdir()
+        self.pin = {
+            'revision': 'abc123',
+            'archive_sha256': 'archive-hash',
+            'monkeyYaml_sha256': 'yaml-hash',
+            'parseTestRecord_sha256': 'parser-hash',
+        }
+        self.adapter = 'adapter-hash'
+        self.harness = {'assert.js': 'assert-hash'}
+        self.binary = self.root / 'ferroscript'
+        self.binary.write_bytes(b'one shared profile binary')
+        self.binary_hash = digest(self.binary.read_bytes())
+        self.provenance = self.root / 'provenance.json'
+        self.provenance.write_text(json.dumps({
+            'source_revision': 'source-commit',
+            'binary_sha256': self.binary_hash,
+            'profile': 'test262',
+            'rust_toolchain': '1.99.0',
+        }))
+        self.entries = self.make_entries()
+        self.write_manifest()
+        self.shard_dirs = [self.write_shard(index) for index in range(2)]
+
+    @staticmethod
+    def make_entries():
+        entries = []
+        counts = [0, 0]
+        candidate = 0
+        while min(counts) < 2:
+            path = f'language/sample-{candidate}.js'
+            bucket = test262_report.variant_shard(path, 2)
+            if counts[bucket] < 2:
+                entries.append({
+                    'path': path,
+                    'sha256': digest(path.encode()),
+                    'category': 'language/sample',
+                    'scope': 'core',
+                    'flags': [],
+                    'features': [],
+                    'negative': None,
+                    'variants': ['sloppy'],
+                })
+                counts[bucket] += 1
+            candidate += 1
+        return sorted(entries, key=lambda item: item['path'])
+
+    def write_snapshot(self, directory, output, name, data):
+        path = directory / name
+        if name.endswith('.json'):
+            path.write_text(json.dumps(data, sort_keys=True) + '\n')
+        else:
+            path.write_bytes(data)
+        return f'{output}/{name}', digest(path.read_bytes())
+
+    def write_manifest(self):
+        settings = {
+            'output': '/old/run/test262-manifest',
+            'inventory_only': True,
+            'engines': ['ferro'],
+            'adapter': 'structured',
+            'scopes': ['core'],
+            'sample_per_group': 0,
+            'seed': 'seed-v1',
+            'timeout': 90.0,
+            'group': [],
+            'path': [],
+            'jobs': 2,
+        }
+        hashes = {}
+        for name, content in [
+            ('runner.py', b'runner-v1'),
+            ('pin.json', json.dumps(self.pin, sort_keys=True).encode() + b'\n'),
+            ('test262_groups.py', b'groups-v1'),
+            ('inventory.jsonl', b'{"path":"sample"}\n'),
+            ('selection.json', json.dumps(self.entries, sort_keys=True).encode() + b'\n'),
+        ]:
+            (self.manifest / name).write_bytes(content)
+            hashes[f"{settings['output']}/{name}"] = digest(content)
+        report = {
+            'complete': True,
+            'pin': self.pin,
+            'settings': settings,
+            'hashes': hashes,
+            'adapter_sha256': self.adapter,
+            'harness_hashes': self.harness,
+            'selected_files': len(self.entries),
+            'selected_variants_per_engine': len(self.entries),
+            'inventory_metadata_errors': [],
+        }
+        (self.manifest / 'report.json').write_text(json.dumps(report))
+
+    def write_shard(self, index):
+        directory = self.shards_root / f'shard-{index}'
+        directory.mkdir()
+        output = f'/old/run/shard-{index}'
+        selection = [entry for entry in self.entries
+                     if test262_report.variant_shard(entry['path'], 2) == index]
+        rows = [{
+            'path': entry['path'],
+            'mode': mode,
+            'engine': 'ferro',
+            'source_sha256': entry['sha256'],
+            'scope': entry['scope'],
+            'negative': entry['negative'],
+            'status': 'pass',
+        } for entry in selection for mode in entry['variants']]
+        results = b''.join(json.dumps(row, sort_keys=True).encode() + b'\n' for row in rows)
+        (directory / 'results.jsonl').write_bytes(results)
+        hashes = {}
+        for name, content in [
+            ('runner.py', b'runner-v1'),
+            ('pin.json', json.dumps(self.pin, sort_keys=True).encode() + b'\n'),
+            ('test262_groups.py', b'groups-v1'),
+            ('selection.json', json.dumps(selection, sort_keys=True).encode() + b'\n'),
+        ]:
+            (directory / name).write_bytes(content)
+            hashes[f'{output}/{name}'] = digest(content)
+        hashes[f'{output}/inventory.jsonl'] = digest(b'{"path":"sample"}\n')
+        hashes['/old/run/bin/ferroscript'] = self.binary_hash
+        report = {
+            'complete': True,
+            'pin': self.pin,
+            'settings': {
+                'output': output,
+                'inventory_only': False,
+                'engines': ['ferro'],
+                'adapter': 'structured',
+                'scopes': ['core'],
+                'sample_per_group': 0,
+                'seed': 'seed-v1',
+                'timeout': 90.0,
+                'group': [],
+                'path': [],
+                'jobs': 2,
+                'shard_count': 2,
+                'shard_index': index,
+                'ferro': '/old/run/bin/ferroscript',
+            },
+            'hashes': hashes,
+            'adapter_sha256': self.adapter,
+            'harness_hashes': self.harness,
+            'selected_files': len(selection),
+            'selected_variants_per_engine': len(rows),
+            'results_sha256': digest(results),
+            'engines': {'ferro': {
+                'variants': len(rows),
+                'statuses': {'pass': len(rows)},
+            }},
+        }
+        (directory / 'report.json').write_text(json.dumps(report))
+        return directory
+
+    def aggregate(self, shards=None):
+        output = self.root / 'aggregate.json'
+        markdown = self.root / 'aggregate.md'
+        report = test262_report.aggregate(
+            self.manifest,
+            self.shard_dirs if shards is None else shards,
+            self.provenance,
+            self.binary,
+            'source-commit',
+            2,
+            output,
+            markdown,
+        )
+        return report, markdown.read_text()
+
+
+class Test262ReportTests(unittest.TestCase):
+    def test_complete_shards_are_aggregated_and_relocated_snapshots_verified(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            report, markdown = fixture.aggregate()
+            self.assertTrue(report['complete'])
+            self.assertEqual(report['expected_variants'], 4)
+            self.assertEqual(report['observed_variants'], 4)
+            self.assertEqual(report['statuses'], {'pass': 4})
+            self.assertIn('COMPLETE', markdown)
+
+    def test_zero_sampling_labels_only_selected_tests_when_manifest_is_scoped(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            manifest_report_path = fixture.manifest / 'report.json'
+            manifest_report = json.loads(manifest_report_path.read_text())
+            manifest_report['settings']['path'] = ['test/language/selected']
+            manifest_report_path.write_text(json.dumps(manifest_report))
+
+            _, markdown = fixture.aggregate()
+
+            self.assertIn('**Selection:** all selected tests (no sampling).', markdown)
+            self.assertNotIn('full pinned inventory', markdown)
+
+    def test_missing_shard_is_incomplete_and_missing_variants_are_not_passes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            only_one = [fixture.shard_dirs[0]]
+            report, markdown = fixture.aggregate(only_one)
+            self.assertFalse(report['complete'])
+            self.assertEqual(report['missing_shards'], [1])
+            self.assertEqual(report['observed_variants'], 2)
+            self.assertEqual(report['missing_variants'], 2)
+            self.assertIn('INCOMPLETE', markdown)
+
+    def test_corrupt_completed_results_are_rejected_as_a_missing_shard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            shard = fixture.shard_dirs[0]
+            with (shard / 'results.jsonl').open('ab') as output:
+                output.write(b'{corrupt}\n')
+            report, _ = fixture.aggregate()
+            self.assertFalse(report['complete'])
+            self.assertEqual(report['missing_shards'], [0])
+            self.assertTrue(any('checksum mismatch' in error for error in report['errors']))
+
+    def test_comparison_rejects_changed_archive_digest_and_harness(self):
+        base = {
+            'complete': True,
+            'test262_revision': 'pin-revision',
+            'archive_sha256': 'archive-a',
+            'selection_sha256': 'selection',
+            'adapter_sha256': 'adapter',
+            'harness_hashes': {'assert.js': 'harness-a'},
+            'timeout': 90,
+            'scopes': ['core'],
+            'sample_per_group': 1,
+            'seed': 'seed',
+            'statuses': {'pass': 1},
+        }
+        baseline = dict(base)
+        self.assertTrue(test262_report.compare_reports(base, baseline)['comparable'])
+        for field, changed in [('archive_sha256', 'archive-b'),
+                               ('harness_hashes', {'assert.js': 'harness-b'})]:
+            current = dict(base)
+            current[field] = changed
+            comparison = test262_report.compare_reports(current, baseline)
+            self.assertFalse(comparison['comparable'])
+            self.assertIn(field, comparison['reason'])
+
+    def test_manifest_cannot_claim_quickjs_rows_are_ferro(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            report_path = fixture.manifest / 'report.json'
+            report = json.loads(report_path.read_text())
+            report['settings']['engines'] = ['quickjs']
+            report_path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'Ferro only'):
+                test262_report.validate_manifest(fixture.manifest)
+
+    def test_file_all_pass_count_scales_by_variant_rows(self):
+        selection = [
+            {'path': f'language/many-{index}.js', 'variants': ['sloppy', 'strict']}
+            for index in range(5000)
+        ]
+        observed = {
+            (entry['path'], mode): {'status': 'pass'}
+            for entry in selection for mode in entry['variants']
+        }
+        self.assertEqual(
+            test262_report.count_files_with_all_pass(observed, selection), 5000)
+        observed[(selection[17]['path'], 'strict')] = {'status': 'runtime-failure'}
+        self.assertEqual(
+            test262_report.count_files_with_all_pass(observed, selection), 4999)
+
+
+if __name__ == '__main__':
+    unittest.main()
