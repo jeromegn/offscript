@@ -4291,6 +4291,26 @@ pub fn generate_module() -> WatModule {
             return this;
         }
 
+        fn Math_abs(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = ToNumber(first_argument_or_null(arguments));
+            let value: f64 = number.value;
+            if value < (0 as f64) { return new_number((0 as f64) - value); }
+            if value == (0 as f64) && ((1 as f64) / value) < (0 as f64) {
+                return new_number(0 as f64);
+            }
+            return number;
+        }
+
+        fn Math_sign(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = ToNumber(first_argument_or_null(arguments));
+            let value: f64 = number.value;
+            if value != value || value == (0 as f64) { return number; }
+            if value < (0 as f64) { return new_number(-1 as f64); }
+            return new_number(1 as f64);
+        }
+
         fn Math_floor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let target: anyref = first_argument_or_null(arguments);
             let number: Number = ToNumber(target);
@@ -10532,6 +10552,15 @@ pub fn generate_module() -> WatModule {
         fn setup_math_namespace() {
             let Math: anyref = create_object();
             declare_variable(global_scope as Scope, data!("Math"), Math, VARIABLE_CONST);
+
+            set_property(Math, data!("abs"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_abs, null), data!("abs"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("sign"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_sign, null), data!("sign"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(Math, data!("floor"),
                 create_property_function(global_scope as Scope, Math_floor, null));
