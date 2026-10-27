@@ -979,7 +979,19 @@ pub fn generate_module() -> WatModule {
                 else if ref_test!(inner, Number) { builtin = new_static_string(data!("Number"), 6); }
                 else if ref_test!(inner, String) || ref_test!(inner, StaticString) { builtin = new_static_string(data!("String"), 6); }
             }
-            let tag: anyref = get_property_value_sym(this, symbol_to_string_tag as Symbol);
+            // Get is specified on ToObject(this). Property lookup on primitive
+            // data properties can skip boxing, but an inherited getter must
+            // observe the boxed receiver mandated by the algorithm.
+            let tag: anyref = null;
+            let property: Nullable<Property> = get_property_sym(this, symbol_to_string_tag as Symbol);
+            if !ref_test!(property, null) {
+                let receiver: anyref = this;
+                let value: anyref = (property as Property).value;
+                if !is_object(this) && ref_test!(value, AccessorMethod) {
+                    if !ref_test!((value as AccessorMethod).get, null) { receiver = ToObject(this); }
+                }
+                tag = get_value_of_property(property, receiver);
+            }
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
             return add_strings(add_strings(create_string_from_array("[object "), ToString(builtin)), create_string_from_array("]"));
         }
@@ -9097,7 +9109,7 @@ pub fn generate_module() -> WatModule {
                 return get_property_value_str(target, key as String);
             }
 
-            if is_object(target) {
+            if is_object(target) || is_boolean(target) {
                 let converted_prop_name: anyref = ToPropertyKey(prop_name);
 
                 if ref_test!(converted_prop_name, Symbol) {
@@ -10757,6 +10769,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_own_prototype(target: anyref) -> anyref {
+             if is_boolean(target) { return global_boolean_prototype; }
              if ref_test!(target, Object) {
                 return (target as Object).own_prototype;
             } else if ref_test!(target, ArgumentsObject) {
