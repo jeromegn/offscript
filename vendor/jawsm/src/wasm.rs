@@ -11896,6 +11896,250 @@ pub fn generate_module() -> WatModule {
             return fs_bigint_sum_signed(left, right, 1 - right.negative);
         }
 
+        // Bitwise BigInt operations use infinite-width two's complement. An
+        // extra sign limb makes finite limb-wise operations equivalent; only
+        // negative operands need a temporary two's-complement conversion.
+        fn fs_bigint_bitwise(left: BigInt, right: BigInt, operation: i32) -> BigInt {
+            let left_digits: I32Array = left.digits;
+            let right_digits: I32Array = right.digits;
+            let left_len: i32 = len!(left_digits);
+            let right_len: i32 = len!(right_digits);
+            let width: i32 = left_len;
+            if right_len > width { width = right_len; }
+            if width == 2147483647 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            width += 1;
+            let left_bits: I32Array = left_digits;
+            let right_bits: I32Array = right_digits;
+            if left.negative != 0 {
+                left_bits = [0; width];
+                array_copy(I32Array, I32Array, left_bits, 0, left_digits, 0, left_len);
+                let carry: i32 = 1;
+                let i: i32 = 0;
+                while i < width {
+                    let value: i32 = 0xffffff - left_bits[i] + carry;
+                    left_bits[i] = value & 0xffffff;
+                    carry = value >> 24;
+                    i += 1;
+                }
+            }
+            if right.negative != 0 {
+                right_bits = [0; width];
+                array_copy(I32Array, I32Array, right_bits, 0, right_digits, 0, right_len);
+                let carry: i32 = 1;
+                let i: i32 = 0;
+                while i < width {
+                    let value: i32 = 0xffffff - right_bits[i] + carry;
+                    right_bits[i] = value & 0xffffff;
+                    carry = value >> 24;
+                    i += 1;
+                }
+            }
+            let result: I32Array = [0; width];
+            let i: i32 = 0;
+            while i < width {
+                let a: i32 = 0;
+                let b: i32 = 0;
+                if i < len!(left_bits) { a = left_bits[i]; }
+                if i < len!(right_bits) { b = right_bits[i]; }
+                if operation == 0 { result[i] = a & b; }
+                else if operation == 1 { result[i] = a | b; }
+                else { result[i] = a ^ b; }
+                i += 1;
+            }
+            let negative: i32 = 0;
+            if (result[width - 1] & 0x800000) != 0 {
+                negative = 1;
+                let carry: i32 = 1;
+                let j: i32 = 0;
+                while j < width {
+                    let value: i32 = 0xffffff - result[j] + carry;
+                    result[j] = value & 0xffffff;
+                    carry = value >> 24;
+                    j += 1;
+                }
+            }
+            let used: i32 = width;
+            while used > 0 {
+                if result[used - 1] != 0 { break; }
+                used -= 1;
+            }
+            if used == 0 { return fs_zero_bigint; }
+            let digits: I32Array = result;
+            if used != width {
+                digits = [0; used];
+                array_copy(I32Array, I32Array, digits, 0, result, 0, used);
+            }
+            return BigInt { negative: negative, digits: digits };
+        }
+
+        fn fs_bigint_not(value: BigInt) -> BigInt {
+            let digits: I32Array = value.digits;
+            if len!(digits) == 0 { return fs_negative_one_bigint; }
+            let negative: BigInt = BigInt {
+                negative: 1 - value.negative,
+                digits: value.digits,
+            };
+            return fs_bigint_sub(negative, fs_one_bigint);
+        }
+
+        // BigInt shifts are magnitude shifts with arithmetic rounding for a
+        // negative right operand. A huge right shift saturates to 0 or -1.
+        // I32Array lengths and indices are represented as signed i32 throughout
+        // the runtime, so no BigInt magnitude may exceed i32::MAX limbs. Check
+        // the exact required length in i64 before allocating; larger results
+        // produce RangeError instead of wrapping the array length negative.
+        fn fs_bigint_shift(value: BigInt, shift: BigInt, left_shift: i32) -> BigInt {
+            let value_digits: I32Array = value.digits;
+            let value_len: i32 = len!(value_digits);
+            if value_len == 0 { return fs_zero_bigint; }
+            let shift_digits: I32Array = shift.digits;
+            let shift_len: i32 = len!(shift_digits);
+            let shift_left: i32 = left_shift ^ shift.negative;
+            let count: i32 = 0;
+            let too_large: i32 = 0;
+            if shift_len == 1 { count = shift_digits[0]; }
+            else if shift_len == 2 {
+                if shift_digits[1] <= 127 {
+                    count = shift_digits[1] * 0x1000000 + shift_digits[0];
+                } else { too_large = 1; }
+            } else if shift_len > 2 { too_large = 1; }
+            if too_large != 0 {
+                if shift_left != 0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+                }
+                if value.negative != 0 { return fs_negative_one_bigint; }
+                return fs_zero_bigint;
+            }
+            if count == 0 { return value; }
+            let limb_shift: i32 = count / 24;
+            let bit_shift: i32 = count % 24;
+            if shift_left != 0 {
+                let carry_limb: i32 = 0;
+                if bit_shift != 0 {
+                    if value_digits[value_len - 1] >= (1 << (24 - bit_shift)) {
+                        carry_limb = 1;
+                    }
+                }
+                let result_limbs: i64 = (value_len as i64) + (limb_shift as i64) + (carry_limb as i64);
+                if result_limbs > 2147483647 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+                }
+                let capacity: i32 = result_limbs as i32;
+                let result: I32Array = [0; capacity];
+                let factor: i64 = (1 as i64) << (bit_shift as i64);
+                let left_carry: i64 = 0;
+                let i: i32 = 0;
+                while i < value_len {
+                    let shifted: i64 = (value_digits[i] as i64) * factor + left_carry;
+                    result[i + limb_shift] = (shifted & 0xffffff) as i32;
+                    left_carry = shifted >> 24;
+                    i += 1;
+                }
+                if left_carry != 0 { result[value_len + limb_shift] = left_carry as i32; }
+                let used: i32 = capacity;
+                while used > 0 {
+                    if result[used - 1] != 0 { break; }
+                    used -= 1;
+                }
+                if used == 0 { return fs_zero_bigint; }
+                let digits: I32Array = result;
+                if used != capacity {
+                    digits = [0; used];
+                    array_copy(I32Array, I32Array, digits, 0, result, 0, used);
+                }
+                return BigInt { negative: value.negative, digits: digits };
+            }
+            if limb_shift >= value_len {
+                if value.negative != 0 { return fs_negative_one_bigint; }
+                return fs_zero_bigint;
+            }
+            let output_len: i32 = value_len - limb_shift;
+            if output_len == 2147483647 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            let capacity: i32 = output_len + 1;
+            let result: I32Array = [0; capacity];
+            let right_carry: i32 = 0;
+            let i: i32 = value_len - 1;
+            while i >= limb_shift {
+                let destination: i32 = i - limb_shift;
+                if bit_shift == 0 { result[destination] = value_digits[i]; }
+                else {
+                    result[destination] = (value_digits[i] >> bit_shift) | (right_carry << (24 - bit_shift));
+                    right_carry = value_digits[i] & ((1 << bit_shift) - 1);
+                }
+                i -= 1;
+            }
+            let discarded: i32 = 0;
+            let j: i32 = 0;
+            while j < limb_shift {
+                if value_digits[j] != 0 { discarded = 1; break; }
+                j += 1;
+            }
+            if bit_shift != 0 {
+                if (value_digits[limb_shift] & ((1 << bit_shift) - 1)) != 0 { discarded = 1; }
+            }
+            if value.negative != 0 && discarded != 0 {
+                let add_carry: i32 = 1;
+                let k: i32 = 0;
+                while k < output_len && add_carry != 0 {
+                    let sum: i32 = result[k] + add_carry;
+                    result[k] = sum & 0xffffff;
+                    add_carry = sum >> 24;
+                    k += 1;
+                }
+                if add_carry != 0 { result[output_len] = add_carry; }
+            }
+            let used: i32 = capacity;
+            while used > 0 {
+                if result[used - 1] != 0 { break; }
+                used -= 1;
+            }
+            if used == 0 { return fs_zero_bigint; }
+            let digits: I32Array = result;
+            if used != capacity {
+                digits = [0; used];
+                array_copy(I32Array, I32Array, digits, 0, result, 0, used);
+            }
+            return BigInt { negative: value.negative, digits: digits };
+        }
+
+        fn fs_bitwise(left: anyref, right: anyref, operation: i32) -> anyref {
+            left = ToNumeric(left);
+            right = ToNumeric(right);
+            if ref_test!(left, BigInt) && ref_test!(right, BigInt) {
+                if operation <= 2 {
+                    return fs_bigint_bitwise(left as BigInt, right as BigInt, operation);
+                }
+                if operation == 3 { return fs_bigint_shift(left as BigInt, right as BigInt, 1); }
+                if operation == 4 { return fs_bigint_shift(left as BigInt, right as BigInt, 0); }
+                let error: anyref = create_error(data!("TypeError"), create_string_from_array("BigInt unsigned right shift is not allowed"));
+                throw!(JSException, error);
+            }
+            if ref_test!(left, Number) && ref_test!(right, Number) {
+                let a: i32 = ToInt32(left);
+                let b: i32 = ToInt32(right);
+                let result: i32;
+                if operation == 0 { result = a & b; }
+                else if operation == 1 { result = a | b; }
+                else if operation == 2 { result = a ^ b; }
+                else if operation == 3 { result = a << (b & 31); }
+                else if operation == 4 { result = a >> (b & 31); }
+                else if operation == 5 {
+                    let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
+                    let unsigned: i64 = (a as i64) & mask;
+                    let count: i64 = (b & 31) as i64;
+                    return new_number((unsigned >> count) as f64);
+                }
+                else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid bitwise operation"))); }
+                return new_number(result as f64);
+            }
+            let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types"));
+            throw!(JSException, error);
+        }
+
         fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {
             let a: I32Array = left.digits;
             let b: I32Array = right.digits;

@@ -1274,6 +1274,19 @@ impl WasmTranslator {
             BinaryOp::Bitwise(bitwise_op) => {
                 use boa_ast::expression::operator::binary::BitwiseOp;
                 let operation = match bitwise_op {
+                    BitwiseOp::And => 0,
+                    BitwiseOp::Or => 1,
+                    BitwiseOp::Xor => 2,
+                    BitwiseOp::Shl => 3,
+                    BitwiseOp::Shr => 4,
+                    BitwiseOp::UShr => 5,
+                };
+                // Evaluate both operands before coercing either. A right-hand
+                // getter/call can change what the left operand's valueOf sees.
+                let lhs = self.current_function().add_local("$bit_lhs", WasmType::Anyref);
+                let rhs = self.current_function().add_local("$bit_rhs", WasmType::Anyref);
+                let output = self.current_function().add_local("$bit_result", WasmType::Anyref);
+                let number_operation = match bitwise_op {
                     BitwiseOp::And => W::I32And,
                     BitwiseOp::Or => W::I32Or,
                     BitwiseOp::Xor => W::I32Xor,
@@ -1281,27 +1294,40 @@ impl WasmTranslator {
                     BitwiseOp::Shr => W::I32ShrS,
                     BitwiseOp::UShr => W::I32ShrU,
                 };
-                let conversion = if matches!(bitwise_op, BitwiseOp::UShr) {
+                let number_conversion = if matches!(bitwise_op, BitwiseOp::UShr) {
                     W::F64ConvertI32U
                 } else {
                     W::F64ConvertI32S
                 };
-                // Evaluate both operands before coercing either. A right-hand
-                // getter/call can change what the left operand's valueOf sees.
-                let lhs = self.current_function().add_local("$bit_lhs", WasmType::Anyref);
-                let rhs = self.current_function().add_local("$bit_rhs", WasmType::Anyref);
+                let mut number_path = vec![
+                    W::local_get(&lhs),
+                    W::call("$ToInt32"),
+                    W::local_get(&rhs),
+                    W::call("$ToInt32"),
+                    number_operation,
+                    number_conversion,
+                    W::call("$new_number"),
+                ];
+                number_path.push(W::local_set(&output));
+                let bigint_path = vec![
+                    W::local_get(&lhs),
+                    W::local_get(&rhs),
+                    W::i32_const(operation),
+                    W::call("$fs_bitwise"),
+                    W::local_set(&output),
+                ];
                 vec![
                     ..self.translate_expression(binary.lhs(), true),
                     W::local_set(&lhs),
                     ..self.translate_expression(binary.rhs(), true),
                     W::local_set(&rhs),
                     W::local_get(&lhs),
-                    W::call("$ToInt32"),
+                    W::ref_test(WasmType::r#ref("$Number")),
                     W::local_get(&rhs),
-                    W::call("$ToInt32"),
-                    operation,
-                    conversion,
-                    W::call("$new_number"),
+                    W::ref_test(WasmType::r#ref("$Number")),
+                    W::I32And,
+                    W::r#if(number_path, Some(bigint_path)),
+                    W::local_get(&output),
                 ]
             }
             BinaryOp::Relational(relational_op) => {
@@ -2894,23 +2920,70 @@ impl WasmTranslator {
                 let rhs = self.current_function().add_local("$rhs", WasmType::Anyref);
                 result.extend(self.translate_expression(assign.rhs(), true));
                 result.push(W::local_set(&rhs));
-                let bitwise = matches!(assign.op(), AssignOp::Xor | AssignOp::Shl | AssignOp::Shr | AssignOp::Ushr | AssignOp::And | AssignOp::Or);
-                result.push(W::local_get(&value));
-                if bitwise { result.push(W::call("$ToInt32")); }
-                result.push(W::local_get(&rhs));
-                if bitwise { result.push(W::call("$ToInt32")); }
-                result.push(match assign.op() {
-                    AssignOp::Add => W::call("$add"), AssignOp::Sub => W::call("$sub"),
-                    AssignOp::Mul => W::call("$mul"), AssignOp::Div => W::call("$div"),
-                    AssignOp::Mod => W::call("$mod_op"),
-                    AssignOp::And => W::I32And, AssignOp::Or => W::I32Or,
-                    AssignOp::Xor => W::I32Xor, AssignOp::Shl => W::I32Shl,
-                    AssignOp::Shr => W::I32ShrS, AssignOp::Ushr => W::I32ShrU,
-                    _ => todo!("assignment operator {:?}", assign.op()),
-                });
-                if bitwise {
-                    result.push(if matches!(assign.op(), AssignOp::Ushr) { W::F64ConvertI32U } else { W::F64ConvertI32S });
-                    result.push(W::call("$new_number"));
+                let bitwise_op = match assign.op() {
+                    AssignOp::And => Some(0),
+                    AssignOp::Or => Some(1),
+                    AssignOp::Xor => Some(2),
+                    AssignOp::Shl => Some(3),
+                    AssignOp::Shr => Some(4),
+                    AssignOp::Ushr => Some(5),
+                    _ => None,
+                };
+                if let Some(operation) = bitwise_op {
+                    let computed = self.current_function().add_local("$bitwise_result", WasmType::Anyref);
+                    let number_operation = match assign.op() {
+                        AssignOp::And => W::I32And,
+                        AssignOp::Or => W::I32Or,
+                        AssignOp::Xor => W::I32Xor,
+                        AssignOp::Shl => W::I32Shl,
+                        AssignOp::Shr => W::I32ShrS,
+                        AssignOp::Ushr => W::I32ShrU,
+                        _ => unreachable!(),
+                    };
+                    let number_conversion = if matches!(assign.op(), AssignOp::Ushr) {
+                        W::F64ConvertI32U
+                    } else {
+                        W::F64ConvertI32S
+                    };
+                    let mut number_path = vec![
+                        W::local_get(&value),
+                        W::call("$ToInt32"),
+                        W::local_get(&rhs),
+                        W::call("$ToInt32"),
+                        number_operation,
+                        number_conversion,
+                        W::call("$new_number"),
+                    ];
+                    number_path.push(W::local_set(&computed));
+                    let bigint_path = vec![
+                        W::local_get(&value),
+                        W::local_get(&rhs),
+                        W::i32_const(operation),
+                        W::call("$fs_bitwise"),
+                        W::local_set(&computed),
+                    ];
+                    result.extend([
+                        W::local_get(&value),
+                        W::ref_test(WasmType::r#ref("$Number")),
+                        W::local_get(&rhs),
+                        W::ref_test(WasmType::r#ref("$Number")),
+                        W::I32And,
+                        W::r#if(number_path, Some(bigint_path)),
+                        W::local_get(&computed),
+                    ]);
+                } else {
+                    result.extend([
+                        W::local_get(&value),
+                        W::local_get(&rhs),
+                        W::call(match assign.op() {
+                            AssignOp::Add => "$add",
+                            AssignOp::Sub => "$sub",
+                            AssignOp::Mul => "$mul",
+                            AssignOp::Div => "$div",
+                            AssignOp::Mod => "$mod_op",
+                            _ => todo!("assignment operator {:?}", assign.op()),
+                        }),
+                    ]);
                 }
                 result.push(W::local_set(&value));
                 result.extend(write);
@@ -2972,10 +3045,50 @@ impl WasmTranslator {
                 UnaryOp::Minus => instructions.push(W::call("$op_minus")),
                 UnaryOp::Plus => instructions.push(W::call("$ToNumber")),
                 UnaryOp::Not => instructions.push(W::call("$logical_not")),
-                UnaryOp::Tilde => instructions.extend([
-                    W::call("$ToInt32"), W::i32_const(-1), W::I32Xor,
-                    W::F64ConvertI32S, W::call("$new_number"),
-                ]),
+                UnaryOp::Tilde => {
+                    let operand = self.current_function().add_local("$bit_not_operand", WasmType::Anyref);
+                    let numeric = self.current_function().add_local("$bit_not", WasmType::Anyref);
+                    let output = self.current_function().add_local("$bit_not_result", WasmType::Anyref);
+                    instructions.push(W::local_set(&operand));
+                    let mut number_path = vec![
+                        W::local_get(&operand),
+                        W::call("$ToInt32"),
+                        W::i32_const(-1),
+                        W::I32Xor,
+                        W::F64ConvertI32S,
+                        W::call("$new_number"),
+                    ];
+                    number_path.push(W::local_set(&output));
+                    let mut bigint_path = vec![
+                        W::local_get(&numeric),
+                        W::ref_cast(WasmType::r#ref("$BigInt")),
+                        W::call("$fs_bigint_not"),
+                    ];
+                    bigint_path.push(W::local_set(&output));
+                    let mut number_numeric_path = vec![
+                        W::local_get(&numeric),
+                        W::call("$ToInt32"),
+                        W::i32_const(-1),
+                        W::I32Xor,
+                        W::F64ConvertI32S,
+                        W::call("$new_number"),
+                    ];
+                    number_numeric_path.push(W::local_set(&output));
+                    let numeric_path = vec![
+                        W::local_get(&operand),
+                        W::call("$ToNumeric"),
+                        W::local_set(&numeric),
+                        W::local_get(&numeric),
+                        W::ref_test(WasmType::r#ref("$BigInt")),
+                        W::r#if(bigint_path, Some(number_numeric_path)),
+                    ];
+                    instructions.extend([
+                        W::local_get(&operand),
+                        W::ref_test(WasmType::r#ref("$Number")),
+                        W::r#if(number_path, Some(numeric_path)),
+                        W::local_get(&output),
+                    ]);
+                }
                 UnaryOp::TypeOf => unreachable!(),
                 UnaryOp::Delete => unreachable!(),
                 UnaryOp::Void => instructions.extend([W::Drop, W::ref_null_any()]),

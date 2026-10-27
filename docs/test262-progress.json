@@ -11227,7 +11227,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "72c2147826c2c73875b3da986a1a238d3d79239f",
     "source_commit": "3f7227fd71ffb2d40f34080269af4e03749dc0ee"
   },
   {
@@ -11256,8 +11256,8 @@
       "pass": 16
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "72c2147826c2c73875b3da986a1a238d3d79239f",
+    "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
   },
   {
     "id": "e307361017ab55d621465de1c2b3f6b8d266d774bd2f25d5f3a963cd2ed99544",
@@ -11285,7 +11285,7 @@
       "runtime-failure": 8
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "72c2147826c2c73875b3da986a1a238d3d79239f",
     "source_commit": "3f7227fd71ffb2d40f34080269af4e03749dc0ee"
   },
   {
@@ -11314,6 +11314,128 @@
       "pass": 8
     },
     "files_all_variants_pass": 4,
+    "introducing_commit": "72c2147826c2c73875b3da986a1a238d3d79239f",
+    "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
+  },
+  {
+    "id": "e649464fed7c8d5f315386adc10969e30d3516781b63da977baaf0b4201d2972",
+    "label": "Bitwise operator sample before",
+    "reference_only": false,
+    "source_revision": "72c2147826c2c73875b3da986a1a238d3d79239f",
+    "recorded_utc": "2026-10-27T16:37:10.576088+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d1edc7813bb67b14310ca360883f13d92856a4c1254e74caa4b869a06ed7625e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bitwise-sample-before-72c2147",
+    "binary_sha256": "1588af75a0f46ca304905ed55b27744a2ac92ba24763e271d2041e2d7ffa74cb",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "pass": 46,
+      "runtime-failure": 8,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 46,
+      "runtime-failure": 8,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 23,
+    "introducing_commit": null,
+    "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
+  },
+  {
+    "id": "c1193091dc8de0009f6e9fb84f45bfeca3ce35e95f9749bf6eaaf62cb681d490",
+    "label": "Bitwise operator sample after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:37:16.861739+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d1edc7813bb67b14310ca360883f13d92856a4c1254e74caa4b869a06ed7625e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bitwise-sample-after-72c2147",
+    "binary_sha256": "3b7afb2ca987aa4b5f1cfc748bd9b9cbe7bbed95686e6944325baa93119d0e61",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "pass": 54,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 54,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 27,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "a3a15ae4453f2fe3c16a780ed2a4982b9ed2366eed2f8e3c24e141b06494782e",
+    "label": "BigInt bitwise focused before",
+    "reference_only": false,
+    "source_revision": "72c2147826c2c73875b3da986a1a238d3d79239f",
+    "recorded_utc": "2026-10-27T16:37:24.356762+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "09d52749146d5c9ff0e533200583ce53af5c68d0b480c2aeed085f65ac213f37",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-bitwise-before-72c2147",
+    "binary_sha256": "1588af75a0f46ca304905ed55b27744a2ac92ba24763e271d2041e2d7ffa74cb",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "runtime-failure": 4
+    },
+    "positive": {
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "72c2147826c2c73875b3da986a1a238d3d79239f"
+  },
+  {
+    "id": "a249051253230ad73da8baba8cd18a0b64a56ccb3e8902a3fdef4109ce0c357f",
+    "label": "BigInt bitwise focused after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:37:31.210474+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "09d52749146d5c9ff0e533200583ce53af5c68d0b480c2aeed085f65ac213f37",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-bitwise-after-72c2147",
+    "binary_sha256": "3b7afb2ca987aa4b5f1cfc748bd9b9cbe7bbed95686e6944325baa93119d0e61",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
     "introducing_commit": null,
     "source_commit": null
   }
