@@ -2447,6 +2447,15 @@ pub fn generate_module() -> WatModule {
             return operator_in(second_argument_or_null(arguments), first_argument_or_null(arguments));
         }
 
+        fn Reflect_deleteProperty(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.deleteProperty requires an object")));
+            }
+            return fs_delete_property_raw(target, second_argument_or_null(arguments));
+        }
+
         // Ordinary [[Set]] with an explicit receiver. Returning a status here
         // keeps Reflect.set independent of the caller's strict mode, while
         // setter and key-conversion exceptions propagate normally.
@@ -9105,19 +9114,26 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_delete_property_value(target: anyref, input_key: anyref) -> i31ref {
+            let result: i31ref = fs_delete_property_raw(target, input_key);
+            return fs_delete_result(result as i32);
+        }
+
+        // Report the deletion status independently of the caller's strictness.
+        // Reflect.deleteProperty returns false; the delete operator may throw.
+        fn fs_delete_property_raw(target: anyref, input_key: anyref) -> i31ref {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
             let key: anyref = ToPropertyKey(input_key);
             if ref_test!(target, Object) && ref_test!(key, String) {
                 if !ref_test!(fs_string_exotic_property(target as Object, key as String), null) {
-                    return fs_delete_result(0);
+                    return 0 as i31ref;
                 }
             }
             if fs_is_uint8array(target) && ref_test!(key, String) {
                 let typed_index: i64 = fs_uint8array_index_key(key as String);
                 if typed_index != (-1 as i64) {
-                    if fs_uint8array_valid_index(fs_uint8array_record(target), typed_index) { return fs_delete_result(0); }
+                    if fs_uint8array_valid_index(fs_uint8array_record(target), typed_index) { return 0 as i31ref; }
                     return 1 as i31ref;
                 }
             }
@@ -9134,7 +9150,7 @@ pub fn generate_module() -> WatModule {
                 size = cold.sym_size;
                 while i < size {
                     if entries[i].key == key as Symbol {
-                        if entries[i].value.flags & PROPERTY_CONFIGURABLE == 0 { return fs_delete_result(0); }
+                        if entries[i].value.flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
                         while i + 1 < size { entries[i] = entries[i + 1]; i += 1; }
                         entries[size - 1] = null;
                         cold.sym_size = size - 1;
@@ -9147,24 +9163,22 @@ pub fn generate_module() -> WatModule {
             let name: String = key as String;
             let mut offset: i32 = get_data_offset_str(name.data);
             if ref_test!(target, Array) || is_a_string(target) {
-                if offset == data!("length") { return fs_delete_result(0); }
-                let index: f64 = ToNumber(name).value;
+                if offset == data!("length") { return 0 as i31ref; }
+                let index: i64 = fs_array_index_key(name);
                 let mut length: i32;
                 if ref_test!(target, Array) { length = (target as Array).length; }
                 else { length = ToString(target).length; }
-                if index >= 0.0 && index < length as f64 && index == floor!(index) {
-                    if are_strings_eq(ToString(new_number(index)), name) {
-                        if is_a_string(target) { return fs_delete_result(0); }
-                        let own: Nullable<Property> = get_own_property_str(target, name);
-                        if ref_test!(own, null) {
-                            let data: AnyrefArray = (target as Array).array;
-                            let hole: i31ref = 3 as i31ref;
-                            data[index as i32] = hole;
-                            return 1 as i31ref;
-                        }
-                        // Descriptor-backed indices must obey configurable and
-                        // remove the map entry using the general path below.
+                if index >= (0 as i64) && index < (length as i64) {
+                    if is_a_string(target) { return 0 as i31ref; }
+                    let own: Nullable<Property> = get_own_property_str(target, name);
+                    if ref_test!(own, null) {
+                        let data: AnyrefArray = (target as Array).array;
+                        let hole: i31ref = 3 as i31ref;
+                        data[index as i32] = hole;
+                        return 1 as i31ref;
                     }
+                    // Descriptor-backed indices must obey configurable and
+                    // remove the map entry using the general path below.
                 }
             }
             if ref_test!(maybe_map, null) { return 1 as i31ref; }
@@ -9175,7 +9189,7 @@ pub fn generate_module() -> WatModule {
             }
             let property: Nullable<Property> = propertymap_get(map, offset);
             if ref_test!(property, null) { return 1 as i31ref; }
-            if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 { return fs_delete_result(0); }
+            if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
             delete_property(target, offset);
             return 1 as i31ref;
         }
@@ -11722,6 +11736,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_has, null), data!("has"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
+            });
+            set_property(reflect, data!("deleteProperty"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_deleteProperty, null), data!("deleteProperty"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("preventExtensions"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
