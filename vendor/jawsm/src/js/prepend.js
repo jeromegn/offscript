@@ -297,14 +297,6 @@ Error.prototype.toString = function () {
     }
   });
 
-  let indexOf = createIncludesMethod(false);
-  Object.defineProperty(Array.prototype, "indexOf", {
-    value: function(searchElement /* , fromIndex = 0 */) {
-      var fromIndex = arguments.length > 1 ? arguments[1] : undefined;
-      return indexOf(this, searchElement, fromIndex);
-    }
-  });
-
   let findLast = createIterationFromLastMethod(0);
   Object.defineProperty(Array.prototype, "findLast", {
     value: function(callbackfn /* , that = undefined */) {
