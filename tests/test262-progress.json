@@ -6520,6 +6520,72 @@
         "pass": 32
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "4ce5fea9d657dc1ba3cb6ea0b39a18e3d01b67a891723b9d6b6bb232f56fcfbf",
+      "label": "String.lastIndexOf before",
+      "reference_only": false,
+      "source_revision": "ad0e9a3600df1849949bb9e1f88c3a8a53a3ab9f",
+      "recorded_utc": "2026-10-27T00:51:43.342063+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "1010b72b973d565bd1420e1c591bd0f1f365ea40ce70139d1c0b7e9f70b63fe2",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-last-index-before",
+      "binary_sha256": "2cd6e0279a18bab3d8d28220b1c912ba85cdefbef50c92e7ce127c1c1e1a0908",
+      "result_integrity": "sha256",
+      "files": 25,
+      "variants": 50,
+      "statuses": {
+        "runtime-failure": 42,
+        "compiler-crash": 1,
+        "adapter-protocol-failure": 3,
+        "pass": 4
+      },
+      "positive": {
+        "adapter-protocol-failure": 3,
+        "compiler-crash": 1,
+        "pass": 4,
+        "runtime-failure": 42
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "2b53ac540eb2dc68df70f0db065b59357e244b9c655fd6b07cf596fdf7ad13f2",
+      "label": "String.lastIndexOf",
+      "reference_only": false,
+      "source_revision": "a34b5de616f638aa842d4267b415cee2b8849589",
+      "recorded_utc": "2026-10-27T00:51:43.398069+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "1010b72b973d565bd1420e1c591bd0f1f365ea40ce70139d1c0b7e9f70b63fe2",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-string-last-index-final",
+      "binary_sha256": "2579871fe754a3106c3e55adf792fdc6dcb866ebde63d6a2ff668312c4e8d412",
+      "result_integrity": "sha256",
+      "files": 25,
+      "variants": 50,
+      "statuses": {
+        "pass": 44,
+        "runtime-failure": 2,
+        "compiler-crash": 1,
+        "adapter-protocol-failure": 3
+      },
+      "positive": {
+        "adapter-protocol-failure": 3,
+        "compiler-crash": 1,
+        "pass": 44,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 22
     }
   ]
 }

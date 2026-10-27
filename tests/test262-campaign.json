@@ -132,7 +132,8 @@
         "Math.sqrt builtin metadata and native Wasm square-root instruction",
         "String.concat with ordered coercion and exact-size UTF-16 output",
         "Math.log, pow and random builtin metadata and constructor rejection",
-        "eight immutable Math numeric constants with correct descriptors"
+        "eight immutable Math numeric constants with correct descriptors",
+        "String.lastIndexOf backward UTF-16 search with ordered coercion"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
