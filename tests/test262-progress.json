@@ -8653,6 +8653,35 @@
         "pass": 20
       },
       "files_all_variants_pass": 10
+    },
+    {
+      "id": "88286040dc352829a43ddaf8743d1f7db05f3ef8067b142c164449a73607d322",
+      "label": "Invalid Wasm classification",
+      "reference_only": false,
+      "source_revision": "8d46fdd7f36688bb0afa1d4d122a3bda6fd4a34b",
+      "recorded_utc": "2026-10-27T04:34:16.983522+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b3a39b453b6d2eb207a72097a7b7911150e4fccc847350968eaf1f56852e65c3",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "target/test262-invalid-wasm-classification",
+      "binary_sha256": "d55bd774325b613cb9f6e567ae70e99c5e712e090bcd5a4d947d314bf42a2bfd",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "compiler-crash": 1,
+        "compiler-failure": 1
+      },
+      "positive": {
+        "compiler-crash": 1,
+        "compiler-failure": 1
+      },
+      "files_all_variants_pass": 0
     }
   ]
 }
