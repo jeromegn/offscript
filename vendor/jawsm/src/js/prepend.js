@@ -90,6 +90,17 @@ Error.prototype.toString = function () {
     return result;
   };
 
+  // ArrayBuffer.slice needs an unforgeable brand check and bulk byte copies.
+  // Capture the intrinsic operations and well-known key before guest code can replace them.
+  const $ArrayBuffer = ArrayBuffer;
+  const $species = Symbol.species;
+  const call = Function.prototype.call;
+  const arrayBufferCopyBytes = JAWSM.ArrayBufferCopyBytes;
+  const arrayBufferByteLength = bind(
+    call,
+    Object.getOwnPropertyDescriptor($ArrayBuffer.prototype, 'byteLength').get
+  );
+
   // Copyright (c) 2014-2025 Denis Pushkarev
   // MIT license
   // From https://github.com/zloirock/core-js
@@ -704,5 +715,50 @@ Error.prototype.toString = function () {
       for (; k < len; k++) A[k] = k === actualIndex ? value : O[k];
       return A;
     }
+  });
+
+  // `ArrayBuffer.prototype.slice` method.
+  const arrayBufferSpeciesGetter = Object.getOwnPropertyDescriptor({
+    get [$species]() { return this; }
+  }, $species).get;
+  Object.defineProperty($ArrayBuffer, $species, {
+    configurable: true,
+    get: arrayBufferSpeciesGetter
+  });
+  const arrayBufferSlice = {
+    slice(start, end) {
+      var O = this;
+      var length = arrayBufferByteLength(O);
+      // Runtime byteLength reports detached buffers as zero, and currently
+      // exposes no separate detached-state check for this operation.
+      var relativeStart = start === undefined ? 0 : toIntegerOrInfinity(start);
+      var first = relativeStart === -Infinity ? 0 : relativeStart < 0 ? max(length + relativeStart, 0) : min(relativeStart, length);
+      var relativeEnd = end === undefined ? length : toIntegerOrInfinity(end);
+      var final = relativeEnd === -Infinity ? 0 : relativeEnd < 0 ? max(length + relativeEnd, 0) : min(relativeEnd, length);
+      var newLength = max(final - first, 0);
+      var C = O.constructor;
+      if (C === undefined) C = $ArrayBuffer;
+      else {
+        if (!isObject(C)) throw new $TypeError('ArrayBuffer constructor must be an object');
+        var species = C[$species];
+        C = species === undefined || species === null ? $ArrayBuffer : species;
+      }
+      if (!isCallable(C)) throw new $TypeError('ArrayBuffer species is not a constructor');
+      var target = new C(newLength);
+      if (target === O) throw new $TypeError('ArrayBuffer species returned the source buffer');
+      var targetLength = arrayBufferByteLength(target);
+      if (newLength > targetLength) throw new $TypeError('ArrayBuffer species result is too small');
+      var sourceLength = arrayBufferByteLength(O);
+      var copyLength = min(newLength, max(sourceLength - first, 0));
+      if (copyLength > 0) {
+        arrayBufferCopyBytes(O, first, target, 0, copyLength);
+      }
+      return target;
+    }
+  }.slice;
+  Object.defineProperty($ArrayBuffer.prototype, "slice", {
+    value: arrayBufferSlice,
+    writable: true,
+    configurable: true
   });
 })();

@@ -217,6 +217,7 @@
       "status": "partial",
       "implemented": [
         "Wasm GC-backed ArrayBuffer storage and initial DataView byte operations",
+        "ArrayBuffer slice and species for supported buffers, with guest Wasm bulk copying",
         "DataView signed and unsigned 16/32-bit integer reads and writes, with endian and resize checks",
         "DataView Float32/Float64 reads and writes with IEEE bit reinterpretation and endian support",
         "DataView BigInt64 and BigUint64 reads and writes with 64-bit wrapping and endian support",
@@ -232,7 +233,7 @@
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",
-        "ArrayBuffer slice and species",
+        "ArrayBuffer slice detachment and SharedArrayBuffer cases",
         "large sparse buffers and remaining binary semantics",
         "share Array Iterator prototype and next semantics with ordinary array iterators"
       ]

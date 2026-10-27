@@ -3868,6 +3868,44 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer receiver required")));
         }
 
+        fn fs_arraybuffer_copy_index(value: anyref) -> i32 {
+            if !ref_test!(value, Number) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer copy index must be a Number")));
+            }
+            let number: f64 = (value as Number).value;
+            if number < 0.0 || number > (2147483647 as f64) || number != floor!(number) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid ArrayBuffer copy index")));
+            }
+            return number as i32;
+        }
+
+        // Internal guest helper for ArrayBuffer.prototype.slice. Both byte
+        // ranges are validated before the Wasm array.copy operation, which
+        // defines overlap-safe semantics when source and target are identical.
+        fn JAWSM_ArrayBufferCopyBytes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if len!(arguments) < 5 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer copy arguments required")));
+            }
+            let source: ArrayBufferRecord = fs_arraybuffer_record(arguments[0]);
+            let source_start: i32 = fs_arraybuffer_copy_index(arguments[1]);
+            let target: ArrayBufferRecord = fs_arraybuffer_record(arguments[2]);
+            let target_start: i32 = fs_arraybuffer_copy_index(arguments[3]);
+            let count: i32 = fs_arraybuffer_copy_index(arguments[4]);
+            let source_bytes: ArrayBufferBytes = source.bytes;
+            let target_bytes: ArrayBufferBytes = target.bytes;
+            let source_length: i32 = len!(source_bytes);
+            let target_length: i32 = len!(target_bytes);
+            if source_start > source_length || count > source_length - source_start ||
+                target_start > target_length || count > target_length - target_start {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("ArrayBuffer copy range out of bounds")));
+            }
+            if count != 0 {
+                array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target_start, source_bytes, source_start, count);
+            }
+            return null;
+        }
+
         fn fs_dataview_record(value: anyref) -> DataViewRecord {
             if ref_test!(value, Object) {
                 let record: anyref = (value as Object).value;
@@ -14885,6 +14923,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_ToAbsoluteIndex, null));
             set_property(JAWSM, data!("ToString"),
                 create_property_function(global_scope as Scope, JAWSM_ToString, null));
+            set_property(JAWSM, data!("ArrayBufferCopyBytes"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayBufferCopyBytes, null));
         }
 
         fn setup_math_namespace() {
