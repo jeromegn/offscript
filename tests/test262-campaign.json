@@ -123,6 +123,7 @@
         "ordinary Number wrappers use the intrinsic prototype and inherit their constructor",
         "Symbol wrappers inherit the intrinsic constructor without consulting the mutable global binding",
         "String wrapper value methods, primitive length access and Object.prototype.valueOf boxing",
+        "String called with a Symbol uses its intrinsic descriptive string, while construction still throws",
         "String.raw with ordered coercion, lazy piece collection and UTF-16 bulk copies",
         "validated string numeric grammar, exact small-decimal path and single-rounding radix integer parsing",
         "global and Number.parseFloat share one builtin and parse decimal prefixes",

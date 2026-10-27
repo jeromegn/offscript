@@ -9936,6 +9936,116 @@
         "pass": 100
       },
       "files_all_variants_pass": 50
+    },
+    {
+      "id": "0a8ef57b0d24e2c5f2639edfc3ea0fa7e9981e47615af226da81dfd849805450",
+      "label": "String Symbol coercion before",
+      "reference_only": false,
+      "source_revision": "28cbfb06ccce9b47f81abd5ea3501fd79a6ac802",
+      "recorded_utc": "2026-10-27T15:41:30.179707+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "82c2ea953c258552414b65075301a445b5fe2dde4d705a4f1c98d4c55dd5e833",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-string-symbol-before-2ac00ed",
+      "binary_sha256": "2bf9bce6c983e250975dc07c53dc1102e646ab3b6ea56790f9f67685c0fb72d6",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "runtime-failure": 2
+      },
+      "positive": {
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "aa2b3b55e0f92970455f4097810c60d96fe324b16da9cadcfa155d6c267bd4cf",
+      "label": "String Symbol coercion after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:41:33.675439+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "82c2ea953c258552414b65075301a445b5fe2dde4d705a4f1c98d4c55dd5e833",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-string-symbol-after-28cbfb0",
+      "binary_sha256": "176346f72e142037cdee17eba050c52f6e730893347c430706a1f60eb9c70bdc",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "07b32362a678ce5e6faa71085c3bc7873c89825c515f3ed314dfbdded236bc1d",
+      "label": "String iterator prototype after Symbol coercion",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:41:36.922484+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b5a70d12a003e0fd0440a96f3e4f07cc6d6622151975fdfe81438c928f935157",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-stringiterator-after-symbol",
+      "binary_sha256": "176346f72e142037cdee17eba050c52f6e730893347c430706a1f60eb9c70bdc",
+      "result_integrity": "sha256",
+      "files": 7,
+      "variants": 14,
+      "statuses": {
+        "pass": 12,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 12,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "f135e74a50c5356cc16da8d20dfc12cb4cde60f6cf5bde9a32a9d7f0065abfad",
+      "label": "String iterator method after Symbol coercion",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:41:39.916612+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "f9dab426dbdd9baf97a54a611c387c2fe122f07b015bb2efff863b20a3327e84",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-string-iterator-method-after-symbol",
+      "binary_sha256": "176346f72e142037cdee17eba050c52f6e730893347c430706a1f60eb9c70bdc",
+      "result_integrity": "sha256",
+      "files": 6,
+      "variants": 12,
+      "statuses": {
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12
+      },
+      "files_all_variants_pass": 6
     }
   ]
 }

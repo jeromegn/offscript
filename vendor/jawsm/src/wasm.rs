@@ -5371,6 +5371,11 @@ pub fn generate_module() -> WatModule {
                 return new_static_string(data!(""), 0);
             }
             let arg: anyref = first_argument_or_null(arguments);
+            // String(symbol) uses SymbolDescriptiveString; construction and
+            // ordinary abstract ToString continue to reject Symbols.
+            if !is_new_target(meta) && ref_test!(arg, Symbol) {
+                return fs_symbol_descriptive_string(arg as Symbol);
+            }
             let str: String = ToString(arg);
 
             if is_new_target(meta) {
@@ -6668,16 +6673,17 @@ pub fn generate_module() -> WatModule {
             return value.description;
         }
 
-        fn Symbol_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            fs_require_call(meta);
-            let symbol: Symbol = fs_symbol_value(this);
-
+        fn fs_symbol_descriptive_string(symbol: Symbol) -> String {
             let description: String = create_empty_string();
             if !ref_test!(symbol.description, null) {
                 description = symbol.description as String;
             }
-
             return add_strings(add_strings(create_string_from_array("Symbol("), description), create_string_from_array(")"));
+        }
+
+        fn Symbol_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_symbol_descriptive_string(fs_symbol_value(this));
         }
 
         fn Symbol_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
