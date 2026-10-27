@@ -114,7 +114,8 @@
         "String includes, startsWith and endsWith with Symbol.match checks and UTF-16 positions",
         "String repeat, padStart and padEnd with UTF-16 bulk copying and conversion order",
         "Boolean wrapper internal values and prototype receiver validation",
-        "Math.abs and Math.sign with numeric coercion and signed zero"
+        "Math.abs and Math.sign with numeric coercion and signed zero",
+        "String substring, at and codePointAt with UTF-16 and coercion semantics"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

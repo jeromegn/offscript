@@ -4682,6 +4682,19 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("trimLeft"), Property { value: trim_start, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(object, data!("trimRight"), Property { value: trim_end, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
+            set_property(object, data!("substring"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_substring, null), data!("substring"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("at"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_at, null), data!("at"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("codePointAt"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_codePointAt, null), data!("codePointAt"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("valueOf"),
                 create_property_function(global_scope as Scope, String_valueOf, null));
 
@@ -5131,6 +5144,89 @@ pub fn generate_module() -> WatModule {
             let data: I32Array = text.data;
             let result: I32Array = [data[index as i32]];
             return create_string_from_array(result);
+        }
+
+        // Keep literal strings in their static representation where possible;
+        // only non-string receivers undergo observable ToString conversion.
+        fn fs_indexed_string_receiver(this: anyref) -> anyref {
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            if ref_test!(this, String) || ref_test!(this, StaticString) { return this; }
+            return ToString(this);
+        }
+
+        fn fs_indexed_integer(argument: anyref) -> f64 {
+            // ToIntegerOrInfinity(undefined) is zero, without a Number box.
+            if ref_test!(argument, null) { return 0.0; }
+            let value: f64 = ToNumber(argument).value;
+            if value != value { return 0.0; }
+            return trunc!(value);
+        }
+
+        fn fs_indexed_clamp(value: f64, length: i32) -> i32 {
+            if value <= 0.0 { return 0; }
+            if value >= (length as f64) { return length; }
+            return value as i32;
+        }
+
+        fn fs_indexed_slice(text: anyref, start: i32, end: i32, length: i32) -> anyref {
+            if start == 0 && end == length { return text; }
+            let count: i32 = end - start;
+            if count == 0 { return new_static_string(data!(""), 0); }
+            let output: I32Array = [0; count];
+            if ref_test!(text, String) {
+                let source: String = text as String;
+                array_copy(I32Array, I32Array, output, 0, source.data, start, count);
+            } else {
+                let i: i32 = 0;
+                while i < count {
+                    output[i] = fs_regex_string_code(text, start + i);
+                    i += 1;
+                }
+            }
+            return String { data: output, length: count };
+        }
+
+        fn String_substring(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let start: i32 = fs_indexed_clamp(fs_indexed_integer(first_argument_or_null(arguments)), length);
+            let end_argument: anyref = null;
+            if len!(arguments) > 1 { end_argument = arguments[1]; }
+            let end: i32 = length;
+            if !ref_test!(end_argument, null) { end = fs_indexed_clamp(fs_indexed_integer(end_argument), length); }
+            if start > end { let swap: i32 = start; start = end; end = swap; }
+            return fs_indexed_slice(text, start, end, length);
+        }
+
+        fn String_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let position: f64 = fs_indexed_integer(first_argument_or_null(arguments));
+            if position < 0.0 { position = (length as f64) + position; }
+            if position < 0.0 || position >= (length as f64) { return null; }
+            let index: i32 = position as i32;
+            return fs_indexed_slice(text, index, index + 1, length);
+        }
+
+        fn String_codePointAt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let length: i32 = fs_regex_string_length(text);
+            let position: f64 = fs_indexed_integer(first_argument_or_null(arguments));
+            if position < 0.0 || position >= (length as f64) { return null; }
+            let index: i32 = position as i32;
+            let code: i32 = fs_regex_string_code(text, index);
+            if code >= 0xd800 && code <= 0xdbff && index + 1 < length {
+                let second: i32 = fs_regex_string_code(text, index + 1);
+                if second >= 0xdc00 && second <= 0xdfff {
+                    code = 0x10000 + (code - 0xd800) * 1024 + second - 0xdc00;
+                }
+            }
+            return new_number(code as f64);
         }
 
         fn String_fromCharCode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
