@@ -13383,7 +13383,10 @@ pub fn generate_module() -> WatModule {
             let mut target_prototype: anyref = null;
             let mut prototype: anyref = null;
 
-            if ref_test!(target_prototype_anyref, Object) || ref_test!(target_prototype_anyref, ArgumentsObject) {
+            // Every ECMAScript object can be a constructor's `.prototype`,
+            // including Function.prototype itself, which is represented by a
+            // Function rather than the ordinary Object record.
+            if is_object(target_prototype_anyref) {
                 target_prototype = target_prototype_anyref;
             } else {
                 return 0 as i31ref;

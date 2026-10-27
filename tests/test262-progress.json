@@ -11667,6 +11667,91 @@
         "runtime-failure": 4
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "09a48caf9170665e7ab2861920854f3f094084097e1f4a326a611b08b7265337",
+      "label": "Promise catch with Function instanceof",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T19:06:31.650570+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "7256e1fbaa1cbc63f37daa9c8adb23aa1ff5bab5a8b3c40e6e1943208d5d2b83",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-catch-after-instanceof-3602027",
+      "binary_sha256": "b558e9962b4b716349f5d0331d2789df6c7bda119e8fa91f3d1fb715176253d7",
+      "result_integrity": "sha256",
+      "files": 14,
+      "variants": 28,
+      "statuses": {
+        "pass": 28
+      },
+      "positive": {
+        "pass": 28
+      },
+      "files_all_variants_pass": 14
+    },
+    {
+      "id": "0b8275c2b6d3da062b62caaecd2b87af3d085af725c01eebd5f5a91fe101cd92",
+      "label": "Instanceof sample before",
+      "reference_only": false,
+      "source_revision": "36020274b75d23fe1bba0ef064b227c35226f2db",
+      "recorded_utc": "2026-10-27T19:06:37.797856+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6421034bac49509681d462e8637b8676579b17a07f130813466c6b3de40b74ed",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-instanceof-before-3602027",
+      "binary_sha256": "cb2d1ca56838b2f9593919a769a5ba3f3da88bce043d75822612adcdb570a863",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 15,
+      "statuses": {
+        "runtime-failure": 10,
+        "pass": 5
+      },
+      "positive": {
+        "pass": 5,
+        "runtime-failure": 10
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "c1bf3d17c3d3a2ca25ab846153b7210ac57e9987f4583cd77450040fc6ab74e8",
+      "label": "Instanceof sample after Function prototype fix",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T19:06:42.653440+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6421034bac49509681d462e8637b8676579b17a07f130813466c6b3de40b74ed",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-instanceof-after-3602027",
+      "binary_sha256": "b558e9962b4b716349f5d0331d2789df6c7bda119e8fa91f3d1fb715176253d7",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 15,
+      "statuses": {
+        "runtime-failure": 10,
+        "pass": 5
+      },
+      "positive": {
+        "pass": 5,
+        "runtime-failure": 10
+      },
+      "files_all_variants_pass": 3
     }
   ]
 }
