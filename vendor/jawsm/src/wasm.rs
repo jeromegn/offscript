@@ -4096,6 +4096,52 @@ pub fn generate_module() -> WatModule {
             return get_property_value(result, data!("value"));
         }
 
+        // Array/call spread uses a private dense Array builder so appends do
+        // not consult mutable Array.prototype methods and can grow without
+        // copying the accumulated prefix at every element.
+        fn fs_spread_append(target: Array, value: anyref) {
+            let index: i32 = target.length;
+            if index == 2147483647 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many spread elements")));
+            }
+            array_set_length(target, index + 1);
+            let elements: AnyrefArray = target.array;
+            elements[index] = value;
+        }
+
+        fn fs_spread_append_hole(target: Array) {
+            let index: i32 = target.length;
+            if index == 2147483647 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many array literal elements")));
+            }
+            array_set_length(target, index + 1);
+        }
+
+        fn fs_spread_into_array(target: Array, source: anyref) {
+            let iterator: anyref = get_iterator(source);
+            let next_method: anyref = get_iterator_next_method(iterator);
+            while 1 {
+                let step: anyref = get_iterator_next(iterator, next_method);
+                if is_iterator_done(step) { return; }
+                let value: anyref = get_iterator_result_value(step);
+                fs_spread_append(target, value);
+            }
+            return;
+        }
+
+        fn fs_spread_array_to_arguments(source: Array) -> JSArgs {
+            let length: i32 = source.length;
+            let elements: AnyrefArray = source.array;
+            // The builder uses AnyrefArray while call frames use JSArgs, so
+            // transfer is not type-safe here. Copy the contiguous values in
+            // bulk, then detach the temporary builder to release its roots.
+            let result: JSArgs = [null; length];
+            if length != 0 { array_copy(JSArgs, AnyrefArray, result, 0, elements, 0, length); }
+            source.array = fs_empty_array_elements;
+            source.length = 0;
+            return result;
+        }
+
         fn Array_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // TODO: can this be anything else?
             let array: Array = this as Array;
@@ -15415,6 +15461,14 @@ pub fn generate_module() -> WatModule {
             }
 
             throw!(JSException, 20001 as i31ref);
+        }
+
+        fn fs_set_timeout_from_arguments(arguments: JSArgs) -> Number {
+            let callback: anyref = null;
+            let duration: anyref = null;
+            if len!(arguments) > 0 { callback = arguments[0]; }
+            if len!(arguments) > 1 { duration = arguments[1]; }
+            return set_timeout(callback, duration);
         }
 
         fn try_i31ref(r: anyref) -> i31ref {

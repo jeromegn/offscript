@@ -89,6 +89,23 @@ fn drop_if_no_use(mut instructions: InstructionsList, will_use_return: bool) -> 
     instructions
 }
 
+fn expression_contains_spread(expression: &Expression) -> bool {
+    struct FindSpread;
+    impl<'ast> Visitor<'ast> for FindSpread {
+        type BreakTy = ();
+
+        fn visit_expression(&mut self, expression: &'ast Expression) -> ControlFlow<()> {
+            if matches!(expression, Expression::Spread(_)) {
+                ControlFlow::Break(())
+            } else {
+                expression.visit_with(self)
+            }
+        }
+    }
+
+    matches!(expression.visit_with(&mut FindSpread), ControlFlow::Break(()))
+}
+
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
@@ -1143,6 +1160,54 @@ impl WasmTranslator {
         self.translate_let_vars(&decl.0, VarType::Var)
     }
 
+    fn translate_spread_arguments(&mut self, arguments: &[Expression], output: &str) -> InstructionsList {
+        let builder = self.current_function().add_local(
+            "$spread_argument_builder",
+            WasmType::Ref("$Array".into(), Nullable::True),
+        );
+        let exception = self.current_function().add_local("$spread_argument_exception", WasmType::Anyref);
+        let mut instructions = vec![
+            W::i32_const(0),
+            W::call("$create_array"),
+            W::local_set(&builder),
+        ];
+        for argument in arguments {
+            match argument {
+                Expression::Spread(spread) => instructions.extend(vec![
+                    W::local_get(&builder),
+                    W::ref_cast(WasmType::r#ref("$Array")),
+                    ..self.translate_expression(spread.target(), true),
+                    W::call("$fs_spread_into_array"),
+                ]),
+                _ => instructions.extend(vec![
+                    W::local_get(&builder),
+                    W::ref_cast(WasmType::r#ref("$Array")),
+                    ..self.translate_expression(argument, true),
+                    W::call("$fs_spread_append"),
+                ]),
+            }
+        }
+        let mut cleanup_on_throw = vec![W::local_set(&exception)];
+        cleanup_on_throw.extend([
+            W::ref_null(WasmType::ref_null("$Array")),
+            W::local_set(&builder),
+            W::local_get(&exception),
+            W::ref_null_any(),
+            W::local_set(&exception),
+            W::throw("$JSException"),
+        ]);
+        instructions = vec![W::r#try(instructions, vec![("$JSException".into(), cleanup_on_throw)], None)];
+        instructions.extend([
+            W::local_get(&builder),
+            W::ref_cast(WasmType::r#ref("$Array")),
+            W::call("$fs_spread_array_to_arguments"),
+            W::local_set(output),
+            W::ref_null(WasmType::ref_null("$Array")),
+            W::local_set(&builder),
+        ]);
+        instructions
+    }
+
     fn translate_call(
         &mut self,
         call: &Call,
@@ -1156,10 +1221,22 @@ impl WasmTranslator {
         //     call.function().to_interned_string(&self.interner)
         // );
         let function_name = call.function().to_interned_string(&self.interner);
+        let has_spread = call.args().iter().any(|argument| matches!(argument, Expression::Spread(_)));
         let mut instructions = Vec::new();
 
         if function_name == "setTimeout" && self.legacy_timers {
-            if let Some(callback) = call.args().first() {
+            if has_spread {
+                let arguments = self.current_function().add_local(
+                    "$spread_timer_arguments",
+                    WasmType::Ref("$JSArgs".into(), Nullable::True),
+                );
+                instructions.extend(self.translate_spread_arguments(call.args(), &arguments));
+                instructions.extend([
+                    W::local_get(&arguments),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::call("$fs_set_timeout_from_arguments"),
+                ]);
+            } else if let Some(callback) = call.args().first() {
                 let callback_var = self
                     .current_function()
                     .add_local("$callback", WasmType::Anyref);
@@ -1271,7 +1348,7 @@ impl WasmTranslator {
                 }
                 instructions.push(W::local_set(&function_local));
             }
-            if self.optimize_scalar_arguments && call.args().len() <= 4 && function_name != "console.log" {
+            if self.optimize_scalar_arguments && !has_spread && call.args().len() <= 4 && function_name != "console.log" {
                 // Preserve callee/receiver and left-to-right argument evaluation.
                 // Locals keep values rooted across nested calls and allocation.
                 let mut arguments = Vec::new();
@@ -1301,37 +1378,50 @@ impl WasmTranslator {
                     .current_function()
                     .add_local("$temp_arg", WasmType::Anyref);
 
-                // Create the arguments array
-                let args_count = call.args().len() as i32;
-
-                instructions.append(&mut vec![
-                    W::ref_null_any(),
-                    W::i32_const(args_count),
-                    W::array_new("$JSArgs"),
-                    W::local_set(&call_arguments),
-                ]);
-
-                // Populate the arguments array
-                for (index, arg) in call.args().iter().enumerate() {
-                    let mut arg_instruction = self.translate_expression(arg, true);
-                    instructions.append(&mut arg_instruction);
-                    instructions.append(&mut vec![
-                        W::local_set(&temp_arg),
-                        W::local_get(&call_arguments),
-                        W::ref_cast(WasmType::r#ref("$JSArgs")),
-                        W::i32_const(index as i32),
-                        W::local_get(&temp_arg),
-                        W::array_set("$JSArgs"),
+                if has_spread {
+                    instructions.extend(self.translate_spread_arguments(call.args(), &call_arguments));
+                } else {
+                    // Create the arguments array
+                    let args_count = call.args().len() as i32;
+                    instructions.extend([
+                        W::ref_null_any(),
+                        W::i32_const(args_count),
+                        W::array_new("$JSArgs"),
+                        W::local_set(&call_arguments),
                     ]);
+
+                    // Populate the arguments array
+                    for (index, arg) in call.args().iter().enumerate() {
+                        let mut arg_instruction = self.translate_expression(arg, true);
+                        instructions.append(&mut arg_instruction);
+                        instructions.extend([
+                            W::local_set(&temp_arg),
+                            W::local_get(&call_arguments),
+                            W::ref_cast(WasmType::r#ref("$JSArgs")),
+                            W::i32_const(index as i32),
+                            W::local_get(&temp_arg),
+                            W::array_set("$JSArgs"),
+                        ]);
+                    }
                 }
 
-                if function_name == "console.log" {
+                let invocation_start = instructions.len();
+                let print_call = function_name == "console.log";
+                let result = (has_spread && !print_call).then(|| {
+                    self.current_function().add_local(
+                        "$spread_call_result",
+                        WasmType::Anyref,
+                    )
+                });
+                if print_call {
                     instructions.append(&mut vec![
                         W::local_get(&call_arguments),
                         W::ref_cast(WasmType::r#ref("$JSArgs")),
                         W::call("$log"),
-                        W::i32_const(1),
                     ]);
+                    if !has_spread {
+                        instructions.push(W::i32_const(1));
+                    }
                 } else {
                     // Constructor prototype lookup remains after argument evaluation.
                     if let Some(mut additional_instructions) = additional_instructions {
@@ -1348,6 +1438,36 @@ impl WasmTranslator {
                         new_target,
                         W::call("$call_function"),
                     ]);
+                }
+                if has_spread {
+                    let result = result.as_ref();
+                    let exception = self.current_function().add_local("$spread_call_exception", WasmType::Anyref);
+                    let mut invocation = instructions.split_off(invocation_start);
+                    if let Some(result) = result {
+                        invocation.push(W::local_set(result.as_str()));
+                    }
+                    let mut cleanup_on_throw = vec![W::local_set(&exception)];
+                    cleanup_on_throw.extend([
+                        W::ref_null(WasmType::ref_null("$JSArgs")),
+                        W::local_set(&call_arguments),
+                        W::local_get(&exception),
+                        W::ref_null_any(),
+                        W::local_set(&exception),
+                        W::throw("$JSException"),
+                    ]);
+                    instructions.push(W::r#try(invocation, vec![("$JSException".into(), cleanup_on_throw)], None));
+                    instructions.extend([
+                        W::ref_null(WasmType::ref_null("$JSArgs")),
+                        W::local_set(&call_arguments),
+                    ]);
+                    if let Some(result) = result {
+                        instructions.push(W::local_get(result.as_str()));
+                        instructions.extend([W::ref_null_any(), W::local_set(result.as_str())]);
+                    } else {
+                        // Keep the print intrinsic's legacy sentinel outside
+                        // the void try so its type does not affect cleanup.
+                        instructions.push(W::i32_const(1));
+                    }
                 }
             }
         }
@@ -1380,17 +1500,38 @@ impl WasmTranslator {
                 }
                 _ => None,
             };
+            // Keep spread control flow outside `$declare_variable`'s argument
+            // sequence. The hoisting pass requires the declaration's final
+            // type argument to follow one stack value; materializing only
+            // spread-bearing identifier initializers makes that boundary
+            // explicit without adding locals to ordinary declarations.
+            let spread_value = match (var.binding(), var.init()) {
+                (Binding::Identifier(_), Some(expression))
+                    if class_value.is_none() && expression_contains_spread(expression) =>
+                {
+                    Some(self.current_function().add_local("$spread_binding_initializer", WasmType::Anyref))
+                }
+                _ => None,
+            };
             let init_instructions = if let Some(expression) = var.init() {
-                match var.binding() {
-                    Binding::Identifier(identifier) => {
-                        let name = self.interner.resolve_expect(identifier.sym()).to_string();
-                        let mut value = self.translate_named_evaluation(expression, &name);
-                        if let Some(class_value) = &class_value {
-                            value.push(W::local_set(class_value));
+                if let Some(spread_value) = &spread_value {
+                    let Binding::Identifier(identifier) = var.binding() else { unreachable!() };
+                    let name = self.interner.resolve_expect(identifier.sym()).to_string();
+                    let mut value = self.translate_named_evaluation(expression, &name);
+                    value.push(W::local_set(spread_value));
+                    value
+                } else {
+                    match var.binding() {
+                        Binding::Identifier(identifier) => {
+                            let name = self.interner.resolve_expect(identifier.sym()).to_string();
+                            let mut value = self.translate_named_evaluation(expression, &name);
+                            if let Some(class_value) = &class_value {
+                                value.push(W::local_set(class_value));
+                            }
+                            value
                         }
-                        value
+                        Binding::Pattern(_) => self.translate_expression(expression, true),
                     }
-                    Binding::Pattern(_) => self.translate_expression(expression, true),
                 }
             } else {
                 vec![W::ref_null_any()]
@@ -1416,6 +1557,17 @@ impl WasmTranslator {
                             // local for its remaining lifetime.
                             W::ref_null_any(),
                             W::local_set(class_value),
+                        ]
+                    } else if let Some(spread_value) = &spread_value {
+                        vec![
+                            ..init_instructions,
+                            W::local_get("$scope"),
+                            W::i32_const(offset),
+                            W::local_get(spread_value),
+                            W::i32_const(declaration_type),
+                            W::call("$declare_variable"),
+                            W::ref_null_any(),
+                            W::local_set(spread_value),
                         ]
                     } else {
                         vec![
@@ -1915,17 +2067,41 @@ impl WasmTranslator {
                 OptionalOperationKind::Call { args } => {
                     let arguments = self.current_function().add_local("$optional_args", WasmType::Ref("$JSArgs".into(), Nullable::True));
                     let argument = self.current_function().add_local("$optional_arg", WasmType::Anyref);
-                    step.extend([W::ref_null_any(), W::i32_const(args.len() as i32), W::array_new("$JSArgs"), W::local_set(&arguments)]);
-                    for (index, expression) in args.iter().enumerate() {
-                        step.extend(self.translate_expression(expression, true));
-                        step.extend([
-                            W::local_set(&argument), W::local_get(&arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
-                            W::i32_const(index as i32), W::local_get(&argument), W::array_set("$JSArgs"),
-                        ]);
+                    let has_spread = args.iter().any(|expression| matches!(expression, Expression::Spread(_)));
+                    if has_spread {
+                        step.extend(self.translate_spread_arguments(args, &arguments));
+                    } else {
+                        step.extend([W::ref_null_any(), W::i32_const(args.len() as i32), W::array_new("$JSArgs"), W::local_set(&arguments)]);
+                        for (index, expression) in args.iter().enumerate() {
+                            step.extend(self.translate_expression(expression, true));
+                            step.extend([
+                                W::local_set(&argument), W::local_get(&arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                                W::i32_const(index as i32), W::local_get(&argument), W::array_set("$JSArgs"),
+                            ]);
+                        }
                     }
-                    step.extend([
+                    let call = vec![
                         W::local_get(&value), W::local_get(&receiver), W::local_get(&arguments),
                         W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function"), W::local_set(&value),
+                    ];
+                    if has_spread {
+                        let exception = self.current_function().add_local("$optional_spread_exception", WasmType::Anyref);
+                        let mut cleanup_on_throw = vec![W::local_set(&exception)];
+                        cleanup_on_throw.extend([
+                            W::ref_null(WasmType::ref_null("$JSArgs")),
+                            W::local_set(&arguments),
+                            W::ref_null_any(),
+                            W::local_set(&receiver),
+                            W::local_get(&exception),
+                            W::ref_null_any(),
+                            W::local_set(&exception),
+                            W::throw("$JSException"),
+                        ]);
+                        step.push(W::r#try(call, vec![("$JSException".into(), cleanup_on_throw)], None));
+                    } else {
+                        step.extend(call);
+                    }
+                    step.extend([
                         W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&arguments),
                         W::ref_null_any(), W::local_set(&argument),
                         W::ref_null_any(), W::local_set(&receiver),
@@ -2768,26 +2944,86 @@ impl WasmTranslator {
         will_use_return: bool,
     ) -> InstructionsList {
         // println!("array literal: {:#?}", array_literal);
+        let array = array_literal.as_ref();
+        if array.iter().any(|element| matches!(element, Some(Expression::Spread(_)))) {
+            let array_var = self.current_function().add_local(
+                "$spread_array_literal",
+                WasmType::Ref("$Array".into(), Nullable::True),
+            );
+            let exception = self.current_function().add_local("$spread_literal_exception", WasmType::Anyref);
+            let mut instructions = vec![
+                W::i32_const(0),
+                W::call("$create_array"),
+                W::local_set(&array_var),
+            ];
+            for element in array {
+                match element {
+                    Some(Expression::Spread(spread)) => {
+                        instructions.extend(vec![
+                            W::local_get(&array_var),
+                            W::ref_cast(WasmType::r#ref("$Array")),
+                            ..self.translate_expression(spread.target(), true),
+                            W::call("$fs_spread_into_array"),
+                        ]);
+                    }
+                    Some(expression) => {
+                        instructions.extend(vec![
+                            W::local_get(&array_var),
+                            W::ref_cast(WasmType::r#ref("$Array")),
+                            ..self.translate_expression(expression, true),
+                            W::call("$fs_spread_append"),
+                        ]);
+                    }
+                    None => instructions.extend([
+                        W::local_get(&array_var),
+                        W::ref_cast(WasmType::r#ref("$Array")),
+                        W::call("$fs_spread_append_hole"),
+                    ]),
+                }
+            }
+            let mut cleanup_on_throw = vec![W::local_set(&exception)];
+            cleanup_on_throw.extend([
+                W::ref_null(WasmType::ref_null("$Array")),
+                W::local_set(&array_var),
+                W::local_get(&exception),
+                W::ref_null_any(),
+                W::local_set(&exception),
+                W::throw("$JSException"),
+            ]);
+            instructions = vec![W::r#try(instructions, vec![("$JSException".into(), cleanup_on_throw)], None)];
+            if will_use_return { instructions.extend([W::local_get(&array_var), W::ref_cast(WasmType::r#ref("$Array"))]); }
+            instructions.push(W::ref_null(WasmType::ref_null("$Array")));
+            instructions.push(W::local_set(&array_var));
+            return instructions;
+        }
+
         let var = self
             .current_function()
             .add_local("$array_elem", WasmType::Anyref);
+        let is_suspending_function = self
+            .suspending_function_stack
+            .last()
+            .copied()
+            .unwrap_or(false);
+        let array_ref_nullability = if is_suspending_function { Nullable::True } else { Nullable::False };
         let array_var = self.current_function().add_local(
             "$array_var",
-            WasmType::Ref("$Array".into(), Nullable::False),
+            WasmType::Ref("$Array".into(), array_ref_nullability.clone()),
         );
         let array_data = self.current_function().add_local(
             "$array_data",
-            WasmType::Ref("$AnyrefArray".into(), Nullable::False),
+            WasmType::Ref("$AnyrefArray".into(), array_ref_nullability),
         );
-        let array = array_literal.as_ref();
         let mut instructions = vec![
             W::i32_const(array.len() as i32),
             W::call("$create_array"),
             W::local_set(&array_var),
             W::local_get(&array_var),
-            W::struct_get("$Array", "$array"),
-            W::local_set(&array_data),
         ];
+        if is_suspending_function {
+            instructions.push(W::ref_cast(WasmType::r#ref("$Array")));
+        }
+        instructions.extend([W::struct_get("$Array", "$array"), W::local_set(&array_data)]);
 
         for (i, item) in array.iter().enumerate() {
             let mut value = if let Some(expression) = item {
@@ -2799,16 +3035,22 @@ impl WasmTranslator {
 
             instructions.append(&mut value);
             instructions.push(W::local_set(&var));
-            instructions.append(&mut vec![
-                W::local_get(&array_data),
+            instructions.push(W::local_get(&array_data));
+            if is_suspending_function {
+                instructions.push(W::ref_cast(WasmType::r#ref("$AnyrefArray")));
+            }
+            instructions.extend([
                 W::i32_const(i as i32),
                 W::local_get(&var),
                 W::array_set("$AnyrefArray"),
-            ])
+            ]);
         }
 
         if will_use_return {
             instructions.push(W::local_get(&array_var));
+            if is_suspending_function {
+                instructions.push(W::ref_cast(WasmType::r#ref("$Array")));
+            }
         }
 
         instructions

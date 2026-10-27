@@ -114,10 +114,11 @@
         "lazy default expressions in array patterns including nested and assignment targets",
         "lazy default expressions in object patterns and assignment targets",
         "object patterns without rest read the live source with correct getter receiver and repeated keys",
-        "arrow functions retain lexical this for explicit and ordinary calls"
+        "arrow functions retain lexical this for explicit and ordinary calls",
+        "array literal, call, constructor and optional-call spread with iterator order and temporary-root cleanup"
       ],
       "remaining": [
-        "optional private, super, eval, spread and async iteration cases",
+        "optional private, super, eval, object spread and async iteration cases",
         "functions, classes, grammar and lowering from roadmap",
         "constructibility and prototype reflection for proxies and classes; class computed fields and full class definition ordering"
       ]
