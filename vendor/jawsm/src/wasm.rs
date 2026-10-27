@@ -1693,13 +1693,18 @@ pub fn generate_module() -> WatModule {
         }
 
         fn BigIntToString(bigint: BigInt, base: i32) -> String {
-            let digits: I32Array = from_bigint_to_digits(bigint.digits, base);
+            let limbs: I32Array = bigint.digits;
+            if len!(limbs) == 0 { return create_string_from_array("0"); }
+            if len!(limbs) == 1 && limbs[0] == 0 { return create_string_from_array("0"); }
+            let digits: I32Array = from_bigint_to_digits(limbs, base);
             let len: i32 = len!(digits);
             let chars: I32Array = [0; len];
             let mut i: i32 = 0;
 
             while i < len {
-                chars[i] = digits[i] + 48;
+                let digit: i32 = digits[i];
+                chars[i] = digit + 48;
+                if digit >= 10 { chars[i] = digit + 87; }
                 i += 1;
             }
 
@@ -1716,39 +1721,36 @@ pub fn generate_module() -> WatModule {
         }
 
         fn from_bigint_to_digits(bigint: I32Array, base: i32) -> I32Array {
-            let mut digits: I32Array = [0; len!(bigint)];
-            let mut di: i32 = 0;
-            let mut quotient_digits: I32Array;
-            let mut carry: i32 = 0;
-            let mut i: i32;
-            let mut j: i32;
-            let mut current: i32;
-            let mut new_digit: i32;
-
-            while len!(bigint) > 0 {
-                carry = 0;
-                quotient_digits = [0; len!(bigint)];
-                i = len!(bigint) - 1;
-                j = 0;
-                while i >= 0 {
-                    current = bigint[i] + carry * 0x1000000;
-                    new_digit = current / base;
-                    carry = current % base;
-                    quotient_digits[j] = new_digit;
+            // BigInts are immutable: copy limbs once, then divide the working
+            // copy in place. Its active length shrinks without allocating a
+            // quotient, reversal, and trim array for every output digit.
+            let length: i32 = len!(bigint);
+            let quotient: I32Array = [0; length];
+            array_copy(I32Array, I32Array, quotient, 0, bigint, 0, length);
+            let digits: I32Array = [0; length];
+            let active: i32 = length;
+            let count: i32 = 0;
+            while active > 0 {
+                let carry: i32 = 0;
+                let i: i32 = active;
+                while i > 0 {
                     i -= 1;
-                    j += 1;
+                    let current: i32 = quotient[i] + carry * 0x1000000;
+                    quotient[i] = current / base;
+                    carry = current % base;
                 }
-                quotient_digits = reverse_i32_array(quotient_digits);
-                quotient_digits = remove_trailing_zeroes_i32_array(quotient_digits);
-                bigint = quotient_digits;
-                if di == len!(digits) {
-                    digits = expand_i32_array(digits, len!(digits) * 2);
+                while active > 0 {
+                    if quotient[active - 1] != 0 { break; }
+                    active -= 1;
                 }
-                digits[di] = carry;
-                di += 1;
+                if count == len!(digits) { digits = expand_i32_array(digits, len!(digits) * 2); }
+                digits[count] = carry;
+                count += 1;
             }
-
-            return reverse_i32_array(remove_trailing_zeroes_i32_array(digits));
+            let result: I32Array = [0; count];
+            let i: i32 = 0;
+            while i < count { result[i] = digits[count - i - 1]; i += 1; }
+            return result;
         }
 
         fn number_to_string_memory(value: f64, radix: i32, offset: i32) -> i32 {
@@ -3966,6 +3968,13 @@ pub fn generate_module() -> WatModule {
                 return create_symbol_object(target as Symbol);
             }
 
+            if ref_test!(target, BigInt) {
+                let object: Object = create_object();
+                object.own_prototype = global_bigint_prototype;
+                object.value = target;
+                return object;
+            }
+
             return target;
         }
 
@@ -4625,7 +4634,9 @@ pub fn generate_module() -> WatModule {
         fn BigInt_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // TODO: Handle calling this as a constructor
             let arg: anyref = first_argument_or_null(arguments);
-            return ToBigInt(arg);
+            // BigInt first uses the number hint; wrapper overrides and abrupt
+            // coercion must be observed before converting the primitive.
+            return ToBigInt(ToPrimitive(arg, TO_PRIMITIVE_NUMBER));
         }
 
         fn fs_box_boolean(value: anyref, prototype: anyref) -> Object {
@@ -5687,8 +5698,17 @@ pub fn generate_module() -> WatModule {
         fn create_bigint_prototype() -> Object {
             let object: Object = create_object();
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, BigInt_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, BigInt_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("valueOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, BigInt_valueOf, null), data!("valueOf"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("BigInt"), 6), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
 
             return object;
         }
@@ -6379,15 +6399,36 @@ pub fn generate_module() -> WatModule {
             return fs_number_radix_to_string(value, radix);
         }
 
+        fn fs_this_bigint_value(this: anyref) -> BigInt {
+            let value: anyref = this;
+            if ref_test!(value, Object) { value = (value as Object).value; }
+            if !ref_test!(value, BigInt) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("BigInt method requires a BigInt receiver")));
+            }
+            return value as BigInt;
+        }
+
+        fn BigInt_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_this_bigint_value(this);
+        }
+
         fn BigInt_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut radix: i32 = 10;
+            fs_require_call(meta);
+            // Validate the receiver before coercing a potentially observable radix.
+            let bigint: BigInt = fs_this_bigint_value(this);
+            let radix: i32 = 10;
             let radix_maybe: anyref = first_argument_or_null(arguments);
             if !ref_test!(radix_maybe, null) {
-                // TODO: handle NaN and other cases
-                let radix_num: Number = ToNumber(radix_maybe) as Number;
-                radix = radix_num.value as i32;
+                let number: f64 = ToNumber(radix_maybe).value;
+                if number != number { number = 0.0; }
+                number = trunc!(number);
+                if number < 2.0 || number > 36.0 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt radix must be between 2 and 36")));
+                }
+                radix = number as i32;
             }
-            return BigIntToString(this as BigInt, 10);
+            return BigIntToString(bigint, radix);
         }
 
         fn number_to_string_raw(number: Number) -> String {
@@ -11776,8 +11817,7 @@ pub fn generate_module() -> WatModule {
             symbol_constructor.builtin = 2;
             let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
-            let bigint_constructor: Function = new_function(global_scope as Scope, BigInt_constructor, null);
-            bigint_constructor.builtin = 2;
+            let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
             let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
             boolean_constructor.builtin = 1;
             let error_constructor: Function = new_function(global_scope as Scope, Error_constructor, null);
@@ -11850,6 +11890,10 @@ pub fn generate_module() -> WatModule {
                 value: string_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             global_bigint_prototype = create_bigint_prototype();
+            set_property(global_bigint_prototype as Object, data!("constructor"), Property {
+                value: bigint_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(bigint_constructor, data!("prototype"), create_bare_property(global_bigint_prototype));
 
             set_property(promise_constructor, data!("prototype"), create_bare_property(promise_prototype));
             set_property(async_generator_constructor, data!("prototype"), create_bare_property(async_generator_prototype));

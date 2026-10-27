@@ -7412,6 +7412,70 @@
         "runtime-failure": 8
       },
       "files_all_variants_pass": 19
+    },
+    {
+      "id": "708c94f8db4499f204f51a611aa6b8ce699d31b514a4d4d6f28ae3ffca4cbfd0",
+      "label": "BigInt wrappers before",
+      "reference_only": false,
+      "source_revision": "79542be09f2d905956747b03c11110590439e5b7",
+      "recorded_utc": "2026-10-27T02:28:20.616749+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "75622d71c3ff809d76c796e0e5bb21cae09c9adbc24f787b3cbce3ed49c45947",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-async-conformance/test262-bigint-before",
+      "binary_sha256": "e1bb6a9119702d9194d7c6abc6b04a5c9bcc9d4dd16050220a7f270fd5868b27",
+      "result_integrity": "sha256",
+      "files": 22,
+      "variants": 44,
+      "statuses": {
+        "runtime-failure": 26,
+        "runtime-crash": 8,
+        "pass": 8,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 8,
+        "runtime-crash": 8,
+        "runtime-failure": 26
+      },
+      "files_all_variants_pass": 4
+    },
+    {
+      "id": "5a079f268aa639403a7f4aaa096103424342ad0fb651234bfda452ec9878eebb",
+      "label": "BigInt wrappers and radix formatting",
+      "reference_only": false,
+      "source_revision": "4d85081935bbe180e0fe6e36ff8c5a108049c70d",
+      "recorded_utc": "2026-10-27T02:28:23.107958+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "75622d71c3ff809d76c796e0e5bb21cae09c9adbc24f787b3cbce3ed49c45947",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-async-conformance/test262-bigint-verified-after",
+      "binary_sha256": "28ee213c698d5624a50cae81822ef39ffbebee1cf9e4ac6bd3b0e733f76019bb",
+      "result_integrity": "sha256",
+      "files": 22,
+      "variants": 44,
+      "statuses": {
+        "runtime-failure": 2,
+        "pass": 40,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 40,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 20
     }
   ]
 }
