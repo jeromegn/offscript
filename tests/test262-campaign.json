@@ -142,7 +142,8 @@
         "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",
         "synchronous for-of IteratorClose on abrupt completion, with original throw precedence",
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",
-        "cache synchronous iterator next method once per for-of iterator"
+        "cache synchronous iterator next method once per for-of iterator",
+        "iterator done conversion through shared JavaScript truthiness including NaN and BigInt zero"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

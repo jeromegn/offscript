@@ -5967,6 +5967,62 @@
         "pass": 32
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "7673d2b2382ef8ffc2fac9c55915368d9dbf6635cdf19af1a81054ad0b720d1e",
+      "label": "Iterator done truthiness before",
+      "reference_only": false,
+      "source_revision": "d2dd4e2be949ac1c6b3144a1480b1ffa3eac0467",
+      "recorded_utc": "2026-10-27T00:28:18.610788+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "4e1bc1a72db6cfc669687d57df9c79bc5268844e6d2e05eb29ccab54b9fc3dfb",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/ferro-test262-iterator-done-before",
+      "binary_sha256": "c9c829f9527ce52bc823146614844d456a3f4ded7c7145392fe8ba7fa29a6035",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "pass": 14,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "pass": 14,
+        "runtime-crash": 2
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "c999fc27a2ffb833cd32f8ebd681f0cbe0707e314c7d0c7ca79995b209ff3a13",
+      "label": "Iterator done truthiness",
+      "reference_only": false,
+      "source_revision": "45890d8bb9eee3c1cbf571ca472b4675d5a0bd27",
+      "recorded_utc": "2026-10-27T00:28:18.646352+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "4e1bc1a72db6cfc669687d57df9c79bc5268844e6d2e05eb29ccab54b9fc3dfb",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/tmp/ferro-test262-iterator-done-after",
+      "binary_sha256": "af3e3a5c4a8eea89af6ee6072c033466198e470f38fa9864ed5249f5f4a17d08",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "pass": 16
+      },
+      "positive": {
+        "pass": 16
+      },
+      "files_all_variants_pass": 8
     }
   ]
 }

@@ -2344,23 +2344,6 @@ pub fn generate_module() -> WatModule {
             return prototype;
         }
 
-        fn js_is_true(value: anyref) -> i32 {
-            if ref_test!(value, null) {
-                return 0;
-            } else if ref_test!(value, Number) {
-                if (value as Number).value as i32 == 0 {
-                    return 0;
-                }
-            } else if ref_test!(value, i31ref) {
-                let value_i32: i32 = value as i31ref as i32;
-                if value_i32 == 0 || value_i32 == 2 {
-                    return 0;
-                }
-            }
-
-            return 1;
-        }
-
         fn is_primitive(value: anyref) -> i32 {
             return ref_test!(value, Number) || ref_test!(value, String) || ref_test!(value, StaticString) || ref_test!(value, i31ref) || ref_test!(value, BigInt) || ref_test!(value, null) || ref_test!(value, Symbol);
         }
@@ -2439,7 +2422,7 @@ pub fn generate_module() -> WatModule {
         fn is_iterator_done(result: anyref) -> i32 {
             let done: anyref = get_property_value(result, data!("done"));
 
-            return js_is_true(done);
+            return cast_ref_to_i32_bool(done);
         }
 
         fn get_iterator_result_value(result: anyref) -> anyref {
