@@ -844,6 +844,17 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("keys"),
                 create_property_function(global_scope as Scope, Object_keys, null));
 
+            set_property(constructor, data!("values"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_values, null), data!("values"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(constructor, data!("entries"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_entries, null), data!("entries"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+
             set_property(constructor, data!("fromEntries"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_fromEntries, null), data!("fromEntries"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -2263,6 +2274,47 @@ pub fn generate_module() -> WatModule {
                 i+=1;
             }
 
+            return result;
+        }
+
+        fn Object_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_object_values_or_entries(ToObject(first_argument_or_null(arguments)), 0);
+        }
+
+        fn Object_entries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_object_values_or_entries(ToObject(first_argument_or_null(arguments)), 1);
+        }
+
+        fn fs_object_values_or_entries(target: anyref, entries: i32) -> anyref {
+            // Keep every own string key in the snapshot, including currently
+            // non-enumerable keys: an earlier getter may make one enumerable.
+            let keys: StringArray = get_own_property_names(target);
+            let result: Array = create_array(len!(keys));
+            let result_data: AnyrefArray = result.array;
+            let count: i32 = 0;
+            let i: i32 = 0;
+            while i < len!(keys) {
+                let key: String = keys[i] as String;
+                // A prior getter may have deleted a key or changed its current
+                // enumerability. Recheck immediately before performing Get.
+                if fs_is_own_enumerable_string(target, key) {
+                    let value: anyref = get_property_or_array_value(target, key);
+                    if entries {
+                        let pair: Array = create_array(2);
+                        let pair_data: AnyrefArray = pair.array;
+                        pair_data[0] = key;
+                        pair_data[1] = value;
+                        result_data[count] = pair;
+                    } else {
+                        result_data[count] = value;
+                    }
+                    count += 1;
+                }
+                i += 1;
+            }
+            array_set_length(result, count);
             return result;
         }
 
