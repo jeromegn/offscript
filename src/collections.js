@@ -66,6 +66,20 @@ function __fsCollectionIterator(state, kind) {
     return {value:kind === 0 ? node.key : kind === 1 ? node.value : [node.key,node.value],done:false};
   });
 }
+// Set-like keys methods return an iterator directly. GetIteratorFromMethod
+// reads `next` once, does not perform a second @@iterator lookup, and the
+// Set difference algorithm propagates IteratorStepValue errors without close.
+function __fsCollectionEachIterator(iterator, callback) {
+  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
+  var next = iterator.next;
+  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
+  while (true) {
+    var step = __es.call0(next,iterator);
+    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
+    if (step.done) return;
+    callback(step.value);
+  }
+}
 function Map(iterable) {
   if (!new.target) throw new TypeError('Map requires new');
   __fsCollectionNew(this,0);
@@ -142,7 +156,7 @@ Set.prototype.difference = ({difference(other) {
     }
   } else {
     var otherIterator = __es.call0(otherKeys,other);
-    __fsEach(otherIterator,function(value) { __fsCollectionDelete(resultState,value); });
+    __fsCollectionEachIterator(otherIterator,function(value) { __fsCollectionDelete(resultState,value); });
   }
   return result;
 }}).difference;

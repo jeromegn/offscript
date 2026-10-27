@@ -12944,6 +12944,35 @@
         "unsupported-compiler": 32
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "61df6d34061efb324114fbb19ebb1eb56a70c51367be1e03e4f3a3eabaee9fbb",
+      "label": "Set.difference direct iterator; spread blocked",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T22:11:22.547005+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "7995fc426ae782ab4e73183918488c7bdb9e211b96bec4169a659b547b0e3bea",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-set-difference-iterator-after",
+      "binary_sha256": "50bb8447fa6cc359983fe91ee0efe76669a91edfaa0446b023787e1758d91365",
+      "result_integrity": "sha256",
+      "files": 28,
+      "variants": 56,
+      "statuses": {
+        "unsupported-compiler": 32,
+        "pass": 24
+      },
+      "positive": {
+        "pass": 24,
+        "unsupported-compiler": 32
+      },
+      "files_all_variants_pass": 12
     }
   ]
 }

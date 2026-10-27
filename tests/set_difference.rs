@@ -119,6 +119,32 @@ fn set_difference_observes_set_like_protocol_and_internal_order() {
       var constructorRejected = false;
       try { new Set.prototype.difference(); } catch (error) { constructorRejected = error instanceof TypeError; }
       check(constructorRejected, 'cannot construct method');
+
+      var bareReceiver = new Set([1, 2, 3, 4]);
+      var bareIteratorResult = bareReceiver.difference({size:1,has:function(){},keys:function(){
+        var values=[2,4],index=0;
+        return {next:function(){return index<values.length?{value:values[index++],done:false}:{done:true};}};
+      }});
+      check(values(bareIteratorResult).join(',')==='1,3','keys result is consumed as a direct iterator');
+
+      var savedSymbol=Symbol, changedSymbolResult;
+      try {
+        Symbol={iterator:savedSymbol('replacement iterator key')};
+        changedSymbolResult=bareReceiver.difference({size:1,has:function(){},keys:function(){
+          var done=false;
+          return {next:function(){if(done)return {done:true};done=true;return {value:4,done:false};}};
+        }});
+      } finally { Symbol=savedSymbol; }
+      check(values(changedSymbolResult).join(',')==='1,2,3','keys iterator ignores reassigned global Symbol.iterator');
+
+      var iteratorError=new Error('next failed'), closeCount=0, iteratorErrorResult;
+      try {
+        bareReceiver.difference({size:1,has:function(){},keys:function(){return {
+          next:function(){throw iteratorError;},return:function(){closeCount++;return {done:true};}
+        };}});
+      } catch (error) { iteratorErrorResult=error; }
+      check(iteratorErrorResult===iteratorError && closeCount===0,
+        'IteratorStepValue errors propagate without IteratorClose');
       print('Set.difference ok');
     "#;
     assert_eq!(
