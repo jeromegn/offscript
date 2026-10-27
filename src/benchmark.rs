@@ -355,6 +355,10 @@ mod tests {
       global.get $global_scope ref.as_non_null ref.null any
       global.get $test_freeze_array ref.as_non_null call $create_arguments_1
       ref.null any call $Object_freeze drop)
+    (func (export "test_seal")
+      global.get $global_scope ref.as_non_null ref.null any
+      global.get $test_freeze_array ref.as_non_null call $create_arguments_1
+      ref.null any call $Object_seal drop)
     (global $test_view_buffer (mut (ref null $Object)) (ref.null $Object))
     (func (export "test_prepare_view_buffer")
       call $create_object global.set $test_view_buffer)
@@ -401,6 +405,24 @@ mod tests {
             counts[0], counts[1],
             "freezing must not allocate per dense element"
         );
+        let seal = instance.get_typed_func::<(), ()>(&mut store, "test_seal").unwrap();
+        for transition in [false, true] {
+            let mut seal_counts = Vec::new();
+            for size in [1, 100_000] {
+                prepare.call(&mut store, size).unwrap();
+                if transition { seal.call(&mut store, ()).unwrap(); }
+                store.gc(None).unwrap();
+                let count_before = counter(&instance, &mut store, "ferroscript.allocations").unwrap();
+                let bytes_before = store.gc_heap_allocated_bytes();
+                if transition { freeze.call(&mut store, ()).unwrap(); }
+                else { seal.call(&mut store, ()).unwrap(); }
+                let count = counter(&instance, &mut store, "ferroscript.allocations").unwrap() - count_before;
+                let bytes = store.gc_heap_allocated_bytes() - bytes_before;
+                eprintln!("dense transition={transition} size={size} gc_allocation_operations={count} gc_heap_allocated_bytes={bytes}");
+                seal_counts.push(count);
+            }
+            assert_eq!(seal_counts[0], seal_counts[1], "integrity transitions must not allocate per dense element");
+        }
         instance
             .get_typed_func::<(), ()>(&mut store, "test_prepare_view_buffer")
             .unwrap()

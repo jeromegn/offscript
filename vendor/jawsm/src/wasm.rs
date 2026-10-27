@@ -265,7 +265,8 @@ pub fn generate_module() -> WatModule {
             array: mut AnyrefArray,
             length: mut i32,
             // Bit 0: length is writable. Bit 1: populated dense elements
-            // are nonwritable/nonconfigurable after Object.freeze.
+            // are nonwritable/nonconfigurable after Object.freeze. Bit 2: populated
+            // dense elements are nonconfigurable (but writable) after Object.seal.
             length_writable: mut i32,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
@@ -766,6 +767,14 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_isFrozen, null), data!("isFrozen"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(constructor, data!("isSealed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_isSealed, null), data!("isSealed"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(constructor, data!("seal"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_seal, null), data!("seal"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("freeze"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_freeze, null), data!("freeze"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -866,9 +875,20 @@ pub fn generate_module() -> WatModule {
             return Property { value: property.value, flags: flags, key: property.key };
         }
 
+        fn fs_seal_descriptor(property: Property) -> Property {
+            if property.flags & PROPERTY_CONFIGURABLE == 0 { return property; }
+            return Property { value: property.value, flags: property.flags & -5, key: property.key };
+        }
+
         fn Object_freeze(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let target: anyref = first_argument_or_null(arguments);
+            return fs_apply_integrity(first_argument_or_null(arguments), 1);
+        }
+        fn Object_seal(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_apply_integrity(first_argument_or_null(arguments), 0);
+        }
+        fn fs_apply_integrity(target: anyref, frozen: i32) -> anyref {
             if !is_object(target) { return target; }
 
             // The Object-backed intrinsic Array.prototype is missing its
@@ -901,7 +921,9 @@ pub fn generate_module() -> WatModule {
                 if map.size != 0 { frozen_entries = [null; map.size]; }
                 let i: i32 = 0;
                 while i < map.size {
-                    frozen_entries[i] = Property { value: values[i], flags: PROPERTY_ENUMERABLE, key: keys[i] };
+                    let flags: i32 = PROPERTY_ENUMERABLE;
+                    if !frozen { flags = flags | PROPERTY_WRITABLE; }
+                    frozen_entries[i] = Property { value: values[i], flags: flags, key: keys[i] };
                     i += 1;
                 }
                 map.entries = frozen_entries;
@@ -910,7 +932,11 @@ pub fn generate_module() -> WatModule {
             } else {
                 let entries: PropertyEntriesArray = map.entries;
                 let k: i32 = 0;
-                while k < map.size { entries[k] = fs_freeze_descriptor(entries[k] as Property); k += 1; }
+                while k < map.size {
+                    if frozen { entries[k] = fs_freeze_descriptor(entries[k] as Property); }
+                    else { entries[k] = fs_seal_descriptor(entries[k] as Property); }
+                    k += 1;
+                }
             }
             if !ref_test!(map.interner, null) {
                 let cold: Interner = map.interner as Interner;
@@ -918,12 +944,61 @@ pub fn generate_module() -> WatModule {
                 let j: i32 = 0;
                 while j < cold.sym_size {
                     let entry: SymPropertyMapEntry = symbol_entries[j] as SymPropertyMapEntry;
-                    entry.value = fs_freeze_descriptor(entry.value);
+                    if frozen { entry.value = fs_freeze_descriptor(entry.value); }
+                    else { entry.value = fs_seal_descriptor(entry.value); }
                     j += 1;
                 }
             }
-            if ref_test!(target, Array) { (target as Array).length_writable = 2; }
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                if frozen { array.length_writable = 2; }
+                else { array.length_writable = array.length_writable | 4; }
+            }
             return target;
+        }
+
+        fn Object_isSealed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { return new_boolean(1); }
+            if fs_is_extensible(target) { return new_boolean(0); }
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                if array.length_writable & 6 == 0 {
+                    let i: i32 = 0;
+                    while i < array.length {
+                        if is_array_element_available(array, i) { return new_boolean(0); }
+                        i += 1;
+                    }
+                }
+            }
+            if fs_is_uint8array(target) {
+                if fs_uint8array_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
+            }
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(maybe_map, null) { return new_boolean(1); }
+            let map: PropertyMap = maybe_map as PropertyMap;
+            if !ref_test!(map.shape, null) {
+                if map.size != 0 { return new_boolean(0); }
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                let i: i32 = 0;
+                while i < map.size {
+                    if (entries[i] as Property).flags & PROPERTY_CONFIGURABLE != 0 { return new_boolean(0); }
+                    i += 1;
+                }
+            }
+            if !ref_test!(map.interner, null) {
+                let cold: Interner = map.interner as Interner;
+                let symbol_entries: SymPropertyEntriesArray = cold.sym_entries;
+                let j: i32 = 0;
+                while j < cold.sym_size {
+                    let entry: SymPropertyMapEntry = symbol_entries[j] as SymPropertyMapEntry;
+                    if entry.value.flags & PROPERTY_CONFIGURABLE != 0 { return new_boolean(0); }
+                    j += 1;
+                }
+            }
+            return new_boolean(1);
         }
 
         fn Object_isFrozen(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2439,7 +2514,7 @@ pub fn generate_module() -> WatModule {
                     }
                     let resized: i32 = 1;
                     if has_value && new_length != array.length { resized = fs_array_resize(array, new_length); }
-                    if has_writable && !writable { array.length_writable = array.length_writable & 2; }
+                    if has_writable && !writable { array.length_writable = array.length_writable & -2; }
                     if !resized { return 0; }
                     return 1;
                 }
@@ -2938,15 +3013,27 @@ pub fn generate_module() -> WatModule {
         // Delete configurable indices on shrink and stop at the highest
         // non-configurable index, as required by ArraySetLength.
         fn fs_array_resize(array: Array, requested: i32) -> i32 {
-            if requested < 0 || requested >= array.length || ref_test!(array.properties, null) {
+            if requested < 0 || requested >= array.length || (ref_test!(array.properties, null) && array.length_writable & 6 == 0) {
                 array_set_length(array, requested);
                 return 1;
             }
-            let map: PropertyMap = array.properties as PropertyMap;
+            let map: PropertyMap = fs_ensure_propertymap(array) as PropertyMap;
             fs_materialize_propertymap(map);
             let old_length: i32 = array.length;
             let limit: i32 = requested;
             let blocked: i32 = 0;
+            // Sealed dense slots are nonconfigurable without materialized descriptors.
+            if array.length_writable & 6 != 0 {
+                let dense_index: i32 = old_length;
+                while dense_index > requested {
+                    dense_index -= 1;
+                    if is_array_element_available(array, dense_index) {
+                        limit = dense_index + 1;
+                        blocked = 1;
+                        break;
+                    }
+                }
+            }
             let i: i32 = 0;
             while i < map.size {
                 let entries: PropertyEntriesArray = map.entries;
@@ -8847,7 +8934,7 @@ pub fn generate_module() -> WatModule {
             // only for reflective or inherited-property lookup.
             if ref_test!(target, Array) {
                 let frozen_array: Array = target as Array;
-                if frozen_array.length_writable & 2 != 0 {
+                if frozen_array.length_writable & 6 != 0 {
                     let frozen_text: Nullable<String> = null;
                     if name == 0 { frozen_text = current_string_lookup; }
                     else { frozen_text = offset_to_string(name); }
@@ -8856,7 +8943,9 @@ pub fn generate_module() -> WatModule {
                         if frozen_index >= (0 as i64) && frozen_index < (2147483647 as i64) {
                             if is_array_element_available(frozen_array, frozen_index as i32) {
                                 let frozen_data: AnyrefArray = frozen_array.array;
-                                return Property { value: frozen_data[frozen_index as i32], flags: PROPERTY_ENUMERABLE, key: 0 };
+                                let flags: i32 = PROPERTY_ENUMERABLE;
+                                if frozen_array.length_writable & 2 == 0 { flags = flags | PROPERTY_WRITABLE; }
+                                return Property { value: frozen_data[frozen_index as i32], flags: flags, key: 0 };
                             }
                         }
                     }
