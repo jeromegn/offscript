@@ -206,6 +206,14 @@ pub fn generate_module() -> WatModule {
             bound_function: mut Nullable<Function>,
         }
 
+        // Private three-argument callback forwarding used by array methods.
+        // The target and receiver are captured once; invocation reuses the
+        // caller's JSArgs frame instead of allocating/copying another list.
+        struct Call3Record {
+            target: Function,
+            this_argument: anyref,
+        }
+
         // struct Class {
         //     constructor: Nullable<JSFunc>,
         //
@@ -1466,6 +1474,27 @@ pub fn generate_module() -> WatModule {
             if len!(arguments) > 2 { argument_source = arguments[2]; }
             let argument_list: JSArgs = fs_create_list_from_array_like(argument_source);
             return fs_call_explicit(target as Function, this_argument, argument_list, null);
+        }
+
+        fn JAWSM_Call3_invoke(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            let call: Call3Record = entries[0] as Call3Record;
+            return fs_call_explicit(call.target, call.this_argument, arguments, null);
+        }
+
+        fn JAWSM_CreateCall3(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if len!(arguments) == 0 || !ref_test!(arguments[0], Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Callback is not callable")));
+            }
+            let target: Function = arguments[0] as Function;
+            let this_argument: anyref = null;
+            if len!(arguments) > 1 { this_argument = arguments[1]; }
+            let record: Call3Record = Call3Record { target: target, this_argument: this_argument };
+            let closure_scope: Scope = new_scope(null);
+            closure_scope.entries = [record; 1];
+            let closure: Function = fs_nonconstructible_without_prototype(
+                new_function(closure_scope, JAWSM_Call3_invoke, null));
+            return closure;
         }
 
 
@@ -15825,6 +15854,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_ToString, null));
             set_property(JAWSM, data!("ArrayBufferCopyBytes"),
                 create_property_function(global_scope as Scope, JAWSM_ArrayBufferCopyBytes, null));
+            set_property(JAWSM, data!("CreateCall3"),
+                create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
         }
 
         fn setup_math_namespace() {

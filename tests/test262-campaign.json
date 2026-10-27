@@ -219,7 +219,8 @@
         "Set.intersection with set-like protocol, smaller-side iteration and direct iterators",
         "Set.isSubsetOf with set-like protocol, size short-circuit and live receiver traversal",
         "Set.isDisjointFrom with live set-like traversal and iterator closing on early overlap",
-        "Set.intersection canonicalizes negative zero returned by set-like iterators"
+        "Set.intersection canonicalizes negative zero returned by set-like iterators",
+        "Array.findLast/findLastIndex callback validation, metadata and captured receiver invocation"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

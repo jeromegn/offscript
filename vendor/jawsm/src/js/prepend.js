@@ -23,6 +23,8 @@ Error.prototype.toString = function () {
   // property. Applying bind through the captured call avoids consulting
   // callback.bind (or the bind intrinsic's mutable .call property).
   const bind = Function.prototype.call.bind(Function.prototype.bind);
+  // Captures a callback and thisArg once and forwards each call frame directly.
+  const createCall3 = JAWSM.CreateCall3;
   // TODO: this will differ once we implement more array types
   const arraySpeciesCreate = function(that, length) { return Array(length); };
   const push = function(target, value) {
@@ -153,11 +155,12 @@ Error.prototype.toString = function () {
       var O = toObject($this);
       var self = IndexedObject(O);
       var index = lengthOfArrayLike(self);
-      var boundFunction = bind(callbackfn, that);
+      aCallable(callbackfn);
+      var invoke = createCall3(callbackfn, that);
       var value, result;
       while (index-- > 0) {
         value = self[index];
-        result = boundFunction(value, index, O);
+        result = invoke(value, index, O);
         if (result) switch (TYPE) {
           case 0: return value; // findLast
           case 1: return index; // findLastIndex
@@ -286,17 +289,27 @@ Error.prototype.toString = function () {
   });
 
   let findLast = createIterationFromLastMethod(0);
-  Object.defineProperty(Array.prototype, "findLast", {
-    value: function(callbackfn /* , that = undefined */) {
+  const findLastMethod = {
+    findLast(callbackfn) {
+      "use strict";
       return findLast(this, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
     }
+  }.findLast;
+  Object.defineProperty(Array.prototype, "findLast", {
+    writable: true, configurable: true,
+    value: findLastMethod
   });
 
   let findLastIndex = createIterationFromLastMethod(1);
-  Object.defineProperty(Array.prototype, "findLastIndex", {
-    value: function (callbackfn /* , that = undefined */) {
+  const findLastIndexMethod = {
+    findLastIndex(callbackfn) {
+      "use strict";
       return findLastIndex(this, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
     }
+  }.findLastIndex;
+  Object.defineProperty(Array.prototype, "findLastIndex", {
+    writable: true, configurable: true,
+    value: findLastIndexMethod
   });
 
   let forEach = createIterationMethod(0);
