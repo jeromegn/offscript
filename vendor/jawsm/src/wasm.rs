@@ -247,7 +247,7 @@ pub fn generate_module() -> WatModule {
 
         struct GlobalThis {
             properties: mut PropertyMap,
-            own_prototype: Object,
+            own_prototype: mut anyref,
         }
 
         struct Number {
@@ -717,6 +717,10 @@ pub fn generate_module() -> WatModule {
 
             set_property(constructor, data!("getPrototypeOf"),
                 create_property_function(global_scope as Scope, Object_getPrototypeOf, null));
+            set_property(constructor, data!("setPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_setPrototypeOf, null), data!("setPrototypeOf"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("defineProperty"),
                 create_property_function(global_scope as Scope, Object_defineProperty, null));
@@ -735,8 +739,44 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return get_own_prototype(first_argument_or_null(arguments));
+            let target: anyref = ToObject(first_argument_or_null(arguments));
+            let prototype: anyref = get_own_prototype(target);
+            // The internal chain also uses a null reference for the terminal
+            // prototype; JavaScript exposes it as the null primitive.
+            if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
+            return prototype;
         }
+
+        fn Object_setPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            let prototype: anyref = second_argument_or_null(arguments);
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set prototype of null or undefined")));
+            }
+            if !is_null(prototype) && !is_object(prototype) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Prototype must be an object or null")));
+            }
+            if !is_object(target) { return target; }
+            if !fs_set_prototype_checked(target, prototype) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set prototype")));
+            }
+            return target;
+        }
+
+        fn Reflect_setPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            let prototype: anyref = second_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect target must be an object")));
+            }
+            if !is_null(prototype) && !is_object(prototype) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Prototype must be an object or null")));
+            }
+            return new_boolean(fs_set_prototype_checked(target, prototype));
+        }
+
 
         fn Object_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if ref_test!(this, null) { return new_static_string(data!("[object Undefined]"), 18); }
@@ -9453,6 +9493,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn is_null(arg: anyref) -> i32 {
+            if ref_test!(arg, null) { return 0; }
             if ref_test!(arg, i31ref) {
                 return (arg as i31ref == 2);
             }
@@ -9554,6 +9595,38 @@ pub fn generate_module() -> WatModule {
             return 0 as i31ref;
         }
 
+        // Object identity is checked explicitly for all supported object
+        // representations. No property lookup, allocation or JS hook runs
+        // during the cycle check.
+        fn fs_same_prototype_object(first: anyref, second: anyref) -> i32 {
+            if is_null_or_undefined(first) && is_null_or_undefined(second) { return 1; }
+            if ref_test!(first, Object) && ref_test!(second, Object) { return (first as Object) == (second as Object); }
+            if ref_test!(first, Array) && ref_test!(second, Array) { return (first as Array) == (second as Array); }
+            if ref_test!(first, Function) && ref_test!(second, Function) { return (first as Function) == (second as Function); }
+            if ref_test!(first, ArgumentsObject) && ref_test!(second, ArgumentsObject) { return (first as ArgumentsObject) == (second as ArgumentsObject); }
+            if ref_test!(first, GlobalThis) && ref_test!(second, GlobalThis) { return (first as GlobalThis) == (second as GlobalThis); }
+            if ref_test!(first, Promise) && ref_test!(second, Promise) { return (first as Promise) == (second as Promise); }
+            if ref_test!(first, Generator) && ref_test!(second, Generator) { return (first as Generator) == (second as Generator); }
+            if ref_test!(first, AsyncGenerator) && ref_test!(second, AsyncGenerator) { return (first as AsyncGenerator) == (second as AsyncGenerator); }
+            return 0;
+        }
+        fn fs_set_prototype_checked(target: anyref, prototype: anyref) -> i32 {
+            let previous: anyref = get_own_prototype(target);
+            if fs_same_prototype_object(previous, prototype) { return 1; }
+            // %Object.prototype% is the one supported immutable-prototype exotic.
+            if ref_test!(target, Object) {
+                if (target as Object) == (global_object_prototype as Object) { return 0; }
+            }
+            let current: anyref = prototype;
+            while is_object(current) {
+                if fs_same_prototype_object(current, target) { return 0; }
+                current = get_own_prototype(current);
+            }
+            if is_null(prototype) { set_own_prototype(target, null); }
+            else { set_own_prototype(target, prototype); }
+            return 1;
+        }
+
         fn set_own_prototype(target: anyref, prototype: anyref) {
              if ref_test!(target, Object) {
                 return (target as Object).own_prototype = prototype;
@@ -9569,9 +9642,9 @@ pub fn generate_module() -> WatModule {
                 return (target as AsyncGenerator).own_prototype = prototype;
             } else if ref_test!(target, Array) {
                 return (target as Array).own_prototype = prototype;
-            }// else if ref_test!(target, GlobalThis) {
-            //     return (target as GlobalThis).own_prototype = prototype;
-            // }
+            } else if ref_test!(target, GlobalThis) {
+                return (target as GlobalThis).own_prototype = prototype;
+            }
         }
 
         fn get_own_prototype(target: anyref) -> anyref {
@@ -9588,7 +9661,7 @@ pub fn generate_module() -> WatModule {
             } else if ref_test!(target, AsyncGenerator) {
                 return (target as AsyncGenerator).own_prototype;
             } else if ref_test!(target, Array) {
-                return global_array_prototype;
+                return (target as Array).own_prototype;
             } else if ref_test!(target, GlobalThis) {
                 return (target as GlobalThis).own_prototype;
             } else if ref_test!(target, Number) {
@@ -10649,6 +10722,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_has, null), data!("has"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
+            });
+            set_property(reflect, data!("setPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_setPrototypeOf, null), data!("setPrototypeOf"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("set"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_set, null), data!("set"), 3),
