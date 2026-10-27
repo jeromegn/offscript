@@ -177,7 +177,7 @@ pub(crate) fn check_runtime(module: &WatModule) -> Result<()> {
             match w {
                 W::Return => ensure!(
                     index > 0
-                        && matches!(&input[index - 1], W::Call(name) if name == "$new_number" || name == "$fs_concat_string_values"),
+                        && matches!(&input[index - 1], W::Call(name) if name == "$new_number" || name == "$fs_concat_string_values" || name == "$fs_bigint_add"),
                     "addition result contract changed"
                 ),
                 W::If { then, r#else } => {
@@ -203,10 +203,11 @@ pub(crate) fn check_runtime(module: &WatModule) -> Result<()> {
     for (name, ty) in [
         ("new_number", "$Number"),
         ("fs_concat_string_values", "$String"),
+        ("fs_bigint_add", "$BigInt"),
     ] {
         ensure!(
             module.get_function(name).unwrap().results == vec![T::r#ref(ty)],
-            "addition must return a nonnull Number or String"
+            "addition must return a nonnull Number, String, or BigInt"
         );
     }
     Ok(())

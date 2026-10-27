@@ -361,6 +361,8 @@ pub fn generate_module() -> WatModule {
         static fs_empty_binary_bytes: ArrayBufferBytes = [];
         // BigInt primitives are immutable and zero has no writable digits.
         static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
+        static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
+        static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
             parent: null, key: 0, keys: [], id: 0
         };
@@ -10254,6 +10256,86 @@ pub fn generate_module() -> WatModule {
             return ref_test!(value, String) || ref_test!(value, StaticString);
         }
 
+        // BigInt digits are immutable little-endian base-2^24 limbs. Keep
+        // zero canonical and never alter an operand: aliases and unary minus
+        // may share its digits. Allocate a larger/trimmed array only when a
+        // carry or cancellation changes the canonical length.
+        fn fs_bigint_add(left: BigInt, right: BigInt) -> BigInt {
+            let a: I32Array = left.digits;
+            let b: I32Array = right.digits;
+            let a_len: i32 = len!(a);
+            let b_len: i32 = len!(b);
+            if a_len == 0 { return right; }
+            if b_len == 0 { return left; }
+            if left.negative == right.negative {
+                let length: i32 = a_len;
+                if b_len > length { length = b_len; }
+                let sum: I32Array = [0; length];
+                let carry: i32 = 0;
+                let i: i32 = 0;
+                while i < length {
+                    let value: i32 = carry;
+                    if i < a_len { value += a[i]; }
+                    if i < b_len { value += b[i]; }
+                    sum[i] = value & 0xffffff;
+                    carry = value >> 24;
+                    i += 1;
+                }
+                if carry != 0 {
+                    if length == 2147483647 {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+                    }
+                    let expanded: I32Array = [0; length + 1];
+                    array_copy(I32Array, I32Array, expanded, 0, sum, 0, length);
+                    expanded[length] = carry;
+                    sum = expanded;
+                }
+                return BigInt { negative: left.negative, digits: sum };
+            }
+
+            let order: i32 = 0;
+            if a_len < b_len { order = -1; }
+            else if a_len > b_len { order = 1; }
+            else {
+                let j: i32 = a_len;
+                while j > 0 {
+                    j -= 1;
+                    if a[j] < b[j] { order = -1; break; }
+                    if a[j] > b[j] { order = 1; break; }
+                }
+            }
+            if order == 0 { return fs_zero_bigint; }
+            let bigger: I32Array = a;
+            let smaller: I32Array = b;
+            let negative: i32 = left.negative;
+            if order < 0 { bigger = b; smaller = a; negative = right.negative; }
+            let big_len: i32 = len!(bigger);
+            let small_len: i32 = len!(smaller);
+            let result: I32Array = [0; big_len];
+            let borrow: i32 = 0;
+            let k: i32 = 0;
+            while k < big_len {
+                let value: i32 = bigger[k] - borrow;
+                if k < small_len { value -= smaller[k]; }
+                borrow = 0;
+                if value < 0 { value += 0x1000000; borrow = 1; }
+                result[k] = value;
+                k += 1;
+            }
+            let used: i32 = big_len;
+            while used > 0 {
+                if result[used - 1] != 0 { break; }
+                used -= 1;
+            }
+            if used == 0 { return fs_zero_bigint; }
+            if used != big_len {
+                let trimmed: I32Array = [0; used];
+                array_copy(I32Array, I32Array, trimmed, 0, result, 0, used);
+                result = trimmed;
+            }
+            return BigInt { negative: negative, digits: result };
+        }
+
         fn add(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return new_number((arg1 as Number).value + (arg2 as Number).value);
@@ -10278,12 +10360,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 result = (arg1 as Number).value + (arg2 as Number).value;
                 return new_number(result);
-            } else if ref_test!(arg1, BigInt) || ref_test!(arg2, BigInt) {
-                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Not yet implemented: BigInt add"));
-                throw!(JSException, error);
+            } else if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return fs_bigint_add(arg1 as BigInt, arg2 as BigInt);
             }
-
-            // TODO: handle BigInt
 
             let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for addition, use explicit conversion"));
             throw!(JSException, error);
@@ -11127,17 +11206,20 @@ pub fn generate_module() -> WatModule {
                 let result: f64 = num.value + 1.0;
                 return new_number(result);
             }
-            return null;
+            let numeric: anyref = ToNumeric(arg1);
+            if ref_test!(numeric, BigInt) { return fs_bigint_add(numeric as BigInt, fs_one_bigint); }
+            return new_number((numeric as Number).value + 1.0);
         }
 
-        // TODO: can we update in-place?
         fn decrement_number(arg1: anyref) -> anyref {
             if ref_test!(arg1, Number) {
                 let num: Number = arg1 as Number;
                 let result: f64 = num.value - 1.0;
                 return new_number(result);
             }
-            return null;
+            let numeric: anyref = ToNumeric(arg1);
+            if ref_test!(numeric, BigInt) { return fs_bigint_add(numeric as BigInt, fs_negative_one_bigint); }
+            return new_number((numeric as Number).value - 1.0);
         }
 
         // Function to convert little-endian UTF-16 to UTF-8

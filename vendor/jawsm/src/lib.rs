@@ -1496,6 +1496,11 @@ impl WasmTranslator {
         // Every expression produces one value. Discard it at the boundary,
         // including comma expressions and parenthesized assignments in loops.
         if !will_use_return {
+            // Updates can avoid constructing or coercing a postfix result
+            // when the enclosing statement discards it (notably for loops).
+            if let Expression::Update(update) = expression {
+                return self.translate_update(update, false);
+            }
             let mut instructions = self.translate_expression(expression, true);
             instructions.push(W::Drop);
             return instructions;
@@ -2599,14 +2604,16 @@ impl WasmTranslator {
             UpdateOp::DecrementPre => W::call("$decrement_number"),
         };
 
-        let mut result = vec![
-            ..prefix,
-            ..fetch_instructions,
-            W::local_tee(&var_pre),
-            instruction,
-            W::local_set(&var),
-            ..save_instructions,
-        ];
+        let mut result = vec![..prefix, ..fetch_instructions];
+        // Only a used postfix result needs the pre-update numeric value. A
+        // prefix or discarded result lets the update helper coerce once,
+        // preserving the common numeric-loop fast path.
+        if will_use_return && matches!(update.op(), UpdateOp::IncrementPost | UpdateOp::DecrementPost) {
+            result.push(W::call("$ToNumeric"));
+        }
+        result.extend(vec![
+            W::local_tee(&var_pre), instruction, W::local_set(&var), ..save_instructions,
+        ]);
 
         if will_use_return {
             match update.op() {

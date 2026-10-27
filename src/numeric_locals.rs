@@ -318,6 +318,7 @@ impl Pass<'_> {
             let mut code = vec![w.clone()];
             let mut number = false;
             let mut addition = None;
+            let mut alias_producer = None;
             match w {
                 W::LocalGet(name) => {
                     number = self.numbers.contains(name);
@@ -345,9 +346,16 @@ impl Pass<'_> {
                     number = matches!(name.as_str(), "$new_number" | "$ToNumber")
                         || numeric_result(name)
                         || (name == "$add" && args.iter().all(|v| v.number))
+                        || (name == "$ToNumeric" && args[0].number)
                         || (matches!(name.as_str(), "$increment_number" | "$decrement_number")
                             && args[0].number);
-                    if self.rewrite && name == "$ToInt32" && args[0].number {
+                    if self.rewrite && name == "$ToNumeric" && args[0].number {
+                        // ToNumeric is identity on a proven Number. Keep its
+                        // original producer so downstream unboxing can still
+                        // eliminate the input box as it did before updates.
+                        code.clear();
+                        alias_producer = Some(args[0].producer);
+                    } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
                         // conversion while eliminating its input box.
@@ -425,7 +433,7 @@ impl Pass<'_> {
                 W::Drop if self.rewrite && args[0].number => self.unbox(args[0], &mut groups),
                 _ => {}
             }
-            let producer = groups.len();
+            let producer = alias_producer.unwrap_or(groups.len());
             groups.push(code);
             if produces == 1 {
                 stack.push(Value {
