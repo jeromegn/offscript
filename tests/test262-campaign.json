@@ -124,7 +124,8 @@
         "Math.min and Math.max builtin metadata and constructor rejection with unboxed Wasm folding",
         "String.slice, charAt and charCodeAt coercion and UTF-16 metadata",
         "String.isWellFormed and toWellFormed UTF-16 surrogate handling",
-        "String.fromCodePoint with ordered numeric coercion and surrogate encoding"
+        "String.fromCodePoint with ordered numeric coercion and surrogate encoding",
+        "Math.fround using Wasm single-precision conversion and signed-zero preservation"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

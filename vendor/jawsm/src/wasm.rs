@@ -4375,6 +4375,16 @@ pub fn generate_module() -> WatModule {
             return this;
         }
 
+        fn Math_fround(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = ToNumber(first_argument_or_null(arguments));
+            let value: f64 = number.value;
+            let single: f32 = value as f32;
+            let result: f64 = single as f64;
+            if result == value || value != value { return number; }
+            return new_number(result);
+        }
+
         fn Math_imul(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let first: i32 = ToInt32(first_argument_or_null(arguments));
@@ -10984,6 +10994,10 @@ pub fn generate_module() -> WatModule {
             let Math: anyref = create_object();
             declare_variable(global_scope as Scope, data!("Math"), Math, VARIABLE_CONST);
 
+            set_property(Math, data!("fround"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_fround, null), data!("fround"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(Math, data!("imul"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Math_imul, null), data!("imul"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
