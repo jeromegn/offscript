@@ -75,11 +75,7 @@ pub fn generate_module() -> WatModule {
             description: Nullable<String>
         }
 
-        struct SymbolsMapEntry {
-            key: String,
-            symbol: Symbol
-        }
-        type SymbolsMapEntries = [mut Nullable<SymbolsMapEntry>];
+        type SymbolsMapEntries = [mut Nullable<Symbol>];
         struct SymbolsMap {
             entries: mut SymbolsMapEntries,
             length: mut i32
@@ -411,7 +407,7 @@ pub fn generate_module() -> WatModule {
         // reverse scan when no global lexical binding can share their name.
         static mut fs_global_lexical_filter: i64 = 0;
         static mut symbols: SymbolsMap = SymbolsMap {
-            entries: [null; 10],
+            entries: [],
             length: 0
         };
         static mut symbol_iterator: Nullable<Symbol> = null;
@@ -670,13 +666,12 @@ pub fn generate_module() -> WatModule {
         fn create_symbol_prototype(constructor: Function) -> Object {
             let object: Object = create_object();
 
-            set_property(object, data!("constructor"), create_bare_property(constructor));
+            set_property(object, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Symbol_toString, null));
+            set_property(object, data!("toString"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Symbol_toString, null), data!("toString"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
-            set_property(object, data!("valueOf"),
-                create_property_function(global_scope as Scope, Symbol_valueOf, null));
+            set_property(object, data!("valueOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Symbol_valueOf, null), data!("valueOf"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            fs_binary_getter(object, data!("description"), fs_named_builtin(new_function(global_scope as Scope, Symbol_description, null), data!("get description"), 0));
 
             object.own_prototype = global_object_prototype as Object;
             return object;
@@ -696,7 +691,22 @@ pub fn generate_module() -> WatModule {
 
         fn setup_symbol_constructor(symbol_constructor: Function) {
             create_known_symbols();
+            set_property_sym(global_symbol_prototype as Object, symbol_to_primitive as Symbol, Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Symbol_toPrimitive, null), data!("[Symbol.toPrimitive]"), 1),
+                flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(global_symbol_prototype as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Symbol"), 6), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(symbol_constructor, data!("prototype"), create_bare_property(global_symbol_prototype));
+            set_property(symbol_constructor, data!("for"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Symbol_for, null), data!("for"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(symbol_constructor, data!("keyFor"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Symbol_keyFor, null), data!("keyFor"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(symbol_constructor, data!("iterator"), create_bare_property(symbol_iterator));
             set_property(symbol_constructor, data!("asyncIterator"), create_bare_property(symbol_async_iterator));
             set_property(symbol_constructor, data!("toPrimitive"), create_bare_property(symbol_to_primitive));
@@ -4483,14 +4493,103 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Symbol_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let description: String = ToString(first_argument_or_null(arguments));
-            let symbol: Symbol = Symbol { identity: 0, description: description };
-
             if is_new_target(meta) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol is not a constructor")));
             }
+            let arg: anyref = first_argument_or_null(arguments);
+            let description: Nullable<String> = null;
+            if !ref_test!(arg, null) { description = ToString(arg); }
+            return Symbol { identity: 0, description: description };
+        }
 
+        // A per-agent global registry: immutable symbol descriptions are the
+        // keys, so both lookup directions share one open-addressed table.
+        // Keys and symbols remain rooted for the lifetime of the instance.
+        fn fs_symbol_registry_hash(key: anyref) -> i32 {
+            let hash: i32 = -2128831035;
+            let i: i32 = 0;
+            let length: i32 = fs_regex_string_length(key);
+            while i < length {
+                hash = (hash ^ fs_regex_string_code(key, i)) * 16777619;
+                i += 1;
+            }
+            return hash;
+        }
+
+        fn fs_symbol_registry_key_equal(existing: String, key: anyref) -> i32 {
+            if ref_test!(key, String) { return are_strings_eq(existing, key as String); }
+            if existing.length != fs_regex_string_length(key) { return 0; }
+            let i: i32 = 0;
+            let data: I32Array = existing.data;
+            while i < existing.length {
+                if data[i] != fs_regex_string_code(key, i) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
+        fn fs_symbol_registry_slot(entries: SymbolsMapEntries, key: anyref) -> i32 {
+            let mask: i32 = len!(entries) - 1;
+            let slot: i32 = fs_symbol_registry_hash(key) & mask;
+            while !ref_test!(entries[slot], null) {
+                let candidate: Symbol = entries[slot] as Symbol;
+                if fs_symbol_registry_key_equal(candidate.description as String, key) { return slot; }
+                slot = (slot + 1) & mask;
+            }
+            return slot;
+        }
+
+        fn Symbol_for(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let input: anyref = first_argument_or_null(arguments);
+            let key: anyref = input;
+            if !ref_test!(input, String) && !ref_test!(input, StaticString) { key = ToString(input); }
+            let entries: SymbolsMapEntries = symbols.entries;
+            if len!(entries) != 0 {
+                let slot: i32 = fs_symbol_registry_slot(entries, key);
+                if !ref_test!(entries[slot], null) { return entries[slot]; }
+            }
+            if len!(entries) == 0 || (symbols.length as i64) * (4 as i64) >= (len!(entries) as i64) * (3 as i64) {
+                let capacity: i32 = 16;
+                if len!(entries) != 0 {
+                    if len!(entries) >= 1073741824 {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Symbol registry too large")));
+                    }
+                    capacity = len!(entries) * 2;
+                }
+                let grown: SymbolsMapEntries = [null; capacity];
+                let i: i32 = 0;
+                while i < len!(entries) {
+                    if !ref_test!(entries[i], null) {
+                        let symbol: Symbol = entries[i] as Symbol;
+                        grown[fs_symbol_registry_slot(grown, symbol.description as String)] = symbol;
+                    }
+                    i += 1;
+                }
+                entries = grown;
+                symbols.entries = grown;
+            }
+            let symbol: Symbol = Symbol { identity: 0, description: ToString(key) };
+            entries[fs_symbol_registry_slot(entries, key)] = symbol;
+            symbols.length = symbols.length + 1;
             return symbol;
+        }
+
+        fn Symbol_keyFor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            if !ref_test!(value, Symbol) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.keyFor requires a symbol")));
+            }
+            let symbol: Symbol = value as Symbol;
+            let entries: SymbolsMapEntries = symbols.entries;
+            if len!(entries) == 0 || ref_test!(symbol.description, null) { return null; }
+            let key: String = symbol.description as String;
+            let slot: i32 = fs_symbol_registry_slot(entries, key);
+            if !ref_test!(entries[slot], null) {
+                if entries[slot] as Symbol == symbol { return key; }
+            }
+            return null;
         }
 
         fn Object_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -5415,19 +5514,28 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
-        fn Symbol_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut value: anyref = first_argument_or_null(arguments);
-
+        fn fs_symbol_value(this: anyref) -> Symbol {
+            let value: anyref = this;
             if ref_test!(value, Object) {
                 value = (value as Object).value;
             }
-
             if !ref_test!(value, Symbol) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.prototype.toString requires that 'this' be a Symbol")));
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol method requires a symbol receiver")));
             }
+            return value as Symbol;
+        }
+
+        fn Symbol_description(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: Symbol = fs_symbol_value(this);
+            return value.description;
+        }
+
+        fn Symbol_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let symbol: Symbol = fs_symbol_value(this);
 
             let description: String = create_empty_string();
-            let symbol: Symbol = value as Symbol;
             if !ref_test!(symbol.description, null) {
                 description = symbol.description as String;
             }
@@ -5436,17 +5544,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Symbol_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let mut value: anyref = first_argument_or_null(arguments);
+            fs_require_call(meta);
+            return fs_symbol_value(this);
+        }
 
-            if ref_test!(value, Object) {
-                value = (value as Object).value;
-            }
-
-            if !ref_test!(value, Symbol) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.prototype.valueOf requires that 'this' be a Symbol")));
-            }
-
-            return value;
+        fn Symbol_toPrimitive(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_symbol_value(this);
         }
 
         fn String_charCodeAt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -10419,6 +10523,8 @@ pub fn generate_module() -> WatModule {
                 return global_number_prototype;
             } else if ref_test!(target, BigInt) {
                 return global_bigint_prototype;
+            } else if ref_test!(target, Symbol) {
+                return global_symbol_prototype;
             } else if ref_test!(target, String) {
                 return global_string_prototype;
             } else if ref_test!(target, StaticString) {
@@ -10432,6 +10538,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(constructor, Function) {
                 return 0 as i31ref;
             }
+            if !is_object(instance) { return 0 as i31ref; }
 
             let target_prototype_anyref: anyref = fs_constructor_prototype(constructor as Function);
             // is it possible to define a local of ref type and not assign anything right away?

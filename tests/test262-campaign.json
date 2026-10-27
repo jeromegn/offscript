@@ -134,7 +134,8 @@
         "String.concat with ordered coercion and exact-size UTF-16 output",
         "Math.log, pow and random builtin metadata and constructor rejection",
         "eight immutable Math numeric constants with correct descriptors",
-        "String.lastIndexOf backward UTF-16 search with ordered coercion"
+        "String.lastIndexOf backward UTF-16 search with ordered coercion",
+        "Symbol.for, Symbol.keyFor and Symbol.prototype description and primitive conversion"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
