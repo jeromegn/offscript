@@ -5099,6 +5099,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_slice, null), data!("slice"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("indexOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_indexOf, null), data!("indexOf"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("lastIndexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_lastIndexOf, null), data!("lastIndexOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -5228,6 +5232,29 @@ pub fn generate_module() -> WatModule {
                 start += 1;
             }
             return new_boolean(0);
+        }
+
+        fn String_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let search: anyref = first_argument_or_null(arguments);
+            if !ref_test!(search, String) && !ref_test!(search, StaticString) { search = ToString(search); }
+            let length: i32 = fs_regex_string_length(text);
+            let search_length: i32 = fs_regex_string_length(search);
+            let position: anyref = null;
+            if len!(arguments) > 1 { position = arguments[1]; }
+            let start: i32 = fs_indexed_clamp(fs_indexed_integer(position), length);
+            if search_length == 0 { return new_number(start as f64); }
+            if search_length > length - start { return new_number(-1 as f64); }
+            let last: i32 = length - search_length;
+            let first: i32 = fs_regex_string_code(search, 0);
+            while start <= last {
+                if fs_regex_string_code(text, start) == first {
+                    if fs_string_contains_at(text, search, start, search_length, 1) { return new_number(start as f64); }
+                }
+                start += 1;
+            }
+            return new_number(-1 as f64);
         }
 
         fn String_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
