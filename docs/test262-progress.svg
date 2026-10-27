@@ -1679,7 +1679,10 @@
 <circle cx="120.0" cy="36585.769230769234" r="5" fill="#34d399"><title>Core and Annex B deterministic stratified sample: 344/559; introducing commit de2a6cb103; measured checkpoint</title></circle>
 <text x="120.0" y="36573.769230769234" font-size="13" text-anchor="middle">344</text>
 <text x="120.0" y="36700" font-size="12" text-anchor="middle">Core and Annex B deterministic stratified sample</text>
-<polyline points="120.0,36585.769230769234" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="1000.0" cy="36585.769230769234" r="5" fill="#34d399"><title>Core and Annex B stratified sample, optimized profile: 344/559; introducing commit 916a6b1ef0; measured checkpoint</title></circle>
+<text x="1000.0" y="36573.769230769234" font-size="13" text-anchor="middle">344</text>
+<text x="1000.0" y="36700" font-size="12" text-anchor="middle">Core and Annex B stratified sample, optimized profile</text>
+<polyline points="120.0,36585.769230769234 1000.0,36585.769230769234" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="36765" font-size="16">82 variants · structured · timeout 90.0s</text>
 <path d="M 90 36790 V 36935 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="36939.0" font-size="12" text-anchor="end">0</text>
