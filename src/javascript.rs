@@ -11,6 +11,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     let args = T::Ref("$JSArgs".into(), Nullable::False);
     let mut setup = WatFunction::new("fs_js_install");
     let (namespace, _) = translator.module.add_data(utf16("JAWSM"));
+    let (math_namespace, _) = translator.module.add_data(utf16("Math"));
     for (name, property, parameters, result) in [
         ("now", "hostNow", vec![], T::F64),
         ("random", "hostRandom", vec![], T::F64),
@@ -45,6 +46,10 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             function.add_param(name, &ty);
         }
         function.add_result(T::Anyref);
+        let math_builtin = matches!(name, "random" | "log" | "pow");
+        if math_builtin {
+            function.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
+        }
         for (index, ty) in parameters.iter().enumerate() {
             if *ty == T::I32 {
                 function.add_instruction(W::global_get("$free_memory_offset"));
@@ -71,24 +76,31 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             function.add_instruction(W::call("$new_number"));
         }
         translator.module.add_function(function);
-        let (key, _) = translator.module.add_data(utf16(property));
+        let (key, _) = translator.module.add_data(utf16(if math_builtin { name } else { property }));
         setup.add_instructions(vec![
             W::global_get("$global_scope"),
             W::ref_cast(scope.clone()),
-            W::i32_const(namespace as i32),
+            W::i32_const(if math_builtin { math_namespace } else { namespace } as i32),
             W::call("$get_variable"),
             W::i32_const(key as i32),
             W::global_get("$global_scope"),
             W::ref_cast(scope.clone()),
             W::ref_func(format!("${function_name}")),
             W::ref_null_any(),
-            W::call("$create_property_function"),
-            W::call("$set_property"),
         ]);
+        if math_builtin {
+            setup.add_instructions(vec![
+                W::call("$new_function"), W::i32_const(key as i32),
+                W::i32_const(parameters.len() as i32), W::call("$fs_named_builtin"),
+                W::i32_const(5), W::i32_const(0), W::struct_new("$Property"),
+            ]);
+        } else {
+            setup.add_instruction(W::call("$create_property_function"));
+        }
+        setup.add_instruction(W::call("$set_property"));
     }
     // Bulk numeric builtins stay in Wasm. Fold in source order and coerce every
     // argument, including those after NaN; f64.min/max preserve signed zero.
-    let (math_namespace, _) = translator.module.add_data(utf16("Math"));
     for (name, initial, operation) in [
         ("min", "inf", "min"),
         ("max", "-inf", "max"),
