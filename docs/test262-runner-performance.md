@@ -41,6 +41,15 @@ binary hashes, individual outcomes and process measurements. A fresh store and
 instance are still created for each test; this profile does not introduce
 cross-test state sharing.
 
+The same 302-file, 559-variant core and Annex B stratified sample was also run
+with two workers and a 90-second per-phase timeout. The earlier ordinary-debug
+run took 2,942.72 seconds; the named profile took 361.80 seconds (8.1x faster).
+All 559 `(path, mode)` statuses matched, including 344 passes. The source
+revisions differ because features landed between runs, so the 15-variant
+same-source comparison above is the cleaner profile experiment. The sample
+is not a full-suite conformance percentage, and its timing should not be
+linearly extrapolated to all Test262 variants.
+
 An instrumented run of four runnable variants from the named profile measured a
 median 1.278 seconds in Wasmtime's `Module::new`; engine creation, linker setup,
 instantiation and the guest call together took less than 0.6 milliseconds at
