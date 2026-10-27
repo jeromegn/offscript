@@ -9344,5 +9344,63 @@
     "files_all_variants_pass": 11,
     "introducing_commit": "97f5d88b6522fa26352d3038eaf573d5d211d2a3",
     "source_commit": "9969234483e0c77a497b5df4cf222b12bced00bc"
+  },
+  {
+    "id": "2d692b4696a9e9a442fde90f889389098365634117c92fc373710c9e0a4ecbd0",
+    "label": "Ordinary object key order before",
+    "reference_only": false,
+    "source_revision": "0867b8782501d7932392d25a69f982db2a9f18bb",
+    "recorded_utc": "2026-10-27T04:39:34.060567+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a214bb2da85f039025cd087905c5efb09bc2a2bbc239232a2688ed9c368d3452",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-object-key-order-before",
+    "binary_sha256": "f962e1242c61739537a9cdb3f04ef3748387c8ac6fddef93f1f6b4f0841c44da",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "runtime-failure": 4
+    },
+    "positive": {
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "1d40dcb6a65ee44aee7f5b32a795b22daccaf0c5",
+    "source_commit": "0867b8782501d7932392d25a69f982db2a9f18bb"
+  },
+  {
+    "id": "bfbc215e9e4a3cbdf55f496aa9aabe1f3bcc18047961c3eaac602947ab622cb8",
+    "label": "Ordinary object key order after",
+    "reference_only": false,
+    "source_revision": "e309d81547cdabe22d40eece207159bda5c339c8",
+    "recorded_utc": "2026-10-27T04:39:34.351329+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "a214bb2da85f039025cd087905c5efb09bc2a2bbc239232a2688ed9c368d3452",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-object-key-order-final",
+    "binary_sha256": "de9be66df88c0b57614919b85d391eade3a04942d635c491ee67ae718e0ff324",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": "1d40dcb6a65ee44aee7f5b32a795b22daccaf0c5",
+    "source_commit": "e309d81547cdabe22d40eece207159bda5c339c8"
   }
 ]
