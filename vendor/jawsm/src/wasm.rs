@@ -2375,6 +2375,33 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // IteratorClose calls return only on abrupt completion after an item is
+        // obtained. On a throw completion, even return lookup/call errors are
+        // suppressed in favour of the original exception.
+        fn fs_iterator_close(iterator: anyref, throwing: i32) {
+            if throwing {
+                try {
+                    fs_iterator_close_inner(iterator);
+                } catch(JSException, ignored: anyref) {
+                    // The prior throw wins over the close error.
+                }
+            } else {
+                fs_iterator_close_inner(iterator);
+            }
+        }
+
+        fn fs_iterator_close_inner(iterator: anyref) {
+            let method: anyref = get_property_value(iterator, data!("return"));
+            if is_null_or_undefined(method) { return; }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return is not callable")));
+            }
+            let result: anyref = call_function(method, iterator, create_arguments_0(), null);
+            if is_primitive(result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return result is not an object")));
+            }
+        }
+
         fn is_iterator_done(result: anyref) -> i32 {
             let done: anyref = get_property_value(result, data!("done"));
 

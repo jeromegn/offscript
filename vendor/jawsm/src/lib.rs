@@ -2933,7 +2933,6 @@ impl WasmTranslator {
     }
 
     // TODO: handle await variant of for loop
-    // TODO: handle calling return() on the iterator
     fn translate_for_of_loop(&mut self, for_of_loop: &ForOfLoop) -> InstructionsList {
         self.has_async_iteration |= for_of_loop.r#await();
         self.enter_block();
@@ -2954,6 +2953,7 @@ impl WasmTranslator {
             self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
         let outer = self.current_function().add_local("$for_of_scope", WasmType::r#ref("$Scope"));
         let iterable = self.current_function().add_local("$for_of_iterable", WasmType::Anyref);
+        let close_needed = self.current_function().add_local("$for_of_close_needed", WasmType::I32);
 
         let current = self
             .current_function()
@@ -3050,6 +3050,7 @@ impl WasmTranslator {
             W::call("$is_iterator_done"),
             W::br_if(&current_loop_break_name),
             W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
+            W::i32_const(1), W::local_set(&close_needed),
         ];
         if lexical.is_some() {
             block_instructions.extend([
@@ -3062,10 +3063,11 @@ impl WasmTranslator {
             &current_continue_block_name, Signature::default(), self.translate_statement(for_of_loop.body()),
         ));
         block_instructions.extend([
+            W::i32_const(0), W::local_set(&close_needed),
             W::local_get(&outer), W::local_set("$scope"), W::br(&current_loop_name),
         ]);
 
-        let mut evaluation = vec![];
+        let mut evaluation = vec![W::i32_const(0), W::local_set(&close_needed)];
         if lexical.is_some() {
             evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
             evaluation.extend(predeclared);
@@ -3085,16 +3087,21 @@ impl WasmTranslator {
                 )],
             ),
         ]);
-        // Restore the outer environment on every completion and release temporary roots.
-        let cleanup = vec![
-            W::local_get(&outer), W::local_set("$scope"),
-            W::ref_null_any(), W::local_set(&iterable),
-            W::ref_null_any(), W::local_set(&current),
-            W::ref_null_any(), W::local_set(&iterator_result),
-            W::ref_null_any(), W::local_set(&iterator),
-        ];
+        // Restore scope and drop roots before invoking user-controlled return.
+        // The operand stack keeps the iterator alive until the close finishes.
         let result = vec![W::local_get("$scope"), W::local_set(&outer),
-            ..finally::lower(self.current_function(), evaluation, cleanup)];
+            ..finally::lower_with_completion(self.current_function(), evaluation, |kind| vec![
+                W::local_get(&outer), W::local_set("$scope"),
+                W::ref_null_any(), W::local_set(&iterable),
+                W::ref_null_any(), W::local_set(&current),
+                W::ref_null_any(), W::local_set(&iterator_result),
+                W::local_get(&close_needed),
+                W::r#if(vec![
+                    W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
+                    W::local_get(kind), W::i32_const(2), W::I32Eq,
+                    W::call("$fs_iterator_close"),
+                ], Some(vec![W::ref_null_any(), W::local_set(&iterator)])),
+            ])];
 
         self.exit_block();
 

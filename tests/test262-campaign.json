@@ -136,7 +136,8 @@
       "status": "partial",
       "implemented": [
         "Array constructor preserves non-Number single arguments and all multi-argument element lists",
-        "Array length conversion, writable descriptor, and partial shrink around indexed descriptors"
+        "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",
+        "synchronous for-of IteratorClose on abrupt completion, with original throw precedence"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

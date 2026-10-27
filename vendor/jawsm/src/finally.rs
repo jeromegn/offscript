@@ -7,6 +7,16 @@ pub fn lower(
     body: InstructionsList,
     cleanup: InstructionsList,
 ) -> InstructionsList {
+    lower_with_completion(function, body, |_| cleanup)
+}
+
+// Some finalizers (notably IteratorClose) must preserve a pre-existing throw
+// over errors raised by cleanup. Expose the saved completion kind to them.
+pub fn lower_with_completion(
+    function: &mut WatFunction,
+    body: InstructionsList,
+    cleanup: impl FnOnce(&str) -> InstructionsList,
+) -> InstructionsList {
     let kind = function.add_local("$completion", T::I32);
     let value = function.add_local("$completion_value", T::Anyref);
     let done = format!("$finally{}", kind);
@@ -28,7 +38,7 @@ pub fn lower(
             )],
         ),
     ];
-    result.extend(cleanup);
+    result.extend(cleanup(&kind));
     for (code, action) in [
         (1, vec![W::local_get(&value), W::Return]),
         (2, vec![W::local_get(&value), W::throw("$JSException")]),
