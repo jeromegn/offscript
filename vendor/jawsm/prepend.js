@@ -392,15 +392,16 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "push", {
     writable: true, configurable: true,
     value: function() {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
       var argCount = arguments.length;
       doesNotExceedSafeInteger(len + argCount);
-      setArrayLength(O, len + argCount);
       for (var i = 0; i < argCount; i++) {
         O[len] = arguments[i];
         len++;
       }
+      setArrayLength(O, len);
       return len;
     }
   });
@@ -447,6 +448,7 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "copyWithin", {
     writable: true, configurable: true,
     value: function(target /* = 0 */, start /* = 0, end = @length */) {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
       var to = toAbsoluteIndex(target, len);
@@ -486,6 +488,7 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "fill", {
     writable: true, configurable: true,
     value: function(value /* , start = 0, end = @length */) {
+      "use strict";
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var argumentsLength = arguments.length;
@@ -552,19 +555,22 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "reverse", {
     writable: true, configurable: true,
     value: function() {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
 
-      let i = len - 1;
-      let j = 0;
-      while (i > j) {
-        let tmp = O[i];
-        O[i] = O[j];
-        O[j] = tmp;
-        i--;
-        j++;
+      let lower = 0;
+      while (lower < len - lower - 1) {
+        let upper = len - lower - 1;
+        let lowerExists = lower in O;
+        let lowerValue = lowerExists ? O[lower] : undefined;
+        let upperExists = upper in O;
+        let upperValue = upperExists ? O[upper] : undefined;
+        if (lowerExists && upperExists) { O[lower] = upperValue; O[upper] = lowerValue; }
+        else if (!lowerExists && upperExists) { O[lower] = upperValue; deletePropertyOrThrow(O, upper); }
+        else if (lowerExists && !upperExists) { deletePropertyOrThrow(O, lower); O[upper] = lowerValue; }
+        lower++;
       }
-
       return O;
     }
   });
@@ -574,18 +580,20 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "shift", {
     writable: true, configurable: true,
     value: function() {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
 
+      if (len === 0) { setArrayLength(O, 0); return undefined; }
       const result = O[0];
-      let i = 0;
-      while (i < len - 1) {
-        O[i] = O[i + 1];
+      let i = 1;
+      while (i < len) {
+        if (i in O) O[i - 1] = O[i];
+        else deletePropertyOrThrow(O, i - 1);
         i++;
       }
-
+      deletePropertyOrThrow(O, len - 1);
       setArrayLength(O, len - 1);
-
       return result;
     }
   });
@@ -595,20 +603,20 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "unshift", {
     writable: true, configurable: true,
     value: function() {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
 
       var argCount = arguments.length;
       doesNotExceedSafeInteger(len + argCount);
-      setArrayLength(O, len + argCount);
-
-      // shift elements to the end
       for (var i = len - 1; i >= 0; i--) {
-        O[i + argCount] = O[i];
+        if (i in O) O[i + argCount] = O[i];
+        else deletePropertyOrThrow(O, i + argCount);
       }
-      for (var i = 0; i < argCount; i++) {
-        O[i] = arguments[i];
+      for (var j = 0; j < argCount; j++) {
+        O[j] = arguments[j];
       }
+      setArrayLength(O, len + argCount);
       return len + argCount;
      }
   });
@@ -643,6 +651,7 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "sort", {
     writable: true, configurable: true,
     value: function(comparefn) {
+      "use strict";
       if (comparefn !== undefined) aCallable(comparefn);
 
       var array = toObject(this);
@@ -672,6 +681,7 @@ Error.prototype.toString = function () {
   Object.defineProperty(Array.prototype, "splice", {
     writable: true, configurable: true,
     value: function splice(start, deleteCount /* , ...items */) {
+      "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
       var actualStart = toAbsoluteIndex(start, len);

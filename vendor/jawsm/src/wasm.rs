@@ -722,6 +722,14 @@ pub fn generate_module() -> WatModule {
 
             set_property(constructor, data!("getPrototypeOf"),
                 create_property_function(global_scope as Scope, Object_getPrototypeOf, null));
+            set_property(constructor, data!("preventExtensions"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_preventExtensions, null), data!("preventExtensions"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(constructor, data!("isExtensible"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_isExtensible, null), data!("isExtensible"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_setPrototypeOf, null), data!("setPrototypeOf"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -750,6 +758,64 @@ pub fn generate_module() -> WatModule {
             // prototype; JavaScript exposes it as the null primitive.
             if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
             return prototype;
+        }
+
+        // The high bit of PropertyMap.identity is [[Extensible]]'s negation.
+        // The remaining bits are reserved for Map/Set object identity hashes.
+        // Nullable maps on arrays and promises mean "still extensible".
+        fn fs_existing_propertymap(target: anyref) -> Nullable<PropertyMap> {
+            if ref_test!(target, Object) { return (target as Object).properties; }
+            if ref_test!(target, Array) { return (target as Array).properties; }
+            if ref_test!(target, Function) { return (target as Function).properties; }
+            if ref_test!(target, ArgumentsObject) { return (target as ArgumentsObject).properties; }
+            if ref_test!(target, Promise) { return (target as Promise).properties; }
+            if ref_test!(target, Generator) { return (target as Generator).properties; }
+            if ref_test!(target, AsyncGenerator) { return (target as AsyncGenerator).properties; }
+            if ref_test!(target, GlobalThis) { return (target as GlobalThis).properties; }
+            return null;
+        }
+        fn fs_is_extensible(target: anyref) -> i32 {
+            let map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(map, null) { return 1; }
+            return (map as PropertyMap).identity >= 0;
+        }
+        fn fs_prevent_extensions(target: anyref) -> i32 {
+            // Integer-indexed views of a resizable buffer cannot be made
+            // non-extensible, including fixed-length or out-of-bounds views.
+            if fs_is_uint8array(target) {
+                let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                if fs_arraybuffer_record(view.buffer).resizable != 0 { return 0; }
+            }
+            let map: PropertyMap = fs_ensure_propertymap(target) as PropertyMap;
+            map.identity = map.identity | (1 << 31);
+            return 1;
+        }
+        fn Object_preventExtensions(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { return target; }
+            if !fs_prevent_extensions(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot prevent extensions")));
+            }
+            return target;
+        }
+        fn Object_isExtensible(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { return new_boolean(0); }
+            return new_boolean(fs_is_extensible(target));
+        }
+        fn Reflect_preventExtensions(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect target must be an object"))); }
+            return new_boolean(fs_prevent_extensions(target));
+        }
+        fn Reflect_isExtensible(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect target must be an object"))); }
+            return new_boolean(fs_is_extensible(target));
         }
 
         fn Object_setPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -1962,6 +2028,39 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // String wrappers expose immutable own characters and length without
+        // storing one descriptor for each code unit.
+        fn fs_string_exotic_property(target: Object, key: String) -> Nullable<Property> {
+            let string: anyref = target.value;
+            if ref_test!(string, null) { return null; }
+            if !ref_test!(string, String) && !ref_test!(string, StaticString) { return null; }
+            let length: i32 = fs_regex_string_length(string);
+            let digits: I32Array = key.data;
+            if key.length == 6 {
+                if digits[0] == 108 && digits[1] == 101 && digits[2] == 110 && digits[3] == 103 && digits[4] == 116 && digits[5] == 104 {
+                    return Property { value: new_number(length as f64), flags: 0, key: 0 };
+                }
+            }
+            let index: i64 = fs_array_index_key(key);
+            if index >= (0 as i64) && index < (length as i64) {
+                let characters: I32Array = [0; 1];
+                characters[0] = fs_regex_string_code(string, index as i32);
+                return Property { value: String { data: characters, length: 1 }, flags: PROPERTY_ENUMERABLE, key: 0 };
+            }
+            return null;
+        }
+
+        fn fs_string_exotic_named_property(target: Object, name: i32) -> Nullable<Property> {
+            let inner: anyref = target.value;
+            if ref_test!(inner, null) { return null; }
+            if !ref_test!(inner, String) && !ref_test!(inner, StaticString) { return null; }
+            let text: Nullable<String> = null;
+            if name == 0 { text = current_string_lookup; }
+            else { text = offset_to_string(name); }
+            if ref_test!(text, null) { return null; }
+            return fs_string_exotic_property(target, text as String);
+        }
+
         // ToPropertyDescriptor failures throw, while an incompatible definition
         // is reported as false so callers can choose their own failure policy.
         fn fs_define_property(arguments: JSArgs) -> i32 {
@@ -2002,6 +2101,17 @@ pub fn generate_module() -> WatModule {
             let is_accessor: i32 = has_get || has_set;
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
+
+            if ref_test!(target, Object) && ref_test!(key, String) {
+                let intrinsic: Nullable<Property> = fs_string_exotic_property(target as Object, key as String);
+                if !ref_test!(intrinsic, null) {
+                    let own: Property = intrinsic as Property;
+                    if is_accessor || (has_configurable && configurable) || (has_writable && writable) { return 0; }
+                    if has_enumerable && enumerable != ((own.flags & PROPERTY_ENUMERABLE) != 0) { return 0; }
+                    if has_value && !fs_same_value(value, own.value) { return 0; }
+                    return 1;
+                }
+            }
 
             if fs_is_uint8array(target) && ref_test!(key, String) {
                 let index: i64 = fs_uint8array_index_key(key as String);
@@ -2054,6 +2164,7 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            if ref_test!(existing, null) && !fs_is_extensible(target) { return 0; }
             let flags: i32 = 0;
             let result_value: anyref = null;
             let was_accessor: i32 = 0;
@@ -2332,6 +2443,18 @@ pub fn generate_module() -> WatModule {
                 return 1;
             }
 
+            if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
+                let array: Array = receiver as Array;
+                let i: i32 = index as i32;
+                // A dense element is an existing own property even though it
+                // has no materialized descriptor in the property map.
+                if is_array_element_available(array, i) {
+                    let data: AnyrefArray = array.array;
+                    data[i] = value;
+                    return 1;
+                }
+            }
+            if !fs_is_extensible(receiver) { return 0; }
             if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
                 let array: Array = receiver as Array;
                 let i: i32 = index as i32;
@@ -3626,8 +3749,8 @@ pub fn generate_module() -> WatModule {
                 return Number_constructor(global_scope as Scope, null, create_arguments_1(target), FunctionMetadata { new_target: get_variable(global_scope as Scope, data!("Number")) } );
             }
 
-            if ref_test!(target, String) {
-                return String_constructor(global_scope as Scope, null, create_arguments_1(target), FunctionMetadata { new_target: get_variable(global_scope as Scope, data!("String")) } );
+            if ref_test!(target, String) || ref_test!(target, StaticString) {
+                return fs_box_string(ToString(target));
             }
 
             if ref_test!(target, Symbol) {
@@ -4244,17 +4367,19 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn fs_box_string(str: String) -> Object {
+            let obj: Object = create_object();
+            obj.own_prototype = global_string_prototype;
+            obj.value = str;
+            return obj;
+        }
+
         fn String_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let arg: anyref = first_argument_or_null(arguments);
             let str: String = ToString(arg);
 
             if is_new_target(meta) {
-                // TODO: et constructor
-                let obj: Object = create_object();
-                obj.own_prototype = global_string_prototype;
-                obj.value = str;
-                set_property_value(obj, data!("constructor"), get_variable(global_scope as Scope, data!("String")));
-                return obj;
+                return fs_box_string(str);
             }
 
             return str;
@@ -7334,11 +7459,17 @@ pub fn generate_module() -> WatModule {
         // names which cannot collide.
         fn fs_validate_global_var(scope: Scope, name: i32) {
             let possible: i64 = fs_global_lexical_filter & fs_property_key_bit(name);
-            if possible == (0 as i64) { return; }
-            let existing: i32 = variablemap_get(scope, name);
-            if existing >= 0 {
-                if fs_scope_flags(scope, existing) & (VARIABLE_LET | VARIABLE_CONST) != 0 {
-                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate global declaration")));
+            if possible != (0 as i64) {
+                let existing: i32 = variablemap_get(scope, name);
+                if existing >= 0 {
+                    if fs_scope_flags(scope, existing) & (VARIABLE_LET | VARIABLE_CONST) != 0 {
+                        throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Duplicate global declaration")));
+                    }
+                }
+            }
+            if !ref_test!(global_this, null) {
+                if !fs_is_extensible(global_this) && ref_test!(get_own_property(global_this, name), null) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot declare global variable")));
                 }
             }
         }
@@ -7346,7 +7477,12 @@ pub fn generate_module() -> WatModule {
         fn fs_validate_global_function(name: i32) {
             if ref_test!(global_this, null) { return; }
             let property: Nullable<Property> = get_own_property(global_this, name);
-            if ref_test!(property, null) { return; }
+            if ref_test!(property, null) {
+                if !fs_is_extensible(global_this) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot declare global function")));
+                }
+                return;
+            }
             let descriptor: Property = property as Property;
             if descriptor.flags & PROPERTY_CONFIGURABLE != 0 { return; }
             if (ref_test!(descriptor.value, null) || !ref_test!(descriptor.value, AccessorMethod))
@@ -7626,6 +7762,25 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_names(target: anyref, own: i32, flags: i32) -> StringArray {
+            if ref_test!(target, Object) {
+                let inner: anyref = (target as Object).value;
+                if !ref_test!(inner, null) && (ref_test!(inner, String) || ref_test!(inner, StaticString)) {
+                    let remainder: StringArray = fs_ordinary_property_names(target, own, flags);
+                    let count: i32 = fs_regex_string_length(inner);
+                    let extra: i32 = 0;
+                    if flags == 0 { extra = 1; }
+                    if (count as i64) + (extra as i64) + (len!(remainder) as i64) > (2147483647 as i64) {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
+                    }
+                    let names: StringArray = [null; count + extra + len!(remainder)];
+                    let i: i32 = 0;
+                    while i < count { names[i] = ToString(new_number(i as f64)); i += 1; }
+                    if extra != 0 { names[count] = offset_to_string(data!("length")); }
+                    let j: i32 = 0;
+                    while j < len!(remainder) { names[count + extra + j] = remainder[j]; j += 1; }
+                    return names;
+                }
+            }
             if fs_is_uint8array(target) {
                 let remainder: StringArray = fs_ordinary_property_names(target, own, flags);
                 let count: i32 = fs_uint8array_length(fs_uint8array_record(target));
@@ -8009,6 +8164,7 @@ pub fn generate_module() -> WatModule {
                     }
                     if inherited_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                 }
+                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
                 value_property = create_property(value);
                 if ref_test!(target, Object) {
                     propertymap_set_sym((target as Object).properties, key, value_property);
@@ -8119,6 +8275,17 @@ pub fn generate_module() -> WatModule {
         fn get_own_property(target: anyref, name: i32) -> Nullable<Property> {
             let mut result: Nullable<Property> = null;
 
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                let inner: anyref = object.value;
+                if !ref_test!(inner, null) {
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                        let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
+                        if !ref_test!(intrinsic, null) { return intrinsic; }
+                    }
+                }
+            }
+
             if fs_is_uint8array(target) {
                 let text: Nullable<String> = null;
                 if name == 0 { text = current_string_lookup; }
@@ -8165,7 +8332,12 @@ pub fn generate_module() -> WatModule {
                 // primitive prototype dispatch in the existing helpers.
                 if ref_test!(current, Object) {
                     object = current as Object;
-                    result = propertymap_get(object.properties, name);
+                    result = null;
+                    let inner: anyref = object.value;
+                    if !ref_test!(inner, null) {
+                        if ref_test!(inner, String) || ref_test!(inner, StaticString) { result = fs_string_exotic_named_property(object, name); }
+                    }
+                    if ref_test!(result, null) { result = propertymap_get(object.properties, name); }
                     if ref_test!(result, null) { current = object.own_prototype; }
                 } else {
                     result = get_own_property(current, name);
@@ -8674,6 +8846,11 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
             let key: anyref = ToPropertyKey(input_key);
+            if ref_test!(target, Object) && ref_test!(key, String) {
+                if !ref_test!(fs_string_exotic_property(target as Object, key as String), null) {
+                    return fs_delete_result(0);
+                }
+            }
             if fs_is_uint8array(target) && ref_test!(key, String) {
                 let typed_index: i64 = fs_uint8array_index_key(key as String);
                 if typed_index != (-1 as i64) {
@@ -8947,6 +9124,7 @@ pub fn generate_module() -> WatModule {
                     if (inherited as Property).flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
                 }
                 current_string_lookup = lookup;
+                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
                 value_property = create_property(value);
                 set_property(target, name, value_property);
                 return;
@@ -9145,7 +9323,15 @@ pub fn generate_module() -> WatModule {
         fn fs_get_compact_property_value(target: anyref, name: i32) -> anyref {
             let current: anyref = target;
             while ref_test!(current, Object) {
-                let map: PropertyMap = (current as Object).properties;
+                let object: Object = current as Object;
+                let inner: anyref = object.value;
+                if !ref_test!(inner, null) {
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                        let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
+                        if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
+                    }
+                }
+                let map: PropertyMap = object.properties;
                 if ref_test!(map.shape, null) { break; }
                 let slot: i32 = fs_compact_slot(map, name);
                 if slot >= 0 { let values: PropertyValuesArray = map.values; return values[slot]; }
@@ -9162,7 +9348,14 @@ pub fn generate_module() -> WatModule {
         fn fs_has_named_property(target: anyref, name: i32) -> i32 {
             let current: anyref = target;
             while ref_test!(current, Object) {
-                let map: PropertyMap = (current as Object).properties;
+                let object: Object = current as Object;
+                let inner: anyref = object.value;
+                if !ref_test!(inner, null) {
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                        if !ref_test!(fs_string_exotic_named_property(object, name), null) { return 1; }
+                    }
+                }
+                let map: PropertyMap = object.properties;
                 if ref_test!(map.shape, null) { break; }
                 if fs_compact_slot(map, name) >= 0 { return 1; }
                 current = (current as Object).own_prototype;
@@ -9172,6 +9365,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_try_compact_assignment(target: Object, name: i32, value: anyref) -> i32 {
+            let inner: anyref = target.value;
+            if !ref_test!(inner, null) {
+                if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                    if !ref_test!(fs_string_exotic_named_property(target, name), null) { fs_assignment_rejected(); return 1; }
+                }
+            }
             fs_invalidate_array_indexed_prototype(target, name);
             let map: PropertyMap = target.properties;
             if ref_test!(map.shape, null) { return 0; }
@@ -9195,6 +9394,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             current_string_lookup = lookup;
+            if map.identity < 0 { fs_assignment_rejected(); return 1; }
             if fs_compact_store(map, name, value) { return 1; }
             fs_materialize_propertymap(map);
             return 0;
@@ -10112,6 +10312,7 @@ pub fn generate_module() -> WatModule {
         fn fs_set_prototype_checked(target: anyref, prototype: anyref) -> i32 {
             let previous: anyref = get_own_prototype(target);
             if fs_same_prototype_object(previous, prototype) { return 1; }
+            if !fs_is_extensible(target) { return 0; }
             // %Object.prototype% is the one supported immutable-prototype exotic.
             if ref_test!(target, Object) {
                 if (target as Object) == (global_object_prototype as Object) { return 0; }
@@ -11256,6 +11457,14 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
+            set_property(reflect, data!("preventExtensions"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(reflect, data!("isExtensible"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_isExtensible, null), data!("isExtensible"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(reflect, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_setPrototypeOf, null), data!("setPrototypeOf"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -11277,6 +11486,9 @@ pub fn generate_module() -> WatModule {
             global_number_prototype = create_number_prototype();
             global_boolean_prototype = create_boolean_prototype(boolean_constructor);
             global_string_prototype = create_string_prototype();
+            set_property(global_string_prototype as Object, data!("constructor"), Property {
+                value: string_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             global_bigint_prototype = create_bigint_prototype();
 
             set_property(promise_constructor, data!("prototype"), create_bare_property(promise_prototype));
