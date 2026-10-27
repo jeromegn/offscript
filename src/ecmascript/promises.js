@@ -124,7 +124,14 @@ __es.promise_static_builtin(__fsThen);
 Object.defineProperty(__fsThen, 'length', {value: 2, configurable: true});
 Object.defineProperty(__fsThen, 'name', {value: 'then', configurable: true});
 Object.defineProperty(Promise.prototype, 'then', {writable: true, configurable: true, value: __fsThen});
-Promise.prototype.catch = function (bad) { return this.then(undefined, bad); };
+var __fsCatch = function (onRejected) {
+  'use strict';
+  return this.then(undefined, onRejected);
+};
+__es.promise_static_builtin(__fsCatch);
+Object.defineProperty(__fsCatch, 'length', {value: 1, configurable: true});
+Object.defineProperty(__fsCatch, 'name', {value: 'catch', configurable: true});
+Object.defineProperty(Promise.prototype, 'catch', {writable: true, configurable: true, value: __fsCatch});
 function __fsPromiseResolveForFinally(C, value) {
   // PromiseResolve is an abstract operation: it checks Promise identity and
   // otherwise creates a capability. It does not read the constructor's

@@ -12380,7 +12380,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "ae421277dac69b819883788620f2d1683f8971d9",
     "source_commit": "009bb30a9cc897bfb9782c8c73411eb60f5a98a0"
   },
   {
@@ -12413,6 +12413,68 @@
       "runtime-failure": 8
     },
     "files_all_variants_pass": 18,
+    "introducing_commit": "ae421277dac69b819883788620f2d1683f8971d9",
+    "source_commit": "ae421277dac69b819883788620f2d1683f8971d9"
+  },
+  {
+    "id": "c39d459a73ae2f5174679866673a0265131c0605c993eac04e5d5d9b4afd19b1",
+    "label": "Promise catch before",
+    "reference_only": false,
+    "source_revision": "ae421277dac69b819883788620f2d1683f8971d9",
+    "recorded_utc": "2026-10-27T19:00:48.882719+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7256e1fbaa1cbc63f37daa9c8adb23aa1ff5bab5a8b3c40e6e1943208d5d2b83",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-promise-catch-before-ae42127",
+    "binary_sha256": "b2914405bbb84ff934427d008de7fdb9b796c19aa98605eddd112a684ebbc373",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 18
+    },
+    "positive": {
+      "pass": 18,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": null,
+    "source_commit": "ae421277dac69b819883788620f2d1683f8971d9"
+  },
+  {
+    "id": "0f8fad3992eb3b6bfe5b93acfb5d11ae9105f568b2b81c91fe8925e71a01b2b4",
+    "label": "Promise catch builtin semantics",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T19:00:51.809288+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7256e1fbaa1cbc63f37daa9c8adb23aa1ff5bab5a8b3c40e6e1943208d5d2b83",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-promise-catch-after-ae42127",
+    "binary_sha256": "cb2d1ca56838b2f9593919a769a5ba3f3da88bce043d75822612adcdb570a863",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "runtime-failure": 4,
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 12,
     "introducing_commit": null,
     "source_commit": null
   }
