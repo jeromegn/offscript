@@ -12789,39 +12789,95 @@
       "unsupported-compiler": 6
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "46fc291a852e0376c844d007b26d0bc5f51f28dd",
     "source_commit": "ba9d9460c09d7fe61a9de7b7c904af8a2d75701e"
   },
   {
-    "id": "0dd41bed14b197eee1a5e14925960a399d51d0f47911f5757c149a58a8ef71df",
+    "id": "62e569d85d9a4b1ad689905780eda22593320e505e9f3fbf76992c23e32c31df",
     "label": "String replaceAll literal and protocol",
     "reference_only": false,
     "source_revision": "introducing-commit",
-    "recorded_utc": "2026-10-27T20:01:24.111515+00:00",
+    "recorded_utc": "2026-10-27T20:06:38.285692+00:00",
     "series": {
       "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
       "selection": "50fb001d3cf94767534e0b24a2778c1e39fdf8034015fa969c00e7b58bebc6c1",
       "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
       "protocol": "structured",
-      "timeout": 90.0,
+      "timeout": 20,
       "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
     },
-    "report": "/data/ferro-replaceall-final-after-ba9d946",
-    "binary_sha256": "c64e745afdc2f2c2d89cf26d8e423dc2df2a5c33dc72055a88f61dfa76c43ea6",
+    "report": "/data/ferro-replaceall-v2-after-ba9d946",
+    "binary_sha256": "8b166dc460c2d991dd9d183b311e08b746fe0b8ddce5e4d3b48e35e31628614c",
     "result_integrity": "sha256",
     "files": 16,
     "variants": 32,
     "statuses": {
-      "runtime-failure": 4,
-      "pass": 22,
+      "pass": 26,
       "unsupported-compiler": 6
     },
     "positive": {
-      "pass": 22,
-      "runtime-failure": 4,
+      "pass": 26,
       "unsupported-compiler": 6
     },
-    "files_all_variants_pass": 11,
+    "files_all_variants_pass": 13,
+    "introducing_commit": "46fc291a852e0376c844d007b26d0bc5f51f28dd",
+    "source_commit": "46fc291a852e0376c844d007b26d0bc5f51f28dd"
+  },
+  {
+    "id": "94a5037da69567d8b4cc86aa1f5ffcc49faf2190cf3fb69f095d126ae7bccfc1",
+    "label": "Logical assignment named evaluation before",
+    "reference_only": false,
+    "source_revision": "ba9d9460c09d7fe61a9de7b7c904af8a2d75701e",
+    "recorded_utc": "2026-10-27T20:09:21.430060+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2fce138f21409aefec1d4e4c60cb1224a14b056f609699492672b21b0f168693",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-named-before-ba9d946",
+    "binary_sha256": "b8afe2ebaf9ad677fe25f4bfb503bc75d44df340356135c9f8ca2f363c5b6eea",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "runtime-failure": 18
+    },
+    "positive": {
+      "runtime-failure": 18
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "ba9d9460c09d7fe61a9de7b7c904af8a2d75701e"
+  },
+  {
+    "id": "d7b2ca2197b3410f2cb3e99e2c458105442e5c9078ca625347fedd0019614a27",
+    "label": "Logical assignment named evaluation and class static ordering",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T20:09:24.944340+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2fce138f21409aefec1d4e4c60cb1224a14b056f609699492672b21b0f168693",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-class-integrated-v8-after",
+    "binary_sha256": "9393cf2e8cf454ba20a5e1a004cc336bff9e1a37779e1d4dcd1dfbf77c45f4d6",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "pass": 18
+    },
+    "positive": {
+      "pass": 18
+    },
+    "files_all_variants_pass": 9,
     "introducing_commit": null,
     "source_commit": null
   }

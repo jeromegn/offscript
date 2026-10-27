@@ -115,6 +115,9 @@ pub struct WasmTranslator {
     pub forwarded_functions: Vec<String>,
     /// Lexical strictness of the currently translated script/function.
     pub strict: bool,
+    /// `this` in static field/block initializers is the class constructor,
+    /// including when those expressions are translated in the top-level init.
+    in_static_initialization: bool,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     tagged_template_source: u64,
@@ -153,6 +156,7 @@ impl WasmTranslator {
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
             strict: false,
+            in_static_initialization: false,
             tagged_template_namespace: "module".to_owned(),
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
@@ -939,6 +943,53 @@ impl WasmTranslator {
         self.translate_function_generic(fun.name(), fun.parameters(), fun.body())
     }
 
+    fn translate_named_function_expression(
+        &mut self,
+        name: Option<Identifier>,
+        creation: InstructionsList,
+    ) -> InstructionsList {
+        let Some(name) = name else {
+            return creation;
+        };
+        let binding = self.add_identifier(&name);
+        let name_text = self.interner.resolve_expect(name.sym()).to_string();
+        let (name_data, name_length) = self.insert_data_string(&name_text);
+        let outer_scope = self
+            .current_function()
+            .add_local("$outer-function-name-scope", WasmType::r#ref("$Scope"));
+        let function_value = self
+            .current_function()
+            .add_local("$named-function-value", WasmType::Anyref);
+        let body = vec![
+            W::local_get("$scope"),
+            W::call("$new_scope"),
+            W::local_set("$scope"),
+            W::local_get("$scope"),
+            W::i32_const(binding),
+            W::i32_const(VarType::Const.to_i32()),
+            W::call("$fs_predeclare_lexical"),
+            ..creation,
+            W::i32_const(name_data),
+            W::i32_const(name_length),
+            W::call("$new_static_string"),
+            W::call("$fs_set_function_name"),
+            W::local_set(&function_value),
+            W::local_get("$scope"),
+            W::i32_const(binding),
+            W::local_get(&function_value),
+            W::i32_const(VarType::Const.to_i32()),
+            W::call("$declare_variable"),
+        ];
+        let mut result = vec![W::local_get("$scope"), W::local_set(&outer_scope)];
+        result.extend(finally::lower(
+            self.current_function(),
+            body,
+            vec![W::local_get(&outer_scope), W::local_set("$scope")],
+        ));
+        result.push(W::local_get(&function_value));
+        result
+    }
+
     fn translate_get_function(
         &mut self,
         name: Option<Identifier>,
@@ -1519,6 +1570,7 @@ impl WasmTranslator {
             .params
             .iter()
             .any(|(maybe_name, _)| maybe_name.as_ref().map(|n| n == "$this").unwrap_or(false))
+            || (self.current_function().name == "init" && self.in_static_initialization)
         {
             vec![W::local_get("$this"), W::call("$bind_this")]
         } else {
@@ -1553,6 +1605,11 @@ impl WasmTranslator {
         //     expression.to_interned_string(&self.interner)
         // );
         match expression {
+            Expression::This
+                if self.current_function().name == "init" && self.in_static_initialization =>
+            {
+                vec![W::local_get("$this")]
+            }
             Expression::This if self.current_function().name == "init" => vec![W::global_get("$global_this")],
             Expression::This => vec![W::local_get("$this")],
             Expression::Identifier(identifier) => {
@@ -1573,7 +1630,10 @@ impl WasmTranslator {
                 self.translate_object_literal(object_literal, will_use_return)
             }
             Expression::Spread(_spread) => todo!(),
-            Expression::FunctionExpression(function) => self.translate_function(function),
+            Expression::FunctionExpression(function) => {
+                let creation = self.translate_function(function);
+                self.translate_named_function_expression(function.name(), creation)
+            }
             Expression::ArrowFunction(arrow_function) => {
                 self.translate_arrow_function(arrow_function)
             }
@@ -1581,13 +1641,16 @@ impl WasmTranslator {
                 self.translate_aync_arrow_function(async_arrow_function)
             }
             Expression::GeneratorExpression(g) => {
-                self.translate_generator_function(g.name(), g.parameters(), g.body())
+                let creation = self.translate_generator_function(g.name(), g.parameters(), g.body());
+                self.translate_named_function_expression(g.name(), creation)
             }
             Expression::AsyncFunctionExpression(f) => {
-                self.translate_async_function(f.name(), f.parameters(), f.body())
+                let creation = self.translate_async_function(f.name(), f.parameters(), f.body());
+                self.translate_named_function_expression(f.name(), creation)
             }
             Expression::AsyncGeneratorExpression(g) => {
-                self.translate_async_generator_function(g.name(), g.parameters(), g.body())
+                let creation = self.translate_async_generator_function(g.name(), g.parameters(), g.body());
+                self.translate_named_function_expression(g.name(), creation)
             }
             Expression::ClassExpression(class) => self.translate_class(
                 class.name(),
@@ -1595,6 +1658,7 @@ impl WasmTranslator {
                 class.constructor(),
                 class.elements(),
                 will_use_return,
+                None,
             ),
             Expression::TemplateLiteral(template_literal) => {
                 self.translate_template_literal(template_literal)
@@ -1751,7 +1815,9 @@ impl WasmTranslator {
         constructor: Option<&FunctionExpression>,
         elements: &[ClassElement],
         will_use_return: bool,
+        inferred_name: Option<&str>,
     ) -> InstructionsList {
+        let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
         let (mut constructor_instructions, constructor_function_name) = if let Some(constructor) =
             constructor
         {
@@ -1790,7 +1856,7 @@ impl WasmTranslator {
         use boa_ast::function::ClassElement;
 
         let mut additional_constructor_instructions = vec![];
-        let mut static_block_instructions = vec![];
+        let mut static_initialization_instructions = vec![];
 
         // A derived class with no explicit constructor gets the specification's
         // forwarding constructor. Reuse the incoming argument array and
@@ -1891,6 +1957,25 @@ impl WasmTranslator {
             ]);
         }
 
+        // NamedEvaluation of a class expression must set the constructor name
+        // before static field initializers observe `this.name`. Static fields
+        // run later in this same instruction stream and may redefine it.
+        let class_function_name = inferred_name.map(str::to_owned).or_else(|| {
+            name.as_ref()
+                .map(|identifier| self.interner.resolve_expect(identifier.sym()).to_string())
+        });
+        if let Some(class_function_name) = class_function_name {
+            let (offset, length) = self.insert_data_string(&class_function_name);
+            constructor_instructions.extend([
+                W::local_get(&constructor_local),
+                W::i32_const(offset),
+                W::i32_const(length),
+                W::call("$new_static_string"),
+                W::call("$fs_set_function_name"),
+                W::drop(),
+            ]);
+        }
+
         for element in elements {
             match element {
                 ClassElement::MethodDefinition(class_method_definition) => {
@@ -1950,25 +2035,21 @@ impl WasmTranslator {
                                         target_instruction.clone(),
                                         W::i32_const(offset),
                                         ..function_instructions,
-                                        target_instruction.clone(),
-                                        W::i32_const(offset),
-                                        W::call("$create_get_property"),
-                                        W::call("$set_property"),
+                                        W::i32_const(0),
+                                        W::call("$fs_define_class_accessor_named"),
                                     ],
                                     boa_ast::property::MethodDefinitionKind::Set => vec![
                                         target_instruction.clone(),
                                         W::i32_const(offset),
                                         ..function_instructions,
-                                        target_instruction.clone(),
-                                        W::i32_const(offset),
-                                        W::call("$create_set_property"),
-                                        W::call("$set_property"),
+                                        W::i32_const(1),
+                                        W::call("$fs_define_class_accessor_named"),
                                     ],
                                     _ => vec![
                                         target_instruction,
                                         W::i32_const(offset),
                                         ..function_instructions,
-                                        W::call("$set_property_value"),
+                                        W::call("$fs_define_class_method_named"),
                                     ],
                                 }
                             }
@@ -2054,10 +2135,49 @@ impl WasmTranslator {
                     additional_constructor_instructions.append(&mut instructions);
                 }
                 ClassElement::StaticFieldDefinition(class_field_definition) => {
+                    let original_this = self
+                        .current_function()
+                        .add_local("$original-static-this", WasmType::Anyref);
+                    let field_value = self
+                        .current_function()
+                        .add_local("$static-field-value", WasmType::Anyref);
+                    if self.current_function().name == "init"
+                        && !self.current_function().locals.contains_key("$this")
+                    {
+                        self.current_function()
+                            .add_local_exact("$this", WasmType::Anyref);
+                    }
                     let assign = if let Some(expr) = class_field_definition.field() {
-                        self.translate_expression(expr, true)
+                        self.translate_static_initialization_expression(expr)
                     } else {
                         vec![W::ref_null_any()]
+                    };
+                    let assign = vec![
+                        W::local_get("$this"),
+                        W::local_set(&original_this),
+                        W::local_get(&constructor_local),
+                        W::local_set("$this"),
+                        ..finally::lower(
+                            self.current_function(),
+                            vec![..assign, W::local_set(&field_value)],
+                            vec![W::local_get(&original_this), W::local_set("$this")],
+                        ),
+                        W::local_get(&field_value),
+                    ];
+
+                    let computed_key = match class_field_definition.name() {
+                        PropertyName::Computed(expr) => {
+                            let key = self
+                                .current_function()
+                                .add_local("$static-field-key", WasmType::Anyref);
+                            constructor_instructions.extend(vec![
+                                ..self.translate_expression(expr, true),
+                                W::call("$ToPropertyKey"),
+                                W::local_set(&key),
+                            ]);
+                            Some(key)
+                        }
+                        _ => None,
                     };
 
                     let mut instructions = match class_field_definition.name() {
@@ -2068,29 +2188,57 @@ impl WasmTranslator {
                                 W::ref_cast(WasmType::r#ref("$Function")),
                                 W::i32_const(offset),
                                 ..assign,
-                                W::call("$set_property_value"),
+                                W::call("$fs_define_class_static_field"),
                             ]
                         }
-                        PropertyName::Computed(expr) => {
-                            vec![
-                                W::local_get(&constructor_local),
-                                W::ref_cast(WasmType::r#ref("$Function")),
-                                ..self.translate_expression(expr, true),
-                                W::call("$to_string"),
-                                ..assign,
-                                W::call("$set_property_value_str"),
-                            ]
+                        PropertyName::Computed(_) => {
+                            let key = computed_key.as_ref().expect("computed static field key");
+                            finally::lower(
+                                self.current_function(),
+                                vec![
+                                    W::local_get(&constructor_local),
+                                    W::ref_cast(WasmType::r#ref("$Function")),
+                                    W::local_get(key),
+                                    ..assign,
+                                    W::call("$fs_define_class_static_field_str"),
+                                ],
+                                vec![W::ref_null_any(), W::local_set(key)],
+                            )
                         }
                     };
 
-                    constructor_instructions.append(&mut instructions);
+                    static_initialization_instructions.append(&mut instructions);
                 }
                 ClassElement::PrivateStaticFieldDefinition(private_name, expression) => {
+                    let original_this = self
+                        .current_function()
+                        .add_local("$original-private-static-this", WasmType::Anyref);
+                    let field_value = self
+                        .current_function()
+                        .add_local("$private-static-field-value", WasmType::Anyref);
+                    if self.current_function().name == "init"
+                        && !self.current_function().locals.contains_key("$this")
+                    {
+                        self.current_function()
+                            .add_local_exact("$this", WasmType::Anyref);
+                    }
                     let assign = if let Some(expr) = expression {
-                        self.translate_expression(expr, true)
+                        self.translate_static_initialization_expression(expr)
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let assign = vec![
+                        W::local_get("$this"),
+                        W::local_set(&original_this),
+                        W::local_get(&constructor_local),
+                        W::local_set("$this"),
+                        ..finally::lower(
+                            self.current_function(),
+                            vec![..assign, W::local_set(&field_value)],
+                            vec![W::local_get(&original_this), W::local_set("$this")],
+                        ),
+                        W::local_get(&field_value),
+                    ];
 
                     let offset = self.add_symbol(private_name.description());
                     let mut instructions = vec![
@@ -2101,7 +2249,7 @@ impl WasmTranslator {
                         W::call("$set_property_value"),
                     ];
 
-                    constructor_instructions.append(&mut instructions);
+                    static_initialization_instructions.append(&mut instructions);
                 }
                 ClassElement::StaticBlock(static_block_body) => {
                     let original_this = self
@@ -2110,17 +2258,33 @@ impl WasmTranslator {
                     let original_scope = self
                         .current_function()
                         .add_local("$original-scope", WasmType::r#ref("$Scope"));
-                    if !self.current_function().locals.contains_key("$this") {
+                    if self.current_function().name == "init"
+                        && !self.current_function().locals.contains_key("$this")
+                    {
                         self.current_function()
                             .add_local_exact("$this", WasmType::Anyref);
                     }
 
+                    let previous_static_initialization = self.in_static_initialization;
+                    self.in_static_initialization = true;
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
+                    self.in_static_initialization = previous_static_initialization;
 
-                    static_block_instructions.append(&mut vec![
+                    let statements = finally::lower(
+                        self.current_function(),
+                        statements,
+                        vec![
+                            W::local_get(&original_this),
+                            W::local_set("$this"),
+                            W::local_get(&original_scope),
+                            W::local_set("$scope"),
+                        ],
+                    );
+
+                    static_initialization_instructions.append(&mut vec![
                         W::local_get("$scope"),
                         W::local_tee(&original_scope),
                         W::call("$new_scope"),
@@ -2130,10 +2294,6 @@ impl WasmTranslator {
                         W::local_get(&constructor_local),
                         W::local_set("$this"),
                         ..statements,
-                        W::local_get(&original_this),
-                        W::local_set("$this"),
-                        W::local_get(&original_scope),
-                        W::local_set("$scope"),
                     ]);
                 }
             }
@@ -2167,31 +2327,74 @@ impl WasmTranslator {
             constructor_function.prepend_instructions(additional_constructor_instructions);
         }
 
-        constructor_instructions.append(&mut static_block_instructions);
+        if let Some(name_offset) = class_name_binding {
+            // A named class expression has a private immutable name binding.
+            // Initialize it after creating the constructor/methods but before
+            // evaluating any static field or block initializer.
+            constructor_instructions.extend([
+                W::local_get("$scope"),
+                W::i32_const(name_offset),
+                W::local_get(&constructor_local),
+                W::ref_cast(WasmType::r#ref("$Function")),
+                W::i32_const(VarType::Const.to_i32()),
+                W::call("$declare_variable"),
+            ]);
+        }
+
+        constructor_instructions.append(&mut static_initialization_instructions);
 
         if will_use_return {
             constructor_instructions.push(W::local_get(&constructor_local));
         } else {
-            if let Some(name) = name {
-                let offset = self.add_identifier(&name);
-                // we have a name, which means it's a declaration
-                constructor_instructions.append(&mut vec![
-                    W::local_get("$scope"),
-                    W::i32_const(offset),
+            debug_assert!(name.is_some(), "class declaration without a name");
+        }
+
+        if let Some(name_offset) = class_name_binding {
+            let outer_scope = self
+                .current_function()
+                .add_local("$outer-class-name-scope", WasmType::r#ref("$Scope"));
+            let class_result = will_use_return.then(|| {
+                self.current_function()
+                    .add_local("$named-class-result", WasmType::Anyref)
+            });
+            let mut body = vec![
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set("$scope"),
+                W::local_get("$scope"),
+                W::i32_const(name_offset),
+                W::i32_const(VarType::Const.to_i32()),
+                W::call("$fs_predeclare_lexical"),
+                ..constructor_instructions,
+            ];
+            if let Some(class_result) = &class_result {
+                body.extend([W::local_set(class_result)]);
+            } else {
+                // Class declarations initialize their outer binding only
+                // after every static initializer succeeds. Until then it
+                // remains in TDZ, while the private class binding is live.
+                body.extend([
+                    W::local_get(&outer_scope),
+                    W::i32_const(name_offset),
                     W::local_get(&constructor_local),
                     W::ref_cast(WasmType::r#ref("$Function")),
-                    // A class declaration creates a mutable lexical binding.
-                    // The separate inner name of a named class expression has
-                    // different semantics and is not declared on this path.
                     W::i32_const(VarType::Let.to_i32()),
                     W::call("$declare_variable"),
                 ]);
-            } else {
-                unreachable!("class declaration without a name is not possible");
             }
+            let mut result = vec![W::local_get("$scope"), W::local_set(&outer_scope)];
+            result.extend(finally::lower(
+                self.current_function(),
+                std::mem::take(&mut body),
+                vec![W::local_get(&outer_scope), W::local_set("$scope")],
+            ));
+            if let Some(class_result) = class_result {
+                result.push(W::local_get(&class_result));
+            }
+            result
+        } else {
+            constructor_instructions
         }
-
-        constructor_instructions
     }
 
     fn translate_tagged_template(&mut self, template: &TaggedTemplate) -> InstructionsList {
@@ -2780,6 +2983,7 @@ impl WasmTranslator {
             .params
             .iter()
             .any(|(maybe_name, _)| maybe_name.as_ref().map(|n| n == "$this").unwrap_or(false))
+            || (self.current_function().name == "init" && self.in_static_initialization)
         {
             vec![W::local_get("$this"), W::call("$bind_this")]
         } else {
@@ -2899,7 +3103,7 @@ impl WasmTranslator {
             let (prefix, read, write) = self.assignment_reference(assign.lhs(), &value);
             result = prefix;
             if matches!(assign.op(), AssignOp::Assign) {
-                result.extend(self.translate_expression(assign.rhs(), true));
+                result.extend(self.translate_assignment_rhs(assign.lhs(), assign.rhs()));
                 result.push(W::local_set(&value));
                 result.extend(write);
             } else if matches!(assign.op(), AssignOp::BoolAnd | AssignOp::BoolOr | AssignOp::Coalesce) {
@@ -2910,7 +3114,7 @@ impl WasmTranslator {
                     AssignOp::BoolOr => result.extend([W::call("$cast_ref_to_i32_bool"), W::I32Eqz]),
                     _ => result.push(W::call("$is_null_or_undefined")),
                 }
-                let mut body = self.translate_expression(assign.rhs(), true);
+                let mut body = self.translate_assignment_rhs(assign.lhs(), assign.rhs());
                 body.push(W::local_set(&value));
                 body.extend(write);
                 result.push(W::r#if(body, None));
@@ -2992,6 +3196,78 @@ impl WasmTranslator {
         }
         if will_use_return { result.push(W::local_get(&value)); }
         result
+    }
+
+    fn translate_assignment_rhs(
+        &mut self,
+        target: &AssignTarget,
+        rhs: &Expression,
+    ) -> InstructionsList {
+        let name = match target {
+            AssignTarget::Identifier(identifier)
+                if Self::is_anonymous_function_definition(rhs) =>
+            {
+                Some(self.interner.resolve_expect(identifier.sym()).to_string())
+            }
+            _ => None,
+        };
+        if let Some(name) = name.as_deref() {
+            let mut definition = rhs;
+            while let Expression::Parenthesized(parenthesized) = definition {
+                definition = parenthesized.expression();
+            }
+            if let Expression::ClassExpression(class) = definition {
+                if class.name().is_none() {
+                    return self.translate_class(
+                        class.name(),
+                        class.super_ref(),
+                        class.constructor(),
+                        class.elements(),
+                        true,
+                        Some(name),
+                    );
+                }
+            }
+        }
+
+        let mut result = self.translate_expression(rhs, true);
+        if let Some(name) = name {
+            let (offset, length) = self.insert_data_string(&name);
+            result.extend([
+                W::i32_const(offset),
+                W::i32_const(length),
+                W::call("$new_static_string"),
+                W::call("$fs_set_function_name"),
+            ]);
+        }
+        result
+    }
+
+    fn translate_static_initialization_expression(
+        &mut self,
+        expression: &Expression,
+    ) -> InstructionsList {
+        let previous = self.in_static_initialization;
+        self.in_static_initialization = true;
+        let result = self.translate_expression(expression, true);
+        self.in_static_initialization = previous;
+        result
+    }
+
+    fn is_anonymous_function_definition(expression: &Expression) -> bool {
+        match expression {
+            Expression::Parenthesized(parenthesized) => {
+                Self::is_anonymous_function_definition(parenthesized.expression())
+            }
+            Expression::FunctionExpression(function) => function.name().is_none(),
+            Expression::ArrowFunction(function) => function.name().is_none(),
+            Expression::AsyncArrowFunction(function) => function.name().is_none(),
+            Expression::ClassExpression(class) => class.name().is_none(),
+            Expression::GeneratorExpression(function) => function.name().is_none(),
+            Expression::AsyncFunctionExpression(function) => function.name().is_none(),
+            Expression::AsyncGeneratorExpression(function) => function.name().is_none(),
+            _ => false,
+        }
     }
 
     fn translate_unary(&mut self, unary: &Unary, will_use_return: bool) -> InstructionsList {
@@ -3243,6 +3519,7 @@ impl WasmTranslator {
                 class.constructor(),
                 class.elements(),
                 false,
+                None,
             ),
         }
     }

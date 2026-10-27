@@ -188,7 +188,10 @@ pub fn generate_module() -> WatModule {
             scope: mut Scope,
             func: mut JSFunc,
             this: mut anyref,
-            properties: mut Nullable<PropertyMap>,
+            // null, a PropertyMap, or a lazy function-name string. The
+            // existing slot carries names until property reflection/mutation
+            // needs a full map.
+            properties: mut anyref,
             own_prototype: mut anyref,
             builtin: mut i32,
             strict: mut i32,
@@ -953,7 +956,11 @@ pub fn generate_module() -> WatModule {
         fn fs_existing_propertymap(target: anyref) -> Nullable<PropertyMap> {
             if ref_test!(target, Object) { return (target as Object).properties; }
             if ref_test!(target, Array) { return (target as Array).properties; }
-            if ref_test!(target, Function) { return (target as Function).properties; }
+            if ref_test!(target, Function) {
+                let properties: anyref = (target as Function).properties;
+                if ref_test!(properties, PropertyMap) { return properties as PropertyMap; }
+                return null;
+            }
             if ref_test!(target, ArgumentsObject) { return (target as ArgumentsObject).properties; }
             if ref_test!(target, Promise) { return (target as Promise).properties; }
             if ref_test!(target, Generator) { return (target as Generator).properties; }
@@ -9437,6 +9444,7 @@ pub fn generate_module() -> WatModule {
             } else {
                 let properties: PropertyMap = create_propertymap();
                 propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                propertymap_set(properties, data!("name"), Property { value: new_static_string(data!(""), 0), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 function.properties = properties;
                 function.builtin = function.builtin | 64;
             }
@@ -9465,19 +9473,20 @@ pub fn generate_module() -> WatModule {
         // constructor prototype on the first property observation or mutation.
         // Publish the map first and use raw maps to avoid recursive lookup.
         fn fs_function_properties(function: Function) -> PropertyMap {
-            if ref_test!(function.properties, null) {
+            if !ref_test!(function.properties, PropertyMap) {
+                let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 33554431;
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+                } else if function.builtin & 4 != 0 {
+                    propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 }
-                if function.builtin & 4 != 0 {
-                    if function.builtin & 32 == 0 {
-                        propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
-                    }
-                    propertymap_set(properties, data!("name"), Property { value: ToString(offset_to_string(data!(""))), flags: PROPERTY_CONFIGURABLE, key: 0 });
-                } else if function.builtin & 8 == 0 {
+                let function_name: anyref = new_static_string(data!(""), 0);
+                if !ref_test!(lazy_name, null) { function_name = lazy_name; }
+                propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+                if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
@@ -9497,6 +9506,70 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return function.properties as PropertyMap;
+        }
+
+        // NamedEvaluation for anonymous definitions in identifier assignments.
+        // The caller has already evaluated the reference and RHS; this updates
+        // the created function's configurable, non-writable name property.
+        fn fs_set_function_name(value: anyref, name: anyref) -> anyref {
+            if !ref_test!(value, Function) { return value; }
+            let function: Function = value as Function;
+            if !ref_test!(function.properties, PropertyMap) {
+                function.properties = name;
+                return function;
+            }
+            fs_function_properties(function);
+            let name_key: anyref = offset_to_string(data!("name"));
+            let inferred_name: anyref = name;
+            if !fs_apply_property_descriptor(
+                function, name_key,
+                1, 0,
+                1, 1,
+                1, inferred_name,
+                1, 0,
+                0, null,
+                0, null,
+            ) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set function name")));
+            }
+            return function;
+        }
+
+        fn fs_define_class_static_field(target: Function, name: i32, value: anyref) {
+            let key: anyref = offset_to_string(name);
+            if !fs_apply_property_descriptor(
+                target, key,
+                1, 1,
+                1, 1,
+                1, value,
+                1, 1,
+                0, null,
+                0, null,
+            ) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define class static field")));
+            }
+        }
+
+        fn fs_define_class_static_field_str(target: Function, name: anyref, value: anyref) {
+            if !fs_apply_property_descriptor(
+                target, name,
+                1, 1,
+                1, 1,
+                1, value,
+                1, 1,
+                0, null,
+                0, null,
+            ) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define class static field")));
+            }
+        }
+
+        fn fs_define_class_method_named(target: anyref, name: i32, callable: Function) {
+            fs_define_class_method(target, offset_to_string(name), callable);
+        }
+
+        fn fs_define_class_accessor_named(target: anyref, name: i32, callable: Function, is_set: i32) {
+            fs_define_class_accessor(target, offset_to_string(name), callable, is_set);
         }
 
         fn new_number(number: f64) -> Number {
@@ -11017,6 +11090,21 @@ pub fn generate_module() -> WatModule {
                         let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
                         if !ref_test!(intrinsic, null) { return intrinsic; }
                     }
+                }
+            }
+            // A function's initial `name` can live directly in its existing
+            // properties slot. Reads and descriptor queries avoid allocating
+            // a PropertyMap until another property or reflection needs it.
+            if ref_test!(target, Function) && name == data!("name") {
+                let function: Function = target as Function;
+                if !ref_test!(function.properties, null)
+                    && !ref_test!(function.properties, PropertyMap)
+                {
+                    return Property {
+                        value: function.properties,
+                        flags: PROPERTY_CONFIGURABLE,
+                        key: 0,
+                    };
                 }
             }
 

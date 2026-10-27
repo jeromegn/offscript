@@ -228,17 +228,12 @@ where
                     cursor.advance(interner);
                     cursor.set_goal(InputElement::RegExp);
 
-                    let lhs_name = if let Expression::Identifier(ident) = lhs {
-                        Some(ident)
-                    } else {
-                        None
-                    };
-
                     if let Some(target) = AssignTarget::from_expression(&lhs, cursor.strict()) {
-                        let mut expr = self.parse(cursor, interner)?;
-                        if let Some(ident) = lhs_name {
-                            expr.set_anonymous_function_definition_name(&ident);
-                        }
+                        let expr = self.parse(cursor, interner)?;
+                        // Keep source anonymity intact in the AST. The runtime
+                        // evaluator performs NamedEvaluation at the assignment
+                        // reference, where it can distinguish inferred names
+                        // from explicitly named function expressions.
                         lhs = Assign::new(AssignOp::Assign, target, expr).into();
                     } else {
                         return Err(Error::lex(LexError::Syntax(
@@ -254,15 +249,7 @@ where
                     {
                         let assignop = p.as_assign_op().expect("assignop disappeared");
 
-                        let mut rhs = self.parse(cursor, interner)?;
-                        if assignop == AssignOp::BoolAnd
-                            || assignop == AssignOp::BoolOr
-                            || assignop == AssignOp::Coalesce
-                        {
-                            if let AssignTarget::Identifier(ident) = target {
-                                rhs.set_anonymous_function_definition_name(&ident);
-                            }
-                        }
+                        let rhs = self.parse(cursor, interner)?;
                         lhs = Assign::new(assignop, target, rhs).into();
                     } else {
                         return Err(Error::lex(LexError::Syntax(
