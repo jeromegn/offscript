@@ -4351,6 +4351,17 @@ pub fn generate_module() -> WatModule {
             return new_number(1 as f64);
         }
 
+        fn Math_ceil(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = ToNumber(first_argument_or_null(arguments));
+            let value: f64 = number.value;
+            let negated: f64 = -value;
+            let rounded: f64 = floor!(negated);
+            let result: f64 = -rounded;
+            if result == value || value != value { return number; }
+            return new_number(result);
+        }
+
         fn Math_floor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let target: anyref = first_argument_or_null(arguments);
             let number: Number = ToNumber(target);
@@ -10728,6 +10739,10 @@ pub fn generate_module() -> WatModule {
             });
             set_property(Math, data!("sign"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Math_sign, null), data!("sign"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("ceil"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_ceil, null), data!("ceil"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
