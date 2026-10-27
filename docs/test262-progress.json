@@ -6561,5 +6561,65 @@
     "files_all_variants_pass": 9,
     "introducing_commit": "e923a83c027c2ea569aa16e6eb931c153c215d70",
     "source_commit": "e923a83c027c2ea569aa16e6eb931c153c215d70"
+  },
+  {
+    "id": "32e6f5dd9a0a45322bce9b7e1c5b1e57d49a7df9d02cb9711fa600ca34995395",
+    "label": "Math.sqrt before",
+    "reference_only": false,
+    "source_revision": "63092449380606557507a9820f60a4fcfb7f9e38",
+    "recorded_utc": "2026-10-27T00:38:32.848367+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c8304b7f9a33d336b6e429e437e83d113d534617951702a04e1fd5d2cf2b1b88",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-sqrt-before",
+    "binary_sha256": "74b3c0a3c57116cf53a7ab2a7ea76b92b9facf3deafdb6b4c412becf30d77f4d",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 14,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 14,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 7,
+    "introducing_commit": "5a509c2911c2bcea4074866b37c3c245b682d2db",
+    "source_commit": "63092449380606557507a9820f60a4fcfb7f9e38"
+  },
+  {
+    "id": "41dbc7cfc92561c1d16cc8cb62f057da88a34453c5218a640705ae0453cf68f6",
+    "label": "Math.sqrt",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T00:38:32.879932+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c8304b7f9a33d336b6e429e437e83d113d534617951702a04e1fd5d2cf2b1b88",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-sqrt-after",
+    "binary_sha256": "2cd6e0279a18bab3d8d28220b1c912ba85cdefbef50c92e7ce127c1c1e1a0908",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 20
+    },
+    "positive": {
+      "pass": 20
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "5a509c2911c2bcea4074866b37c3c245b682d2db",
+    "source_commit": "5a509c2911c2bcea4074866b37c3c245b682d2db"
   }
 ]
