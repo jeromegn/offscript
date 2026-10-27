@@ -9520,5 +9520,69 @@
     "files_all_variants_pass": 14,
     "introducing_commit": "c4423657eec85735448da2c1b6656afe16f1aefe",
     "source_commit": "f18c4b0bf02dc4810c223dfd7ddf306e16322e26"
+  },
+  {
+    "id": "aa3d1ce0f7b0df8b3d87a698ca5a4408b1cca48be79cfcd4a2ef2f81f062e96e",
+    "label": "AggregateError before",
+    "reference_only": false,
+    "source_revision": "67fbdf42372d1f12ef9ad46aa2bf2f7edcdbed36",
+    "recorded_utc": "2026-10-27T12:17:30.860673+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "01faba09d0c247beaea90d61c67c56246e39ae49709481c81ac4786ae294ec18",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-aggregate-error-before",
+    "binary_sha256": "a4814663b6931d34f6abedd26ae2ad01834e9c9675de792ed59d6c2343946240",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "runtime-failure": 48,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "runtime-failure": 48
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "4ecd9b0c03f35df81b051978b33bd1637e45b59b",
+    "source_commit": "67fbdf42372d1f12ef9ad46aa2bf2f7edcdbed36"
+  },
+  {
+    "id": "e4a89bd4290c6f1a1ed6e16f5df4562ae5e93bd6a80a3178bc62fec462c60a17",
+    "label": "AggregateError after",
+    "reference_only": false,
+    "source_revision": "2280444315901ef4ec78fcb4e247913535d11f6c",
+    "recorded_utc": "2026-10-27T12:17:33.715143+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "01faba09d0c247beaea90d61c67c56246e39ae49709481c81ac4786ae294ec18",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-aggregate-error-after",
+    "binary_sha256": "76a831a05ec677043ed44e2def2bf3d6cce6cd7dbf52f5995444c68c3939f05c",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "pass": 42,
+      "runtime-failure": 6,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "pass": 42,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 21,
+    "introducing_commit": "4ecd9b0c03f35df81b051978b33bd1637e45b59b",
+    "source_commit": "2280444315901ef4ec78fcb4e247913535d11f6c"
   }
 ]
