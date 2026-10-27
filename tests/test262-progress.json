@@ -11431,6 +11431,122 @@
         "runtime-failure": 12
       },
       "files_all_variants_pass": 16
+    },
+    {
+      "id": "1f1c6fde90710a05ef7c56c05737554cfa12198de1e33ce94bc777f0ad472a29",
+      "label": "JSON replacer and spacing before",
+      "reference_only": false,
+      "source_revision": "581c056a7f20ec75147981ad3f05c4a293c066b2",
+      "recorded_utc": "2026-10-27T18:51:59.716069+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "df5d457fcaf2039d0b4a577d3a7780829a40acdda55b2f7822cdeb20415d1752",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-json-before-typed32-da3c77e",
+      "binary_sha256": "1c7bd296a0562212dc2e58d4c75ef8746ddef8775120dfb081eaac778a7c660b",
+      "result_integrity": "sha256",
+      "files": 15,
+      "variants": 30,
+      "statuses": {
+        "runtime-failure": 30
+      },
+      "positive": {
+        "runtime-failure": 30
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "b7c5f18b15f94e1b2a057ab91440c535e8a5af1900a0c412cb295f4de45cbbbc",
+      "label": "JSON replacer and spacing",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T18:52:03.083441+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "df5d457fcaf2039d0b4a577d3a7780829a40acdda55b2f7822cdeb20415d1752",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-json-final-map-targeted-581c056",
+      "binary_sha256": "6ee81f9c5e8c1368cc49b828471f5fde371bbe5dd5221cd5c92916cb9f1ec846",
+      "result_integrity": "sha256",
+      "files": 15,
+      "variants": 30,
+      "statuses": {
+        "pass": 30
+      },
+      "positive": {
+        "pass": 30
+      },
+      "files_all_variants_pass": 15
+    },
+    {
+      "id": "6fea194de6a7cd0f465b2d6901ecc294ea56afadc4dec284f6ba5a433bd50e5c",
+      "label": "JSON broad sample before",
+      "reference_only": false,
+      "source_revision": "581c056a7f20ec75147981ad3f05c4a293c066b2",
+      "recorded_utc": "2026-10-27T18:52:06.972430+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "edff801f38f55b817236f93add150185e08545c0a0bdcdb64362616cb98f68c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-json-broad-before-581c056",
+      "binary_sha256": "1c7bd296a0562212dc2e58d4c75ef8746ddef8775120dfb081eaac778a7c660b",
+      "result_integrity": "sha256",
+      "files": 20,
+      "variants": 40,
+      "statuses": {
+        "pass": 16,
+        "runtime-failure": 22,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 16,
+        "runtime-failure": 22
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "ad5add68dbd341e5d4436348df74eaae532b6970ca517b8383d6445386d27308",
+      "label": "JSON broad sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T18:52:11.806330+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "edff801f38f55b817236f93add150185e08545c0a0bdcdb64362616cb98f68c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-json-final-map-broad-581c056",
+      "binary_sha256": "6ee81f9c5e8c1368cc49b828471f5fde371bbe5dd5221cd5c92916cb9f1ec846",
+      "result_integrity": "sha256",
+      "files": 20,
+      "variants": 40,
+      "statuses": {
+        "pass": 30,
+        "runtime-failure": 8,
+        "harness-blocked": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 30,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 15
     }
   ]
 }

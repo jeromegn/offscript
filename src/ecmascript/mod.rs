@@ -63,6 +63,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 ref.cast (ref $Array) local.get $a1 local.get $a2 call $fs_create_array_data_property ref.null any",
         ),
         (
+            "json_define_data_property",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) local.get $a1 local.get $a2 call $fs_define_literal_property ref.null any",
+        ),
+        (
             "array_push3_data",
             vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 ref.cast (ref $Array) local.get $a1 local.get $a2 local.get $a3 call $fs_array_push3_data ref.null any",
@@ -122,6 +127,46 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "parse_decimal",
             vec![T::Anyref],
             "local.get $a0 call $fs_http_parse_decimal",
+        ),
+        (
+            "json_is_boxed_string",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $String) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $StaticString) i32.or else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_is_boxed_number",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $Number) else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_is_boxed_boolean",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value call $is_boolean else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_is_boxed_bigint",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $BigInt) else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_unbox_boolean",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) struct.get $Object $value",
+        ),
+        (
+            "json_unbox_bigint",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) struct.get $Object $value",
+        ),
+        (
+            "to_string",
+            vec![T::Anyref],
+            "local.get $a0 call $ToString",
+        ),
+        (
+            "to_number",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber",
         ),
         ("await_jobs", vec![], "call $process_thenables ref.null any"),
         (

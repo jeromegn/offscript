@@ -153,6 +153,8 @@
         "Math.min and Math.max builtin metadata and constructor rejection with unboxed Wasm folding",
         "String.slice, charAt and charCodeAt coercion and UTF-16 metadata",
         "String.isWellFormed and toWellFormed UTF-16 surrogate handling",
+        "JSON.stringify replacer and space handling with boxed primitive coercion and intrinsic-safe internal lists",
+        "JSON.parse source ToString and own data-property creation unaffected by mutable prototypes",
         "String.fromCodePoint with ordered numeric coercion and surrogate encoding",
         "Math.fround using Wasm single-precision conversion and signed-zero preservation",
         "Math.sqrt builtin metadata and native Wasm square-root instruction",

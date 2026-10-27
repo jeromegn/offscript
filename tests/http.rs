@@ -342,6 +342,11 @@ fn guest_promises_codecs_json_and_headers() {
       var object = JSON.parse('{"__proto__":{"polluted":true},"x":[null,true,false,1.25,-2e2]}');
       check(object.__proto__.polluted === true && ({}).polluted === undefined && object.x[4] === -200);
       check(JSON.stringify({a:undefined,b:[undefined,NaN],c:'\uD800'}) === '{"b":[null,null],"c":"\\ud800"}');
+      var calls = '', root = {a:1,b:2,c:3};
+      check(JSON.stringify(root, ['b','a','b']) === '{"b":2,"a":1}');
+      check(JSON.stringify(root, function (key, value) { calls += key; return key === 'a' ? undefined : value; }) === '{"b":2,"c":3}' && calls === 'abc');
+      check(JSON.stringify({a:[1,{b:2}]}, null, 2) === '{\n  "a": [\n    1,\n    {\n      "b": 2\n    }\n  ]\n}');
+      check(JSON.stringify([1,2], null, 'abcdefghijk') === '[\nabcdefghij1,\nabcdefghij2\n]');
       var invalid = false; try { JSON.parse('[1,]'); } catch (e) { invalid = true; } check(invalid);
       invalid = false; var cycle = {}; cycle.x = cycle; try { JSON.stringify(cycle); } catch (e) { invalid = true; } check(invalid);
       var h = new Headers([['X-Test',' one '],['x-test','two']]); check(h.get('X-Test') === 'one, two');

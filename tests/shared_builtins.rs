@@ -52,6 +52,113 @@ fn standalone_json_preserves_numbers_unicode_and_own_proto_key() {
 }
 
 #[test]
+fn standalone_json_stringify_replacer_spacing_and_boxed_primitives() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      var calls = '', object = {a:1,b:2,c:3};
+      check(JSON.stringify(object, ['b','a','b']) === '{"b":2,"a":1}', 'replacer array');
+      var manyKeys = [], manyValues = {};
+      for (var n = 0; n < 64; n++) { var k = 'key' + n; manyKeys.push(k); manyValues[k] = n; }
+      Object.defineProperty(manyValues, '__proto__', {value: 7, enumerable:true, configurable:true});
+      manyKeys.push('key1', 'key63', '__proto__', '__proto__');
+      check(JSON.stringify(manyValues, manyKeys) === JSON.stringify(manyValues), 'large replacer de-duplicates in order');
+      check(JSON.stringify(object, function (key, value) { calls += key; return key === 'a' ? undefined : value; }) === '{"b":2,"c":3}' && calls === 'abc', 'replacer function');
+      check(JSON.stringify({a:[1,{b:2}]}, null, 2) === '{\n  "a": [\n    1,\n    {\n      "b": 2\n    }\n  ]\n}', 'indentation');
+      check(JSON.stringify(new Number(5)) === '5' && JSON.stringify(new String('x')) === '"x"' && JSON.stringify(new Boolean(false)) === 'false', 'boxed primitives');
+      var numericBox = new Number(5), stringBox = new String('original');
+      numericBox.valueOf = function () { return 17; };
+      stringBox.toString = function () { return {}; };
+      stringBox.valueOf = function () { return 'overridden'; };
+      check(JSON.stringify(numericBox) === '17' && JSON.stringify(stringBox) === '"overridden"', 'observable wrapper coercions');
+      var symbolStringBox = new String('x'), symbolFailed = false;
+      symbolStringBox[Symbol.toPrimitive] = function () { return Symbol('x'); };
+      try { JSON.stringify(symbolStringBox); } catch (e) { symbolFailed = e instanceof TypeError; }
+      check(symbolFailed, 'String wrapper ToString rejects Symbol');
+      var replacerNumber = new Number(1);
+      replacerNumber.toString = function () { return 'a'; };
+      check(JSON.stringify({a:1}, [replacerNumber]) === '{"a":1}', 'replacer wrapper ToString');
+      var numberSpace = new Number(1);
+      numberSpace.valueOf = function () { return 3; };
+      check(JSON.stringify({a:{b:1}}, null, numberSpace) === '{\n   "a": {\n      "b": 1\n   }\n}', 'space wrapper ToNumber');
+      var noPrototype = new Number(6);
+      noPrototype.valueOf = function () { return 8; };
+      Object.setPrototypeOf(noPrototype, null);
+      check(JSON.stringify(noPrototype) === '8', 'boxed brand ignores prototype');
+      var booleanBox = new Boolean(false);
+      booleanBox.valueOf = function () { return true; };
+      check(JSON.stringify(booleanBox) === 'false', 'Boolean wrapper uses internal slot');
+      var bigintBox = Object(1n), bigintFailed = false;
+      try { JSON.stringify(bigintBox); } catch (e) { bigintFailed = e instanceof TypeError; }
+      check(bigintFailed, 'BigInt wrapper uses internal slot');
+      bigintBox.toJSON = function () { return 4; };
+      check(JSON.stringify(bigintBox) === '4', 'BigInt wrapper toJSON precedes unboxing');
+      var hadHasInstance = Object.prototype.hasOwnProperty.call(Number, Symbol.hasInstance);
+      var originalHasInstance = Object.getOwnPropertyDescriptor(Number, Symbol.hasInstance);
+      Object.defineProperty(Number, Symbol.hasInstance, {value:function () { throw new Error('observable hasInstance'); }, configurable:true});
+      check(JSON.stringify(new Number(9)) === '9', 'boxed brand ignores Symbol.hasInstance');
+      if (hadHasInstance) Object.defineProperty(Number, Symbol.hasInstance, originalHasInstance);
+      else delete Number[Symbol.hasInstance];
+      var changing = [1, 2];
+      Object.defineProperty(changing, '0', {get: function () { changing.length = 1; return 1; }});
+      check(JSON.stringify(changing) === '[1,null]', 'array length snapshot');
+      var callable = function () {};
+      callable.toJSON = function (key) { return {key:key}; };
+      check(JSON.stringify(callable) === '{"key":""}', 'function toJSON');
+      var callsToJSON = 0, withJSON = {};
+      Object.defineProperty(withJSON, 'toJSON', {get: function () { callsToJSON++; var method = function (key) { return {key:key, receiver:this === withJSON}; }; method.call = function () { throw new Error('observable call'); }; return method; }});
+      check(JSON.stringify(withJSON) === '{"key":"","receiver":true}' && callsToJSON === 1, 'toJSON receiver and single lookup');
+      var replacer = function (_key, value) { return value; };
+      replacer.call = function () { throw new Error('observable call'); };
+      check(JSON.stringify({x:1}, replacer) === '{"x":1}', 'replacer call');
+      console.log('json stringify ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "json stringify ok\n"
+    );
+}
+
+#[test]
+fn standalone_json_uses_captured_intrinsics_for_internal_work() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      var hint;
+      var source = { [Symbol.toPrimitive]: function (preferred) { hint = preferred; return '[1,2]'; } };
+      check(JSON.parse(source).length === 2 && hint === 'string', 'parse uses ToString');
+      var oldArrayIsArray = Array.isArray, oldObjectKeys = Object.keys;
+      var oldPush = Array.prototype.push, oldPop = Array.prototype.pop, oldJoin = Array.prototype.join;
+      var oldSlice = String.prototype.slice, oldDefineProperty = Object.defineProperty, oldFloor = Math.floor;
+      var oldIndexOf = String.prototype.indexOf, oldCharCodeAt = String.prototype.charCodeAt, oldFromCharCode = String.fromCharCode;
+      var setterCalls = 0;
+      oldDefineProperty(Array.prototype, '0', {set:function () { setterCalls++; }, configurable:true});
+      oldDefineProperty(Array.prototype, '1', {set:function () { setterCalls++; }, configurable:true});
+      Array.isArray = Object.keys = Array.prototype.push = Array.prototype.pop = Array.prototype.join = String.prototype.slice = Object.defineProperty = Math.floor = String.prototype.indexOf = String.prototype.charCodeAt = String.fromCharCode = function () { throw new Error('mutable intrinsic used'); };
+      try {
+        check(JSON.stringify([1,2]) === '[1,2]', 'array brand and output helpers');
+        check(JSON.stringify({a:1}) === '{"a":1}', 'own-key helper');
+        check(JSON.stringify({a:1}, ['a']) === '{"a":1}', 'replacer array brand');
+        check(JSON.stringify([1,2], null, 'abcdefghijk') === '[\nabcdefghij1,\nabcdefghij2\n]', 'string slicing helper');
+        check(JSON.stringify({a:1}, null, 2.5) === '{\n  "a": 1\n}', 'numeric space conversion');
+        check(JSON.parse('1.25') === 1.25 && JSON.parse('"\\u0041"') === 'A', 'number and string parsing helpers');
+        var parsed = JSON.parse('{"__proto__":{"polluted":true},"items":[1,2]}');
+        check(parsed.__proto__.polluted === true && ({}).polluted === undefined && parsed.items.length === 2, 'CreateDataProperty and array helpers');
+        check(setterCalls === 0, 'internal lists bypass inherited indexed setters');
+      } finally {
+        delete Array.prototype[0]; delete Array.prototype[1];
+        Array.isArray = oldArrayIsArray; Object.keys = oldObjectKeys;
+        Array.prototype.push = oldPush; Array.prototype.pop = oldPop; Array.prototype.join = oldJoin;
+        String.prototype.slice = oldSlice; Object.defineProperty = oldDefineProperty; Math.floor = oldFloor;
+        String.prototype.indexOf = oldIndexOf; String.prototype.charCodeAt = oldCharCodeAt; String.fromCharCode = oldFromCharCode;
+      }
+      console.log('JSON intrinsic capture ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "JSON intrinsic capture ok\n"
+    );
+}
+
+#[test]
 fn standalone_promises_and_await_share_microtask_order_and_errors() {
     let source = r#"
       var order = [];
