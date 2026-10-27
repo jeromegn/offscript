@@ -7494,5 +7494,71 @@
     "files_all_variants_pass": 42,
     "introducing_commit": "974f3e2f6c42b68b96dfb8edf0f5cd727f642644",
     "source_commit": "c887e0e1a3e7a892003f518ad123328807aa99d8"
+  },
+  {
+    "id": "29616d71b7b61b90af84fa241481f2be2f5951e5df11bc9edc9fb0e33de7bb87",
+    "label": "Number boxing before",
+    "reference_only": false,
+    "source_revision": "54d991dfc01ec1b26d41e3a0a697c555349b121f",
+    "recorded_utc": "2026-10-27T01:51:32.486758+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "79fe82c97912b5b43f2e59acd5d61ae8a201485f3150a33fdf0d92730222216e",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-number-boxing-before",
+    "binary_sha256": "1276297e625ad81770d632167bf38cafe4c041c76ca244f920b6f221d9f8a7fc",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 16,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 16,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": "8acc1939b537520b3e73a04622166ca0cc7a1bc1",
+    "source_commit": "54d991dfc01ec1b26d41e3a0a697c555349b121f"
+  },
+  {
+    "id": "37715734eb725c6bbb6aa71b06084bb2753b22fbbf02d8ffbfb8336bc6b6eb57",
+    "label": "Number boxing after",
+    "reference_only": false,
+    "source_revision": "aa99b8303ebd1dbdad832a23685ee4ad1a750067",
+    "recorded_utc": "2026-10-27T01:51:35.269595+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "79fe82c97912b5b43f2e59acd5d61ae8a201485f3150a33fdf0d92730222216e",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-number-boxing-final2",
+    "binary_sha256": "e4a3f460242d41b493c2db0ccdb49cf0347842276324435d2eda991d34fd9b3e",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "runtime-failure": 2,
+      "pass": 20,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 20,
+      "runtime-failure": 2,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": "8acc1939b537520b3e73a04622166ca0cc7a1bc1",
+    "source_commit": "aa99b8303ebd1dbdad832a23685ee4ad1a750067"
   }
 ]
