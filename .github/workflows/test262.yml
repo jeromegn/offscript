@@ -264,22 +264,16 @@ jobs:
           No complete verified aggregate was produced, so this run makes no pass-rate claim.
           EOF
       - name: Record unavailable requested comparison
-        if: always() && (steps.baseline.outputs.run_id != '' || github.event_name == 'push') && hashFiles('target/test262-baseline/report.json') == '' && hashFiles('target/test262-summary/report.json') != ''
+        if: always() && steps.baseline.outputs.run_id != '' && hashFiles('target/test262-baseline/report.json') == '' && hashFiles('target/test262-summary/report.json') != ''
         shell: bash
         env:
           BASELINE_RUN_ID: ${{ steps.baseline.outputs.run_id }}
-          EVENT_BEFORE: ${{ github.event.before }}
-          BASELINE_LOOKUP_STATUS: ${{ steps.baseline.outputs.lookup_status }}
         run: |
           python3 - <<'PY'
           import json, os
           from pathlib import Path
           run_id = os.environ['BASELINE_RUN_ID']
-          if run_id:
-              reason = f"requested baseline run {run_id} has no accessible summary artifact (missing, expired, or download failed)"
-          else:
-              reason = (f"no verified successful ancestor push report was selected for parent commit "
-                        f"{os.environ['EVENT_BEFORE']} (lookup: {os.environ['BASELINE_LOOKUP_STATUS']})")
+          reason = f"requested baseline run {run_id} has no accessible summary artifact (missing, expired, or download failed)"
           report_path = Path('target/test262-summary/report.json')
           report = json.loads(report_path.read_text())
           report['comparison'] = {'comparable': False, 'reason': reason}
