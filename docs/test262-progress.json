@@ -8610,5 +8610,73 @@
     "files_all_variants_pass": 25,
     "introducing_commit": "6c1c84517e14693367eec2b1713095158973a8ed",
     "source_commit": "6372b6f0418981a10173986804d8d3ffb63112bb"
+  },
+  {
+    "id": "645f811338630fbe9490fff0282bcc4ece76ac9bd91b6a66cf1e66db4a6b69ac",
+    "label": "Tagged templates before",
+    "reference_only": false,
+    "source_revision": "35b2edb23421612f5a99098ee58e2ec0d2f67eea",
+    "recorded_utc": "2026-10-27T03:22:16.309364+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "04a9768eb72568e06ef95dd07345acb79fdca11caf6800cc04389b10719c94ca",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-tagged-template-before",
+    "binary_sha256": "9f4de4edf7fd11987394baf62daa674f36efa2284809023a9d461956116716c4",
+    "result_integrity": "sha256",
+    "files": 31,
+    "variants": 56,
+    "statuses": {
+      "unsupported-compiler": 54,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "unsupported-compiler": 54
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "de78d1f1cf7d044490598fcff4abff8b08ccf0f5",
+    "source_commit": "35b2edb23421612f5a99098ee58e2ec0d2f67eea"
+  },
+  {
+    "id": "b4a16b2b3cd0ac0b90dd20c73675ad0708c6587c382edf75fb97c8ce2758f007",
+    "label": "Tagged templates",
+    "reference_only": false,
+    "source_revision": "a7dd8661e62fa8b0b6bf2001e95bd2f8dfc6210e",
+    "recorded_utc": "2026-10-27T03:22:19.386161+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "04a9768eb72568e06ef95dd07345acb79fdca11caf6800cc04389b10719c94ca",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-tagged-template-final",
+    "binary_sha256": "eb6ae0c2a42735d96d8f4625bd89c6770eb09781b436e1eaf01d1583e75e16c7",
+    "result_integrity": "sha256",
+    "files": 31,
+    "variants": 56,
+    "statuses": {
+      "pass": 40,
+      "unsupported-compiler": 6,
+      "runtime-failure": 6,
+      "harness-blocked": 2,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "pass": 40,
+      "runtime-crash": 2,
+      "runtime-failure": 6,
+      "unsupported-compiler": 6
+    },
+    "files_all_variants_pass": 22,
+    "introducing_commit": "de78d1f1cf7d044490598fcff4abff8b08ccf0f5",
+    "source_commit": "a7dd8661e62fa8b0b6bf2001e95bd2f8dfc6210e"
   }
 ]
