@@ -13,8 +13,9 @@ fn object_to_locale_string_delegates_to_the_current_to_string_method() {
         Object.defineProperty(Boolean.prototype, 'toString', {
           configurable: true,
           get: function () {
+            'use strict';
             getterThis = this;
-            return function () { methodThis = this; return primitiveResult; };
+            return function () { 'use strict'; methodThis = this; return primitiveResult; };
           }
         });
         check(Object.prototype.toLocaleString.call(true) === primitiveResult &&

@@ -13518,6 +13518,62 @@
         "runtime-failure": 20
       },
       "files_all_variants_pass": 44
+    },
+    {
+      "id": "2aff78c8b4a0f2babd5621ce038eed4c789319445be8414f1f7ff623c8f9b042",
+      "label": "Sloppy receiver boxing baseline",
+      "reference_only": false,
+      "source_revision": "a6ed27a21a7bcc3ce3d4de7c778a4b589328d67d",
+      "recorded_utc": "2026-10-27T23:33:36.352349+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8f8d88b420d6cbe0ff74f311aece09b07a3b20b4fbcd4e5dd5d95b15af2c3c67",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-sloppy-this-baseline",
+      "binary_sha256": "4808301214c6a199b0229011010cf8d195d6d565086d4d6111093518279c83cf",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 6,
+      "statuses": {
+        "runtime-failure": 2,
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "b9d6406343be6ee4f216fc24c7faa272dc0f4c4cb552d340a8893c0e4c4e263b",
+      "label": "Sloppy receiver boxing",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T23:33:38.467612+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8f8d88b420d6cbe0ff74f311aece09b07a3b20b4fbcd4e5dd5d95b15af2c3c67",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-sloppy-this-after",
+      "binary_sha256": "aef2a7d47f74ffe40ae2b9348447f395e7c71b8bec8cd551d17c70d358312cff",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 4
     }
   ]
 }

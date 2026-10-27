@@ -13576,10 +13576,17 @@ pub fn generate_module() -> WatModule {
             let current_this: anyref = this;
             if function.builtin & (1 << 31) != 0 { current_this = function.this; }
             let js_func: JSFunc = function.func;
-            // Builtins perform their own receiver checks. Only ordinary sloppy
-            // functions substitute globalThis for an explicit nullish receiver.
-            if ((function.builtin & 1) == 0) && (function.strict == 0) && is_null_or_undefined(current_this) {
-                current_this = global_this;
+            // Builtins perform their own receiver checks. Arrows retain their
+            // captured receiver, while ordinary sloppy functions substitute
+            // globalThis for nullish receivers and box other primitives.
+            if ((function.builtin & 1) == 0)
+                && ((function.builtin & (1 << 31)) == 0)
+                && (function.strict == 0) {
+                if is_null_or_undefined(current_this) {
+                    current_this = global_this;
+                } else if !is_object(current_this) {
+                    current_this = ToObject(current_this);
+                }
             }
             let previous_strict: i32 = global_strict_mode;
             let result: anyref;
