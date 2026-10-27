@@ -7290,5 +7290,71 @@
     "files_all_variants_pass": 15,
     "introducing_commit": "a03c5ad9183bfe87501ab21505189b444f3992bd",
     "source_commit": "a03c5ad9183bfe87501ab21505189b444f3992bd"
+  },
+  {
+    "id": "f06bb09f4baba3dd8c3c4951d83c0827abcc4d8f338c009870b173a361f30a8a",
+    "label": "Symbol registry and description before",
+    "reference_only": false,
+    "source_revision": "376af9cec57741e04cdcf30b4ba66c15708a00f1",
+    "recorded_utc": "2026-10-27T01:22:40.415992+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b3b1140eb84d97b76a736c0c1b78d56bb40c70a7e093fa0e46643801231bd677",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-symbol-registry-merged-before",
+    "binary_sha256": "4218bc9d0ee66819074ecfc839e7d76763faf898f8c91d2e81930069304cf1d8",
+    "result_integrity": "sha256",
+    "files": 24,
+    "variants": 48,
+    "statuses": {
+      "harness-blocked": 4,
+      "runtime-failure": 42,
+      "pass": 2
+    },
+    "positive": {
+      "harness-blocked": 4,
+      "pass": 2,
+      "runtime-failure": 42
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "5d966ea3c8da84664383acba6c00a91ab697c1bb",
+    "source_commit": "376af9cec57741e04cdcf30b4ba66c15708a00f1"
+  },
+  {
+    "id": "1288d3815c3ea545627e2b9475d6b6a95d2c6b587acc1c49cf5df679b6bbe917",
+    "label": "Symbol registry and description",
+    "reference_only": false,
+    "source_revision": "09a27ef2991a51b0cbf44edd17777b33bf00228c",
+    "recorded_utc": "2026-10-27T01:22:40.469214+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b3b1140eb84d97b76a736c0c1b78d56bb40c70a7e093fa0e46643801231bd677",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-symbol-registry-final",
+    "binary_sha256": "8d8477c215b60d153b052feeda384bbcae54f51350e245c392e839ef379913fd",
+    "result_integrity": "sha256",
+    "files": 24,
+    "variants": 48,
+    "statuses": {
+      "harness-blocked": 4,
+      "pass": 42,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "harness-blocked": 4,
+      "pass": 42,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 21,
+    "introducing_commit": "5d966ea3c8da84664383acba6c00a91ab697c1bb",
+    "source_commit": "09a27ef2991a51b0cbf44edd17777b33bf00228c"
   }
 ]
