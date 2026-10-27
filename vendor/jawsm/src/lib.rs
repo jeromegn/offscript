@@ -3369,10 +3369,9 @@ impl WasmTranslator {
             None => vec![],
         };
 
+        let outer = self.current_function().add_local("$try_scope", WasmType::r#ref("$Scope"));
         let initializer = vec![
-            W::local_get("$scope"),
-            W::call("$new_scope"),
-            W::local_set("$scope"),
+            W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ..initializer_expr,
         ];
 
@@ -3390,39 +3389,24 @@ impl WasmTranslator {
             None => vec![],
         };
 
-        let scope_cleanup: InstructionsList = vec![
-            W::local_get("$scope"),
-            W::call("$extract_parent_scope"),
-            W::local_set("$scope"),
-        ];
-
         let block_instructions = vec![
             ..condition,
             W::block(
                 &current_continue_block_name,
                 Signature::default(),
                 vec![
-                    // there should be a fresh scope set up for each iteration of the loop
-                    W::local_get("$scope"),
-                    W::call("$new_scope"),
-                    W::local_set("$scope"),
+                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
                     ..self.translate_statement(for_loop.body()),
-                    // TODO: this is not isolated to a for loop, but I haven't thought about this
-                    // before and I don't want to forget: what about the scope in try/catch? I need
-                    // to look into it
-                    // scope cleanup
-                    W::local_get("$scope"),
-                    W::call("$extract_parent_scope"),
-                    W::local_set("$scope"),
                 ],
             ),
+            // Continue exits the body block too, so restore its parent here
+            // rather than relying on cleanup at the end of the body.
+            W::local_get("$scope"), W::call("$extract_parent_scope"), W::local_set("$scope"),
             ..final_instr,
-            // TODO: we need unique naming to support loop in a loop. the same problem exists
-            //       for a while loop
             W::br(&current_loop_name),
         ];
 
-        let result = vec![
+        let evaluation = vec![
             ..initializer,
             W::r#loop(
                 &current_loop_name,
@@ -3432,8 +3416,10 @@ impl WasmTranslator {
                     block_instructions,
                 )],
             ),
-            ..scope_cleanup,
         ];
+        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
+        let result = vec![W::local_get("$scope"), W::local_set(&outer),
+            ..finally::lower(self.current_function(), evaluation, cleanup)];
 
         self.exit_block();
 
