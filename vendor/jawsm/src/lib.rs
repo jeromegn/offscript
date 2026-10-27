@@ -407,6 +407,26 @@ impl WasmTranslator {
         result
     }
 
+    // A destructuring initializer runs only when the selected value is
+    // undefined; JS null is represented separately and must pass through.
+    fn translate_pattern_default(
+        &mut self,
+        mut value: InstructionsList,
+        default: Option<&Expression>,
+    ) -> InstructionsList {
+        if let Some(default) = default {
+            let selected = self.current_function().add_local("$pattern_default", WasmType::Anyref);
+            let mut fallback = self.translate_expression(default, true);
+            fallback.push(W::local_set(&selected));
+            value.extend([
+                W::local_set(&selected), W::local_get(&selected), W::RefTest(WasmType::NullRef),
+                W::r#if(fallback, None), W::local_get(&selected),
+                W::ref_null_any(), W::local_set(&selected),
+            ]);
+        }
+        value
+    }
+
     fn translate_pattern(
         &mut self,
         var_instructions: InstructionsList,
@@ -417,13 +437,16 @@ impl WasmTranslator {
         let current_argument = self
             .current_function()
             .add_local("$current_argument", WasmType::Anyref);
-        let mut result = vec![
-            ..var_instructions,
-            ..assign.clone(),
-            W::call("$coalesce"),
-            W::call("$clone"),
-            W::local_set(&current_argument),
-        ];
+        let mut result = vec![..var_instructions, W::local_set(&current_argument)];
+        if assign.as_slice() != [W::ref_null_any()] {
+            result.extend([
+                W::local_get(&current_argument), W::RefTest(WasmType::NullRef),
+                W::r#if(vec![..assign, W::local_set(&current_argument)], None),
+            ]);
+        }
+        result.extend([
+            W::local_get(&current_argument), W::call("$clone"), W::local_set(&current_argument),
+        ]);
         match pattern {
             Pattern::Object(object_pattern) => {
                 use boa_ast::pattern::ObjectPatternElement;
@@ -577,40 +600,27 @@ impl WasmTranslator {
                             ident,
                             default_init,
                         } => {
-                            let init = if let Some(init) = default_init {
-                                self.translate_expression(init, true)
-                            } else {
-                                vec![W::ref_null_any()]
-                            };
                             let offset = self.add_identifier(ident);
-                            result.append(&mut vec![
-                                W::local_get("$scope"),
-                                W::I32Const(offset),
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
+                            let value = self.translate_pattern_default(vec![
+                                W::local_get(&current_argument), W::I32Const(i as i32),
                                 W::call("$get_array_element"),
-                                ..init,
-                                W::call("$coalesce"),
-                                W::I32Const(var_type.clone().unwrap().to_i32()),
-                                W::call("$declare_variable"),
-                            ]);
+                            ], default_init.as_ref());
+                            result.extend([W::local_get("$scope"), W::I32Const(offset)]);
+                            result.extend(value);
+                            if let Some(var_type) = &var_type {
+                                result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                            } else {
+                                result.push(W::call("$assign_variable"));
+                            }
                         }
                         boa_ast::pattern::ArrayPatternElement::PropertyAccess {
                             access,
                             default_init,
                         } => {
-                            let init = if let Some(init) = default_init {
-                                self.translate_expression(init, true)
-                            } else {
-                                vec![W::ref_null_any()]
-                            };
-                            let assign = vec![
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
+                            let assign = self.translate_pattern_default(vec![
+                                W::local_get(&current_argument), W::I32Const(i as i32),
                                 W::call("$get_array_element"),
-                                ..init,
-                                W::call("$coalesce"),
-                            ];
+                            ], default_init.as_ref());
                             result
                                 .append(&mut self.translate_property_access(access, Some(assign)));
                         }
