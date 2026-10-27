@@ -6,7 +6,6 @@ use boa_ast::{
         Call, Expression, OptionalOperationKind,
         access::PropertyAccess,
         literal::PropertyDefinition,
-        operator::binary::{ArithmeticOp, BinaryOp},
     },
     visitor::{VisitWith, Visitor},
 };
@@ -42,11 +41,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                     Some("tagged template representation limit"),
                 Expression::ImportMeta => Some("import.meta"),
                 Expression::BinaryInPrivate(_) => Some("private brand checks"),
-                Expression::Binary(binary)
-                    if matches!(binary.op(), BinaryOp::Arithmetic(ArithmeticOp::Exp)) =>
-                {
-                    Some("exponentiation")
-                }
                 _ => None,
             };
             if let Some(feature) = missing {

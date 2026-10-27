@@ -12442,6 +12442,61 @@ pub fn generate_module() -> WatModule {
             return BigInt { negative: negative, digits: result };
         }
 
+        // Exponentiation by squaring keeps the number of multiplications
+        // logarithmic in the exponent. The fast cases avoid walking massive
+        // exponents for 0 and +/-1. Other results use the existing checked
+        // BigInt multiply, which rejects lengths outside the digit representation.
+        fn fs_bigint_pow(base: BigInt, exponent: BigInt) -> BigInt {
+            if exponent.negative != 0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt negative exponent")));
+            }
+            let exponent_digits: I32Array = exponent.digits;
+            let exponent_len: i32 = len!(exponent_digits);
+            if exponent_len == 0 { return fs_one_bigint; }
+            let base_digits: I32Array = base.digits;
+            let base_len: i32 = len!(base_digits);
+            if base_len == 0 { return fs_zero_bigint; }
+            if base_len == 1 && base_digits[0] == 1 {
+                if base.negative != 0 && (exponent_digits[0] & 1) != 0 {
+                    return fs_negative_one_bigint;
+                }
+                return fs_one_bigint;
+            }
+
+            // For |base| >= 2, a result needs at least exponent + 1 bits.
+            // Reject exponents that cannot fit the signed i32 limb length
+            // before entering the squaring loop or allocating intermediate arrays.
+            if exponent_len > 2 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            let exponent_value: i64 = exponent_digits[0] as i64;
+            if exponent_len == 2 {
+                exponent_value += (exponent_digits[1] as i64) * 0x1000000;
+            }
+            let max_bits: i64 = (2147483647 as i64) * 24;
+            if exponent_value >= max_bits {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+
+            let highest_bits: i32 = 0;
+            let highest: i32 = exponent_digits[exponent_len - 1];
+            while highest > 0 { highest_bits += 1; highest = highest >> 1; }
+            let bit_count: i32 = (exponent_len - 1) * 24 + highest_bits;
+            let result: BigInt = fs_one_bigint;
+            let factor: BigInt = base;
+            let bit: i32 = 0;
+            while bit < bit_count {
+                if (exponent_digits[bit / 24] & (1 << (bit % 24))) != 0 {
+                    result = fs_bigint_mul(result, factor);
+                }
+                if bit + 1 < bit_count {
+                    factor = fs_bigint_mul(factor, factor);
+                }
+                bit += 1;
+            }
+            return result;
+        }
+
         // Restoring division over immutable base-2^24 operands. Scratch space
         // is proportional to the input sizes and allocated once per operation;
         // the inner loop never creates per-bit arrays or BigInt wrappers.
@@ -12707,6 +12762,14 @@ pub fn generate_module() -> WatModule {
                 return fs_bigint_rem(arg1 as BigInt, arg2 as BigInt);
             }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for remainder, use explicit conversion")));
+        }
+
+        fn fs_exp_mixed_type_error() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types")));
+        }
+
+        fn exp(arg1: anyref, arg2: anyref) -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Exponentiation is unavailable in standalone JAWSM")));
         }
 
         fn strict_not_equal(arg1: anyref, arg2: anyref) -> i31ref {

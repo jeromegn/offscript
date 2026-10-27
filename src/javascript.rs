@@ -285,6 +285,55 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         W::i32_const(sqrt_key as i32), W::i32_const(1), W::call("$fs_named_builtin"),
         W::i32_const(5), W::i32_const(0), W::struct_new("$Property"), W::call("$set_property"),
     ]);
+    // Replace the standalone JAWSM TypeError stub with Ferroscript's Number
+    // host operation and shared BigInt implementation. The base runtime itself
+    // never references Ferroscript-only host imports.
+    let mut exponentiation_module = tarnik_ast::WatModule::new();
+    crate::ecmascript::raw(
+        &mut exponentiation_module,
+        "exp",
+        &[("$arg1", T::Anyref), ("$arg2", T::Anyref)],
+        Some(T::Anyref),
+        &[],
+        r#"
+            local.get $arg1 ref.test (ref $Number)
+            local.get $arg2 ref.test (ref $Number)
+            i32.and
+            if
+                local.get $arg1 ref.cast (ref $Number) struct.get $Number $value
+                local.get $arg2 ref.cast (ref $Number) struct.get $Number $value
+                call $fs_js_host_pow call $new_number return
+            end
+            local.get $arg1 call $ToNumeric local.set $arg1
+            local.get $arg2 call $ToNumeric local.set $arg2
+            local.get $arg1 ref.test (ref $Number)
+            local.get $arg2 ref.test (ref $Number)
+            i32.and
+            if
+                local.get $arg1 ref.cast (ref $Number) struct.get $Number $value
+                local.get $arg2 ref.cast (ref $Number) struct.get $Number $value
+                call $fs_js_host_pow call $new_number return
+            end
+            local.get $arg1 ref.test (ref $BigInt)
+            local.get $arg2 ref.test (ref $BigInt)
+            i32.and
+            if
+                local.get $arg1 ref.cast (ref $BigInt)
+                local.get $arg2 ref.cast (ref $BigInt)
+                call $fs_bigint_pow return
+            end
+            call $fs_exp_mixed_type_error
+        "#,
+    );
+    let replacement = exponentiation_module
+        .get_function("exp")
+        .context("failed to build Ferroscript exponentiation function")?
+        .clone();
+    translator
+        .module
+        .get_function_mut("exp")
+        .context("missing base exponentiation function")?
+        .replace(replacement);
     translator.module.add_function(setup);
     translator
         .function_stack
@@ -292,6 +341,51 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         .context("missing script body")?
         .prepend_instructions(vec![W::call("$fs_js_install")]);
     Ok(())
+}
+
+fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
+    if exponent.is_nan() {
+        return f64::NAN;
+    }
+    if exponent == 0.0 {
+        return 1.0;
+    }
+    if base.is_nan() {
+        return f64::NAN;
+    }
+    let odd_integer = exponent.is_finite()
+        && exponent.fract() == 0.0
+        && exponent.abs() < 9_007_199_254_740_992.0
+        && ((exponent as i64) & 1) != 0;
+
+    if base.is_infinite() {
+        let negative_result = base.is_sign_negative() && odd_integer;
+        if exponent > 0.0 {
+            return if negative_result { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+        return if negative_result { -0.0 } else { 0.0 };
+    }
+    if base == 0.0 {
+        let negative_result = base.is_sign_negative() && odd_integer;
+        if exponent > 0.0 {
+            return if negative_result { -0.0 } else { 0.0 };
+        }
+        return if negative_result { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    if exponent.is_infinite() {
+        let magnitude = base.abs();
+        if magnitude == 1.0 {
+            return f64::NAN;
+        }
+        if exponent.is_sign_positive() {
+            return if magnitude > 1.0 { f64::INFINITY } else { 0.0 };
+        }
+        return if magnitude > 1.0 { 0.0 } else { f64::INFINITY };
+    }
+    if base < 0.0 && exponent.fract() != 0.0 {
+        return f64::NAN;
+    }
+    base.powf(exponent)
 }
 
 pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()> {
@@ -423,13 +517,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "pow",
         |mut caller: Caller<'_, crate::host::Host>, base: f64, exponent: f64| {
             caller.data_mut().import_calls += 1;
-            if exponent == 0.0 {
-                1.0
-            } else if base.abs() == 1.0 && exponent.is_infinite() {
-                f64::NAN
-            } else {
-                base.powf(exponent)
-            }
+            ecma_number_exponentiate(base, exponent)
         },
     )?;
     linker.func_wrap(

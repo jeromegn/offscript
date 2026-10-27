@@ -1258,7 +1258,7 @@ impl WasmTranslator {
                     ArithmeticOp::Sub => "$sub",
                     ArithmeticOp::Div => "$div",
                     ArithmeticOp::Mul => "$mul",
-                    ArithmeticOp::Exp => todo!(),
+                    ArithmeticOp::Exp => "$exp",
                     ArithmeticOp::Mod => "$mod_op",
                 };
                 // TODO: this will probably need translating to
@@ -2979,6 +2979,7 @@ impl WasmTranslator {
                             AssignOp::Add => "$add",
                             AssignOp::Sub => "$sub",
                             AssignOp::Mul => "$mul",
+                            AssignOp::Exp => "$exp",
                             AssignOp::Div => "$div",
                             AssignOp::Mod => "$mod_op",
                             _ => todo!("assignment operator {:?}", assign.op()),
