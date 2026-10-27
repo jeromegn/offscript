@@ -62,3 +62,20 @@ Cranelift `Speed` and `None` settings took 22.25 and 21.33 seconds respectively,
 with identical structured outcomes. The small observed difference does not
 justify changing the conformance engine's optimization setting without more
 evidence, especially for tests that execute substantial guest code.
+
+## Shared runtime feasibility probe
+
+`examples/wasm_runtime_split.rs` is a small, hand-written Wasmtime probe. It
+compiles a base module and a test module once, then creates a fresh store,
+memory and base instance for each test. It verifies that a GC reference, a
+shared memory and an exception tag cross the module boundary, and that mutable
+base state starts fresh in each store:
+
+```sh
+scripts/cargo.sh run --example wasm_runtime_split
+```
+
+The probe does not use Ferro's generated modules and is not a performance
+measurement. A real split still needs to preserve Ferro's runtime/script data
+offsets and string tables, function references, initialization order and
+structured exception phases. It must also create fresh mutable state per test.
