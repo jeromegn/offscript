@@ -9822,5 +9822,63 @@
     "files_all_variants_pass": 25,
     "introducing_commit": "e88677ab0d97491422be41f48c2045111039cd8c",
     "source_commit": "04c319d954c8687c56a3828c03a04a2cd740415a"
+  },
+  {
+    "id": "0bd3e1e41fa13dc36e43d68701ef2dc93c1f98ada2e62a8205c77021e4993b4a",
+    "label": "Math.log10 before",
+    "reference_only": false,
+    "source_revision": "4cb060fe0838d0e663153c209f0fd6cf2bf0c888",
+    "recorded_utc": "2026-10-27T13:04:22.715170+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "016d1627137933c3affcc60f953b96d930b765435386f4ae272504dc2574f3d9",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-math-log10-test262-before",
+    "binary_sha256": "66a3147cd4376fe0fdc7fbf70536bfee4dba640f871e9a221bc3bfc4017e6c82",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "runtime-failure": 10
+    },
+    "positive": {
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "6cefcf5e4f1a480ac693fd5be7f522b60547b9d9",
+    "source_commit": "4cb060fe0838d0e663153c209f0fd6cf2bf0c888"
+  },
+  {
+    "id": "ea33d87a4488f9937165648e4f7d47d426f1653df501f59a184d5b16307f3ceb",
+    "label": "Math.log10 after",
+    "reference_only": false,
+    "source_revision": "4066c67a8e5ab547dd6e5526bf69c3e95a6218f4",
+    "recorded_utc": "2026-10-27T13:04:26.512749+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "016d1627137933c3affcc60f953b96d930b765435386f4ae272504dc2574f3d9",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-math-log10-test262-after",
+    "binary_sha256": "4c62ec9c955379726f749c0685772d31746ef09c466f1da21600a2d741e80ed0",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": "6cefcf5e4f1a480ac693fd5be7f522b60547b9d9",
+    "source_commit": "4066c67a8e5ab547dd6e5526bf69c3e95a6218f4"
   }
 ]
