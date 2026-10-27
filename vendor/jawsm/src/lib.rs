@@ -1717,7 +1717,6 @@ impl WasmTranslator {
         elements: &[ClassElement],
         will_use_return: bool,
     ) -> InstructionsList {
-        // TODO: if superclass is given we have to call the super() constructor
         let (mut constructor_instructions, constructor_function_name) = if let Some(constructor) =
             constructor
         {
@@ -1758,6 +1757,40 @@ impl WasmTranslator {
         let mut additional_constructor_instructions = vec![];
         let mut static_block_instructions = vec![];
 
+        // A derived class with no explicit constructor gets the specification's
+        // forwarding constructor. Reuse the incoming argument array and
+        // FunctionMetadata so the original new.target survives each level of
+        // a derived chain without allocating another metadata object. The
+        // current constructor's own [[Prototype]] is the immediate superclass;
+        // new.target would select the wrong base after the first default
+        // constructor in a multi-level chain.
+        if constructor.is_none() && super_ref.is_some() {
+            let super_constructor_local = self
+                .module
+                .get_function_mut(&constructor_function_name)
+                .unwrap()
+                .add_local(
+                    "$super_constructor",
+                    WasmType::Ref("$Function".into(), Nullable::False),
+                );
+            additional_constructor_instructions.extend([
+                W::local_get("$meta"),
+                W::call("$fs_current_constructor"),
+                W::call("$get_own_prototype"),
+                W::call("$fs_require_constructor"),
+                W::local_set(&super_constructor_local),
+                W::local_get("$meta"),
+                W::local_get(&super_constructor_local),
+                W::local_get("$this"),
+                W::local_get("$arguments"),
+                W::call("$fs_call_super"),
+                W::local_get("$this"),
+                W::ref_cast(WasmType::Ref("$Object".into(), Nullable::False)),
+                W::call("$constructor_result"),
+                W::local_set("$this"),
+            ]);
+        }
+
         let constructor_local = self.current_function().add_local(
             "$constructor",
             WasmType::Ref("$Function".to_string(), Nullable::True),
@@ -1765,6 +1798,9 @@ impl WasmTranslator {
         let super_prototype_local = self
             .current_function()
             .add_local("$super-prototype", WasmType::Anyref);
+        let super_instance_prototype_local = self
+            .current_function()
+            .add_local("$super-instance-prototype", WasmType::Anyref);
         let prototype_local = self
             .current_function()
             .add_local("$prototype", WasmType::Anyref);
@@ -1788,8 +1824,21 @@ impl WasmTranslator {
                 W::I32Const(self.insert_data_string("prototype").0),
                 ..superclass_instructions,
                 W::local_tee(&super_prototype_local),
-                W::I32Const(self.insert_data_string("prototype").0),
-                W::call("$get_property_value"),
+                W::call("$is_null"),
+                W::r#if(
+                    vec![
+                        W::i32_const(2),
+                        W::ref_i31(),
+                        W::local_set(&super_instance_prototype_local),
+                    ],
+                    Some(vec![
+                        W::local_get(&super_prototype_local),
+                        W::I32Const(self.insert_data_string("prototype").0),
+                        W::call("$get_property_value"),
+                        W::local_set(&super_instance_prototype_local),
+                    ]),
+                ),
+                W::local_get(&super_instance_prototype_local),
                 W::call("$Object_create_simple"),
                 // this is our new prototype
                 W::local_tee(&prototype_local),
@@ -2055,10 +2104,33 @@ impl WasmTranslator {
             }
         }
 
-        self.module
+        let constructor_function = self
+            .module
             .get_function_mut(&constructor_function_name)
-            .unwrap()
-            .prepend_instructions(additional_constructor_instructions);
+            .unwrap();
+        if constructor.is_none() && super_ref.is_some() {
+            additional_constructor_instructions.extend([
+                W::local_get("$this"),
+                W::Return,
+            ]);
+            // The forwarding call and instance fields need the constructor's
+            // initialized scope and new.target local. Insert after the common
+            // function prologue and before statements/returns.
+            let mut body = constructor_function.body.borrow_mut();
+            let prologue_end = body
+                .iter()
+                .position(|instruction| {
+                    matches!(instruction, W::Call(name) if name == "$arguments_declared")
+                })
+                .expect("constructor function prologue marker")
+                + 1;
+            body.splice(
+                prologue_end..prologue_end,
+                additional_constructor_instructions,
+            );
+        } else {
+            constructor_function.prepend_instructions(additional_constructor_instructions);
+        }
 
         constructor_instructions.append(&mut static_block_instructions);
 

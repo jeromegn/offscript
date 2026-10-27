@@ -157,6 +157,7 @@ pub fn generate_module() -> WatModule {
 
         struct FunctionMetadata {
             new_target: anyref,
+            current_constructor: mut anyref,
         }
 
         // Function types
@@ -453,8 +454,38 @@ pub fn generate_module() -> WatModule {
 
         fn create_function_metadata(new_target: anyref) -> FunctionMetadata {
             return FunctionMetadata {
-                new_target: new_target
+                new_target: new_target,
+                current_constructor: new_target,
             };
+        }
+
+        fn fs_create_function_metadata(new_target: anyref, current_constructor: anyref) -> FunctionMetadata {
+            return FunctionMetadata {
+                new_target: new_target,
+                current_constructor: current_constructor,
+            };
+        }
+
+        fn fs_current_constructor(meta: anyref) -> anyref {
+            if ref_test!(meta, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class constructor cannot be invoked without 'new'")));
+            }
+            return (meta as FunctionMetadata).current_constructor;
+        }
+
+        fn fs_call_super(meta: anyref, constructor: Function, this: anyref, arguments: JSArgs) -> anyref {
+            let metadata: FunctionMetadata = meta as FunctionMetadata;
+            let previous_constructor: anyref = metadata.current_constructor;
+            let result: anyref;
+            metadata.current_constructor = constructor;
+            try {
+                result = call_function(constructor, this, arguments, meta);
+            } catch(JSException, exception: anyref) {
+                metadata.current_constructor = previous_constructor;
+                throw!(JSException, exception);
+            }
+            metadata.current_constructor = previous_constructor;
+            return result;
         }
 
         fn enable_global_strict_mode() {
@@ -5384,7 +5415,7 @@ pub fn generate_module() -> WatModule {
                 let self_function: Function = bound.bound_function as Function;
                 let target_function: Function = new_target as Function;
                 if target_function == self_function { new_target = bound.target; }
-                return fs_call_explicit(bound.target, this, forwarded, create_function_metadata(new_target));
+                return fs_call_explicit(bound.target, this, forwarded, fs_create_function_metadata(new_target, bound.target));
             }
             return fs_call_explicit(bound.target, bound.bound_this, forwarded, null);
         }
