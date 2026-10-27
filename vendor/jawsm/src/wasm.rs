@@ -1960,6 +1960,258 @@ pub fn generate_module() -> WatModule {
             return bigint_from_digits(result, base, negative);
         }
 
+        // Abstract ToBigInt differs from the BigInt() constructor: booleans
+        // and BigInt primitives are accepted, strings are parsed, while Number
+        // and Symbol primitives are rejected after object-to-primitive.
+        fn fs_to_bigint_abstract(target: anyref) -> BigInt {
+            let primitive: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
+            if ref_test!(primitive, BigInt) { return primitive as BigInt; }
+            if is_true(primitive) { return fs_one_bigint; }
+            if is_false(primitive) { return fs_zero_bigint; }
+            if is_string(primitive) { return ToBigInt(primitive); }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert value to a BigInt")));
+            return fs_zero_bigint;
+        }
+
+        fn fs_bigint_bit_length(value: BigInt) -> i64 {
+            let digits: I32Array = value.digits;
+            let length: i32 = len!(digits);
+            if length == 0 { return 0 as i64; }
+            let mut high: i32 = digits[length - 1];
+            let mut high_bits: i32 = 0;
+            while high != 0 { high = high >> 1; high_bits += 1; }
+            return (length - 1) as i64 * 24 + high_bits as i64;
+        }
+
+        fn fs_bigint_is_power_of_two_at(value: BigInt, exponent: i64) -> i32 {
+            let digits: I32Array = value.digits;
+            let length: i32 = len!(digits);
+            if exponent < 0 { return 0; }
+            let limb_index: i64 = exponent / 24;
+            if limb_index != (length - 1) as i64 { return 0; }
+            let bit_index: i32 = (exponent % 24) as i32;
+            if digits[limb_index as i32] != (1 << bit_index) { return 0; }
+            let i: i32 = 0;
+            while i < length - 1 { if digits[i] != 0 { return 0; } i += 1; }
+            return 1;
+        }
+
+        fn fs_bigint_get_bit(value: BigInt, bit_index: i64) -> i32 {
+            if bit_index < 0 { return 0; }
+            let digits: I32Array = value.digits;
+            let limb_index: i64 = bit_index / 24;
+            if limb_index >= len!(digits) as i64 { return 0; }
+            let digit: i32 = digits[limb_index as i32];
+            return (digit >> ((bit_index % 24) as i32)) & 1;
+        }
+
+        fn fs_bigint_trailing_zero_bits(value: BigInt) -> i64 {
+            let digits: I32Array = value.digits;
+            let length: i32 = len!(digits);
+            let mut index: i32 = 0;
+            let mut zero_bits: i64 = 0;
+            while index < length {
+                let mut digit: i32 = digits[index];
+                if digit == 0 {
+                    zero_bits += 24;
+                } else {
+                    while (digit & 1) == 0 { digit = digit >> 1; zero_bits += 1; }
+                    return zero_bits;
+                }
+                index += 1;
+            }
+            return zero_bits;
+        }
+
+        fn fs_bigint_twos_sign_bit(value: BigInt, bits: i64) -> i32 {
+            let index: i64 = bits - 1;
+            let source_bit: i32 = fs_bigint_get_bit(value, index);
+            if value.negative == 0 { return source_bit; }
+            if index <= fs_bigint_trailing_zero_bits(value) { return source_bit; }
+            return 1 - source_bit;
+        }
+
+        // The high-width path first scans the transformed result's actual
+        // significant limbs, then allocates only its compact representation.
+        // This preserves tiny modulo results for enormous bit counts while
+        // bounding both peak scratch and retained result storage.
+        fn fs_bigint_compact_mod_result(value: BigInt, bits: i64, negate: i32, negative: i32) -> BigInt {
+            let limb_count: i32 = ((bits + 23) / 24) as i32;
+            let remainder: i32 = (bits % 24) as i32;
+            let mut top_mask: i32 = 16777215;
+            if remainder != 0 { top_mask = (1 << remainder) - 1; }
+            let source_digits: I32Array = value.digits;
+            let source_length: i32 = len!(source_digits);
+            if source_length < limb_count {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt result exceeds runtime allocation limit")));
+            }
+            let mut carry: i32 = 1;
+            let mut used: i32 = 0;
+            let mut i: i32 = 0;
+            while i < limb_count {
+                let digit: i32 = source_digits[i];
+                let mut result_digit: i32 = 0;
+                if negate != 0 {
+                    let complemented: i32 = 16777215 - digit + carry;
+                    result_digit = complemented & 16777215;
+                    carry = complemented >> 24;
+                } else { result_digit = digit; }
+                let mut masked_digit: i32 = result_digit;
+                if i == limb_count - 1 { masked_digit = result_digit & top_mask; }
+                if masked_digit != 0 { used = i + 1; }
+                i += 1;
+            }
+            if used == 0 { return fs_zero_bigint; }
+            if used > 524288 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt result exceeds runtime allocation limit")));
+            }
+            let digits: I32Array = [0; used];
+            carry = 1;
+            i = 0;
+            while i < used {
+                let digit: i32 = source_digits[i];
+                if negate != 0 {
+                    let complemented: i32 = 16777215 - digit + carry;
+                    digits[i] = complemented & 16777215;
+                    carry = complemented >> 24;
+                } else { digits[i] = digit; }
+                if i == limb_count - 1 { digits[i] = digits[i] & top_mask; }
+                i += 1;
+            }
+            return BigInt { negative: negative, digits: digits };
+        }
+
+        // A negative result modulo 2^bits is normally full-width. This check
+        // lets huge requests that are exact multiples return zero without
+        // allocating a width-sized digit array.
+        fn fs_bigint_low_bits_are_zero(value: BigInt, bits: i64) -> i32 {
+            let digits: I32Array = value.digits;
+            let length: i32 = len!(digits);
+            let full_limbs: i64 = bits / 24;
+            let remainder: i32 = (bits % 24) as i32;
+            if full_limbs >= length as i64 { return 0; }
+            let limit: i32 = full_limbs as i32;
+            let i: i32 = 0;
+            while i < limit { if digits[i] != 0 { return 0; } i += 1; }
+            if remainder != 0 {
+                let mask: i32 = (1 << remainder) - 1;
+                if (digits[limit] & mask) != 0 { return 0; }
+            }
+            return 1;
+        }
+
+        // Truncate through a bounded, single result array. The representation
+        // is little-endian base 2^24; negative inputs are converted to fixed-
+        // width two's complement before optional signed interpretation.
+        fn fs_bigint_as_n(value: BigInt, bits: i64, is_signed: i32) -> BigInt {
+            if bits == 0 { return fs_zero_bigint; }
+            let bit_length: i64 = fs_bigint_bit_length(value);
+            if is_signed == 0 {
+                if value.negative == 0 && bit_length <= bits { return value; }
+                if value.negative != 0 && bits > 12582912 && fs_bigint_low_bits_are_zero(value, bits) != 0 {
+                    return fs_zero_bigint;
+                }
+            } else {
+                if value.negative == 0 && bit_length < bits { return value; }
+                if value.negative != 0 {
+                    if bit_length < bits || (bit_length == bits && fs_bigint_is_power_of_two_at(value, bits - 1) != 0) {
+                        return value;
+                    }
+                }
+            }
+
+            if bits > 12582912 {
+                if is_signed == 0 {
+                    if value.negative != 0 && bit_length < bits {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt result exceeds runtime allocation limit")));
+                    }
+                    return fs_bigint_compact_mod_result(value, bits, value.negative, 0);
+                }
+                let twos_sign: i32 = fs_bigint_twos_sign_bit(value, bits);
+                let mut negate: i32 = 0;
+                if (value.negative != 0 && twos_sign == 0) || (value.negative == 0 && twos_sign != 0) {
+                    negate = 1;
+                }
+                return fs_bigint_compact_mod_result(value, bits, negate, twos_sign);
+            }
+
+            // Bound result storage to 2 MiB of i32 limbs. A later trim may
+            // briefly hold both this array and its compact copy (at most
+            // another 2 MiB). Inputs that fit wider domains returned above.
+            let limb_count: i32 = ((bits + 23) / 24) as i32;
+            let remainder: i32 = (bits % 24) as i32;
+            let mut top_mask: i32 = 16777215;
+            let mut sign_mask: i32 = 8388608;
+            if remainder != 0 {
+                top_mask = (1 << remainder) - 1;
+                sign_mask = 1 << (remainder - 1);
+            }
+            let source_digits: I32Array = value.digits;
+            let source_length: i32 = len!(source_digits);
+            let result_digits: I32Array = [0; limb_count];
+            let mut carry: i32 = 1;
+            let mut i: i32 = 0;
+            while i < limb_count {
+                let mut digit: i32 = 0;
+                if i < source_length { digit = source_digits[i]; }
+                if value.negative != 0 {
+                    let complemented: i32 = 16777215 - digit + carry;
+                    result_digits[i] = complemented & 16777215;
+                    carry = complemented >> 24;
+                } else {
+                    result_digits[i] = digit;
+                }
+                i += 1;
+            }
+            result_digits[limb_count - 1] = result_digits[limb_count - 1] & top_mask;
+
+            let mut negative: i32 = 0;
+            if is_signed != 0 && (result_digits[limb_count - 1] & sign_mask) != 0 {
+                negative = 1;
+                carry = 1;
+                i = 0;
+                while i < limb_count {
+                    let complemented: i32 = 16777215 - result_digits[i] + carry;
+                    result_digits[i] = complemented & 16777215;
+                    carry = complemented >> 24;
+                    i += 1;
+                }
+                result_digits[limb_count - 1] = result_digits[limb_count - 1] & top_mask;
+            }
+            let mut used: i32 = limb_count;
+            while used > 0 { if result_digits[used - 1] != 0 { break; } used -= 1; }
+            if used == 0 { return fs_zero_bigint; }
+            let mut digits: I32Array = result_digits;
+            if used != limb_count {
+                digits = [0; used];
+                array_copy(I32Array, I32Array, digits, 0, result_digits, 0, used);
+            }
+            return BigInt { negative: negative, digits: digits };
+        }
+
+        fn fs_bigint_n_bits(value: anyref) -> i64 {
+            let integer: Number = ToIntegerOrInfinity(value);
+            // Valid ToIndex values are strictly below 2^53.
+            if integer.value < 0.0 || integer.value >= 9007199254740992.0 || is_infinity(integer) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid BigInt bit count")));
+            }
+            return integer.value as i64;
+        }
+
+        fn BigInt_asIntN(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i64 = fs_bigint_n_bits(first_argument_or_null(arguments));
+            let value: BigInt = fs_to_bigint_abstract(second_argument_or_null(arguments));
+            return fs_bigint_as_n(value, bits, 1);
+        }
+
+        fn BigInt_asUintN(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i64 = fs_bigint_n_bits(first_argument_or_null(arguments));
+            let value: BigInt = fs_to_bigint_abstract(second_argument_or_null(arguments));
+            return fs_bigint_as_n(value, bits, 0);
+        }
+
         fn bigint_from_digits(digits: I32Array, base_from: i32, negative: i32) -> BigInt {
             let bigint_digits: I32Array = digits_to_bigint_array(digits, base_from);
             if len!(bigint_digits) == 0 { negative = 0; }
@@ -15217,6 +15469,14 @@ pub fn generate_module() -> WatModule {
                 value: bigint_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(bigint_constructor, data!("prototype"), create_bare_property(global_bigint_prototype));
+            set_property(bigint_constructor, data!("asIntN"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, BigInt_asIntN, null), data!("asIntN"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(bigint_constructor, data!("asUintN"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, BigInt_asUintN, null), data!("asUintN"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(promise_constructor, data!("prototype"), create_bare_property(promise_prototype));
             set_property(async_generator_constructor, data!("prototype"), create_bare_property(async_generator_prototype));

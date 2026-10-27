@@ -13373,7 +13373,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "9e6647c1c02c07f742975aeea46d2c6ca41b9ac6",
     "source_commit": "1e3a276913f0b048551ad43bc390d0f0016f66e8"
   },
   {
@@ -13406,6 +13406,64 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 14,
+    "introducing_commit": "9e6647c1c02c07f742975aeea46d2c6ca41b9ac6",
+    "source_commit": "9e6647c1c02c07f742975aeea46d2c6ca41b9ac6"
+  },
+  {
+    "id": "eebded1b335e562e5981d833520a70887887b69f9ba1ee0a6acf08d544f82f72",
+    "label": "BigInt fixed-width conversion before",
+    "reference_only": false,
+    "source_revision": "9e6647c1c02c07f742975aeea46d2c6ca41b9ac6",
+    "recorded_utc": "2026-10-27T21:22:10.584938+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "89814a4088b3f8a80669b64c5a439c19e77e73a40a9ca3006638f6c96e292e86",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-asn-before",
+    "binary_sha256": "27c5253d87ed42ca63c08fc6e0994385f46bcf8ba3c6a7fda6e2cba28770727b",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "runtime-failure": 56
+    },
+    "positive": {
+      "runtime-failure": 56
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "9e6647c1c02c07f742975aeea46d2c6ca41b9ac6"
+  },
+  {
+    "id": "e10fd1fa07c227d70f8dbe82ba99c1c22ffd208f1bc71df237b08029eab9736d",
+    "label": "BigInt asIntN and asUintN",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T21:22:13.975005+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "89814a4088b3f8a80669b64c5a439c19e77e73a40a9ca3006638f6c96e292e86",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-asn-final-after",
+    "binary_sha256": "fe0627fc8578f576f6c2d4cc5f8396fad49b3d8bb010d331e6cb6aa2fa5b3b0b",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "pass": 56
+    },
+    "positive": {
+      "pass": 56
+    },
+    "files_all_variants_pass": 28,
     "introducing_commit": null,
     "source_commit": null
   }
