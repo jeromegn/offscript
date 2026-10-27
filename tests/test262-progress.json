@@ -9438,6 +9438,60 @@
         "unsupported-compiler": 62
       },
       "files_all_variants_pass": 183
+    },
+    {
+      "id": "77055a8635dc123caa78d8e5f38e6d19fb8ab39210bbee1703f7b4ae6e757901",
+      "label": "Math.cbrt before",
+      "reference_only": false,
+      "source_revision": "bf28e053276240f9fffb01f6d1cdb4706192f4a7",
+      "recorded_utc": "2026-10-27T15:14:30.972999+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2a90d0ddd9e70d0b44d8587a114b632a3b63c2a963ff4a5c0b0e69f861faf9b8",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-cbrt-before-bf28e05",
+      "binary_sha256": "6142a97f0fdde9a4738cd2ebfb2965fbb389e92804c7b525c0bd1518452adfee",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "runtime-failure": 10
+      },
+      "positive": {
+        "runtime-failure": 10
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "f06f9f0552f3e643081bd9688f8a4da3546cd09a3014991f8efed8d0ea9586bf",
+      "label": "Math.cbrt after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:14:33.951090+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2a90d0ddd9e70d0b44d8587a114b632a3b63c2a963ff4a5c0b0e69f861faf9b8",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-cbrt-after-bf28e05",
+      "binary_sha256": "90fa62554095ef44c7d16c772ac23fcf295cc9b1ff13c49e818acf478d7da888",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10
+      },
+      "files_all_variants_pass": 5
     }
   ]
 }

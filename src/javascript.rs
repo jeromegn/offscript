@@ -19,6 +19,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("log2", "hostLog2", vec![T::F64], T::F64),
         ("log10", "hostLog10", vec![T::F64], T::F64),
         ("exp", "hostExp", vec![T::F64], T::F64),
+        ("cbrt", "hostCbrt", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         (
             "format",
@@ -49,7 +50,10 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             function.add_param(name, &ty);
         }
         function.add_result(T::Anyref);
-        let math_builtin = matches!(name, "random" | "log" | "log2" | "log10" | "exp" | "pow");
+        let math_builtin = matches!(
+            name,
+            "random" | "log" | "log2" | "log10" | "exp" | "cbrt" | "pow"
+        );
         if math_builtin {
             function.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
         }
@@ -247,6 +251,14 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
             value.exp()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "cbrt",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.cbrt()
         },
     )?;
     linker.func_wrap(
