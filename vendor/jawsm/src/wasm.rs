@@ -4894,6 +4894,101 @@ pub fn generate_module() -> WatModule {
             return fs_trim_string(this, 2);
         }
 
+        // Annex B's legacy HTML methods all follow CreateHTML: coerce the
+        // receiver first, then (where applicable) coerce and quote-escape the
+        // attribute value, and finally assemble one UTF-16 result buffer.
+        fn fs_string_create_html(this: anyref, arguments: JSArgs, tag: i32, tag_length: i32, attr_name: i32, attr_name_length: i32) -> anyref {
+            let text: anyref = fs_indexed_string_receiver(this);
+            let attribute: anyref = null;
+            let attribute_length: i32 = 0;
+            let escaped_length: i32 = 0;
+            if attr_name != 0 {
+                attribute = ToString(first_argument_or_null(arguments));
+                attribute_length = fs_regex_string_length(attribute);
+                let i: i32 = 0;
+                while i < attribute_length {
+                    if fs_regex_string_code(attribute, i) == 34 {
+                        if escaped_length > 2147483642 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long"))); }
+                        escaped_length += 5;
+                    }
+                    i += 1;
+                }
+                if escaped_length > 2147483647 - attribute_length {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+                }
+                escaped_length += attribute_length;
+            }
+            let text_length: i32 = fs_regex_string_length(text);
+            if text_length > 2147483647 - 5 - tag_length * 2 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long"))); }
+            let total: i32 = 5 + tag_length * 2 + text_length;
+            if attr_name != 0 {
+                // space + '=' + opening quote + closing quote
+                let attribute_overhead: i32 = attr_name_length + 4;
+                if escaped_length > 2147483647 - attribute_overhead {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+                }
+                let extra: i32 = attribute_overhead + escaped_length;
+                if extra > 2147483647 - total {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+                }
+                total += extra;
+            }
+            let output: I32Array = [0; total];
+            let at: i32 = 0;
+            output[at] = 60; at += 1;
+            let i: i32 = 0;
+            while i < tag_length { output[at] = memory::<u16>[tag + i * 2]; at += 1; i += 1; }
+            if attr_name != 0 {
+                output[at] = 32; at += 1;
+                i = 0;
+                while i < attr_name_length { output[at] = memory::<u16>[attr_name + i * 2]; at += 1; i += 1; }
+                output[at] = 61; at += 1; output[at] = 34; at += 1;
+                if escaped_length == attribute_length && ref_test!(attribute, String) {
+                    let attr_text: String = attribute as String;
+                    array_copy(I32Array, I32Array, output, at, attr_text.data, 0, attribute_length);
+                    at += attribute_length;
+                } else {
+                    i = 0;
+                    while i < attribute_length {
+                        let code: i32 = fs_regex_string_code(attribute, i);
+                        if code == 34 {
+                            output[at] = 38; output[at + 1] = 113; output[at + 2] = 117; output[at + 3] = 111; output[at + 4] = 116; output[at + 5] = 59; at += 6;
+                        } else { output[at] = code; at += 1; }
+                        i += 1;
+                    }
+                }
+                output[at] = 34; at += 1;
+            }
+            output[at] = 62; at += 1;
+            if ref_test!(text, String) {
+                let text_string: String = text as String;
+                array_copy(I32Array, I32Array, output, at, text_string.data, 0, text_length);
+                at += text_length;
+            } else {
+                i = 0;
+                while i < text_length { output[at] = fs_regex_string_code(text, i); at += 1; i += 1; }
+            }
+            output[at] = 60; output[at + 1] = 47; at += 2;
+            i = 0;
+            while i < tag_length { output[at] = memory::<u16>[tag + i * 2]; at += 1; i += 1; }
+            output[at] = 62;
+            return create_string_from_array(output);
+        }
+
+        fn String_anchor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("a"), 1, data!("name"), 4); }
+        fn String_big(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("big"), 3, 0, 0); }
+        fn String_blink(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("blink"), 5, 0, 0); }
+        fn String_bold(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("b"), 1, 0, 0); }
+        fn String_fixed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("tt"), 2, 0, 0); }
+        fn String_fontcolor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("font"), 4, data!("color"), 5); }
+        fn String_fontsize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("font"), 4, data!("size"), 4); }
+        fn String_italics(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("i"), 1, 0, 0); }
+        fn String_link(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("a"), 1, data!("href"), 4); }
+        fn String_small(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("small"), 5, 0, 0); }
+        fn String_strike(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("strike"), 6, 0, 0); }
+        fn String_sub(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("sub"), 3, 0, 0); }
+        fn String_sup(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_string_create_html(this, arguments, data!("sup"), 3, 0, 0); }
+
         fn Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let count: i32 = len!(arguments);
             // Only a single Number argument denotes a length. Other single
@@ -5677,6 +5772,20 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+
+            set_property(object, data!("anchor"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_anchor, null), data!("anchor"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("big"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_big, null), data!("big"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("blink"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_blink, null), data!("blink"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("bold"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_bold, null), data!("bold"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("fixed"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_fixed, null), data!("fixed"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("fontcolor"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_fontcolor, null), data!("fontcolor"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("fontsize"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_fontsize, null), data!("fontsize"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("italics"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_italics, null), data!("italics"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("link"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_link, null), data!("link"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("small"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_small, null), data!("small"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("strike"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_strike, null), data!("strike"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("sub"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_sub, null), data!("sub"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(object, data!("sup"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_sup, null), data!("sup"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             return object;
         }

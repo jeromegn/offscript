@@ -284,7 +284,13 @@
       "files": 1060,
       "title": "Legacy grammar and builtins",
       "variants": 1325,
-      "status": "pending"
+      "status": "partial",
+      "implemented": [
+        "String HTML methods with ordered coercion, quote escaping, UTF-16 preservation, and builtin metadata"
+      ],
+      "remaining": [
+        "legacy grammar, dynamic evaluation, and remaining Annex B builtins"
+      ]
     }
   }
 }
