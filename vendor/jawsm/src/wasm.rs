@@ -4331,6 +4331,27 @@ pub fn generate_module() -> WatModule {
             return this;
         }
 
+        fn Math_imul(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let first: i32 = ToInt32(first_argument_or_null(arguments));
+            let second: i32 = ToInt32(second_argument_or_null(arguments));
+            let product: i32 = first * second;
+            return new_number(product as f64);
+        }
+
+        fn Math_clz32(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let bits: i32 = ToInt32(first_argument_or_null(arguments));
+            if bits == 0 { return new_number(32 as f64); }
+            let count: i32 = 0;
+            if (bits & (-65536 as i32)) == 0 { count += 16; bits = bits << 16; }
+            if (bits & (-16777216 as i32)) == 0 { count += 8; bits = bits << 8; }
+            if (bits & (-268435456 as i32)) == 0 { count += 4; bits = bits << 4; }
+            if (bits & (-1073741824 as i32)) == 0 { count += 2; bits = bits << 2; }
+            if bits >= 0 { count += 1; }
+            return new_number(count as f64);
+        }
+
         fn Math_abs(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let number: Number = ToNumber(first_argument_or_null(arguments));
@@ -10738,6 +10759,14 @@ pub fn generate_module() -> WatModule {
             let Math: anyref = create_object();
             declare_variable(global_scope as Scope, data!("Math"), Math, VARIABLE_CONST);
 
+            set_property(Math, data!("imul"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_imul, null), data!("imul"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("clz32"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_clz32, null), data!("clz32"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(Math, data!("abs"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Math_abs, null), data!("abs"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
