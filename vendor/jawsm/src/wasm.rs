@@ -253,6 +253,11 @@ pub fn generate_module() -> WatModule {
             next_index: mut i32,
             kind: i32,
         }
+        struct ArrayIteratorRecord {
+            target: mut anyref,
+            next_index: mut f64,
+            kind: i32,
+        }
 
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
@@ -434,6 +439,8 @@ pub fn generate_module() -> WatModule {
         static mut global_int8array_prototype: Nullable<Object> = null;
         static mut global_uint8clampedarray_prototype: Nullable<Object> = null;
         static mut global_array_iterator_prototype: Nullable<Object> = null;
+        static mut global_array_values: Nullable<Function> = null;
+        static mut global_array_iterator_next: Nullable<Function> = null;
         static mut global_iterator_prototype: Nullable<Object> = null;
         static mut global_string_iterator_prototype: Nullable<Object> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
@@ -732,6 +739,22 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("at"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_at, null), data!("at"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            let values: Function = fs_named_builtin(new_function(global_scope as Scope, Array_values, null), data!("values"), 0);
+            global_array_values = values;
+            set_property(object, data!("values"), Property {
+                value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("keys"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_keys, null), data!("keys"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("entries"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_entries, null), data!("entries"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(object, symbol_iterator as Symbol, Property {
+                value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
             set_property(object, data!("constructor"),
@@ -1452,18 +1475,58 @@ pub fn generate_module() -> WatModule {
 
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let array: anyref = first_argument_or_null(arguments);
-            return array_from(array);
+            return array_from(array, this, arguments);
         }
 
-        fn array_from(array: anyref) -> Array {
-            if ref_test!(array, Array) {
-                return clone_array(array as Array);
-            } else if is_object(array) || ref_test!(array, String) || ref_test!(array, StaticString) {
+        fn array_from(array: anyref, constructor: anyref, arguments: JSArgs) -> Array {
+            if is_null_or_undefined(array) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from requires an array-like or iterable object")));
+            }
+            let mapper: anyref = null;
+            let mapper_this: anyref = null;
+            if len!(arguments) > 1 {
+                mapper = arguments[1];
+                if !ref_test!(mapper, null) && !ref_test!(mapper, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from mapper must be callable")));
+                }
+            }
+            if len!(arguments) > 2 { mapper_this = arguments[2]; }
+            if is_object(array) || ref_test!(array, String) || ref_test!(array, StaticString) {
                 if ref_test!(array, StaticString) {
                     array = convert_static_string_to_string(array as StaticString);
                 }
 
                 let iterator_maybe: anyref = get_property_value_sym(array, symbol_iterator as Symbol);
+                if !ref_test!(iterator_maybe, null) && !ref_test!(iterator_maybe, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.iterator is not callable")));
+                }
+                let values_builtin: Function = global_array_values as Function;
+                let next_builtin: Function = global_array_iterator_next as Function;
+                let intrinsic_array: Function = fs_array_constructor as Function;
+                let iterator_next: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
+                let default_next: i32 = 0;
+                if !ref_test!(iterator_next, null) {
+                    let property: Property = iterator_next as Property;
+                    if ref_test!(property.value, Function) {
+                        if (property.value as Function) == next_builtin { default_next = 1; }
+                    }
+                }
+                if ref_test!(array, Array)
+                    && ref_test!(constructor, Function)
+                    && ref_test!(iterator_maybe, Function)
+                    && ref_test!(mapper, null) && default_next {
+                    let source: Array = array as Array;
+                    if (constructor as Function) == intrinsic_array && (iterator_maybe as Function) == values_builtin {
+                        if source.length >= 16 {
+                            if fs_array_dense_plain(source) {
+                                // The iterator lookup has already run. For a
+                                // plain dense array, the intrinsic path has no
+                                // observable per-element operations.
+                                return clone_array(source);
+                            }
+                        }
+                    }
+                }
                 let mut new_array: AnyrefArray = [null; 1];
                 let mut new_array_tmp: AnyrefArray;
                 let mut i: i32 = 0;
@@ -1497,6 +1560,14 @@ pub fn generate_module() -> WatModule {
                             break;
                         }
                         value = get_property_value(result, data!("value"));
+                        if ref_test!(mapper, Function) {
+                            try {
+                                value = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(i as f64)), null);
+                            } catch(JSException, exception: anyref) {
+                                fs_iterator_close(iterator, 1);
+                                throw!(JSException, exception);
+                            }
+                        }
 
                         if i > len!(new_array) - 1 {
                             // expand array
@@ -1539,6 +1610,9 @@ pub fn generate_module() -> WatModule {
                         } else {
                             new_array[i] = get_property_value_str(array, NumberToString(new_number(i as f64), 10));
                         }
+                        if ref_test!(mapper, Function) {
+                            new_array[i] = call_function(mapper as Function, mapper_this, create_arguments_2(new_array[i], new_number(i as f64)), null);
+                        }
                         i+= 1;
                     }
 
@@ -1553,6 +1627,17 @@ pub fn generate_module() -> WatModule {
             }
 
             return create_empty_array();
+        }
+
+        fn fs_array_dense_plain(array: Array) -> i32 {
+            if !ref_test!(array.properties, null) { return 0; }
+            let values: AnyrefArray = array.array;
+            let i: i32 = 0;
+            while i < array.length {
+                if is_empty(values[i]) { return 0; }
+                i += 1;
+            }
+            return 1;
         }
 
         fn clone_array(array: Array) -> Array {
@@ -1592,13 +1677,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Array_join(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let source: Nullable<Array> = null;
-            if ref_test!(this, Array) {
-                source = this as Array;
-            } else {
-                source = array_from(this);
+            let target: anyref = ToObject(this);
+            // join is array-like, not iterable: snapshot length once, then get
+            // each indexed property only after separator coercion.
+            let length_value: f64 = LengthOfArrayLike(target).value;
+            if length_value > 2147483647.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array-like length is too large")));
             }
-            let array: Array = source as Array;
+            let length: i32 = length_value as i32;
 
             let maybe_separator: anyref = first_argument_or_null(arguments);
             let separator: String = create_empty_string();
@@ -1609,31 +1695,29 @@ pub fn generate_module() -> WatModule {
             }
             let separator_length: i32 = separator.length;
             let separator_data: I32Array = separator.data;
-            let length: i32 = array.length;
-            let elements: AnyrefArray;
-            let strings: StringArray = [null; array.length];
+            let strings: StringArray = [null; length];
             let new_data: I32Array;
             let mut i: i32 = 0;
             let mut j: i32 = 0;
             let mut k: i32 = 0;
-            let mut str: anyref = create_empty_string();
+            let mut str: String = create_empty_string();
             let mut element: anyref;
             let mut result_length: i32 = 0;
-            let mut str: String;
             let mut str_length: i32;
             let mut str_data: I32Array;
-            let hole: i31ref = 3 as i31ref;
 
             // TODO: this should delegate to join() in the future
             while i < length {
-                // ToString can run user code that resizes the same array.
-                // Reload storage rather than retaining a stale backing snapshot.
-                element = hole;
-                if i < array.length {
-                    elements = array.array;
-                    element = elements[i];
+                // Each Get occurs after separator coercion and observes live
+                // indexed properties, while the iteration bound stays fixed.
+                let dense: i32 = 0;
+                if ref_test!(target, Array) { dense = ref_test!((target as Array).properties, null); }
+                if dense {
+                    element = get_array_element(target, i);
+                } else {
+                    element = get_property_value_str(target, NumberToString(new_number(i as f64), 10));
                 }
-                if is_empty(element) {
+                if is_null_or_undefined(element) {
                     str = create_empty_string();
                 } else {
                     str = ToString(element);
@@ -4309,6 +4393,38 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_named(result, data!("done"), new_boolean(done));
             return result;
         }
+        fn fs_array_iterator(target: anyref, kind: i32) -> Object {
+            let object: anyref = ToObject(target);
+            let iterator: Object = create_object();
+            iterator.own_prototype = global_array_iterator_prototype;
+            iterator.value = ArrayIteratorRecord { target: object, next_index: 0.0, kind: kind };
+            return iterator;
+        }
+        fn Array_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_array_iterator(this, 1);
+        }
+        fn Array_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_array_iterator(this, 0);
+        }
+        fn Array_entries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_array_iterator(this, 2);
+        }
+        fn fs_array_iterator_length(target: anyref) -> f64 {
+            if ref_test!(target, Array) { return (target as Array).length as f64; }
+            return LengthOfArrayLike(target).value;
+        }
+        fn fs_array_iterator_value(target: anyref, index: f64) -> anyref {
+            if ref_test!(target, Array) {
+                if ref_test!((target as Array).properties, null) && index >= 0.0 && index <= 2147483647.0 {
+                    // Holes still use the inherited-property fallback.
+                    return get_array_element(target, index as i32);
+                }
+            }
+            return get_property_value_str(target, NumberToString(new_number(index), 10));
+        }
         fn fs_uint8array_iterator(this: anyref, kind: i32) -> Object {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             if fs_uint8array_length(view) < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
@@ -4329,10 +4445,30 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_uint8array_iterator(this, 2);
         }
-        fn Uint8ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+        fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let state: anyref = (this as Object).value;
+            if ref_test!(state, ArrayIteratorRecord) {
+                let array_iterator: ArrayIteratorRecord = state as ArrayIteratorRecord;
+                if ref_test!(array_iterator.target, null) { return fs_iterator_result(null, 1); }
+                let array_target: anyref = array_iterator.target;
+                let array_length: f64 = fs_array_iterator_length(array_target);
+                let array_index: f64 = array_iterator.next_index;
+                if array_index >= array_length {
+                    array_iterator.target = null;
+                    return fs_iterator_result(null, 1);
+                }
+                array_iterator.next_index = array_index + 1.0;
+                if array_iterator.kind == 0 { return fs_iterator_result(new_number(array_index), 0); }
+                let array_value: anyref = fs_array_iterator_value(array_target, array_index);
+                if array_iterator.kind == 1 { return fs_iterator_result(array_value, 0); }
+                let pair: Array = create_array(2);
+                let elements: AnyrefArray = pair.array;
+                elements[0] = new_number(array_index);
+                elements[1] = array_value;
+                return fs_iterator_result(pair, 0);
+            }
             if !ref_test!(state, Uint8ArrayIteratorRecord) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let iterator: Uint8ArrayIteratorRecord = state as Uint8ArrayIteratorRecord;
             if ref_test!(iterator.target, null) { return fs_iterator_result(null, 1); }
@@ -4462,7 +4598,9 @@ pub fn generate_module() -> WatModule {
             let array_iterator_prototype: Object = create_object();
             array_iterator_prototype.own_prototype = iterator_prototype;
             global_array_iterator_prototype = array_iterator_prototype;
-            set_property(array_iterator_prototype, data!("next"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Uint8ArrayIterator_next, null), data!("next"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let array_iterator_next: Function = fs_named_builtin(new_function(global_scope as Scope, ArrayIterator_next, null), data!("next"), 0);
+            global_array_iterator_next = array_iterator_next;
+            set_property(array_iterator_prototype, data!("next"), Property { value: array_iterator_next, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(array_iterator_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("Array Iterator"), 14), flags: PROPERTY_CONFIGURABLE, key: 0 });
             let typedarray_prototype: Object = create_object();
             global_typedarray_prototype = typedarray_prototype;

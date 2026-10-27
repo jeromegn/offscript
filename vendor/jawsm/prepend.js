@@ -4,35 +4,6 @@ Error.prototype.toString = function () {
 };
 
 (function () {
-  const iteratorFunction = function() {
-    let i = 0;
-    let arr = this;
-
-    const iterator = {
-      next() {
-        let result;
-        if (i < arr.length) {
-          result = { value: arr[i], done: false };
-          i += 1;
-          return result;
-        } else if (i == arr.length) {
-          return { done: true };
-        }
-
-        result = { value: arr[i], done: true };
-        i += 1;
-        return result;
-      },
-    };
-
-    return iterator;
-  };
-
-  Object.defineProperty(Array.prototype, Symbol.iterator, {
-    writable: true, configurable: true,
-    value: iteratorFunction
-  });
-
   const floor = Math.floor;
   const trunc = Math.trunc;
   const $TypeError = TypeError;
@@ -469,20 +440,6 @@ Error.prototype.toString = function () {
         from += inc;
       }
       return O;
-    }
-  });
-
-  Object.defineProperty(Array.prototype, "entries", {
-    writable: true, configurable: true,
-    value: function() {
-      return this[Symbol.iterator];
-    }
-  });
-
-  Object.defineProperty(Array.prototype, "values", {
-    writable: true, configurable: true,
-    value: function() {
-      return this[Symbol.iterator];
     }
   });
 

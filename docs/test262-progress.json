@@ -10892,7 +10892,7 @@
       "runtime-failure": 14
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2",
     "source_commit": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4"
   },
   {
@@ -10921,8 +10921,8 @@
       "pass": 16
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2",
+    "source_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2"
   },
   {
     "id": "adaccbde98c5000e861c939968503d37a60516047c9339d12eccf1f75d42c00f",
@@ -10950,7 +10950,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2",
     "source_commit": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4"
   },
   {
@@ -10979,6 +10979,223 @@
       "pass": 10
     },
     "files_all_variants_pass": 5,
+    "introducing_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2",
+    "source_commit": "af8147d5f8ec68cc426184190612bdc696d26bf2"
+  },
+  {
+    "id": "a789d1ea7276131aa20d7c8d5356f927bf52f78648daabcfd03a63fab8e3f859",
+    "label": "Array iterator prototype before",
+    "reference_only": false,
+    "source_revision": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4",
+    "recorded_utc": "2026-10-27T16:11:10.393168+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0cb9af970a2922eb5ff5c5cedf2d7b5efe8d3c7e5f65020409ab3ffb10025427",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-iterator-before-f44f4fe",
+    "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+    "result_integrity": "sha256",
+    "files": 27,
+    "variants": 46,
+    "statuses": {
+      "runtime-failure": 36,
+      "pass": 8,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "pass": 8,
+      "runtime-failure": 36
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4"
+  },
+  {
+    "id": "156ddefcc8e9d0cf7fe10eff5587f27a7bb6d7b6974fa4f114f773f5a982fc0d",
+    "label": "Array iterator prototype after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:11:15.535104+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0cb9af970a2922eb5ff5c5cedf2d7b5efe8d3c7e5f65020409ab3ffb10025427",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-iterator-after-af8147d",
+    "binary_sha256": "2351ed3f4c0f2270d1a081674e778a3bae22024b9e6c07837bd2fd4275ff8d23",
+    "result_integrity": "sha256",
+    "files": 27,
+    "variants": 46,
+    "statuses": {
+      "pass": 24,
+      "runtime-failure": 20,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "pass": 24,
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "b9553d091a70ae66653a77a2714611e6e1569bce3ac7b53bc236c8dfa5552281",
+    "label": "String iterator prototype after Array iterator",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:11:24.156389+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b5a70d12a003e0fd0440a96f3e4f07cc6d6622151975fdfe81438c928f935157",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-stringiterator-after-array",
+    "binary_sha256": "2351ed3f4c0f2270d1a081674e778a3bae22024b9e6c07837bd2fd4275ff8d23",
+    "result_integrity": "sha256",
+    "files": 7,
+    "variants": 14,
+    "statuses": {
+      "pass": 14
+    },
+    "positive": {
+      "pass": 14
+    },
+    "files_all_variants_pass": 7,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "34a12369647e1664fc4d9d793193ea0cd5e29223edff6b77b566b8eca788f0b7",
+    "label": "Array.from sample before",
+    "reference_only": false,
+    "source_revision": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4",
+    "recorded_utc": "2026-10-27T16:11:33.168490+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3dfd2411a221dd3c6b43dd989cc79a1f799a546f21e03a986cb427c876f0e9d5",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-from-before-f44f4fe",
+    "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 6,
+      "runtime-failure": 10
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4"
+  },
+  {
+    "id": "aa0332f0e9887d9df96c0c10d3cec7595f0479e7598ddd9cf77a849a30d8548e",
+    "label": "Array.from sample after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:11:38.724167+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3dfd2411a221dd3c6b43dd989cc79a1f799a546f21e03a986cb427c876f0e9d5",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-from-after-af8147d",
+    "binary_sha256": "2351ed3f4c0f2270d1a081674e778a3bae22024b9e6c07837bd2fd4275ff8d23",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 12,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 12,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 6,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "018e04aa476f6ee59ae3bd05e106393b4c2c10a0b0a960a723a17446e5cb918a",
+    "label": "Array.join sample before",
+    "reference_only": false,
+    "source_revision": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4",
+    "recorded_utc": "2026-10-27T16:11:50.336907+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5d5233509911c30b7702c770960c2d3fa152b737a985eab9f61522312d375dba",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-join-before-f44f4fe",
+    "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 12,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 12,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 6,
+    "introducing_commit": null,
+    "source_commit": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4"
+  },
+  {
+    "id": "5265f9fd8a7d8cfa7e2b64d56137d939feedbe73ced23ec2c85de40965ecdb93",
+    "label": "Array.join sample after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T16:11:58.012859+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5d5233509911c30b7702c770960c2d3fa152b737a985eab9f61522312d375dba",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-join-after-af8147d",
+    "binary_sha256": "2351ed3f4c0f2270d1a081674e778a3bae22024b9e6c07837bd2fd4275ff8d23",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16
+    },
+    "files_all_variants_pass": 8,
     "introducing_commit": null,
     "source_commit": null
   }
