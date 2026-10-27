@@ -55,6 +55,7 @@
         "ordinary property descriptor fields, ordered reads and non-configurable redefinition checks",
         "Object.prototype.propertyIsEnumerable with own descriptor and property-key conversion",
         "Object.prototype.isPrototypeOf traverses live prototype chains with ordered receiver coercion",
+        "Object.prototype.toString recognizes Arguments objects, exposes builtin metadata and builds its result once",
         "Boolean primitive prototype lookup and boxed receiver semantics for observable toStringTag accessors",
         "hasOwnProperty key conversion, null receiver ordering and builtin metadata",
         "object-literal getters and setters shadow inherited properties and replace own data properties",

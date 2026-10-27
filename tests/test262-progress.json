@@ -8682,6 +8682,62 @@
         "compiler-failure": 1
       },
       "files_all_variants_pass": 0
+    },
+    {
+      "id": "31eb5ca69b7f42039fd9cc7602cf832e171a584f5cac494b1c641d90120b8de1",
+      "label": "Object toString before",
+      "reference_only": false,
+      "source_revision": "edeeb1f246942d53e8557b844e8f6a58a2bc899b",
+      "recorded_utc": "2026-10-27T04:37:17.458613+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c4f6614932fd3442cd9b5e5c7fac87f80095115c827b7b3818b37dc954eff66c",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/test262-object-to-string-focused-before-90",
+      "binary_sha256": "4c9eb8f3310f0cad86bf61da3f43a21aeac3ad532f974dc0a6080d60dc56813d",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "runtime-failure": 8,
+        "pass": 14
+      },
+      "positive": {
+        "pass": 14,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "7b8fb2012a63958d88f245bc195d09c1352888cd065bf13db6fd99341984a211",
+      "label": "Object toString after",
+      "reference_only": false,
+      "source_revision": "9969234483e0c77a497b5df4cf222b12bced00bc",
+      "recorded_utc": "2026-10-27T04:37:17.492323+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c4f6614932fd3442cd9b5e5c7fac87f80095115c827b7b3818b37dc954eff66c",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/test262-object-to-string-focused-after-guard-90",
+      "binary_sha256": "e4e15f4f964e46792e4cfc690fa866eab222b8a8fee6d4f61596391cb11e789e",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "pass": 22
+      },
+      "positive": {
+        "pass": 22
+      },
+      "files_all_variants_pass": 11
     }
   ]
 }

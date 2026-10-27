@@ -642,8 +642,10 @@ pub fn generate_module() -> WatModule {
         fn create_object_prototype() -> Object {
             let object: Object = global_object_prototype as Object;
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Object_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("constructor"),
                 fs_constructible_property(create_property_function(global_scope as Scope, Object_constructor, null)));
@@ -1163,6 +1165,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
             if ref_test!(this, null) { return new_static_string(data!("[object Undefined]"), 18); }
             if ref_test!(this, i31ref) {
                 if this as i31ref as i32 == 2 { return new_static_string(data!("[object Null]"), 13); }
@@ -1170,6 +1173,7 @@ pub fn generate_module() -> WatModule {
             let builtin: anyref = new_static_string(data!("Object"), 6);
             if ref_test!(this, Array) { builtin = new_static_string(data!("Array"), 5); }
             else if ref_test!(this, Function) { builtin = new_static_string(data!("Function"), 8); }
+            else if ref_test!(this, ArgumentsObject) { builtin = new_static_string(data!("Arguments"), 9); }
             else if ref_test!(this, Number) { builtin = new_static_string(data!("Number"), 6); }
             else if ref_test!(this, String) || ref_test!(this, StaticString) { builtin = new_static_string(data!("String"), 6); }
             else if is_boolean(this) { builtin = new_static_string(data!("Boolean"), 7); }
@@ -1193,7 +1197,22 @@ pub fn generate_module() -> WatModule {
                 tag = get_value_of_property(property, receiver);
             }
             if ref_test!(tag, String) || ref_test!(tag, StaticString) { builtin = tag; }
-            return add_strings(add_strings(create_string_from_array("[object "), ToString(builtin)), create_string_from_array("]"));
+
+            let tag_string: String = ToString(builtin);
+            if tag_string.length > 2147483638 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let result_length: i32 = 9 + tag_string.length;
+            let result_data: I32Array = [0; result_length];
+            let prefix_offset: i32 = data!("[object ");
+            let mut i: i32 = 0;
+            while i < 8 {
+                result_data[i] = memory::<u16>[prefix_offset + i * 2];
+                i += 1;
+            }
+            array_copy(I32Array, I32Array, result_data, 8, tag_string.data, 0, tag_string.length);
+            result_data[result_length - 1] = 93;
+            return String { data: result_data, length: result_length };
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
