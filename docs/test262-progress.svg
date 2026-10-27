@@ -2203,10 +2203,10 @@
 <path d="M 90 48490 V 48635 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="48639.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="48494.0" font-size="12" text-anchor="end">44</text>
-<circle cx="120.0" cy="48536.13636363636" r="5" fill="#34d399"><title>Initializer and object names before: 30/44; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="48536.13636363636" r="5" fill="#34d399"><title>Initializer and object names before: 30/44; introducing commit 9ce5df88bf; measured checkpoint</title></circle>
 <text x="120.0" y="48524.13636363636" font-size="13" text-anchor="middle">30</text>
 <text x="120.0" y="48660" font-size="12" text-anchor="middle">Initializer and object names before</text>
-<circle cx="1000.0" cy="48496.59090909091" r="5" fill="#34d399"><title>Initializer and object names: 42/44; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="48496.59090909091" r="5" fill="#34d399"><title>Initializer and object names: 42/44; introducing commit 9ce5df88bf; measured checkpoint</title></circle>
 <text x="1000.0" y="48484.59090909091" font-size="13" text-anchor="middle">42</text>
 <text x="1000.0" y="48660" font-size="12" text-anchor="middle">Initializer and object names</text>
 <polyline points="120.0,48536.13636363636 1000.0,48496.59090909091" fill="none" stroke="#34d399" stroke-width="2"/>

@@ -145,3 +145,26 @@ private temporary directory; Rust opens its slot file relative to a verified
 directory descriptor, rejects symlinks and hard links, and checks ownership
 and permissions. Cache data is never restored or uploaded. The ordinary CLI
 and builds leave caching disabled.
+
+## Harness setup probe
+
+An isolated prototype cached verified harness helper text during each runner
+invocation, with an 8 MiB limit. A setup-only microbenchmark assembled harnesses
+for 127 selected files ten times. Across nine warm-filesystem-cache rounds,
+median time was 0.1435 seconds without the cache and 0.1358 seconds with it:
+7.7 ms saved over 1,270 assemblies, while retaining 311,162 bytes of helper
+text. The focused runner tests passed 15/15. This does not measure process
+launch, Wasm compilation, or full-suite wall time. The small saving did not
+justify adding the cache, so the prototype was not integrated.
+
+A more substantial experiment would split the generated shared runtime from
+per-test Wasm and reuse its compiled Wasmtime `Module` within a shard. Each
+variant would still need a fresh Store and runtime instance. This requires an
+explicit ABI for runtime functions, globals, GC types and exception tags; a
+safe layout for runtime and test strings and lookup tables; and preservation
+of the Test262 phase boundaries. Whole-module lowering and function dispatch
+also need to work across the boundary. A persistent executor or reusable
+serialized artifact would be necessary for the split to avoid recompiling the
+base in each one-shot process. The small proof of the Wasmtime boundary above
+does not establish that Ferro's actual generated module can be split or that
+the result is faster than the existing function cache.
