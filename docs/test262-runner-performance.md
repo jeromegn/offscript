@@ -113,3 +113,16 @@ generation before relying on this cache; the cause of the misses remains
 unproven. Reports and the prototype were retained locally under
 `/data/ferro-incremental-cache-probe-runs` and
 `/data/ferro-incremental-cache-probe`.
+
+The prototype then sorted global declarations during Wasm emission. With the
+same 15-variant selection, all generated Wasm hashes matched across five
+separate runs, versus zero matches in the unsorted comparison. Structured
+outcomes remained identical. Two cache-disabled runs took 23.79 and 23.70 s;
+the first run with an empty cache took 19.63 s, recording 30,990 hits and 8,109
+misses. A subsequent warm repeat without another Ferro workload took 17.75 s,
+with 39,099 hits and no misses. Its median execute-process time was 0.50 s and
+median peak RSS was 157.2 MiB; the cache held 5,224 files totaling 25.4 MB.
+Two earlier warm repeats took 15.71 and 15.60 s, but may have overlapped with
+another workload. These repeats use exactly the same tests and are not a
+full-suite forecast. Cold-cache reuse within the selection is more relevant to
+a new CI shard; its timing is still only one small local measurement.

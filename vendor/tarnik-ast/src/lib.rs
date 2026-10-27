@@ -1512,7 +1512,9 @@ impl fmt::Display for WatModule {
         }
 
         // Globals
-        for (name, global) in &self.globals {
+        let mut globals: Vec<_> = self.globals.iter().collect();
+        globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        for (name, global) in globals {
             let ty = &global.ty;
             let init_instructions = global
                 .init
@@ -1590,5 +1592,35 @@ mod tests {
         assert_eq!(a_offset, empty_offset + 4);
         assert_eq!(module.data_offset, a_offset + 4);
         assert_eq!(module.data, vec![(100, Vec::new()), (104, vec![b'a', 0])]);
+    }
+
+    #[test]
+    fn global_declaration_order_is_deterministic() {
+        fn module_with_globals(entries: &[(&str, i32)]) -> WatModule {
+            let mut module = WatModule::new();
+            for (name, value) in entries {
+                module.globals.insert(
+                    (*name).into(),
+                    Global {
+                        name: (*name).into(),
+                        ty: WasmType::I32,
+                        init: vec![WatInstruction::I32Const(*value)],
+                        mutable: false,
+                    },
+                );
+            }
+            module
+        }
+
+        let forward = module_with_globals(&[("$z", 3), ("$a", 1), ("$m", 2)]);
+        let reverse = module_with_globals(&[("$m", 2), ("$z", 3), ("$a", 1)]);
+        let forward_wat = forward.to_string();
+        let reverse_wat = reverse.to_string();
+
+        assert_eq!(forward_wat, reverse_wat);
+        let a = forward_wat.find("(global $a ").unwrap();
+        let m = forward_wat.find("(global $m ").unwrap();
+        let z = forward_wat.find("(global $z ").unwrap();
+        assert!(a < m && m < z);
     }
 }
