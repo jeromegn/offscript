@@ -10353,7 +10353,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "744836e6519d464a44998b7b4c5580c438ffad9c",
     "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
   },
   {
@@ -10384,8 +10384,8 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "744836e6519d464a44998b7b4c5580c438ffad9c",
+    "source_commit": "744836e6519d464a44998b7b4c5580c438ffad9c"
   },
   {
     "id": "da05680d4cbd7070f093cc85d8e259bf63ce070abdc251755745a82bd417644a",
@@ -10415,7 +10415,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "744836e6519d464a44998b7b4c5580c438ffad9c",
     "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
   },
   {
@@ -10446,6 +10446,126 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 5,
+    "introducing_commit": "744836e6519d464a44998b7b4c5580c438ffad9c",
+    "source_commit": "744836e6519d464a44998b7b4c5580c438ffad9c"
+  },
+  {
+    "id": "c822e3737a513426b595c054dd893da75efd5dbf015e3c05ee595878e335b2d8",
+    "label": "Object.defineProperties sample before",
+    "reference_only": false,
+    "source_revision": "5416a17a293cec56a7efa8ef9da836f25962db82",
+    "recorded_utc": "2026-10-27T15:33:05.968223+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "197527ebe8d23b5eeb845ba71526830f32affb8e6f2204f54f0ef70cd0c76b11",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-defineproperties-before-atan2",
+    "binary_sha256": "f770a8ff1f4f0d4d0d33beafe77412c1c3986ce0020f6276187755a91091cb4e",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 14,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 14,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 7,
+    "introducing_commit": null,
+    "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
+  },
+  {
+    "id": "ffec1318c329a569116c529b7562b7dcddaee48e3f2c97c7dbde106c96a01cc8",
+    "label": "Object.defineProperties sample after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T15:33:08.503961+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "197527ebe8d23b5eeb845ba71526830f32affb8e6f2204f54f0ef70cd0c76b11",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-defineproperties-after-744836e",
+    "binary_sha256": "153fa4da81aada782092f2781495b92694898bc2812994d9e913fa4b15c71a0b",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 14,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 14,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 7,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "d6c6727ef427096e7c5b7cb7f50eeadd862762fe1fcd7b8750dd97e115279a7d",
+    "label": "Object.defineProperty sample before",
+    "reference_only": false,
+    "source_revision": "5416a17a293cec56a7efa8ef9da836f25962db82",
+    "recorded_utc": "2026-10-27T15:33:10.940371+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c880c09a6d69e32986c18197c2525b5c7ff1b0e045ae7b88fcd0d598dfa7754d",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-defineproperty-before-5416a17",
+    "binary_sha256": "f770a8ff1f4f0d4d0d33beafe77412c1c3986ce0020f6276187755a91091cb4e",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": null,
+    "source_commit": "5416a17a293cec56a7efa8ef9da836f25962db82"
+  },
+  {
+    "id": "251c1e053d0c6986b7e6725be13d4bee24adbf676a0ecd1bfeda7a58fad42e6f",
+    "label": "Object.defineProperty sample after",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T15:33:14.007529+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c880c09a6d69e32986c18197c2525b5c7ff1b0e045ae7b88fcd0d598dfa7754d",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-defineproperty-after-744836e",
+    "binary_sha256": "153fa4da81aada782092f2781495b92694898bc2812994d9e913fa4b15c71a0b",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16
+    },
+    "files_all_variants_pass": 8,
     "introducing_commit": null,
     "source_commit": null
   }

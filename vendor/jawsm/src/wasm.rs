@@ -98,6 +98,14 @@ pub fn generate_module() -> WatModule {
             // key is never changed: another map may use a different interner.
             key: mut i32
         }
+        // Compact staged result of ToPropertyDescriptor. Presence and boolean
+        // attributes share one i32; the three reference fields retain identity.
+        struct FSSavedDescriptor {
+            flags: i32,
+            value: anyref,
+            getter: anyref,
+            setter: anyref,
+        }
         type PropertiesArray = [Nullable<Property>];
 
         struct SymPropertyMapEntry {
@@ -2644,6 +2652,47 @@ pub fn generate_module() -> WatModule {
             return new_instance;
         }
 
+        // Convert and snapshot ToPropertyDescriptor fields before any target
+        // writes. The compact record preserves presence separately from value.
+        fn fs_snapshot_property_descriptor(descriptor: anyref) -> FSSavedDescriptor {
+            if is_primitive(descriptor) { fs_invalid_descriptor(); }
+            let flags: i32 = 0;
+            let value: anyref = null;
+            let getter: anyref = null;
+            let setter: anyref = null;
+            let has_enumerable: i32 = fs_has_named_property(descriptor, data!("enumerable"));
+            if has_enumerable {
+                flags = flags | 1;
+                if is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))) { flags = flags | 2; }
+            }
+            let has_configurable: i32 = fs_has_named_property(descriptor, data!("configurable"));
+            if has_configurable {
+                flags = flags | 4;
+                if is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))) { flags = flags | 8; }
+            }
+            let has_value: i32 = fs_has_named_property(descriptor, data!("value"));
+            if has_value { flags = flags | 16; value = get_property_value(descriptor, data!("value")); }
+            let has_writable: i32 = fs_has_named_property(descriptor, data!("writable"));
+            if has_writable {
+                flags = flags | 32;
+                if is_true(ToBoolean(get_property_value(descriptor, data!("writable")))) { flags = flags | 64; }
+            }
+            let has_get: i32 = fs_has_named_property(descriptor, data!("get"));
+            if has_get {
+                getter = get_property_value(descriptor, data!("get"));
+                if !ref_test!(getter, null) && !ref_test!(getter, Function) { fs_invalid_descriptor(); }
+                flags = flags | 128;
+            }
+            let has_set: i32 = fs_has_named_property(descriptor, data!("set"));
+            if has_set {
+                setter = get_property_value(descriptor, data!("set"));
+                if !ref_test!(setter, null) && !ref_test!(setter, Function) { fs_invalid_descriptor(); }
+                flags = flags | 256;
+            }
+            if (has_get || has_set) && (has_value || has_writable) { fs_invalid_descriptor(); }
+            return FSSavedDescriptor { flags: flags, value: value, getter: getter, setter: setter };
+        }
+
         fn Object_defineProperties(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let object: anyref = first_argument_or_null(arguments);
             let properties: anyref = second_argument_or_null(arguments);
@@ -2672,14 +2721,42 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             let entry: Nullable<Property>;
+            // Resolve map-local interned IDs before callbacks can mutate or
+            // grow the source map and its interner.
+            let property_names: AnyrefArray = [null; size];
+            i = 0;
+            while i < size {
+                property_names[i] = get_property_name(property_map, keys[i]);
+                i += 1;
+            }
 
+            // Descriptor getters and conversion can throw. Stage their
+            // results before defining anything on the target.
+            let descriptors: AnyrefArray = [null; size];
             i = 0;
             while i < size {
                 entry = propertymap_get(property_map, keys[i]);
                 if !ref_test!(entry, null) {
                     if (entry as Property).flags & PROPERTY_ENUMERABLE != 0 {
-                        Object_defineProperty(scope, this, create_arguments_3(object, get_property_name(property_map, keys[i]), get_value_of_property(entry, properties)), null);
+                        descriptors[i] = fs_snapshot_property_descriptor(get_value_of_property(entry, properties));
                     }
+                }
+                i += 1;
+            }
+
+            i = 0;
+            while i < size {
+                if !ref_test!(descriptors[i], null) {
+                    let descriptor: FSSavedDescriptor = descriptors[i] as FSSavedDescriptor;
+                    let flags: i32 = descriptor.flags;
+                    if !fs_apply_property_descriptor(
+                        object, property_names[i],
+                        flags & 1 != 0, flags & 2 != 0,
+                        flags & 4 != 0, flags & 8 != 0,
+                        flags & 16 != 0, descriptor.value,
+                        flags & 32 != 0, flags & 64 != 0,
+                        flags & 128 != 0, descriptor.getter,
+                        flags & 256 != 0, descriptor.setter) { fs_invalid_descriptor(); }
                 }
                 i += 1;
             }
@@ -2796,10 +2873,31 @@ pub fn generate_module() -> WatModule {
                 setter = get_property_value(descriptor, data!("set"));
                 if !ref_test!(setter, null) && !ref_test!(setter, Function) { fs_invalid_descriptor(); }
             }
+            return fs_apply_property_descriptor(
+                target, key,
+                has_enumerable, enumerable,
+                has_configurable, configurable,
+                has_value, value,
+                has_writable, writable,
+                has_get, getter,
+                has_set, setter);
+        }
+
+        // Shared descriptor application path. Object.defineProperty passes
+        // parsed locals directly; Object.defineProperties passes staged fields.
+        // Keeping the common path scalar avoids allocating a record for the
+        // ordinary single-property operation.
+        fn fs_apply_property_descriptor(
+            target: anyref, key: anyref,
+            has_enumerable: i32, enumerable: i32,
+            has_configurable: i32, configurable: i32,
+            has_value: i32, value: anyref,
+            has_writable: i32, writable: i32,
+            has_get: i32, getter: anyref,
+            has_set: i32, setter: anyref) -> i32 {
             let is_accessor: i32 = has_get || has_set;
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
-
             if ref_test!(target, Object) && ref_test!(key, String) {
                 let intrinsic: Nullable<Property> = fs_string_exotic_property(target as Object, key as String);
                 if !ref_test!(intrinsic, null) {
