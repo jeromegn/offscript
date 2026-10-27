@@ -2,6 +2,7 @@
 // sequence numbers; iterators survive compaction without retaining deleted keys.
 var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
 var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
+var __fsCollectionObjectCreate = Object.create, __fsCollectionTrunc = Math.trunc;
 function __fsCollection(self, kind) {
   var state = __fsCollectionState(self);
   if (!state || state.kind !== kind) throw new TypeError('Incompatible collection receiver');
@@ -106,6 +107,45 @@ Set.prototype.forEach = function (callback,thisArg) {
   var state=__fsCollection(this,1);if(typeof callback!=='function')throw new TypeError('Callback required');
   var sequence=0,node;while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.key,node.key,this);}
 };
+var __fsSetPrototype = Set.prototype;
+Set.prototype.difference = ({difference(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.difference requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+
+  // Copy SetData before a call to user-provided has or keys code. This keeps
+  // the result and the small-side traversal independent of receiver mutation.
+  var result = __fsCollectionObjectCreate(__fsSetPrototype);
+  __fsCollectionNew(result,1);
+  var resultState = __fsCollectionState(result);
+  var i, node;
+  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
+  for (i=0;i<sourceLength;i++) {
+    node = sourceEntries[i];
+    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
+  }
+
+  if (thisState.size <= otherSize) {
+    sourceEntries = resultState.entries;
+    sourceLength = sourceEntries.length;
+    for (i=0;i<sourceLength;i++) {
+      node = sourceEntries[i];
+      if (!node.alive) continue;
+      if (__es.call1(otherHas,other,node.key)) __fsCollectionDelete(resultState,node.key);
+    }
+  } else {
+    var otherIterator = __es.call0(otherKeys,other);
+    __fsEach(otherIterator,function(value) { __fsCollectionDelete(resultState,value); });
+  }
+  return result;
+}}).difference;
 Object.defineProperty(Set.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,1).size;}});
 Object.defineProperty(Set.prototype,Symbol.toStringTag,{value:'Set',configurable:true});
 
@@ -116,4 +156,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference']);
