@@ -89,9 +89,10 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     }
     // Bulk numeric builtins stay in Wasm. Fold in source order and coerce every
     // argument, including those after NaN; f64.min/max preserve signed zero.
-    for (name, property, initial, operation) in [
-        ("min", "mathMin", "inf", "min"),
-        ("max", "mathMax", "-inf", "max"),
+    let (math_namespace, _) = translator.module.add_data(utf16("Math"));
+    for (name, initial, operation) in [
+        ("min", "inf", "min"),
+        ("max", "-inf", "max"),
     ] {
         let function_name = format!("fs_js_math_{name}");
         let mut function = WatFunction::new(&function_name);
@@ -104,6 +105,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             function.add_param(name, &ty);
         }
         function.add_result(T::Anyref);
+        function.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
         function.add_local_exact("$i", T::I32);
         function.add_local_exact("$length", T::I32);
         function.add_local_exact("$result", T::F64);
@@ -123,18 +125,24 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             "#
         ))));
         translator.module.add_function(function);
-        let (key, _) = translator.module.add_data(utf16(property));
+        let (key, _) = translator.module.add_data(utf16(name));
         setup.add_instructions(vec![
             W::global_get("$global_scope"),
             W::ref_cast(scope.clone()),
-            W::i32_const(namespace as i32),
+            W::i32_const(math_namespace as i32),
             W::call("$get_variable"),
             W::i32_const(key as i32),
             W::global_get("$global_scope"),
             W::ref_cast(scope.clone()),
             W::ref_func(format!("${function_name}")),
             W::ref_null_any(),
-            W::call("$create_property_function"),
+            W::call("$new_function"),
+            W::i32_const(key as i32),
+            W::i32_const(2),
+            W::call("$fs_named_builtin"),
+            W::i32_const(5),
+            W::i32_const(0),
+            W::struct_new("$Property"),
             W::call("$set_property"),
         ]);
     }

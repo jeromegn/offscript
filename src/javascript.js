@@ -15,8 +15,6 @@ Math.sqrt = JAWSM.hostSqrt;
 Math.pow = JAWSM.hostPow;
 Math.random = JAWSM.hostRandom;
 Math.E = 2.718281828459045;
-Math.max = JAWSM.mathMax;
-Math.min = JAWSM.mathMin;
 // Shared ES initialization supplies the bulk Wasm operation when available.
 var __fsStringSplit;
 String.prototype.split = function (separator, limit) {
