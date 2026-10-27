@@ -844,6 +844,12 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("keys"),
                 create_property_function(global_scope as Scope, Object_keys, null));
 
+            set_property(constructor, data!("fromEntries"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_fromEntries, null), data!("fromEntries"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+
             set_property(constructor, data!("getOwnPropertyDescriptor"),
                 create_property_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null));
         }
@@ -2257,6 +2263,41 @@ pub fn generate_module() -> WatModule {
                 i+=1;
             }
 
+            return result;
+        }
+
+        fn Object_fromEntries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let result: Object = create_object();
+            let iterable: anyref = first_argument_or_null(arguments);
+            let iterator: anyref = get_iterator(iterable);
+            let next_method: anyref = get_iterator_next_method(iterator);
+
+            while 1 {
+                // Errors while advancing the iterator (including Get(next),
+                // calling next, and reading done/value) propagate directly.
+                // IteratorClose applies only after a value has been yielded,
+                // while processing that entry.
+                let step: anyref = get_iterator_next(iterator, next_method);
+                if is_iterator_done(step) { return result; }
+                let entry: anyref = get_iterator_result_value(step);
+
+                try {
+                    if !is_object(entry) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator value is not an entry object")));
+                    }
+                    let entry_object: anyref = entry;
+                    let key: anyref = fs_get_numeric_index(entry_object, 0.0);
+                    let value: anyref = fs_get_numeric_index(entry_object, 1.0);
+                    let property_key: anyref = ToPropertyKey(key);
+                    // CreateDataProperty semantics: defining an own data
+                    // property avoids inherited setters, including __proto__.
+                    fs_define_literal_property(result, property_key, value);
+                } catch(JSException, exception: anyref) {
+                    fs_iterator_close(iterator, 1);
+                    throw!(JSException, exception);
+                }
+            }
             return result;
         }
 
