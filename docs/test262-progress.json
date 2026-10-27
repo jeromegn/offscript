@@ -12504,8 +12504,8 @@
       "pass": 28
     },
     "files_all_variants_pass": 14,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6",
+    "source_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6"
   },
   {
     "id": "0b8275c2b6d3da062b62caaecd2b87af3d085af725c01eebd5f5a91fe101cd92",
@@ -12535,7 +12535,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6",
     "source_commit": "36020274b75d23fe1bba0ef064b227c35226f2db"
   },
   {
@@ -12566,6 +12566,64 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 3,
+    "introducing_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6",
+    "source_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6"
+  },
+  {
+    "id": "e068b47592a39f69bbc61513b5529c749cc64ef455316ea17a0b3495513f3c09",
+    "label": "BigInt typed-array constructors before",
+    "reference_only": false,
+    "source_revision": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6",
+    "recorded_utc": "2026-10-27T19:17:37.503502+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "34be0cfc9589949ece9e6ac2f136cd31537b2d0e5083cf2302a56da99d153d41",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-typedarray-before-da9075b",
+    "binary_sha256": "b558e9962b4b716349f5d0331d2789df6c7bda119e8fa91f3d1fb715176253d7",
+    "result_integrity": "sha256",
+    "files": 24,
+    "variants": 48,
+    "statuses": {
+      "runtime-failure": 48
+    },
+    "positive": {
+      "runtime-failure": 48
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "da9075bc5cbe7456534bc1cb93d3b9c879fb8af6"
+  },
+  {
+    "id": "480950b41e83d55800f523075b151a5d9e37a4968b78f7108a59998a43605189",
+    "label": "BigInt typed-array constructors",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T19:17:54.744985+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "34be0cfc9589949ece9e6ac2f136cd31537b2d0e5083cf2302a56da99d153d41",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-typedarray-after-da9075b",
+    "binary_sha256": "6fbb0652ab03e65ddb82274044e30fc92a8136e317151ab6041d18e4ae293e67",
+    "result_integrity": "sha256",
+    "files": 24,
+    "variants": 48,
+    "statuses": {
+      "pass": 48
+    },
+    "positive": {
+      "pass": 48
+    },
+    "files_all_variants_pass": 24,
     "introducing_commit": null,
     "source_commit": null
   }
