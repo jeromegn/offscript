@@ -604,6 +604,11 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            set_property(object, data!("isPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_isPrototypeOf, null), data!("isPrototypeOf"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("propertyIsEnumerable"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_propertyIsEnumerable, null), data!("propertyIsEnumerable"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -862,6 +867,21 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_set_prototype_checked(target, prototype));
         }
 
+
+        fn Object_isPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let current: anyref = first_argument_or_null(arguments);
+            // Check the argument before coercing the receiver: even nullish
+            // receivers return false when the argument is primitive.
+            if !is_object(current) { return new_boolean(0); }
+            let prototype: anyref = ToObject(this);
+            while is_object(current) {
+                current = get_own_prototype(current);
+                if ref_test!(current, null) { return new_boolean(0); }
+                if fs_same_prototype_object(current, prototype) { return new_boolean(1); }
+            }
+            return new_boolean(0);
+        }
 
         fn Object_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if ref_test!(this, null) { return new_static_string(data!("[object Undefined]"), 18); }
