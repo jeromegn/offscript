@@ -946,6 +946,12 @@ pub fn generate_module() -> WatModule {
 
             set_property(constructor, data!("getOwnPropertyDescriptor"),
                 create_property_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null));
+
+            set_property(constructor, data!("getOwnPropertyDescriptors"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyDescriptors, null), data!("getOwnPropertyDescriptors"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
         }
 
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2630,6 +2636,31 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
+            // Array length is an internal own data property rather than a
+            // PropertyMap entry. Reflect its live attributes directly, so
+            // Object.getOwnPropertyDescriptors does not materialize an
+            // intermediate Property for this key.
+            if ref_test!(obj, Array) && ref_test!(key, String) {
+                let text: String = key as String;
+                if get_data_offset_str(text.data) == data!("length") {
+                    let array: Array = obj as Array;
+                    let flags: i32 = 0;
+                    if array.length_writable & 1 != 0 { flags = PROPERTY_WRITABLE; }
+                    return fs_descriptor_object(new_number(array.length as f64), flags);
+                }
+            }
+            // Integer-indexed exotic descriptors are synthesized from the
+            // current view contents. Check canonical numeric names before
+            // ordinary property lookup; invalid canonical indices are absent
+            // and cannot fall through to an ordinary named property.
+            if fs_is_uint8array(obj) && ref_test!(key, String) {
+                let index: i64 = fs_uint8array_index_key(key as String);
+                if index != (-1 as i64) {
+                    let view: Uint8ArrayRecord = fs_uint8array_record(obj);
+                    if !fs_uint8array_valid_index(view, index) { return null; }
+                    return fs_descriptor_object(fs_uint8array_get_index(view, index as f64), PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE);
+                }
+            }
             let property: Nullable<Property> = null;
             if ref_test!(key, Symbol) { property = get_own_property_sym(obj, key as Symbol); }
             else { property = get_own_property_str(obj, key); }
@@ -2655,6 +2686,53 @@ pub fn generate_module() -> WatModule {
             let obj: anyref = ToObject(first_argument_or_null(arguments));
             let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
             return fs_get_own_property_descriptor(obj, key);
+        }
+
+        fn Object_getOwnPropertyDescriptors(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(first_argument_or_null(arguments));
+            let result: Object = create_object();
+
+            // Own string keys precede own symbol keys in [[OwnPropertyKeys]].
+            // Snapshot both lists before creating output properties, then ask
+            // the descriptor operation for each current own descriptor. This
+            // inspects accessor records without invoking their getters.
+            let names: StringArray = get_own_property_names(target);
+            let index: i32 = 0;
+            while index < len!(names) {
+                let string_key: String = names[index] as String;
+                let descriptor: anyref = fs_get_own_property_descriptor(target, string_key);
+                if !ref_test!(descriptor, null) {
+                    fs_define_literal_property(result, string_key, descriptor);
+                }
+                index += 1;
+            }
+
+            // Symbol entries are kept densely in the target's cold interner;
+            // walk them directly instead of allocating a guest Array and its
+            // argument list just to enumerate the keys. Descriptor creation
+            // and result writes do not mutate the target interner, so the
+            // captured entry count remains a stable snapshot.
+            let properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if !ref_test!(properties, null) {
+                let map: PropertyMap = properties as PropertyMap;
+                if !ref_test!(map.interner, null) {
+                    let interner: Interner = map.interner as Interner;
+                    let symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
+                    let symbol_count: i32 = interner.sym_size;
+                    index = 0;
+                    while index < symbol_count {
+                        let entry: SymPropertyMapEntry = symbol_entries[index] as SymPropertyMapEntry;
+                        let symbol_key: Symbol = entry.key;
+                        let descriptor: anyref = fs_get_own_property_descriptor(target, symbol_key);
+                        if !ref_test!(descriptor, null) {
+                            fs_define_literal_property(result, symbol_key, descriptor);
+                        }
+                        index += 1;
+                    }
+                }
+            }
+            return result;
         }
 
         fn Object_getOwnPropertyNames(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

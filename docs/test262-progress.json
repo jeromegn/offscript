@@ -13340,6 +13340,72 @@
       "pass": 16
     },
     "files_all_variants_pass": 9,
+    "introducing_commit": "1e3a276913f0b048551ad43bc390d0f0016f66e8",
+    "source_commit": "1e3a276913f0b048551ad43bc390d0f0016f66e8"
+  },
+  {
+    "id": "37577343e9751a79b8a8de882fb6367170fadc063bdc2ba6cebb3e14a0b32faf",
+    "label": "Own property descriptors before",
+    "reference_only": false,
+    "source_revision": "1e3a276913f0b048551ad43bc390d0f0016f66e8",
+    "recorded_utc": "2026-10-27T21:11:21.172923+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "332ead5f025007dcabbc81b3cda9cae9574a304b5c0d32008d7541892486cd78",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-own-descriptors-before",
+    "binary_sha256": "f27baf30c4ab85f921a3866eeaed700efe42d36bd6e45d70645a24a279289e74",
+    "result_integrity": "sha256",
+    "files": 18,
+    "variants": 36,
+    "statuses": {
+      "pass": 2,
+      "runtime-failure": 32,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 32,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "1e3a276913f0b048551ad43bc390d0f0016f66e8"
+  },
+  {
+    "id": "14043b9a2d7cba6165db927d8c0b310b88d8ab92326fac33dc1ba922f00a4620",
+    "label": "Own property descriptors for supported objects",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T21:11:26.568702+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "332ead5f025007dcabbc81b3cda9cae9574a304b5c0d32008d7541892486cd78",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-own-descriptors-after",
+    "binary_sha256": "27c5253d87ed42ca63c08fc6e0994385f46bcf8ba3c6a7fda6e2cba28770727b",
+    "result_integrity": "sha256",
+    "files": 18,
+    "variants": 36,
+    "statuses": {
+      "pass": 28,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 28,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }
