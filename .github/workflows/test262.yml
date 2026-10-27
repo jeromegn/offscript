@@ -112,7 +112,7 @@ jobs:
           NIX_HARDENING_ENABLE: ''
         run: |
           set -euo pipefail
-          scripts/cargo.sh build --locked --profile test262 --bin ferroscript
+          scripts/cargo.sh build --locked --profile test262 --features test262-cache --bin ferroscript
           mkdir -p target/test262-cli
           install -m 0755 target/test262/ferroscript target/test262-cli/ferroscript
           binary_sha256="$(sha256sum target/test262-cli/ferroscript | cut -d' ' -f1)"
@@ -171,7 +171,8 @@ jobs:
             --output "$output" --scopes $TEST262_SCOPES \
             --sample-per-group "${{ needs.prepare.outputs.sample_per_group }}" \
             --seed "$TEST262_SEED" --shard-count "$shard_count" \
-            --shard-index "$shard_index" --jobs "$TEST262_JOBS" --timeout "$TEST262_TIMEOUT"
+            --shard-index "$shard_index" --jobs "$TEST262_JOBS" --timeout "$TEST262_TIMEOUT" \
+            --wasmtime-cache
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

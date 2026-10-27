@@ -105,8 +105,9 @@ reported intervals; archive verification before that interval is excluded.
 All 15 structured outcomes matched across runs. The small, noisy selection does
 not establish a full-suite speedup. The cache held 24,898 files totaling 154 MB
 after the three cache-enabled runs; the second warm run still had 7,466 misses
-and wrote 50 MB. The experimental cache's 256 MiB cleanup threshold was not a
-hard limit under concurrent writers, and it is not enabled in CI or the CLI.
+and wrote 50 MB. The earlier directory-store prototype's 256 MiB cleanup
+threshold was not a hard limit under concurrent writers; that implementation
+was not integrated into CI, and the ordinary CLI remains cache-disabled.
 Despite identical prepared source hashes, generated Wasm hashes differed for
 all 15 variants across runs. That suggests investigating reproducible Wasm
 generation before relying on this cache; the cause of the misses remains
@@ -126,3 +127,21 @@ Two earlier warm repeats took 15.71 and 15.60 s, but may have overlapped with
 another workload. These repeats use exactly the same tests and are not a
 full-suite forecast. Cold-cache reuse within the selection is more relevant to
 a new CI shard; its timing is still only one small local measurement.
+
+A separate prototype replaced the directory of cache blobs with a 256 MiB
+logical, sparse fixed-slot file and synchronized access between processes.
+On a second selection of 25 files and 49 variants spanning several language and
+built-in families, the same binary took 47.15 s with caching disabled and
+42.42 s with an initially empty cache; all 49 statuses matched. The cached run
+recorded 65,037 hits, 24,425 misses, 13,252 slot collisions, and 238 oversized
+entries. It wrote 97.9 MB of payload, with about 47.6 MiB of file blocks
+allocated. Median execute-process time fell from 1.47 to 1.22 s. These are
+single local runs, not a full-suite estimate. A repeat using the populated
+cache took 39.33 s but still wrote 70.2 MB and recorded 17,288 collisions;
+collisions and cache churn on
+longer runs still need measurement. This fixed-slot backend is now enabled only
+in Test262 CI through the `test262-cache` feature. Each shard receives a fresh
+private temporary directory; Rust opens its slot file relative to a verified
+directory descriptor, rejects symlinks and hard links, and checks ownership
+and permissions. Cache data is never restored or uploaded. The ordinary CLI
+and builds leave caching disabled.

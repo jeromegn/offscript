@@ -42,6 +42,8 @@ mod shapes;
 mod stateful;
 mod string_lengths;
 mod syntax_support;
+#[cfg(all(feature = "test262-cache", target_os = "linux"))]
+mod test262_cache;
 
 pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};

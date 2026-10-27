@@ -8,6 +8,7 @@ Python 3.12+ and GNU time are required. No third-party Python packages are neede
 import argparse
 import ast
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import hashlib
 import importlib.util
@@ -19,6 +20,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -327,6 +329,48 @@ def invoke(command, directory, phase, timeout, env, time_tool):
             if line.startswith('{'):
                 result['metrics'] = json.loads(line)
     return result
+
+
+@contextmanager
+def wasmtime_cache_environment(env, enabled):
+    """Create an ephemeral, private per-run cache directory when requested."""
+    process_env = env.copy()
+    process_env.pop('FERROSCRIPT_TEST262_CACHE_DIR', None)
+    process_env.pop('FERROSCRIPT_TEST262_CACHE_PARENT', None)
+    process_env.pop('FERROSCRIPT_TEST262_CACHE_FAILURE', None)
+    if not enabled:
+        yield process_env
+        return
+    trusted_parent = None
+    cache_directory = None
+    try:
+        parent = Path(os.environ.get('RUNNER_TEMP') or tempfile.gettempdir()).resolve()
+        if not parent.is_dir():
+            raise OSError('runner temp parent is not a directory')
+        trusted_parent = tempfile.TemporaryDirectory(
+            prefix='ferroscript-test262-cache-root-', dir=parent)
+        cache_directory = tempfile.TemporaryDirectory(
+            prefix='ferroscript-test262-cache-', dir=trusted_parent.name)
+    except OSError:
+        if cache_directory is not None:
+            cache_directory.cleanup()
+        if trusted_parent is not None:
+            trusted_parent.cleanup()
+        print('test262-cache disabled: runner could not create private cache directory',
+              file=sys.stderr)
+        process_env['FERROSCRIPT_TEST262_CACHE_FAILURE'] = 'runner could not create private cache directory'
+        yield process_env
+        return
+    # System temp roots such as /tmp are commonly world-writable. Put the
+    # cache in a private 0700 wrapper, then make the cache a direct child of
+    # that wrapper so the Rust side can safely use openat/no-follow checks.
+    process_env['FERROSCRIPT_TEST262_CACHE_DIR'] = str(Path(cache_directory.name).resolve())
+    process_env['FERROSCRIPT_TEST262_CACHE_PARENT'] = str(Path(trusted_parent.name).resolve())
+    try:
+        yield process_env
+    finally:
+        cache_directory.cleanup()
+        trusted_parent.cleanup()
 
 
 def process_failure(result):
@@ -781,6 +825,8 @@ def main():
     p.add_argument('--path', action='append', default=[], help='exact test path or directory under test/; repeatable')
     p.add_argument('--jobs', type=int, default=4)
     p.add_argument('--timeout', type=float, default=20)
+    p.add_argument('--wasmtime-cache', action='store_true',
+                   help='enable the Linux Test262-only ephemeral per-run Wasmtime cache')
     args = p.parse_args()
     if len(set(args.engines)) != len(args.engines):
         p.error('duplicate engines are not allowed')
@@ -788,6 +834,8 @@ def main():
         p.error('positive jobs/timeout and nonnegative sample size required')
     if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
         p.error('shard count must be positive and index in [0, count)')
+    if args.wasmtime_cache and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
+        p.error('--wasmtime-cache requires a structured Ferro execution run')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():
@@ -905,7 +953,9 @@ def main():
         pending_tasks = [(e, mode, engine) for e, mode, engine in tasks if (e['path'], mode, engine) not in complete_keys]
         print(f'Reusing {reused_count} results; scheduling {len(pending_tasks)} variants', flush=True)
         completed = reused_count
-        with tempfile.TemporaryDirectory(prefix='work-', dir=out) as work, (out / 'results.jsonl').open('w', buffering=1) as log:
+        with tempfile.TemporaryDirectory(prefix='work-', dir=out) as work, \
+                wasmtime_cache_environment(env, args.wasmtime_cache) as process_env, \
+                (out / 'results.jsonl').open('w', buffering=1) as log:
             reused_log.seek(0)
             results_hasher = hashlib.sha256()
             results_bytes = 0
@@ -918,7 +968,7 @@ def main():
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
                 def run(task):
                     e, mode, engine = task
-                    return execute(suite, e, mode, engine, binaries[engine], args.timeout, work, env, time_tool, args.adapter)
+                    return execute(suite, e, mode, engine, binaries[engine], args.timeout, work, process_env, time_tool, args.adapter)
                 for row in bounded_results(pool, pending_tasks, run, args.jobs * 2):
                     summary.add(row)
                     completed += 1

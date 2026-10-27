@@ -213,6 +213,8 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
     use wasmtime::{Engine, Module, Store};
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
+    #[cfg(all(feature = "test262-cache", target_os = "linux"))]
+    let cache = crate::test262_cache::configure(&mut config);
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let engine = Engine::new(&config).map_err(convert)?;
     // Backend output can be syntactically valid Wasm but fail validation or
@@ -260,6 +262,19 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
             "pass"
         },
     );
+    #[cfg(all(feature = "test262-cache", target_os = "linux"))]
+    if let Some(cache) = cache {
+        eprintln!(
+            "test262-cache hits={} misses={} inserts={} collisions={} oversize={} corrupt={} bytes={}",
+            cache.hits(),
+            cache.misses(),
+            cache.inserts(),
+            cache.collisions(),
+            cache.oversize(),
+            cache.corrupt(),
+            cache.bytes_written()
+        );
+    }
     if kind > 0 {
         outcome.error_type = Some(
             [

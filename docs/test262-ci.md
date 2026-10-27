@@ -32,6 +32,25 @@ test sources and extracted harness hashes. This skips repeated Test262 frontmatt
 construction in every shard while preserving the aggregate's independent
 manifest and shard checks.
 
+Each shard also opts into a Wasmtime Cranelift compilation cache. The runner
+creates a fresh mode-0700 directory under `RUNNER_TEMP` and removes it after
+all workers finish. The cache uses one fixed-capacity 256 MiB sparse slot file,
+shared by that shard's worker processes; it is never restored from an artifact
+or uploaded. Full keys, bounded payload lengths, checksums, and cross-process
+file locks make collisions, corrupt entries, and interrupted writes cache
+misses. Cache hits and misses do not change conformance outcomes. If cache
+initialization or path validation fails, the binary logs that caching is
+disabled and runs the test without it. Failure to create the private temp
+directory follows the same path, with the diagnostic retained in each
+per-process stderr result. The implementation is compiled only into the CI
+binary; ordinary builds and the CLI leave caching disabled. Cache files contain
+serialized native compiler artifacts, so the workflow does not reuse them
+across jobs or trust external cache inputs.
+The shard report records that caching was requested, and its result rows retain
+the per-process stderr diagnostics and counters. The aggregate does not record
+whether every cache initialization succeeded, so it makes no cache activation
+or speedup claim.
+
 Push runs automatically select the newest successful push run on the same
 branch whose commit is a verified ancestor and whose summary artifact is
 available. This can fall back past a parent commit whose run is still queued or

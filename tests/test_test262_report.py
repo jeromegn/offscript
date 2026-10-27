@@ -1,10 +1,12 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/test262-report.py'
@@ -374,6 +376,44 @@ class Test262ReportIntegrityTests(unittest.TestCase):
         observed[(selection[17]['path'], 'strict')] = {'status': 'runtime-failure'}
         self.assertEqual(
             test262_report.count_files_with_all_pass(observed, selection), 4999)
+
+
+class Test262CacheRunnerTests(unittest.TestCase):
+    def test_cache_is_off_by_default_even_if_internal_vars_are_inherited(self):
+        inherited = {
+            'FERROSCRIPT_TEST262_CACHE_DIR': '/untrusted/cache',
+            'FERROSCRIPT_TEST262_CACHE_PARENT': '/untrusted',
+            'FERROSCRIPT_TEST262_CACHE_FAILURE': 'spoofed',
+        }
+        with test262_runner.wasmtime_cache_environment(inherited, False) as env:
+            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_DIR', env)
+            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_PARENT', env)
+            self.assertNotIn('FERROSCRIPT_TEST262_CACHE_FAILURE', env)
+
+    def test_opt_in_cache_is_private_temporary_and_removed_on_exit(self):
+        with tempfile.TemporaryDirectory() as parent:
+            with patch.dict(os.environ, {'RUNNER_TEMP': parent}):
+                with test262_runner.wasmtime_cache_environment({}, True) as env:
+                    cache = Path(env['FERROSCRIPT_TEST262_CACHE_DIR'])
+                    trusted_parent = Path(env['FERROSCRIPT_TEST262_CACHE_PARENT'])
+                    self.assertEqual(trusted_parent.parent, Path(parent).resolve())
+                    self.assertEqual(cache.parent, trusted_parent)
+                    self.assertEqual(trusted_parent.stat().st_mode & 0o777, 0o700)
+                    self.assertTrue(cache.name.startswith('ferroscript-test262-cache-'))
+                    self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(list(cache.iterdir()), [])
+                self.assertFalse(cache.exists())
+
+    def test_cache_directory_setup_failure_falls_back_to_uncached_environment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            invalid_parent = Path(temporary) / 'missing'
+            with patch.dict(os.environ, {'RUNNER_TEMP': str(invalid_parent)}):
+                with test262_runner.wasmtime_cache_environment({}, True) as env:
+                    self.assertNotIn('FERROSCRIPT_TEST262_CACHE_DIR', env)
+                    self.assertNotIn('FERROSCRIPT_TEST262_CACHE_PARENT', env)
+                    self.assertEqual(
+                        env['FERROSCRIPT_TEST262_CACHE_FAILURE'],
+                        'runner could not create private cache directory')
 
 
 if __name__ == '__main__':
