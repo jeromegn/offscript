@@ -917,6 +917,13 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("getOwnPropertyNames"),
                 create_property_function(global_scope as Scope, Object_getOwnPropertyNames, null));
 
+            set_property(constructor, data!("getOwnPropertySymbols"),
+                Property {
+                    value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertySymbols, null), data!("getOwnPropertySymbols"), 1),
+                    flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                    key: 0
+                });
+
             set_property(constructor, data!("keys"),
                 create_property_function(global_scope as Scope, Object_keys, null));
 
@@ -2662,6 +2669,30 @@ pub fn generate_module() -> WatModule {
                 i+=1;
             }
 
+            return result;
+        }
+
+        fn Object_getOwnPropertySymbols(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(first_argument_or_null(arguments));
+            // Symbol enumeration only needs an already-created own-property
+            // map. In particular, inspecting a function's symbols must not
+            // materialize its lazy name/length/prototype properties.
+            let properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(properties, null) { return create_array(0); }
+            let map: PropertyMap = properties as PropertyMap;
+            if ref_test!(map.interner, null) { return create_array(0); }
+            let interner: Interner = map.interner as Interner;
+            let entries: SymPropertyEntriesArray = interner.sym_entries;
+            let size: i32 = interner.sym_size;
+            let result: Array = create_array(size);
+            let result_entries: AnyrefArray = result.array;
+            let index: i32 = 0;
+            while index < size {
+                let entry: SymPropertyMapEntry = entries[index] as SymPropertyMapEntry;
+                result_entries[index] = entry.key;
+                index += 1;
+            }
             return result;
         }
 
