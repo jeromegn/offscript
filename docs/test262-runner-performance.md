@@ -84,3 +84,32 @@ The probe does not use Ferro's generated modules and is not a performance
 measurement. A real split still needs to preserve Ferro's runtime/script data
 offsets and string tables, function references, initialization order and
 structured exception phases. It must also create fresh mutable state per test.
+
+## Incremental native-compilation cache experiment
+
+On source revision `6aaadc2`, an isolated prototype enabled Wasmtime 50's
+experimental per-function Cranelift cache only for the Test262 executor. Two
+workers shared a temporary on-disk cache across subprocesses. The same binary
+ran eight fixed files (15 variants) with caching disabled twice, once with an
+empty cache, and twice with a warmed cache. Times below are the runner's
+reported intervals; archive verification before that interval is excluded.
+
+| Run | Runner time | Median execute-process time | Median execute peak RSS |
+| --- | ---: | ---: | ---: |
+| Cache disabled 1 | 24.74 s | 1.47 s | 495.8 MiB |
+| Cache disabled 2 | 24.51 s | 1.46 s | 498.2 MiB |
+| Empty cache | 22.61 s | 1.21 s | 371.0 MiB |
+| Warm cache 1 | 22.29 s | 1.23 s | 364.7 MiB |
+| Warm cache 2 | 23.63 s | 1.33 s | 367.6 MiB |
+
+All 15 structured outcomes matched across runs. The small, noisy selection does
+not establish a full-suite speedup. The cache held 24,898 files totaling 154 MB
+after the three cache-enabled runs; the second warm run still had 7,466 misses
+and wrote 50 MB. The experimental cache's 256 MiB cleanup threshold was not a
+hard limit under concurrent writers, and it is not enabled in CI or the CLI.
+Despite identical prepared source hashes, generated Wasm hashes differed for
+all 15 variants across runs. That suggests investigating reproducible Wasm
+generation before relying on this cache; the cause of the misses remains
+unproven. Reports and the prototype were retained locally under
+`/data/ferro-incremental-cache-probe-runs` and
+`/data/ferro-incremental-cache-probe`.
