@@ -99,6 +99,7 @@ pub struct WasmTranslator {
     pub data_offset: i32,
     pub identifiers_map: HashMap<i32, i32>,
     pub current_block_number: u32,
+    continue_targets: Vec<String>,
     pub async_functions: Vec<String>,
     pub generator_functions: Vec<String>,
     pub async_generator_functions: Vec<String>,
@@ -140,6 +141,7 @@ impl WasmTranslator {
             data_offset: data_offset + 4,
             identifiers_map: HashMap::new(),
             current_block_number: 0,
+            continue_targets: Vec::new(),
             async_functions: Vec::new(),
             generator_functions: Default::default(),
             async_generator_functions: Default::default(),
@@ -360,6 +362,13 @@ impl WasmTranslator {
 
     fn current_continue_block_name(&self) -> String {
         format!("$continue-{}", self.current_block_number)
+    }
+
+    fn active_continue_target(&self) -> String {
+        self.continue_targets
+            .last()
+            .cloned()
+            .unwrap_or_else(|| self.current_continue_block_name())
     }
 
     fn translate_return(&mut self, ret: &Return) -> InstructionsList {
@@ -3287,8 +3296,12 @@ impl WasmTranslator {
             block_instructions.extend(predeclared.clone());
         }
         block_instructions.extend(initializer);
+        self.continue_targets
+            .push(current_continue_block_name.clone());
+        let body = self.translate_statement(for_of_loop.body());
+        self.continue_targets.pop();
         block_instructions.push(W::block(
-            &current_continue_block_name, Signature::default(), self.translate_statement(for_of_loop.body()),
+            &current_continue_block_name, Signature::default(), body,
         ));
         block_instructions.extend([
             W::i32_const(0), W::local_set(&close_needed),
@@ -3465,8 +3478,12 @@ impl WasmTranslator {
             block_instructions.extend(predeclared.clone());
         }
         block_instructions.extend(initializer);
+        self.continue_targets
+            .push(current_continue_block_name.clone());
+        let body = self.translate_statement(for_in_loop.body());
+        self.continue_targets.pop();
         block_instructions.push(W::block(
-            &current_continue_block_name, Signature::default(), self.translate_statement(for_in_loop.body()),
+            &current_continue_block_name, Signature::default(), body,
         ));
         block_instructions.extend([
             W::local_get(&i),
@@ -3564,7 +3581,10 @@ impl WasmTranslator {
             None => vec![],
         };
         let update = for_loop.final_expr().map(|expr| self.translate_expression(expr, false)).unwrap_or_default();
+        self.continue_targets
+            .push(current_continue_block_name.clone());
         let body = self.translate_statement(for_loop.body());
+        self.continue_targets.pop();
         let evaluation = vec![
             W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ..predeclared, ..initializer, ..next_iteration.clone(),
@@ -3626,6 +3646,10 @@ impl WasmTranslator {
             None => vec![],
         };
 
+        self.continue_targets
+            .push(current_continue_block_name.clone());
+        let body = self.translate_statement(for_loop.body());
+        self.continue_targets.pop();
         let block_instructions = vec![
             ..condition,
             W::block(
@@ -3633,7 +3657,7 @@ impl WasmTranslator {
                 Signature::default(),
                 vec![
                     W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
-                    ..self.translate_statement(for_loop.body()),
+                    ..body,
                 ],
             ),
             // Continue exits the body block too, so restore its parent here
@@ -3676,7 +3700,7 @@ impl WasmTranslator {
             Statement::ForInLoop(for_in_loop) => self.translate_for_in_loop(for_in_loop),
             Statement::ForOfLoop(for_of_loop) => self.translate_for_of_loop(for_of_loop),
             Statement::Switch(switch) => self.translate_switch_statement(switch),
-            Statement::Continue(_) => vec![W::br(self.current_continue_block_name())],
+            Statement::Continue(_) => vec![W::br(self.active_continue_target())],
             Statement::Break(_) => vec![W::br(self.current_loop_break_name())],
             Statement::Return(ret) => self.translate_return(ret),
             Statement::Labelled(_labelled) => todo!(),
@@ -3776,63 +3800,178 @@ impl WasmTranslator {
         let value_local = self
             .current_function()
             .add_local("$value", WasmType::Anyref);
-        let fall_through_local = self
+        let selected_local = self
             .current_function()
-            .add_local("$fall_through", WasmType::I32);
-        let matches_local = self.current_function().add_local("$matches", WasmType::I32);
+            .add_local("$switch_selected", WasmType::I32);
+        let default_index = switch.cases().iter().position(|case| case.is_default());
+        let needs_environment = switch.cases().iter().any(|case| {
+            case.body().statements().iter().any(|statement| {
+                matches!(statement, StatementListItem::Declaration(
+                    Declaration::Lexical(_) | Declaration::ClassDeclaration(_)
+                    | Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                    | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
+                ))
+            })
+        });
         let mut instructions = self.translate_expression(switch.val(), true);
-
         instructions.push(W::local_set(&value_local));
-        instructions.push(W::I32Const(0));
-        instructions.push(W::local_set(&fall_through_local));
-        instructions.push(W::I32Const(0));
-        instructions.push(W::local_set(&matches_local));
 
-        let mut cases_instructions = vec![];
+        let outer_scope = needs_environment.then(|| {
+            self.current_function()
+                .add_local("$switch_scope", WasmType::r#ref("$Scope"))
+        });
+        let mut switch_body = Vec::new();
+        if let Some(outer_scope) = &outer_scope {
+            // Save the scope before entering the exception-protected body.
+            // The Wasm validator must see it initialized on every catch edge.
+            instructions.extend([W::local_get("$scope"), W::local_set(outer_scope)]);
+            switch_body.extend([
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set("$scope"),
+            ]);
+        }
 
+        let mut function_entries = Vec::new();
         for case in switch.cases() {
-            let mut if_instructions = vec![W::I32Const(1), W::local_set(&fall_through_local)];
             for statement in case.body().statements() {
-                if_instructions.append(&mut self.translate_statement_list_item(statement));
+                let StatementListItem::Declaration(declaration) = statement else {
+                    continue;
+                };
+                match declaration {
+                    Declaration::Lexical(_) | Declaration::ClassDeclaration(_) => {
+                        let var_type = match declaration {
+                            Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                            _ => VarType::Let,
+                        };
+                        for name in boa_ast::operations::bound_names(declaration) {
+                            let offset = self.add_identifier(&name);
+                            switch_body.extend([
+                                W::local_get("$scope"),
+                                W::i32_const(offset),
+                                W::i32_const(var_type.to_i32()),
+                                W::call("$fs_predeclare_lexical"),
+                            ]);
+                        }
+                    }
+                    Declaration::FunctionDeclaration(_)
+                    | Declaration::GeneratorDeclaration(_)
+                    | Declaration::AsyncFunctionDeclaration(_)
+                    | Declaration::AsyncGeneratorDeclaration(_) => {
+                        let names = boa_ast::operations::bound_names(declaration);
+                        let mut entry = self.translate_declaration(declaration);
+                        let last = entry.len();
+                        assert_eq!(entry[last - 2], W::i32_const(VarType::Function.to_i32()));
+                        entry[last - 2] = W::i32_const(VarType::Let.to_i32());
+                        function_entries.extend(entry);
+                        if !self.strict
+                            && matches!(declaration, Declaration::FunctionDeclaration(_))
+                        {
+                            let outer_scope = outer_scope
+                                .as_ref()
+                                .expect("switch function declarations require an environment");
+                            for name in names {
+                                let offset = self.add_identifier(&name);
+                                function_entries.extend([
+                                    W::local_get("$scope"),
+                                    W::i32_const(offset),
+                                    W::ref_null_any(),
+                                    W::i32_const(VAR_WITHOUT_INITIALIZER),
+                                    W::call("$declare_variable"),
+                                    W::local_get(outer_scope),
+                                    W::i32_const(offset),
+                                    W::local_get("$scope"),
+                                    W::i32_const(offset),
+                                    W::call("$get_variable"),
+                                    W::call("$assign_variable"),
+                                ]);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
+        }
+        switch_body.append(&mut function_entries);
 
-            // if we haven't fallen through, check the condition
-            let mut condition_instructions = vec![];
-            condition_instructions.push(W::local_get(&value_local));
+        // Case selectors run in source order until one matches. The default
+        // clause is only a fallback, but executes in its source position once
+        // selected so ordinary fall-through remains intact.
+        switch_body.push(W::i32_const(-1));
+        switch_body.push(W::local_set(&selected_local));
+        for (index, case) in switch.cases().iter().enumerate() {
             if let Some(expr) = case.condition() {
-                condition_instructions.append(&mut self.translate_expression(expr, true));
-            } else {
-                condition_instructions.push(W::I32Const(1));
-                condition_instructions.push(W::ref_i31());
+                let mut compare = vec![W::local_get(&value_local)];
+                compare.append(&mut self.translate_expression(expr, true));
+                compare.extend([
+                    W::call("$strict_equal"),
+                    W::call("$cast_ref_to_i32_bool"),
+                    W::r#if(
+                        vec![W::i32_const(index as i32), W::local_set(&selected_local)],
+                        None,
+                    ),
+                ]);
+                switch_body.extend([
+                    W::local_get(&selected_local),
+                    W::i32_const(-1),
+                    W::I32Eq,
+                    W::r#if(compare, None),
+                ]);
             }
-            condition_instructions.push(W::call("$strict_equal"));
-            condition_instructions.push(W::call("$cast_ref_to_i32_bool"));
-            // if the conditions match, set fall through to 1
-            condition_instructions.push(W::r#if(
-                vec![W::I32Const(1), W::local_set(&fall_through_local)],
-                None,
+        }
+        if let Some(default_index) = default_index {
+            switch_body.extend([
+                W::local_get(&selected_local),
+                W::i32_const(-1),
+                W::I32Eq,
+                W::r#if(
+                    vec![
+                        W::i32_const(default_index as i32),
+                        W::local_set(&selected_local),
+                    ],
+                    None,
+                ),
+            ]);
+        }
+
+        let mut case_execution = Vec::new();
+        for (index, case) in switch.cases().iter().enumerate() {
+            let body = case
+                .body()
+                .statements()
+                .iter()
+                .filter(|statement| {
+                    !matches!(statement, StatementListItem::Declaration(
+                        Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                        | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
+                    ))
+                })
+                .flat_map(|statement| self.translate_statement_list_item(statement))
+                .collect();
+            case_execution.extend([
+                W::local_get(&selected_local),
+                W::i32_const(index as i32),
+                W::I32LeS,
+                W::r#if(body, None),
+            ]);
+        }
+        let execution = vec![
+            W::local_get(&selected_local),
+            W::i32_const(0),
+            W::I32GeS,
+            W::r#if(case_execution, None),
+        ];
+        switch_body.push(W::block(break_label, Signature::default(), execution));
+
+        if let Some(outer_scope) = outer_scope {
+            instructions.extend(finally::lower(
+                self.current_function(),
+                switch_body,
+                vec![W::local_get(&outer_scope), W::local_set("$scope")],
             ));
-
-            cases_instructions.push(W::local_get(&fall_through_local));
-            cases_instructions.push(W::I32Eqz);
-            cases_instructions.push(W::r#if(condition_instructions, None));
-
-            cases_instructions.push(W::local_get(&fall_through_local));
-            cases_instructions.push(W::r#if(if_instructions, None))
+        } else {
+            instructions.append(&mut switch_body);
         }
-
-        if let Some(default_statements) = switch.default() {
-            for statement in default_statements.statements() {
-                cases_instructions.append(&mut self.translate_statement_list_item(statement));
-            }
-        }
-
-        // putting it in a block should allow to use break out of the box
-        instructions.push(W::block(
-            break_label,
-            Signature::default(),
-            cases_instructions,
-        ));
 
         self.exit_block();
 
@@ -3847,6 +3986,10 @@ impl WasmTranslator {
         let current_loop_name = self.current_loop_name();
 
         let condition = self.translate_expression(do_while_loop.cond(), true);
+        self.continue_targets
+            .push(current_continue_block_name.clone());
+        let body = self.translate_statement(do_while_loop.body());
+        self.continue_targets.pop();
         let block_instructions = vec![
             W::local_get("$scope"),
             W::call("$new_scope"),
@@ -3854,7 +3997,7 @@ impl WasmTranslator {
             W::block(
                 &current_continue_block_name,
                 Signature::default(),
-                self.translate_statement(do_while_loop.body()),
+                body,
             ),
             W::local_get("$scope"),
             W::call("$extract_parent_scope"),
@@ -3885,6 +4028,10 @@ impl WasmTranslator {
         let current_loop_break_name = self.current_loop_break_name();
 
         let condition = self.translate_expression(while_loop.condition(), true);
+        self.continue_targets
+            .push(current_continue_block_name.clone());
+        let body = self.translate_statement(while_loop.body());
+        self.continue_targets.pop();
         let block_instructions = vec![
             ..condition,
             W::call("$cast_ref_to_i32_bool"),
@@ -3896,7 +4043,7 @@ impl WasmTranslator {
             W::block(
                 &current_continue_block_name,
                 Signature::default(),
-                self.translate_statement(while_loop.body()),
+                body,
             ),
             W::local_get("$scope"),
             W::call("$extract_parent_scope"),

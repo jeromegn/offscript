@@ -10046,6 +10046,117 @@
         "pass": 12
       },
       "files_all_variants_pass": 6
+    },
+    {
+      "id": "995cc57c95072091644d6b0984636897bbcbe7a6713dfbe5cd823afc3c988cd6",
+      "label": "Switch sample before",
+      "reference_only": false,
+      "source_revision": "09b0992d85788650532daf8b859f9f4ae6247185",
+      "recorded_utc": "2026-10-27T15:48:08.392348+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "29e9439f0294a43d71750069502b209b6b1f57cc15bfebad056a9bf208dc24c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-switch-before-09b0992",
+      "binary_sha256": "176346f72e142037cdee17eba050c52f6e730893347c430706a1f60eb9c70bdc",
+      "result_integrity": "sha256",
+      "files": 38,
+      "variants": 75,
+      "statuses": {
+        "runtime-failure": 8,
+        "pass": 35,
+        "unsupported-compiler": 24,
+        "fail-expected-runtime-error": 8
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 8,
+        "unsupported-compiler": 22
+      },
+      "files_all_variants_pass": 18
+    },
+    {
+      "id": "603884673a2e1f00d4dcea02e417edc925bbdf7f310834e84aacbd62a9a53c53",
+      "label": "Switch sample after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:48:20.898169+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "29e9439f0294a43d71750069502b209b6b1f57cc15bfebad056a9bf208dc24c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-switch-after-09b0992",
+      "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+      "result_integrity": "sha256",
+      "files": 38,
+      "variants": 75,
+      "statuses": {
+        "pass": 51,
+        "unsupported-compiler": 24
+      },
+      "positive": {
+        "pass": 10,
+        "unsupported-compiler": 22
+      },
+      "files_all_variants_pass": 26
+    },
+    {
+      "id": "2875532971850d9af727ae4b88d7e17d14ab43072c673b2360d9ec64fd65b4e1",
+      "label": "Switch class scope before",
+      "reference_only": false,
+      "source_revision": "09b0992d85788650532daf8b859f9f4ae6247185",
+      "recorded_utc": "2026-10-27T15:48:37.613377+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "d40cc250e6162708a58413caccbbdb1864d1883171936d52edca324b8d8f2c1d",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-switch-class-before-09b0992",
+      "binary_sha256": "176346f72e142037cdee17eba050c52f6e730893347c430706a1f60eb9c70bdc",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "fail-expected-runtime-error": 2
+      },
+      "positive": {},
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "98a79dccbfa72b70f6d2d20e2105943421864bfd1c8b2bdc429d064636c67115",
+      "label": "Switch class scope after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:48:46.104912+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "d40cc250e6162708a58413caccbbdb1864d1883171936d52edca324b8d8f2c1d",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-switch-class-after-09b0992",
+      "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "pass": 2
+      },
+      "positive": {},
+      "files_all_variants_pass": 1
     }
   ]
 }
