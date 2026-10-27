@@ -220,6 +220,7 @@
         "Int8Array views sharing byte storage with signed indexed reads and iterators",
         "Int16Array and Uint16Array shared-buffer views with aligned little-endian storage and iterators",
         "Int32Array and Uint32Array shared-buffer views with aligned little-endian storage and cross-width copies",
+        "Float32Array and Float64Array views with IEEE storage and same-type NaN payload-preserving copies",
         "Uint8ClampedArray with ties-to-even conversion and shared byte views"
       ],
       "remaining": [
