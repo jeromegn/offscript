@@ -623,6 +623,10 @@ pub fn generate_module() -> WatModule {
         fn create_array_prototype() -> Object {
             let object: Object = create_object();
 
+            set_property(object, data!("lastIndexOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_lastIndexOf, null), data!("lastIndexOf"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("toString"),
                 create_property_function(global_scope as Scope, Array_toString, null));
 
@@ -887,6 +891,50 @@ pub fn generate_module() -> WatModule {
 
             result = 0 as i31ref;
             return result;
+        }
+
+        fn Array_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            let length: i64 = 0 as i64;
+            if ref_test!(target, Array) { length = (target as Array).length as i64; }
+            else { length = (LengthOfArrayLike(target).value) as i64; }
+            if length <= (0 as i64) { return new_number(-1 as f64); }
+            let index: i64 = length - (1 as i64);
+            if len!(arguments) >= 2 {
+                let from: f64 = ToIntegerOrInfinity(arguments[1]).value;
+                if from >= (0 as f64) {
+                    if from < (index as f64) { index = from as i64; }
+                } else {
+                    let relative: f64 = (length as f64) + from;
+                    if relative < (0 as f64) { return new_number(-1 as f64); }
+                    index = relative as i64;
+                }
+            }
+            let search: anyref = first_argument_or_null(arguments);
+            while index >= (0 as i64) {
+                let handled: i32 = 0;
+                if ref_test!(target, Array) {
+                    let array: Array = target as Array;
+                    if index < (array.length as i64) {
+                        let values: AnyrefArray = array.array;
+                        let value: anyref = values[index as i32];
+                        if !is_empty(value) {
+                            if strict_equal(value, search) as i32 != 0 { return new_number(index as f64); }
+                            handled = 1;
+                        } else if fs_array_plain_hole_safe(array) { handled = 1; }
+                    }
+                }
+                if !handled {
+                    let key: String = NumberToString(new_number(index as f64), 10);
+                    if fs_has_property_key(target, key) {
+                        let value: anyref = get_property_value_str(target, key);
+                        if strict_equal(value, search) as i32 != 0 { return new_number(index as f64); }
+                    }
+                }
+                index -= 1 as i64;
+            }
+            return new_number(-1 as f64);
         }
 
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

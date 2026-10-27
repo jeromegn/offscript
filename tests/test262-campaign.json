@@ -155,7 +155,8 @@
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",
         "cache synchronous iterator next method once per for-of iterator",
         "iterator done conversion through shared JavaScript truthiness including NaN and BigInt zero",
-        "Array.isArray builtin metadata and intrinsic Array.prototype identity"
+        "Array.isArray builtin metadata and intrinsic Array.prototype identity",
+        "Array.lastIndexOf with dense fast path, generic inherited properties and ordered conversions"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",
