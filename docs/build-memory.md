@@ -53,6 +53,10 @@ the experimental release CLI took 0.76s and peaked at 68,028 KiB process RSS;
 the debug CLI took 5.68s and peaked at 88,352 KiB. These are single small-input
 measurements, include the complete Ferroscript process, and do not measure
 larger projects or Wasm execution. Output modules were about 0.5 MB.
+The same release CLI compiled JavaScript Zoo's 29,900-byte Navier–Stokes
+source in 0.99s at 77,588 KiB peak RSS, producing a 580,120-byte Wasm module.
+This is another single compilation sample, not an execution or TypeScript
+memory measurement.
 
 JAWSM's `wasm!` invocation generates Rust code that constructs the entire
 runtime module in one function. Splitting that generated builder, or encoding
