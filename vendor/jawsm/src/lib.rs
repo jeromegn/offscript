@@ -100,6 +100,10 @@ pub struct WasmTranslator {
     pub identifiers_map: HashMap<i32, i32>,
     pub current_block_number: u32,
     continue_targets: Vec<String>,
+    break_targets: Vec<String>,
+    labelled_break_targets: Vec<(Sym, String)>,
+    labelled_continue_targets: Vec<(Sym, String)>,
+    pending_loop_labels: Vec<Sym>,
     pub async_functions: Vec<String>,
     pub generator_functions: Vec<String>,
     pub async_generator_functions: Vec<String>,
@@ -145,6 +149,10 @@ impl WasmTranslator {
             identifiers_map: HashMap::new(),
             current_block_number: 0,
             continue_targets: Vec::new(),
+            break_targets: Vec::new(),
+            labelled_break_targets: Vec::new(),
+            labelled_continue_targets: Vec::new(),
+            pending_loop_labels: Vec::new(),
             async_functions: Vec::new(),
             generator_functions: Default::default(),
             async_generator_functions: Default::default(),
@@ -373,6 +381,80 @@ impl WasmTranslator {
             .last()
             .cloned()
             .unwrap_or_else(|| self.current_continue_block_name())
+    }
+
+    fn active_break_target(&self) -> String {
+        self.break_targets
+            .last()
+            .cloned()
+            .unwrap_or_else(|| self.current_loop_break_name())
+    }
+
+    fn begin_iteration_body(
+        &mut self,
+        break_target: &str,
+        continue_target: &str,
+    ) -> (usize, Vec<Sym>) {
+        self.break_targets.push(break_target.to_owned());
+        self.continue_targets.push(continue_target.to_owned());
+        let label_start = self.labelled_continue_targets.len();
+        let pending_labels = std::mem::take(&mut self.pending_loop_labels);
+        self.labelled_continue_targets.extend(
+            pending_labels
+                .iter()
+                .copied()
+                .map(|label| (label, continue_target.to_owned())),
+        );
+        (label_start, pending_labels)
+    }
+
+    fn end_iteration_body(&mut self, (label_start, pending_labels): (usize, Vec<Sym>)) {
+        self.labelled_continue_targets.truncate(label_start);
+        self.pending_loop_labels = pending_labels;
+        self.continue_targets.pop();
+        self.break_targets.pop();
+    }
+
+    fn translate_labelled_statement(
+        &mut self,
+        labelled: &boa_ast::statement::Labelled,
+    ) -> InstructionsList {
+        use boa_ast::statement::LabelledItem;
+
+        self.enter_block();
+        let label = labelled.label();
+        let break_target = format!("$label-break-{}", self.current_block_number);
+        self.labelled_break_targets
+            .push((label, break_target.clone()));
+
+        let item_is_loop_or_label = match labelled.item() {
+            LabelledItem::Statement(statement) => matches!(
+                statement,
+                Statement::DoWhileLoop(_)
+                    | Statement::ForLoop(_)
+                    | Statement::ForInLoop(_)
+                    | Statement::ForOfLoop(_)
+                    | Statement::WhileLoop(_)
+                    | Statement::Labelled(_)
+            ),
+            LabelledItem::FunctionDeclaration(_) => false,
+        };
+        if item_is_loop_or_label {
+            self.pending_loop_labels.push(label);
+        }
+        let body = match labelled.item() {
+            LabelledItem::Statement(statement) => self.translate_statement(statement),
+            LabelledItem::FunctionDeclaration(declaration) => {
+                self.translate_declaration(&Declaration::FunctionDeclaration(declaration.clone()))
+            }
+        };
+        if item_is_loop_or_label {
+            self.pending_loop_labels.pop();
+        }
+        self.labelled_break_targets.pop();
+        self.exit_block();
+
+        vec![W::block(&break_target, Signature::default(), body)]
     }
 
     fn translate_return(&mut self, ret: &Return) -> InstructionsList {
@@ -3703,6 +3785,7 @@ impl WasmTranslator {
     fn translate_for_of_loop(&mut self, for_of_loop: &ForOfLoop) -> InstructionsList {
         self.has_async_iteration |= for_of_loop.r#await();
         self.enter_block();
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
         let current_loop_break_name = self.current_loop_break_name();
         let current_continue_block_name = self.current_continue_block_name();
@@ -3829,10 +3912,13 @@ impl WasmTranslator {
             block_instructions.extend(predeclared.clone());
         }
         block_instructions.extend(initializer);
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(for_of_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         block_instructions.push(W::block(
             &current_continue_block_name, Signature::default(), body,
         ));
@@ -3864,6 +3950,10 @@ impl WasmTranslator {
         ]);
         // Restore scope and drop roots before invoking user-controlled return.
         // The operand stack keeps the iterator alive until the close finishes.
+        // `close_needed` guards IteratorClose for every abrupt exit after an
+        // item was obtained, including break and a branch to an outer label.
+        // Completion kind 2 is passed only as the original-throw precedence
+        // flag; it does not decide whether close is performed.
         let result = vec![W::local_get("$scope"), W::local_set(&outer),
             ..finally::lower_with_completion(self.current_function(), evaluation, |kind| vec![
                 W::local_get(&outer), W::local_set("$scope"),
@@ -3886,6 +3976,7 @@ impl WasmTranslator {
     fn translate_for_in_loop(&mut self, for_in_loop: &ForInLoop) -> InstructionsList {
         // TODO: current for..in implementation ignores array indexes at the moment
         self.enter_block();
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
         let current_loop_break_name = self.current_loop_break_name();
         let current_continue_block_name = self.current_continue_block_name();
@@ -4011,10 +4102,13 @@ impl WasmTranslator {
             block_instructions.extend(predeclared.clone());
         }
         block_instructions.extend(initializer);
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(for_in_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         block_instructions.push(W::block(
             &current_continue_block_name, Signature::default(), body,
         ));
@@ -4073,6 +4167,7 @@ impl WasmTranslator {
         for_loop: &ForLoop,
         declaration: &LexicalDeclaration,
     ) -> InstructionsList {
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
         let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
         let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
         let kind = if declaration.is_const() { VarType::Const } else { VarType::Let };
@@ -4114,10 +4209,13 @@ impl WasmTranslator {
             None => vec![],
         };
         let update = for_loop.final_expr().map(|expr| self.translate_expression(expr, false)).unwrap_or_default();
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(for_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         let evaluation = vec![
             W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ..predeclared, ..initializer, ..next_iteration.clone(),
@@ -4144,6 +4242,8 @@ impl WasmTranslator {
             self.exit_block();
             return result;
         }
+
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
         let current_loop_break_name = self.current_loop_break_name();
         let current_continue_block_name = self.current_continue_block_name();
@@ -4179,10 +4279,13 @@ impl WasmTranslator {
             None => vec![],
         };
 
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(for_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         let block_instructions = vec![
             ..condition,
             W::block(
@@ -4233,10 +4336,36 @@ impl WasmTranslator {
             Statement::ForInLoop(for_in_loop) => self.translate_for_in_loop(for_in_loop),
             Statement::ForOfLoop(for_of_loop) => self.translate_for_of_loop(for_of_loop),
             Statement::Switch(switch) => self.translate_switch_statement(switch),
-            Statement::Continue(_) => vec![W::br(self.active_continue_target())],
-            Statement::Break(_) => vec![W::br(self.current_loop_break_name())],
+            Statement::Continue(statement) => {
+                let target = statement.label().map_or_else(
+                    || self.active_continue_target(),
+                    |label| {
+                        self.labelled_continue_targets
+                            .iter()
+                            .rev()
+                            .find(|(active, _)| *active == label)
+                            .map(|(_, target)| target.clone())
+                            .unwrap_or_else(|| self.active_continue_target())
+                    },
+                );
+                vec![W::br(target)]
+            }
+            Statement::Break(statement) => {
+                let target = statement.label().map_or_else(
+                    || self.active_break_target(),
+                    |label| {
+                        self.labelled_break_targets
+                            .iter()
+                            .rev()
+                            .find(|(active, _)| *active == label)
+                            .map(|(_, target)| target.clone())
+                            .unwrap_or_else(|| self.active_break_target())
+                    },
+                );
+                vec![W::br(target)]
+            }
             Statement::Return(ret) => self.translate_return(ret),
-            Statement::Labelled(_labelled) => todo!(),
+            Statement::Labelled(labelled) => self.translate_labelled_statement(labelled),
             Statement::Throw(throw) => self.translate_throw(throw),
             Statement::Try(r#try) => self.translate_try(r#try),
             Statement::With(_with) => todo!(),
@@ -4467,6 +4596,7 @@ impl WasmTranslator {
             ]);
         }
 
+        self.break_targets.push(break_label.clone());
         let mut case_execution = Vec::new();
         for (index, case) in switch.cases().iter().enumerate() {
             let body = case
@@ -4488,6 +4618,7 @@ impl WasmTranslator {
                 W::r#if(body, None),
             ]);
         }
+        self.break_targets.pop();
         let execution = vec![
             W::local_get(&selected_local),
             W::i32_const(0),
@@ -4513,16 +4644,20 @@ impl WasmTranslator {
 
     fn translate_do_while_loop(&mut self, do_while_loop: &DoWhileLoop) -> InstructionsList {
         self.enter_block();
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
         let current_loop_break_name = self.current_loop_break_name();
         let current_continue_block_name = self.current_continue_block_name();
         let current_loop_name = self.current_loop_name();
 
         let condition = self.translate_expression(do_while_loop.cond(), true);
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(do_while_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         let block_instructions = vec![
             W::local_get("$scope"),
             W::call("$new_scope"),
@@ -4555,16 +4690,20 @@ impl WasmTranslator {
 
     fn translate_while_loop(&mut self, while_loop: &WhileLoop) -> InstructionsList {
         self.enter_block();
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
         let current_loop_name = self.current_loop_name();
         let current_continue_block_name = self.current_continue_block_name();
         let current_loop_break_name = self.current_loop_break_name();
 
         let condition = self.translate_expression(while_loop.condition(), true);
-        self.continue_targets
-            .push(current_continue_block_name.clone());
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
         let body = self.translate_statement(while_loop.body());
-        self.continue_targets.pop();
+        self.end_iteration_body(label_start);
         let block_instructions = vec![
             ..condition,
             W::call("$cast_ref_to_i32_bool"),

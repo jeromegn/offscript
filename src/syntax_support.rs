@@ -50,7 +50,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
         }
         fn visit_statement(&mut self, value: &'ast Statement) -> ControlFlow<Self::BreakTy> {
             match value {
-                Statement::Labelled(_) => ControlFlow::Break("labelled statements"),
                 Statement::With(_) => ControlFlow::Break("with statements"),
                 _ => value.visit_with(self),
             }
