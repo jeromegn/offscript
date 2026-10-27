@@ -458,41 +458,48 @@ impl WasmTranslator {
                             default_init,
                         } => {
                             let var_name_offset = self.add_identifier(ident);
-                            let init_instructions = if let Some(init) = default_init {
-                                self.translate_expression(init, true)
-                            } else {
-                                vec![W::ref_null_any()]
-                            };
-                            let var_type_index = if let Some(var_type) = &var_type {
-                                var_type.to_i32()
-                            } else {
-                                -1
-                            };
-                            match name {
-                                PropertyName::Literal(sym) => {
-                                    let offset = self.add_symbol(sym.to_owned());
-                                    result.append(&mut vec![
+                            if let Some(init) = default_init {
+                                let value = match name {
+                                    PropertyName::Literal(sym) => {
+                                        let offset = self.add_symbol(sym.to_owned());
+                                        vec![W::local_get(&current_argument), W::I32Const(offset),
+                                            W::call("$fs_destructure_take_property")]
+                                    }
+                                    PropertyName::Computed(expression) => vec![
                                         W::local_get(&current_argument),
-                                        W::I32Const(offset),
-                                        W::I32Const(var_name_offset),
-                                        W::local_get("$scope"),
-                                        ..init_instructions,
-                                        W::I32Const(var_type_index),
-                                        W::call("$destructure_property_single_name"),
-                                    ]);
+                                        ..self.translate_expression(expression, true), W::call("$to_string"),
+                                        W::call("$fs_destructure_take_property_str"),
+                                    ],
+                                };
+                                let value = self.translate_pattern_default(value, Some(init));
+                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend(value);
+                                if let Some(var_type) = &var_type {
+                                    result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                                } else {
+                                    result.push(W::call("$assign_variable"));
                                 }
-                                PropertyName::Computed(expression) => {
-                                    let mut instructions = vec![
-                                        W::local_get(&current_argument),
-                                        ..self.translate_expression(expression, true),
-                                        W::call("$to_string"),
-                                        W::I32Const(var_name_offset),
-                                        W::local_get("$scope"),
-                                        ..init_instructions,
-                                        W::I32Const(var_type_index),
-                                        W::call("$destructure_property_single_name_str"),
-                                    ];
-                                    result.append(&mut instructions);
+                            } else {
+                                let var_type_index = var_type.as_ref().map_or(-1, |kind| kind.to_i32());
+                                match name {
+                                    PropertyName::Literal(sym) => {
+                                        let offset = self.add_symbol(sym.to_owned());
+                                        result.extend([
+                                            W::local_get(&current_argument), W::I32Const(offset),
+                                            W::I32Const(var_name_offset), W::local_get("$scope"),
+                                            W::ref_null_any(), W::I32Const(var_type_index),
+                                            W::call("$destructure_property_single_name"),
+                                        ]);
+                                    }
+                                    PropertyName::Computed(expression) => {
+                                        result.extend(vec![
+                                            W::local_get(&current_argument),
+                                            ..self.translate_expression(expression, true), W::call("$to_string"),
+                                            W::I32Const(var_name_offset), W::local_get("$scope"),
+                                            W::ref_null_any(), W::I32Const(var_type_index),
+                                            W::call("$destructure_property_single_name_str"),
+                                        ]);
+                                    }
                                 }
                             }
                         }
@@ -512,37 +519,20 @@ impl WasmTranslator {
                             access,
                             default_init,
                         } => {
-                            let init = if let Some(init) = default_init {
-                                self.translate_expression(init, true)
-                            } else {
-                                vec![W::ref_null_any()]
-                            };
-                            let assign_instructions = match name {
+                            let value = match name {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
-                                    vec![
-                                        W::local_get(&current_argument),
-                                        W::I32Const(offset),
-                                        W::call("$get_property_value"),
-                                        ..init,
-                                        W::call("$coalesce"),
-                                    ]
+                                    vec![W::local_get(&current_argument), W::I32Const(offset),
+                                        W::call("$get_property_value")]
                                 }
-                                PropertyName::Computed(expression) => {
-                                    vec![
-                                        W::local_get(&current_argument),
-                                        ..self.translate_expression(expression, true),
-                                        W::call("$to_string"),
-                                        W::call("$get_property_value_str"),
-                                        ..init,
-                                        W::call("$coalesce"),
-                                    ]
-                                }
+                                PropertyName::Computed(expression) => vec![
+                                    W::local_get(&current_argument),
+                                    ..self.translate_expression(expression, true), W::call("$to_string"),
+                                    W::call("$get_property_value_str"),
+                                ],
                             };
-                            result.append(
-                                &mut self
-                                    .translate_property_access(access, Some(assign_instructions)),
-                            );
+                            let assign = self.translate_pattern_default(value, default_init.as_ref());
+                            result.append(&mut self.translate_property_access(access, Some(assign)));
                         }
                         ObjectPatternElement::AssignmentRestPropertyAccess { access } => {
                             let assign_instructions = vec![W::local_get(&current_argument), W::call("$fs_finalize_object_rest")];

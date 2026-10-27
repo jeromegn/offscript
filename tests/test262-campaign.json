@@ -92,7 +92,8 @@
         "for-in and for-of lexical head TDZ, per-iteration bindings and scope restoration",
         "three-clause lexical loop TDZ, per-iteration let environments and completion cleanup",
         "nonlexical three-clause loop scope cleanup on continue, break and exceptions",
-        "lazy default expressions in array patterns including nested and assignment targets"
+        "lazy default expressions in array patterns including nested and assignment targets",
+        "lazy default expressions in object patterns and assignment targets"
       ],
       "remaining": [
         "optional private, super, eval, spread and async iteration cases",

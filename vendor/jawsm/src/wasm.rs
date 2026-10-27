@@ -8575,6 +8575,20 @@ pub fn generate_module() -> WatModule {
             if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
         }
 
+        // The existing rest-pattern representation is a clone. Remove the
+        // selected key there before evaluating an optional initializer.
+        fn fs_destructure_take_property(target: anyref, property_name: i32) -> anyref {
+            let value: anyref = get_property_value(target, property_name);
+            delete_property(target, property_name);
+            return value;
+        }
+
+        fn fs_destructure_take_property_str(target: anyref, property_name: String) -> anyref {
+            let value: anyref = get_property_value_str(target, property_name);
+            delete_property_str(target, property_name);
+            return value;
+        }
+
         fn destructure_property_single_name(target: anyref, property_name: i32, var_name: i32, scope: Scope, init: anyref, var_type_index: i32) {
             let value: anyref = get_property_value(target, property_name);
             delete_property(target, property_name);
