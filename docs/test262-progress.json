@@ -5885,5 +5885,63 @@
     "files_all_variants_pass": 9,
     "introducing_commit": "eec36911001af9e5b1f99809d1ed55f3326977df",
     "source_commit": "2256053cda97302cc551b324aed500661490e7a7"
+  },
+  {
+    "id": "796d121bb6d13b04a6d88f1612fd40bf42089ea19ccf69fcd8c3093ccf18c530",
+    "label": "Math integer operations before",
+    "reference_only": false,
+    "source_revision": "2a72667d1f16849a67298fa02bfc1c8483c789cf",
+    "recorded_utc": "2026-10-27T00:15:58.830348+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0d1e8225ff3c0ab5f3c9bf90eba06c2206aa7da6eed9407799db46915edf3102",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-int-before",
+    "binary_sha256": "640137580f7d47655f0dd91c4e56cc20ba7c77a7fd5667502630adfa5b005c18",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "runtime-failure": 30
+    },
+    "positive": {
+      "runtime-failure": 30
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "86695ab49b6a8b6dcfdfc75a037b6fe462705220",
+    "source_commit": "2a72667d1f16849a67298fa02bfc1c8483c789cf"
+  },
+  {
+    "id": "1b47fa0ce89402564561ef34b7d854dbe72f704e14972af369eb522816ec32cd",
+    "label": "Math integer operations",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T00:15:58.864595+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "0d1e8225ff3c0ab5f3c9bf90eba06c2206aa7da6eed9407799db46915edf3102",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/tmp/test262-math-int-after",
+    "binary_sha256": "6237e151c08f69834a5df9694dede2ca2c967a39a17cf0f1ae4395e895a1d885",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "pass": 30
+    },
+    "positive": {
+      "pass": 30
+    },
+    "files_all_variants_pass": 15,
+    "introducing_commit": "86695ab49b6a8b6dcfdfc75a037b6fe462705220",
+    "source_commit": "86695ab49b6a8b6dcfdfc75a037b6fe462705220"
   }
 ]
