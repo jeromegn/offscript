@@ -184,7 +184,8 @@
         "String.lastIndexOf backward UTF-16 search with ordered coercion",
         "Symbol.for, Symbol.keyFor and Symbol.prototype description and primitive conversion",
         "String.fromCharCode builtin metadata, constructor rejection and empty result reuse",
-        "String.indexOf native UTF-16 search, ordered conversion and builtin metadata"
+        "String.indexOf native UTF-16 search, ordered conversion and builtin metadata",
+        "BigInt abstract equality with exact Number comparisons and non-throwing StringToBigInt conversion"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

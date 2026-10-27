@@ -14547,7 +14547,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 34,
-    "introducing_commit": null,
+    "introducing_commit": "33fae6be15a8524a8fef1cbd5e91b60cd4b130e5",
     "source_commit": "6aa1b55e58779f5815ba3900268908c0705f6d90"
   },
   {
@@ -14580,6 +14580,68 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 40,
+    "introducing_commit": "33fae6be15a8524a8fef1cbd5e91b60cd4b130e5",
+    "source_commit": "33fae6be15a8524a8fef1cbd5e91b60cd4b130e5"
+  },
+  {
+    "id": "5024b27686de46f3fc2b6c832f72132532472abf512839320935df39e51136ca",
+    "label": "BigInt abstract equality baseline",
+    "reference_only": false,
+    "source_revision": "33fae6be15a8524a8fef1cbd5e91b60cd4b130e5",
+    "recorded_utc": "2026-10-27T23:56:14.891691+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2ec83fee70f376243704bc1c12fc914ff37f8107a416fbe6eb4bede24d90a05c",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-equality-baseline",
+    "binary_sha256": "91a49c35e9323b04b55e22015ab17f584b4bb27901201c58e0e8ee3f58218a51",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "runtime-failure": 16,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 16
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "33fae6be15a8524a8fef1cbd5e91b60cd4b130e5"
+  },
+  {
+    "id": "59fed603a8194c75a4174af281474f3b90f136784a76fa5ece54f035a1d5e8a4",
+    "label": "BigInt abstract equality",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T23:56:20.758955+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2ec83fee70f376243704bc1c12fc914ff37f8107a416fbe6eb4bede24d90a05c",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-bigint-equality-after",
+    "binary_sha256": "b6f9a4d7de730d6fb851b3c28f41cf4d54617855508a8fc386b8e096d1b9b889",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "runtime-failure": 4,
+      "pass": 16
+    },
+    "positive": {
+      "pass": 16,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 8,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -2135,6 +2135,46 @@ pub fn generate_module() -> WatModule {
             return bigint_from_digits(result, base, negative);
         }
 
+        // StringToBigInt is non-throwing for Abstract Equality: an invalid
+        // string simply compares unequal. Keep this parser on the uncommon
+        // BigInt/string path so ordinary equality does not allocate.
+        fn fs_try_string_to_bigint(target: anyref) -> Nullable<BigInt> {
+            let str: String = string_trim(ToString(target));
+            let chars: I32Array = str.data;
+            let length: i32 = len!(chars);
+            if length == 0 { return fs_zero_bigint; }
+
+            let mut index: i32 = 0;
+            let mut negative: i32 = 0;
+            let mut base: i32 = 10;
+            let mut signed: i32 = 0;
+            if chars[index] == '+' { signed = 1; index += 1; }
+            else if chars[index] == '-' { signed = 1; negative = 1; index += 1; }
+
+            // Non-decimal prefixes are permitted only without a sign.
+            if signed == 0 && length >= 2 && chars[0] == '0' {
+                if chars[1] == 'x' || chars[1] == 'X' { base = 16; index = 2; }
+                else if chars[1] == 'o' || chars[1] == 'O' { base = 8; index = 2; }
+                else if chars[1] == 'b' || chars[1] == 'B' { base = 2; index = 2; }
+            }
+            if index >= length { return null; }
+
+            let digits: I32Array = [0; length - index];
+            let mut cursor: i32 = index;
+            while cursor < length {
+                let character: i32 = chars[cursor];
+                let digit: i32;
+                if character >= '0' && character <= '9' { digit = character - '0'; }
+                else if character >= 'a' && character <= 'f' { digit = character - 'a' + 10; }
+                else if character >= 'A' && character <= 'F' { digit = character - 'A' + 10; }
+                else { return null; }
+                if digit >= base { return null; }
+                digits[cursor - index] = digit;
+                cursor += 1;
+            }
+            return bigint_from_digits(digits, base, negative);
+        }
+
         // Abstract ToBigInt differs from the BigInt() constructor: booleans
         // and BigInt primitives are accepted, strings are parsed, while Number
         // and Symbol primitives are rejected after object-to-primitive.
@@ -14710,6 +14750,7 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(arg2) { return 0 as i31ref; }
             if (is_a_string(arg1) && is_a_string(arg2)) ||
                (ref_test!(arg1, Symbol) && ref_test!(arg2, Symbol)) ||
+               (ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt)) ||
                (!is_primitive(arg1) && !is_primitive(arg2)) ||
                (ref_test!(arg1, Number) && ref_test!(arg2, Number)) {
                 return strict_equal(arg1, arg2);
@@ -14721,6 +14762,30 @@ pub fn generate_module() -> WatModule {
 
             if is_a_string(arg1) && ref_test!(arg2, Number) {
                 return loose_equal(ToNumber(arg1), arg2);
+            }
+
+            // BigInt/Number equality must compare the exact mathematical
+            // values. Comparing after conversion to f64 would incorrectly
+            // equate distinct integers above 2^53 and round large BigInts.
+            if ref_test!(arg1, BigInt) && ref_test!(arg2, Number) {
+                return (fs_bigint_compare_number(arg1 as BigInt, arg2 as Number) == 0) as i31ref;
+            }
+            if ref_test!(arg1, Number) && ref_test!(arg2, BigInt) {
+                return (fs_bigint_compare_number(arg2 as BigInt, arg1 as Number) == 0) as i31ref;
+            }
+
+            // StringToBigInt returns failure rather than throwing here.
+            // Empty and whitespace-only strings parse as 0n; malformed
+            // numeric text compares false.
+            if ref_test!(arg1, BigInt) && is_a_string(arg2) {
+                let parsed: Nullable<BigInt> = fs_try_string_to_bigint(arg2);
+                if ref_test!(parsed, null) { return 0 as i31ref; }
+                return strict_equal(arg1, parsed as BigInt);
+            }
+            if is_a_string(arg1) && ref_test!(arg2, BigInt) {
+                let parsed: Nullable<BigInt> = fs_try_string_to_bigint(arg1);
+                if ref_test!(parsed, null) { return 0 as i31ref; }
+                return strict_equal(parsed as BigInt, arg2);
             }
 
             if is_boolean(arg1) {
