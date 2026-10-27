@@ -33,7 +33,13 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                         Some("eval")
                     } else { None }
                 }
-                Expression::TaggedTemplate(_) => Some("tagged templates"),
+                Expression::TaggedTemplate(template)
+                    if template.raws().len() > i32::MAX as usize
+                        || template.cookeds().len() != template.raws().len()
+                        || template.exprs().len().checked_add(1) != Some(template.raws().len())
+                        || template.raws().iter().any(|s| self.0.resolve_expect(*s).utf16().len() > i32::MAX as usize)
+                        || template.cookeds().iter().flatten().any(|s| self.0.resolve_expect(*s).utf16().len() > i32::MAX as usize) =>
+                    Some("tagged template representation limit"),
                 Expression::ImportMeta => Some("import.meta"),
                 Expression::BinaryInPrivate(_) => Some("private brand checks"),
                 Expression::Binary(binary)

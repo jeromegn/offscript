@@ -445,3 +445,26 @@ pub(crate) fn finish_with_module(
         wasm,
     })
 }
+
+#[cfg(test)]
+mod tagged_template_unit_tests {
+    #[test]
+    fn distinct_source_units_do_not_share_template_sites() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let sources = [
+                include_str!("javascript.js"),
+                crate::ecmascript::SOURCE,
+                include_str!("iterables.js"),
+                include_str!("collections.js"),
+                "function tag(t){return t;} function first(){return tag`same`;} var saved=first();",
+                "function second(){return tag`same`;} if(first()!==saved || second()===saved) throw new Error('site collision'); print('units ok');",
+                "__fsDrain();",
+            ];
+            let mut translator = super::start_scripts(&sources, false, false, true).unwrap();
+            crate::javascript::install(&mut translator).unwrap();
+            crate::ecmascript::install(&mut translator, false).unwrap();
+            let artifact = super::finish_javascript(translator, crate::JavascriptOptions::default()).unwrap();
+            assert_eq!(crate::execute_javascript(&artifact.wasm).unwrap(), "units ok\n");
+        }).unwrap().join().unwrap();
+    }
+}

@@ -80,6 +80,7 @@ impl Repl {
         let first = self.shared.is_empty();
         let literals = self.literals.clone();
         let next_data = self.next_data;
+        let cell_number = self.cells;
         let Cell {
             artifact,
             strings,
@@ -93,7 +94,7 @@ impl Repl {
                 .name("repl-compiler".into())
                 .stack_size(16 * 1024 * 1024)
                 .spawn_scoped(scope, move || {
-                    compile_cell(source, first, literals, next_data)
+                    compile_cell(source, first, literals, next_data, cell_number)
                 })?
                 .join()
                 .map_err(|panic| {
@@ -126,10 +127,15 @@ impl Repl {
                 }
                 let trim = line.trim();
                 if trim.starts_with("(global $") {
-                    skipped_depth = depth;
                     let name = trim.split_whitespace().nth(1).unwrap();
-                    let ty = global_types.get(name).context("unrecognized REPL global")?;
-                    lines.push(format!("(import \"repl\" \"{name}\" (global {name} {ty}))"));
+                    if name.starts_with("$fs_template_site_") && !self.shared.contains_key(name) {
+                        // Each new cell owns its fresh template-site globals.
+                        lines.push(line.to_owned());
+                    } else {
+                        skipped_depth = depth;
+                        let ty = global_types.get(name).context("unrecognized REPL global")?;
+                        lines.push(format!("(import \"repl\" \"{name}\" (global {name} {ty}))"));
+                    }
                 } else if trim.starts_with("(memory $memory ") {
                     lines.push("(import \"repl\" \"memory\" (memory $memory 1))".into());
                 } else if let Some((name, ty)) = tags
@@ -240,6 +246,7 @@ fn compile_cell(
     first: bool,
     literals: Vec<(usize, Vec<u8>)>,
     next_data: usize,
+    cell_number: usize,
 ) -> Result<Cell> {
     let mut module = jawsm::wasm::generate_module();
     if !first {
@@ -314,6 +321,7 @@ fn compile_cell(
         );
     }
     let mut translator = WasmTranslator::new(interner, module);
+    translator.tagged_template_namespace = format!("repl_{cell_number}");
     for script in scripts {
         crate::syntax_support::check(&script, &translator.interner)?;
         translator.translate_script(&script);

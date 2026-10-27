@@ -12,7 +12,7 @@ use boa_ast::{
             update::UpdateTarget,
             Assign, Binary, Conditional, Unary, Update,
         },
-        Await, Call, Expression, Identifier, New, Optional, OptionalOperationKind, Parenthesized, Yield,
+        Await, Call, Expression, Identifier, New, Optional, OptionalOperationKind, Parenthesized, TaggedTemplate, Yield,
     },
     function::{
         ArrowFunction, AsyncArrowFunction, ClassElement, FormalParameterList, FunctionBody,
@@ -114,6 +114,10 @@ pub struct WasmTranslator {
     pub forwarded_functions: Vec<String>,
     /// Lexical strictness of the currently translated script/function.
     pub strict: bool,
+    /// Unique across REPL cells; normal modules use the default namespace.
+    pub tagged_template_namespace: String,
+    tagged_template_source: u64,
+    tagged_template_sites: HashMap<(u64, u64), String>,
 }
 
 impl WasmTranslator {
@@ -147,10 +151,14 @@ impl WasmTranslator {
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
             strict: false,
+            tagged_template_namespace: "module".to_owned(),
+            tagged_template_source: 0,
+            tagged_template_sites: HashMap::new(),
         }
     }
 
     pub fn translate_script(&mut self, script: &boa_ast::Script) {
+        self.tagged_template_source += 1;
         self.strict = script.strict();
         let strict = i32::from(self.strict);
         // The runtime prelude, harness, and user input are separate scripts.
@@ -1571,7 +1579,9 @@ impl WasmTranslator {
             Expression::SuperCall(_super_call) => todo!(),
             Expression::ImportCall(_import_call) => todo!(),
             Expression::Optional(optional) => self.translate_optional(optional, None, false),
-            Expression::TaggedTemplate(_tagged_template) => todo!(),
+            Expression::TaggedTemplate(template) => {
+                drop_if_no_use(self.translate_tagged_template(template), will_use_return)
+            },
             Expression::NewTarget => {
                 if will_use_return {
                     vec![W::local_get("$new_target")]
@@ -2075,6 +2085,106 @@ impl WasmTranslator {
         }
 
         constructor_instructions
+    }
+
+    fn translate_tagged_template(&mut self, template: &TaggedTemplate) -> InstructionsList {
+        use boa_ast::expression::access::PropertyAccessField;
+
+        let key = (self.tagged_template_source, template.identifier());
+        let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
+            existing.clone()
+        } else {
+            let name = format!("$fs_template_site_{}_{}", self.tagged_template_namespace, self.tagged_template_sites.len());
+            self.module.globals.insert(name.clone(), Global {
+                name: name.clone(), ty: WasmType::Anyref,
+                init: vec![W::ref_null_any()], mutable: true,
+            });
+            self.tagged_template_sites.insert(key, name.clone());
+            name
+        };
+
+        // Evaluate the tag once and preserve a property reference's receiver.
+        let function = self.current_function().add_local("$template_tag", WasmType::Anyref);
+        let mut call_this = W::ref_null_any();
+        let mut callee = template.tag();
+        while let Expression::Parenthesized(parenthesized) = callee { callee = parenthesized.expression(); }
+        let mut result = Vec::new();
+        if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = callee {
+            let receiver = self.current_function().add_local("$template_receiver", WasmType::Anyref);
+            result.extend(self.translate_expression(access.target(), true));
+            result.push(W::local_tee(&receiver));
+            match access.field() {
+                PropertyAccessField::Const(symbol) => {
+                    let name = self.interner.resolve_expect(*symbol).to_string();
+                    let (offset, _) = self.insert_data_string(&name);
+                    result.extend([W::i32_const(offset), W::call("$fs_get_call_property")]);
+                }
+                PropertyAccessField::Expr(key) => {
+                    result.extend(self.translate_expression(key, true));
+                    result.push(W::call("$fs_get_computed_call_property"));
+                }
+            }
+            call_this = W::local_get(&receiver);
+        } else if let Expression::PropertyAccess(PropertyAccess::Private(access)) = callee {
+            let receiver = self.current_function().add_local("$template_receiver", WasmType::Anyref);
+            let offset = self.add_symbol(access.field().description());
+            let offset = self.private_field_offset(offset);
+            result.extend(self.translate_expression(access.target(), true));
+            result.extend([W::local_tee(&receiver), W::i32_const(offset), W::call("$get_property"),
+                W::local_get(&receiver), W::call("$get_value_of_property")]);
+            call_this = W::local_get(&receiver);
+        } else if let Expression::PropertyAccess(PropertyAccess::Super(_)) = callee {
+            result.extend(self.translate_expression(callee, true));
+            call_this = W::local_get("$this");
+        } else if let Expression::Optional(optional) = callee {
+            let receiver = self.current_function().add_local("$template_receiver", WasmType::Anyref);
+            result.extend(self.translate_optional(optional, Some(&receiver), false));
+            call_this = W::local_get(&receiver);
+        } else {
+            result.extend(self.translate_expression(callee, true));
+        }
+        result.push(W::local_set(&function));
+
+        let raw_local = self.current_function().add_local("$template_raw", WasmType::ref_null("$Array"));
+        let cooked_local = self.current_function().add_local("$template_cooked", WasmType::ref_null("$Array"));
+        let count = template.raws().len() as i32; // checked by syntax_support
+        let mut initialize = vec![
+            W::i32_const(count), W::call("$create_array"), W::local_set(&raw_local),
+            W::i32_const(count), W::call("$create_array"), W::local_set(&cooked_local),
+        ];
+        for (index, (raw, cooked)) in template.raws().iter().zip(template.cookeds()).enumerate() {
+            let raw_utf16 = self.interner.resolve_expect(*raw).utf16().to_vec();
+            let (offset, length) = if raw_utf16.is_empty() { (-1, 0) } else { self.insert_data(&raw_utf16) };
+            initialize.extend([W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+                W::i32_const(index as i32), W::i32_const(offset), W::i32_const(length),
+                W::call("$new_static_string"), W::call("$fs_template_set")]);
+            initialize.extend([W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")), W::i32_const(index as i32)]);
+            if let Some(cooked) = cooked {
+                let utf16 = self.interner.resolve_expect(*cooked).utf16().to_vec();
+                let (offset, length) = if utf16.is_empty() { (-1, 0) } else { self.insert_data(&utf16) };
+                initialize.extend([W::i32_const(offset), W::i32_const(length), W::call("$new_static_string")]);
+            } else { initialize.push(W::ref_null_any()); }
+            initialize.push(W::call("$fs_template_set"));
+        }
+        initialize.extend([
+            W::local_get(&cooked_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::local_get(&raw_local), W::ref_cast(WasmType::r#ref("$Array")),
+            W::call("$fs_template_finish"), W::global_set(site.as_str()),
+        ]);
+        result.extend([W::global_get(site.as_str()), W::call("$is_null_or_undefined"), W::r#if(initialize, None)]);
+
+        let args = self.current_function().add_local("$template_args", WasmType::ref_null("$JSArgs"));
+        let temp = self.current_function().add_local("$template_arg", WasmType::Anyref);
+        result.extend([W::ref_null_any(), W::i32_const((template.exprs().len() + 1) as i32), W::array_new("$JSArgs"), W::local_set(&args),
+            W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::i32_const(0), W::global_get(site.as_str()), W::array_set("$JSArgs")]);
+        for (index, expression) in template.exprs().iter().enumerate() {
+            result.extend(self.translate_expression(expression, true));
+            result.extend([W::local_set(&temp), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::i32_const((index + 1) as i32), W::local_get(&temp), W::array_set("$JSArgs")]);
+        }
+        result.extend([W::local_get(&function), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::ref_null_any(), W::call("$call_function")]);
+        result
     }
 
     fn translate_template_literal(&mut self, lit: &TemplateLiteral) -> InstructionsList {

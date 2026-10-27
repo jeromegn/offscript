@@ -6200,6 +6200,20 @@ pub fn generate_module() -> WatModule {
             return new_number(code as f64);
         }
 
+        // Tagged-template arrays are constructed internally, not through
+        // user-overridable Array/Object globals or inherited indexed setters.
+        fn fs_template_set(array: Array, index: i32, value: anyref) {
+            let values: AnyrefArray = array.array;
+            values[index] = value;
+        }
+
+        fn fs_template_finish(cooked: Array, raw: Array) -> anyref {
+            Object_freeze(global_scope as Scope, null, create_arguments_1(raw), null);
+            set_property(cooked, data!("raw"), Property { value: raw, flags: 0, key: 0 });
+            Object_freeze(global_scope as Scope, null, create_arguments_1(cooked), null);
+            return cooked;
+        }
+
         fn String_raw(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let template: anyref = ToObject(first_argument_or_null(arguments));
