@@ -8962,6 +8962,66 @@
         "runtime-failure": 6
       },
       "files_all_variants_pass": 21
+    },
+    {
+      "id": "1ec38f494730350fa289c5d73c38814eb9b0dd2a895d697a1a747fd0c6cb44a4",
+      "label": "Array at before",
+      "reference_only": false,
+      "source_revision": "da370f221232d0976f1dffda1b6944486375645e",
+      "recorded_utc": "2026-10-27T12:22:11.552086+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "053e02a02af4431fd9ddc7a01daefc0ec5b2c1f3ca03740363db248c97faf413",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-at-test262-before",
+      "binary_sha256": "5b41510bed0daa2696366cd32c6246690535020505cfe7fa89cf8441b0a0232d",
+      "result_integrity": "sha256",
+      "files": 13,
+      "variants": 26,
+      "statuses": {
+        "harness-setup-failure": 4,
+        "pass": 10,
+        "runtime-failure": 12
+      },
+      "positive": {
+        "harness-setup-failure": 4,
+        "pass": 10,
+        "runtime-failure": 12
+      },
+      "files_all_variants_pass": 5
+    },
+    {
+      "id": "c9557ad1e028e0eb46d5add961203652ee3d741595c7043e8cd910ea8fe4b568",
+      "label": "Array at after",
+      "reference_only": false,
+      "source_revision": "d7c474df0ec00c50a2d1c7e8189017fb13b7cadd",
+      "recorded_utc": "2026-10-27T12:22:13.906496+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "053e02a02af4431fd9ddc7a01daefc0ec5b2c1f3ca03740363db248c97faf413",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-at-test262-after",
+      "binary_sha256": "dd9754bf4515aeb9109a285f659dc201157dfb987f9d75a9c067141b229f2249",
+      "result_integrity": "sha256",
+      "files": 13,
+      "variants": 26,
+      "statuses": {
+        "harness-setup-failure": 4,
+        "pass": 22
+      },
+      "positive": {
+        "harness-setup-failure": 4,
+        "pass": 22
+      },
+      "files_all_variants_pass": 11
     }
   ]
 }

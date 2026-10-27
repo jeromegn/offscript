@@ -694,8 +694,10 @@ pub fn generate_module() -> WatModule {
             set_property(object, data!("join"),
                 create_property_function(global_scope as Scope, Array_join, null));
 
-            set_property(object, data!("at"),
-                create_property_function(global_scope as Scope, Array_at, null));
+            set_property(object, data!("at"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_at, null), data!("at"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("constructor"),
                 fs_constructible_property(create_property_function(global_scope as Scope, Array_constructor, null)));
@@ -1452,26 +1454,19 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Array_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let array: Array = array_from(this);
-            let index_num: Number = ToInteger(first_argument_or_null(arguments));
-            if is_infinity(index_num) {
-                return null;
-            }
-
-            let index: i32 = index_num.value as i32;
-            if index < 0 {
-                index = array.length + index;
-                if index < 0 {
-                    return null;
-                }
-            }
-
-            if index > array.length - 1 {
-                return null;
-            }
-
-            let array_data: AnyrefArray = array.array;
-            return array_data[index];
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            // Array.prototype.at is generic: LengthOfArrayLike reads length
+            // once, before the index conversion can run user code.
+            let length: f64 = LengthOfArrayLike(target).value;
+            let relative: f64 = ToIntegerOrInfinity(first_argument_or_null(arguments)).value;
+            if relative == f64::INFINITY || relative == f64::NEG_INFINITY { return null; }
+            let position: f64 = relative;
+            if relative < 0.0 { position = length + relative; }
+            if position < 0.0 || position >= length { return null; }
+            // Preserve generic property lookup (including inherited indexed
+            // getters and sparse-array prototypes) without copying the array.
+            return fs_get_numeric_index(target, position);
         }
 
         fn Array_join(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
