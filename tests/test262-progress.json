@@ -12973,6 +12973,118 @@
         "unsupported-compiler": 32
       },
       "files_all_variants_pass": 12
+    },
+    {
+      "id": "fa34271b5f2c4fd1160ba239ba7530b0be6aedafd298361a0345540928e9604e",
+      "label": "Reflect.apply baseline",
+      "reference_only": false,
+      "source_revision": "0f27b8f862beda030a9d06ff06258c62f3e300bb",
+      "recorded_utc": "2026-10-27T22:20:57.970428+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fcbab91d5b944e43ac9d7bed3ebe72c40c1d67966fefc850b7fce56ea0b1057b",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-reflect-apply-baseline",
+      "binary_sha256": "50bb8447fa6cc359983fe91ee0efe76669a91edfaa0446b023787e1758d91365",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "runtime-failure": 16,
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "e97afcf12e646aa218f83adf47994a8f3869dcef4fbd8caa4fede49534ad4b71",
+      "label": "Reflect.apply and lexical this",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T22:21:00.316760+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "fcbab91d5b944e43ac9d7bed3ebe72c40c1d67966fefc850b7fce56ea0b1057b",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-reflect-apply-after",
+      "binary_sha256": "c3faafe5a1233899db27117a78f2901393f5b55ed2adcc12cdb13f2b83913a62",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 16,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 16,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "afd13e89c5c86e55f44c2cdb3864bb3af3e8f27a3553c2c065645ac48bc2dad9",
+      "label": "Arrow lexical this baseline",
+      "reference_only": false,
+      "source_revision": "0f27b8f862beda030a9d06ff06258c62f3e300bb",
+      "recorded_utc": "2026-10-27T22:21:02.127605+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cfa08df0ef9e89b38a5d94933a877a263fb48ac3d9ed5c48b250f71ec7d2cd3f",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arrow-baseline",
+      "binary_sha256": "50bb8447fa6cc359983fe91ee0efe76669a91edfaa0446b023787e1758d91365",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "runtime-failure": 4
+      },
+      "positive": {
+        "runtime-failure": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "084fe01be88153e04e7b7684bddce26c530908113780f6449cf46642ad3488d1",
+      "label": "Arrow lexical this",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T22:21:04.051055+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cfa08df0ef9e89b38a5d94933a877a263fb48ac3d9ed5c48b250f71ec7d2cd3f",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arrow-after",
+      "binary_sha256": "c3faafe5a1233899db27117a78f2901393f5b55ed2adcc12cdb13f2b83913a62",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4
+      },
+      "files_all_variants_pass": 2
     }
   ]
 }

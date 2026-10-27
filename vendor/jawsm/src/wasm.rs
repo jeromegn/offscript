@@ -1430,6 +1430,22 @@ pub fn generate_module() -> WatModule {
             return constructor_result(result, instance);
         }
 
+        fn Reflect_apply(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            // Callability is checked before CreateListFromArrayLike observes
+            // the argument list, as required by Reflect.apply.
+            if !ref_test!(target, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.apply target must be callable")));
+            }
+            let this_argument: anyref = null;
+            if len!(arguments) > 1 { this_argument = arguments[1]; }
+            let argument_source: anyref = null;
+            if len!(arguments) > 2 { argument_source = arguments[2]; }
+            let argument_list: JSArgs = fs_create_list_from_array_like(argument_source);
+            return fs_call_explicit(target as Function, this_argument, argument_list, null);
+        }
+
 
         fn Object_isPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -13325,6 +13341,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
+            if function.builtin & (1 << 31) != 0 { current_this = function.this; }
             let js_func: JSFunc = function.func;
             // Builtins perform their own receiver checks. Only ordinary sloppy
             // functions substitute globalThis for an explicit nullish receiver.
@@ -14153,6 +14170,10 @@ pub fn generate_module() -> WatModule {
 
         fn bind_this(function: Function, this: anyref) -> Function {
             function.this = this;
+            // Arrows use their creation-time receiver for every call. Keep the
+            // marker in an unused Function.builtin bit so arrow creation does
+            // not allocate a property map or enlarge every Function object.
+            function.builtin = function.builtin | (1 << 31);
             return function;
         }
 
@@ -15727,6 +15748,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("construct"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_construct, null), data!("construct"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("apply"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_apply, null), data!("apply"), 3),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });

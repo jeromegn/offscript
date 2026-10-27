@@ -107,16 +107,22 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     let dispatch = module
         .get_function("fs_call_explicit")
         .ok_or_else(|| anyhow::anyhow!("missing JS dispatcher"))?;
+    let dispatch_body = dispatch.body.borrow();
+    let expected_code_load = [
+        W::local_get("$function"),
+        W::struct_get("$Function", "$func"),
+        W::local_set("$js_func"),
+    ];
     ensure!(
-        dispatch.body.borrow().starts_with(&[
+        dispatch_body.starts_with(&[
             W::local_get("$this"),
             W::local_set("$current_this"),
-            W::local_get("$function"),
-            W::struct_get("$Function", "$func"),
-            W::local_set("$js_func"),
-        ]),
+        ]) && dispatch_body
+            .windows(expected_code_load.len())
+            .any(|window| window == expected_code_load.as_slice()),
         "JS code local initialization changed"
     );
+    drop(dispatch_body);
 
     // The code reference is private to Function, its two constructors and the
     // dispatch local. Reject new exposure through globals/imports/other types
