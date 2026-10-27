@@ -108,9 +108,9 @@ impl Helper {
             repr.add_params(&mut function, name);
         }
         let numeric = matches!(self.operation.as_str(), "$sub" | "$mul" | "$div");
-        let dynamic_arithmetic = matches!(self.operation.as_str(), "$add" | "$sub" | "$mul");
-        let guaranteed_number = numeric
-            && (self.operation == "$div" || self.inputs.contains(&Repr::Number));
+        let dynamic_arithmetic =
+            matches!(self.operation.as_str(), "$add" | "$sub" | "$mul" | "$div");
+        let guaranteed_number = numeric && self.inputs.contains(&Repr::Number);
         assert!(!self.split_result || dynamic_arithmetic);
         function.results = if self.split_result {
             vec![T::F64, T::Anyref]

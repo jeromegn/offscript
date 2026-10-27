@@ -129,6 +129,7 @@
         "BigInt wrapper objects, prototype value methods and radix 2–36 formatting with shared immutable limbs",
         "BigInt addition and prefix/postfix numeric updates with ordered coercion",
         "BigInt subtraction and multiplication with signed arbitrary-precision arithmetic and numeric fast paths",
+        "BigInt division and remainder with truncation toward zero and mixed-type errors",
         "Number toString receiver, radix validation and safe integer radix formatting",
         "BigInt zero is falsy and nonzero BigInts are truthy",
         "nondecimal binary64 shortest-round-trip formatting using bounded Wasm integer intervals",

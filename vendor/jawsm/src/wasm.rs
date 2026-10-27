@@ -11075,6 +11075,146 @@ pub fn generate_module() -> WatModule {
             return BigInt { negative: negative, digits: result };
         }
 
+        // Restoring division over immutable base-2^24 operands. Scratch space
+        // is proportional to the input sizes and allocated once per operation;
+        // the inner loop never creates per-bit arrays or BigInt wrappers.
+        fn fs_bigint_divmod(left: BigInt, right: BigInt, remainder_only: i32) -> BigInt {
+            let dividend: I32Array = left.digits;
+            let divisor: I32Array = right.digits;
+            let dividend_len: i32 = len!(dividend);
+            let original_dividend_len: i32 = dividend_len;
+            let divisor_len: i32 = len!(divisor);
+            while dividend_len > 0 {
+                if dividend[dividend_len - 1] != 0 { break; }
+                dividend_len -= 1;
+            }
+            while divisor_len > 0 {
+                if divisor[divisor_len - 1] != 0 { break; }
+                divisor_len -= 1;
+            }
+            if divisor_len == 0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt division by zero")));
+            }
+            if dividend_len == 0 { return fs_zero_bigint; }
+            if dividend_len != len!(dividend) {
+                let normalized: I32Array = [0; dividend_len];
+                array_copy(I32Array, I32Array, normalized, 0, dividend, 0, dividend_len);
+                dividend = normalized;
+            }
+            if divisor_len == 1 && divisor[0] == 1 {
+                if remainder_only != 0 { return fs_zero_bigint; }
+                let negative: i32 = left.negative ^ right.negative;
+                if negative == left.negative && original_dividend_len == dividend_len { return left; }
+                return BigInt { negative: negative, digits: dividend };
+            }
+            let top: i32 = dividend_len - 1;
+            while dividend[top] == 0 { top -= 1; }
+            if top > 89478484 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            let highest_bits: i32 = 0;
+            let highest: i32 = dividend[top];
+            while highest > 0 { highest_bits += 1; highest = highest >> 1; }
+            let bit_count: i32 = top * 24 + highest_bits;
+            if divisor_len > dividend_len {
+                if remainder_only != 0 { return BigInt { negative: left.negative, digits: dividend }; }
+                return fs_zero_bigint;
+            }
+            let quotient_capacity: i32 = dividend_len - divisor_len + 1;
+            // Remainder never writes a quotient; reuse the canonical empty
+            // digits instead of allocating even an empty scratch array.
+            let quotient: I32Array = fs_zero_bigint.digits;
+            if remainder_only == 0 { quotient = [0; quotient_capacity]; }
+            let remainder_size: i64 = (divisor_len as i64) + 1;
+            if remainder_size > (2147483647 as i64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("BigInt is too large")));
+            }
+            let remainder: I32Array = [0; remainder_size as i32];
+            let remainder_len: i32 = 0;
+            let bit: i32 = bit_count;
+            while bit > 0 {
+                bit -= 1;
+                let source_limb: i32 = bit / 24;
+                let source_bit: i32 = bit % 24;
+                let carry: i32 = (dividend[source_limb] >> source_bit) & 1;
+                let i: i32 = 0;
+                while i < remainder_len {
+                    let shifted: i32 = (remainder[i] << 1) | carry;
+                    remainder[i] = shifted & 0xffffff;
+                    carry = shifted >> 24;
+                    i += 1;
+                }
+                if carry != 0 || remainder_len == 0 {
+                    remainder[remainder_len] = carry;
+                    remainder_len += 1;
+                }
+                let order: i32 = 0;
+                if remainder_len > divisor_len { order = 1; }
+                else if remainder_len == divisor_len {
+                    let j: i32 = divisor_len;
+                    while j > 0 {
+                        j -= 1;
+                        if remainder[j] < divisor[j] { order = -1; break; }
+                        if remainder[j] > divisor[j] { order = 1; break; }
+                    }
+                } else { order = -1; }
+                if order >= 0 {
+                    let borrow: i32 = 0;
+                    let k: i32 = 0;
+                    while k < divisor_len {
+                        let value: i32 = remainder[k] - divisor[k] - borrow;
+                        borrow = 0;
+                        if value < 0 { remainder[k] = value + 0x1000000; borrow = 1; }
+                        else { remainder[k] = value; }
+                        k += 1;
+                    }
+                    if remainder_len > divisor_len {
+                        remainder[divisor_len] = remainder[divisor_len] - borrow;
+                    }
+                    let used: i32 = remainder_len;
+                    while used > 0 {
+                        if remainder[used - 1] != 0 { break; }
+                        used -= 1;
+                    }
+                    remainder_len = used;
+                    if remainder_only == 0 {
+                        let quotient_limb: i32 = bit / 24;
+                        let quotient_bit: i32 = bit % 24;
+                        quotient[quotient_limb] = quotient[quotient_limb] | (1 << quotient_bit);
+                    }
+                }
+            }
+            if remainder_only != 0 {
+                if remainder_len == 0 { return fs_zero_bigint; }
+                if remainder_len == 1 {
+                    if remainder[0] == 0 { return fs_zero_bigint; }
+                }
+                let trimmed: I32Array = [0; remainder_len];
+                array_copy(I32Array, I32Array, trimmed, 0, remainder, 0, remainder_len);
+                return BigInt { negative: left.negative, digits: trimmed };
+            }
+            let quotient_len: i32 = quotient_capacity;
+            while quotient_len > 0 {
+                if quotient[quotient_len - 1] != 0 { break; }
+                quotient_len -= 1;
+            }
+            if quotient_len == 0 { return fs_zero_bigint; }
+            if quotient_len != quotient_capacity {
+                let trimmed: I32Array = [0; quotient_len];
+                array_copy(I32Array, I32Array, trimmed, 0, quotient, 0, quotient_len);
+                quotient = trimmed;
+            }
+            return BigInt { negative: left.negative ^ right.negative, digits: quotient };
+        }
+
+        fn fs_bigint_div(left: BigInt, right: BigInt) -> BigInt {
+            return fs_bigint_divmod(left, right, 0);
+        }
+
+        fn fs_bigint_rem(left: BigInt, right: BigInt) -> BigInt {
+            return fs_bigint_divmod(left, right, 1);
+        }
+
         fn add(arg1: anyref, arg2: anyref) -> anyref {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 return new_number((arg1 as Number).value + (arg2 as Number).value);
@@ -11117,8 +11257,10 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
                 let result: f64 = (arg1 as Number).value / (arg2 as Number).value;
                 return new_number(result);
+            } else if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return fs_bigint_div(arg1 as BigInt, arg2 as BigInt);
             } else if ref_test!(arg1, BigInt) || ref_test!(arg2, BigInt) {
-                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Not yet implemented: BigInt div"));
+                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for division, use explicit conversion"));
                 throw!(JSException, error);
             }
 
@@ -11194,7 +11336,10 @@ pub fn generate_module() -> WatModule {
                 if dividend < 0.0 { remaining = -remaining; }
                 return new_number(remaining);
             }
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("BigInt remainder is not implemented")));
+            if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return fs_bigint_rem(arg1 as BigInt, arg2 as BigInt);
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for remainder, use explicit conversion")));
         }
 
         fn strict_not_equal(arg1: anyref, arg2: anyref) -> i31ref {
