@@ -12449,6 +12449,33 @@
         "pass": 10
       },
       "files_all_variants_pass": 5
+    },
+    {
+      "id": "adb8484af9bcadda45ade7f79c63b1b6e1db9801e5e78fee0dc421250fd176e9",
+      "label": "Labeled control flow with generator completion",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T21:05:46.755483+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b0ef841a39570b7a7bd05784f921a989f4bc1a45577c0f3a1b4478ceeeb27630",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-generator-label-after",
+      "binary_sha256": "f27baf30c4ab85f921a3866eeaed700efe42d36bd6e45d70645a24a279289e74",
+      "result_integrity": "sha256",
+      "files": 9,
+      "variants": 18,
+      "statuses": {
+        "pass": 18
+      },
+      "positive": {
+        "pass": 16
+      },
+      "files_all_variants_pass": 9
     }
   ]
 }

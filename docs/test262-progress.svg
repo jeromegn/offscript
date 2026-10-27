@@ -2250,18 +2250,21 @@
 <circle cx="120.0" cy="49658.88888888889" r="5" fill="#34d399"><title>Labeled control flow before: 2/18; introducing commit 9b33bc993e; measured checkpoint</title></circle>
 <text x="120.0" y="49646.88888888889" font-size="13" text-anchor="middle">2</text>
 <text x="120.0" y="49700" font-size="12" text-anchor="middle">Labeled control flow before</text>
-<circle cx="1000.0" cy="49562.22222222222" r="5" fill="#34d399"><title>Labeled control flow; generator issue remains: 14/18; introducing commit 9b33bc993e; measured checkpoint</title></circle>
-<text x="1000.0" y="49550.22222222222" font-size="13" text-anchor="middle">14</text>
-<text x="1000.0" y="49700" font-size="12" text-anchor="middle">Labeled control flow; generator issue remains</text>
-<polyline points="120.0,49658.88888888889 1000.0,49562.22222222222" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="560.0" cy="49562.22222222222" r="5" fill="#34d399"><title>Labeled control flow; generator issue remains: 14/18; introducing commit 9b33bc993e; measured checkpoint</title></circle>
+<text x="560.0" y="49550.22222222222" font-size="13" text-anchor="middle">14</text>
+<text x="560.0" y="49700" font-size="12" text-anchor="middle">Labeled control flow; generator issue remains</text>
+<circle cx="1000.0" cy="49530.0" r="5" fill="#34d399"><title>Labeled control flow with generator completion: 18/18; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="49518.0" font-size="13" text-anchor="middle">18</text>
+<text x="1000.0" y="49700" font-size="12" text-anchor="middle">Labeled control flow with generator completion</text>
+<polyline points="120.0,49658.88888888889 560.0,49562.22222222222 1000.0,49530.0" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="49765" font-size="16">10 variants · structured · timeout 20s</text>
 <path d="M 90 49790 V 49935 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="49939.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="49794.0" font-size="12" text-anchor="end">10</text>
-<circle cx="120.0" cy="49935.0" r="5" fill="#34d399"><title>Math.f16round before: 0/10; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="49935.0" r="5" fill="#34d399"><title>Math.f16round before: 0/10; introducing commit 32a8291064; measured checkpoint</title></circle>
 <text x="120.0" y="49923.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="49960" font-size="12" text-anchor="middle">Math.f16round before</text>
-<circle cx="1000.0" cy="49790.0" r="5" fill="#34d399"><title>Math.f16round exact half rounding: 10/10; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="49790.0" r="5" fill="#34d399"><title>Math.f16round exact half rounding: 10/10; introducing commit 32a8291064; measured checkpoint</title></circle>
 <text x="1000.0" y="49778.0" font-size="13" text-anchor="middle">10</text>
 <text x="1000.0" y="49960" font-size="12" text-anchor="middle">Math.f16round exact half rounding</text>
 <polyline points="120.0,49935.0 1000.0,49790.0" fill="none" stroke="#34d399" stroke-width="2"/>

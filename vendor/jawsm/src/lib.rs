@@ -92,6 +92,9 @@ fn drop_if_no_use(mut instructions: InstructionsList, will_use_return: bool) -> 
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
+    /// Whether the function currently being translated can be suspended at
+    /// `yield` or `await`, requiring constructor temporaries to be snapshot-safe.
+    suspending_function_stack: Vec<bool>,
     pub interner: Interner,
     pub functions: HashMap<String, String>,
     pub init_code: Vec<String>,
@@ -141,6 +144,7 @@ impl WasmTranslator {
         Self {
             module,
             function_stack: vec![function],
+            suspending_function_stack: Vec::new(),
             interner,
             functions: HashMap::new(),
             init_code: Vec::new(),
@@ -863,6 +867,7 @@ impl WasmTranslator {
         self.translated_functions.push(function_name.clone());
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
+        self.suspending_function_stack.push(!ordinary);
 
         self.current_function().add_param(
             "$parentScope".to_string(),
@@ -1020,6 +1025,7 @@ impl WasmTranslator {
         self.current_function()
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
 
+        self.suspending_function_stack.pop();
         self.exit_function();
         self.strict = enclosing_strict;
 
@@ -3083,9 +3089,17 @@ impl WasmTranslator {
     }
 
     fn translate_new(&mut self, new: &New, will_use_return: bool) -> InstructionsList {
+        let is_suspending_function = self
+            .suspending_function_stack
+            .last()
+            .copied()
+            .unwrap_or(false);
         let new_instance = self.current_function().add_local(
             "$new_instance",
-            WasmType::Ref("$Object".into(), Nullable::False),
+            WasmType::Ref(
+                "$Object".into(),
+                if is_suspending_function { Nullable::True } else { Nullable::False },
+            ),
         );
         let metadata = self.current_function().add_local(
             "$metadata",
@@ -3099,6 +3113,11 @@ impl WasmTranslator {
             WasmType::Ref("$Function".to_string(), Nullable::True),
         );
 
+        let instance_ref_cast = if is_suspending_function {
+            vec![W::ref_cast(WasmType::r#ref("$Object"))]
+        } else {
+            vec![]
+        };
         let prototype_instructions = vec![
             W::call("$fs_require_constructor"),
             W::local_tee(&constructor),
@@ -3107,6 +3126,7 @@ impl WasmTranslator {
             W::local_set(&prototype_local),
             // Inherited methods must be visible while the constructor runs.
             W::local_get(&new_instance),
+            ..instance_ref_cast.clone(),
             W::local_get(&prototype_local),
             W::call("$initialize_instance_prototype"),
             W::local_get(&constructor),
@@ -3125,6 +3145,7 @@ impl WasmTranslator {
                 true,
             ),
             W::local_get(&new_instance),
+            ..instance_ref_cast,
             W::call("$constructor_result"),
         ];
 

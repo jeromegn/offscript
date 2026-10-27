@@ -8617,8 +8617,26 @@ pub fn generate_module() -> WatModule {
             let generator: Generator = this as Generator;
 
             let callback: Function = generator.next_callback;
-
-            let generator_result: GeneratorResult = call_function(callback, null, arguments, null) as GeneratorResult;
+            // Wasm requires a non-nullable reference local to be initialized
+            // along every control-flow path; the catch arm throws, but the
+            // validator does not infer that assignment inside `try` is
+            // definite. Keep a nullable temporary and cast after normal exit.
+            let mut maybe_generator_result: Nullable<GeneratorResult> = null;
+            try {
+                maybe_generator_result = call_function(callback, null, arguments, null) as GeneratorResult;
+            } catch(JSException, exception: anyref) {
+                // An abrupt completion from the generator body completes the
+                // generator, even though the exception still propagates to
+                // the caller. Preserve the error for this call and route later
+                // next() calls through the completed-state callback.
+                generator.next_callback = new_function(
+                    global_scope as Scope,
+                    empty_generator_callback,
+                    null,
+                );
+                throw!(JSException, exception);
+            }
+            let generator_result: GeneratorResult = maybe_generator_result as GeneratorResult;
 
             let result: Object = create_object();
 
