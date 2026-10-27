@@ -123,7 +123,8 @@
         "Math.imul and Math.clz32 with ordered 32-bit conversion",
         "Math.min and Math.max builtin metadata and constructor rejection with unboxed Wasm folding",
         "String.slice, charAt and charCodeAt coercion and UTF-16 metadata",
-        "String.isWellFormed and toWellFormed UTF-16 surrogate handling"
+        "String.isWellFormed and toWellFormed UTF-16 surrogate handling",
+        "String.fromCodePoint with ordered numeric coercion and surrogate encoding"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

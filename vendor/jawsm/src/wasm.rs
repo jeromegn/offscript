@@ -5405,6 +5405,57 @@ pub fn generate_module() -> WatModule {
             return create_string_from_array(data);
         }
 
+        fn fs_code_point(argument: anyref) -> i32 {
+            let value: f64 = ToNumber(argument).value;
+            if value != value || value < 0.0 || value > 1114111.0 || trunc!(value) != value {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid code point")));
+            }
+            return value as i32;
+        }
+
+        fn String_fromCodePoint(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let count: i32 = len!(arguments);
+            if count == 0 { return new_static_string(data!(""), 0); }
+            if count == 1 {
+                let code: i32 = fs_code_point(arguments[0]);
+                if code <= 0xffff { return create_string_from_array([code]); }
+                code -= 0x10000;
+                return create_string_from_array([0xd800 + (code >> 10), 0xdc00 + (code & 1023)]);
+            }
+            // Coerce each argument exactly once, in order. BMP-only strings use
+            // this array directly; supplementary code points need an exact-sized
+            // final UTF-16 array after all observable conversions succeed.
+            let codes: I32Array = [0; count];
+            let extra: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                let code: i32 = fs_code_point(arguments[i]);
+                codes[i] = code;
+                if code > 0xffff { extra += 1; }
+                i += 1;
+            }
+            if extra == 0 { return create_string_from_array(codes); }
+            if extra > 2147483647 - count {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String is too long")));
+            }
+            let output: I32Array = [0; count + extra];
+            i = 0;
+            let offset: i32 = 0;
+            while i < count {
+                let code: i32 = codes[i];
+                if code <= 0xffff { output[offset] = code; offset += 1; }
+                else {
+                    code -= 0x10000;
+                    output[offset] = 0xd800 + (code >> 10);
+                    output[offset + 1] = 0xdc00 + (code & 1023);
+                    offset += 2;
+                }
+                i += 1;
+            }
+            return create_string_from_array(output);
+        }
+
         fn fs_string_wrapper_value(value: anyref) -> anyref {
             if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
             if ref_test!(value, Object) {
@@ -11078,6 +11129,10 @@ pub fn generate_module() -> WatModule {
             set_property(string_constructor, data!("prototype"), create_bare_property(global_string_prototype));
             set_property(string_constructor, data!("fromCharCode"),
                 create_property_function(global_scope as Scope, String_fromCharCode, null));
+            set_property(string_constructor, data!("fromCodePoint"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_fromCodePoint, null), data!("fromCodePoint"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             let error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(global_object_prototype), null) as Object;
             set_property_value(error_prototype, data!("constructor"), error_constructor);
