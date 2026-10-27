@@ -721,6 +721,11 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            set_property(object, data!("toLocaleString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_toLocaleString, null), data!("toLocaleString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(object, data!("hasOwnProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwnProperty, null), data!("hasOwnProperty"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1511,6 +1516,17 @@ pub fn generate_module() -> WatModule {
             array_copy(I32Array, I32Array, result_data, 8, tag_string.data, 0, tag_string.length);
             result_data[result_length - 1] = 93;
             return String { data: result_data, length: result_length };
+        }
+
+        fn Object_toLocaleString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            // Invoke performs GetV for primitive receivers, then calls the
+            // retrieved method with the original this value.
+            let method: anyref = get_property_value(this, data!("toString"));
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("toString is not callable")));
+            }
+            return call_function(method as Function, this, create_arguments_0(), null);
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {

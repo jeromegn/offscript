@@ -14152,7 +14152,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "63e064c21f95fb0314bad6ef01c0d51392b25c89",
     "source_commit": "f24be2c9ca76f20e496b2c068635e5568669123f"
   },
   {
@@ -14183,6 +14183,66 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 21,
+    "introducing_commit": "63e064c21f95fb0314bad6ef01c0d51392b25c89",
+    "source_commit": "63e064c21f95fb0314bad6ef01c0d51392b25c89"
+  },
+  {
+    "id": "2717b65be1bc7a26ae490923419e05d3510860b6283e86565c7d9a8f91cd15d5",
+    "label": "Object.toLocaleString baseline",
+    "reference_only": false,
+    "source_revision": "63e064c21f95fb0314bad6ef01c0d51392b25c89",
+    "recorded_utc": "2026-10-27T22:41:46.270247+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3a3f6ab5c1e45d319ade0e2e2f154df7e870be09db2c50ab30e017e070b4553e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-to-locale-string-baseline",
+    "binary_sha256": "43be4ffa3abb44f73b435919cb24e6775d2defb260f297542bb97b3c4a5fdca7",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 22,
+    "statuses": {
+      "runtime-failure": 16,
+      "pass": 6
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 16
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "63e064c21f95fb0314bad6ef01c0d51392b25c89"
+  },
+  {
+    "id": "6b726d2ce2fcc3cf4b42a61cf2ffec6a6f7208a2fa3a89a4e79a2e7351b08a60",
+    "label": "Object.toLocaleString",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T22:41:48.215371+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3a3f6ab5c1e45d319ade0e2e2f154df7e870be09db2c50ab30e017e070b4553e",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-to-locale-string-v2-after",
+    "binary_sha256": "f3e383fbee259c938d4cdf8254264a07f3b120ec2c9918c9018502f6b2227797",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 22,
+    "statuses": {
+      "pass": 22
+    },
+    "positive": {
+      "pass": 22
+    },
+    "files_all_variants_pass": 12,
     "introducing_commit": null,
     "source_commit": null
   }
