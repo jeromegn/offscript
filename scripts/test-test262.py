@@ -48,6 +48,15 @@ class RunnerTests(unittest.TestCase):
         value.update(phase='compile',status='error')
         self.assertEqual(r.classify_structured(process('compile', stdout=json.dumps(value)), e), 'compiler-failure')
 
+    def test_invalid_wasm_from_execute_is_a_compiler_failure(self):
+        value = {'protocol': 1, 'phase': 'compile', 'status': 'error',
+                 'error_type': None, 'diagnostic': 'WebAssembly validation failed', 'stdout': ''}
+        result = process('execute', stdout=json.dumps(value))
+        self.assertEqual(r.classify_structured(result, entry()), 'compiler-failure')
+        self.assertEqual(r.classify_structured(result, entry(negative={'phase': 'runtime', 'type': 'TypeError'})), 'compiler-failure')
+        value['status'] = 'pass'
+        self.assertEqual(r.classify_structured(process('execute', stdout=json.dumps(value)), entry()), 'adapter-protocol-failure')
+
     def test_shards_partition_files_without_splitting_modes(self):
         entries = [{'path': f'language/{i}.js', 'variants': ['sloppy', 'strict']} for i in range(101)]
         shards = [r.shard(entries, i, 7) for i in range(7)]

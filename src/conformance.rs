@@ -215,7 +215,18 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
     config.gc_heap_initial_size(2 * 1024 * 1024);
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let engine = Engine::new(&config).map_err(convert)?;
-    let module = Module::new(&engine, wasm).map_err(convert)?;
+    // Backend output can be syntactically valid Wasm but fail validation or
+    // native compilation. Preserve that distinction in the protocol instead
+    // of exiting without an outcome and hiding the compiler failure as an
+    // adapter failure.
+    let module = match Module::new(&engine, wasm) {
+        Ok(module) => module,
+        Err(error) => {
+            let mut outcome = Outcome::new("compile", "error");
+            outcome.diagnostic = Some(format!("{error:#}"));
+            return Ok(outcome);
+        }
+    };
     let mut store = Store::new(&engine, crate::host::Host::default());
     let instance = crate::host::linker(&engine)
         .map_err(convert)?

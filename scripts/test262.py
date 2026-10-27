@@ -409,8 +409,10 @@ def classify_structured(step, entry):
         return 'adapter-protocol-failure'
     negative = entry.get('negative')
     phase, status = value['phase'], value['status']
-    allowed = {'parse', 'compile', 'harness'} if step['phase'] == 'compile' else {'initialization', 'harness', 'runtime'}
+    allowed = {'parse', 'compile', 'harness'} if step['phase'] == 'compile' else {'compile', 'initialization', 'harness', 'runtime'}
     if phase not in allowed:
+        return 'adapter-protocol-failure'
+    if step['phase'] != 'compile' and phase == 'compile' and status != 'error':
         return 'adapter-protocol-failure'
     if status == 'throw':
         if negative and phase == negative['phase']:

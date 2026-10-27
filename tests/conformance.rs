@@ -100,6 +100,20 @@ fn raw_syntax_errors_are_observed_without_prefixes() {
 }
 
 #[test]
+fn invalid_generated_wasm_is_reported_as_a_compiler_error() {
+    // The Wasm is syntactically valid but its function cannot satisfy the
+    // declared return type, matching invalid output from the JS compiler.
+    let wasm = wat::parse_str("(module (func (result i32)))").unwrap();
+    let outcome = conformance::execute(&wasm).unwrap();
+    assert_eq!(
+        (outcome.phase.as_str(), outcome.status.as_str()),
+        ("compile", "error")
+    );
+    assert_eq!(outcome.error_type, None);
+    assert!(outcome.diagnostic.is_some());
+}
+
+#[test]
 fn restricted_global_property_rejects_lexical_declaration() {
     let result = run("let undefined;", "");
     assert_eq!(result.status, "throw");
