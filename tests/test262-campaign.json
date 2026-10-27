@@ -171,6 +171,7 @@
         "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",
         "synchronous for-of IteratorClose on abrupt completion, with original throw precedence",
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",
+        "dense Array own-key enumeration and prototype shadowing in for-in; iteration snapshots keys",
         "cache synchronous iterator next method once per for-of iterator",
         "iterator done conversion through shared JavaScript truthiness including NaN and BigInt zero",
         "Array.isArray builtin metadata and intrinsic Array.prototype identity",

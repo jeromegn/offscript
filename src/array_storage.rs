@@ -72,6 +72,95 @@ fn capacity_preserves_aliases_holes_clones_rest_apply_and_reentrant_join() {
 }
 
 #[test]
+fn array_key_enumeration_scales_with_output_without_number_boxes() {
+    let (mut store, instance) = instance(
+        r#"
+        (global $enum_allocation_array (mut (ref null $Array)) (ref.null $Array))
+        (func (export "enum_allocation_setup") (param $size i32)
+            local.get $size call $create_array global.set $enum_allocation_array
+            global.get $enum_allocation_array ref.as_non_null struct.get $Array $array
+            i32.const 0 i32.const 1 ref.i31 local.get $size array.fill $AnyrefArray)
+        (func (export "enum_allocation_keys")
+            global.get $global_scope ref.as_non_null ref.null any
+            global.get $enum_allocation_array ref.as_non_null call $create_arguments_1
+            ref.null any call $Object_keys drop)
+        "#,
+        true,
+    );
+    let setup = instance
+        .get_typed_func::<i32, ()>(&mut store, "enum_allocation_setup")
+        .unwrap();
+    let enumerate = instance
+        .get_typed_func::<(), ()>(&mut store, "enum_allocation_keys")
+        .unwrap();
+    let allocation_count = instance
+        .get_global(&mut store, "ferroscript.allocations")
+        .unwrap();
+    let number_count = instance
+        .get_global(&mut store, "ferroscript.number_allocations")
+        .unwrap();
+
+    for size in [0, 8, 1024] {
+        setup.call(&mut store, size).unwrap();
+        let allocations_before = allocation_count.get(&mut store).i64().unwrap();
+        let numbers_before = number_count.get(&mut store).i64().unwrap();
+        enumerate.call(&mut store, ()).unwrap();
+        let allocations = allocation_count.get(&mut store).i64().unwrap() - allocations_before;
+        let numbers = number_count.get(&mut store).i64().unwrap() - numbers_before;
+        eprintln!(
+            "Object.keys(Array({size})): {allocations} GC allocations, {numbers} Number boxes"
+        );
+        assert_eq!(
+            numbers, 0,
+            "enumerating integer keys must not box Number values"
+        );
+    }
+}
+
+#[test]
+fn for_in_allocation_counts_cover_dense_arrays_and_enumerable_prototypes() {
+    for (size, with_prototype) in [(8, false), (1024, false), (8, true), (1024, true)] {
+        let source = format!(
+            r#"
+              var values=[];
+              for(var i=0;i<{size};i++)values[i]=i;
+              if({with_prototype}){{
+                var proto=Object.create(Array.prototype);proto.extra=1;
+                Object.setPrototypeOf(values,proto);Object.freeze(values);
+              }}
+              var count=0;
+              for(var repeat=0;repeat<4;repeat++)for(var key in values)count++;
+              print(count);
+            "#
+        );
+        let artifact = crate::compile_javascript(&source).unwrap();
+        let wat = crate::benchmark::instrument_allocations(&artifact.wat);
+        let engine = crate::host::engine(false).unwrap();
+        let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+        let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        let allocations = instance
+            .get_global(&mut store, "ferroscript.allocations")
+            .unwrap()
+            .get(&mut store)
+            .i64()
+            .unwrap();
+        let numbers = instance
+            .get_global(&mut store, "ferroscript.number_allocations")
+            .unwrap()
+            .get(&mut store)
+            .i64()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(store.into_data().stdout).unwrap(),
+            format!("{}\n", 4 * (size + i32::from(with_prototype)))
+        );
+        eprintln!(
+            "for-in size={size}, enumerable_prototype={with_prototype}: {allocations} GC allocations, {numbers} Number boxes"
+        );
+    }
+}
+
+#[test]
 fn empty_arrays_share_only_unwritable_backing_storage() {
     let (mut store, instance) = instance(
         r#"
@@ -106,9 +195,10 @@ fn empty_arrays_share_only_unwritable_backing_storage() {
     let before = store.gc_heap_allocated_bytes();
     call(&mut store, &instance, "populate");
     store.gc(None).unwrap();
-    // Wasmtime 50: each fresh JS Array wrapper is 32 bytes. No per-array
-    // empty backing survives, and distinct wrappers preserve identity.
-    assert_eq!(store.gc_heap_allocated_bytes() - before, 1000 * 32);
+    // Wasmtime 50's copying collector uses a 16-byte header and 16-byte
+    // alignment. Five four-byte Array fields therefore occupy 48 bytes per
+    // wrapper. No per-array empty backing survives, and wrappers are distinct.
+    assert_eq!(store.gc_heap_allocated_bytes() - before, 1000 * 48);
     call(&mut store, &instance, "verify");
 }
 

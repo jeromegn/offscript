@@ -53,11 +53,16 @@ pub fn generate_module() -> WatModule {
 
 
         type I32Array = [mut i32];
+        type I64Array = [mut i64];
         struct String {
             data: mut I32Array,
             length: mut i32
         }
         type StringArray = [mut Nullable<String>];
+        struct ForInSeen {
+            keys: mut StringArray,
+            size: mut i32,
+        }
 
         struct StaticString {
             offset: i32,
@@ -360,6 +365,7 @@ pub fn generate_module() -> WatModule {
         static fs_empty_symbol_entries: SymPropertyEntriesArray = [];
         static fs_empty_interned_strings: InternedStringArray = [];
         static fs_empty_property_entries: PropertyEntriesArray = [];
+        static fs_empty_string_array: StringArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
         // JS Array wrappers remain distinct; fixed-length empty storage has no
@@ -8481,7 +8487,24 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_enumerable_property_names(target: anyref) -> StringArray {
-            return get_property_names(target, 0, PROPERTY_ENUMERABLE);
+            // The common case has no enumerable properties anywhere above the
+            // receiver. Avoid a per-key shadow set for dense arrays and plain
+            // objects in that case.
+            if !fs_has_enumerable_prototype(target) {
+                return get_own_enumerable_property_names(target);
+            }
+            let seen: ForInSeen = fs_for_in_seen_new();
+            return fs_for_in_property_names(target, seen);
+        }
+
+        fn fs_has_enumerable_prototype(target: anyref) -> i32 {
+            let parent: anyref = get_own_prototype(target);
+            while !ref_test!(parent, null) {
+                let parent_names: StringArray = get_own_enumerable_property_names(parent);
+                if len!(parent_names) != 0 { return 1; }
+                parent = get_own_prototype(parent);
+            }
+            return 0;
         }
 
         fn get_own_enumerable_property_names(target: anyref) -> StringArray {
@@ -8493,6 +8516,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_names(target: anyref, own: i32, flags: i32) -> StringArray {
+            if ref_test!(target, Array) {
+                return fs_array_property_names(target as Array, own, flags);
+            }
             if ref_test!(target, Object) {
                 let inner: anyref = (target as Object).value;
                 if !ref_test!(inner, null) && (ref_test!(inner, String) || ref_test!(inner, StaticString)) {
@@ -8528,6 +8554,298 @@ pub fn generate_module() -> WatModule {
                 return names;
             }
             return fs_ordinary_property_names(target, own, flags);
+        }
+
+        // for-in visits each string key once across the prototype chain. A
+        // non-enumerable own property still shadows an enumerable inherited
+        // property, so record every own name before deciding whether to emit
+        // it. The transient map lives only for this enumeration.
+        fn fs_for_in_property_names(target: anyref, seen: ForInSeen) -> StringArray {
+            if ref_test!(target, null) { return []; }
+            let all: StringArray = get_property_names(target, 1, 0);
+            let own: StringArray = [null; len!(all)];
+            let own_count: i32 = 0;
+            let i: i32 = 0;
+            while i < len!(all) {
+                let key: String = all[i] as String;
+                if !fs_for_in_seen_add(seen, key) {
+                    if fs_is_own_enumerable_string(target, key) {
+                        own[own_count] = key;
+                        own_count += 1;
+                    }
+                }
+                i += 1;
+            }
+            let parent: anyref = get_own_prototype(target);
+            let inherited: StringArray = [];
+            if !ref_test!(parent, null) {
+                inherited = fs_for_in_property_names(parent, seen);
+            }
+            let total: i64 = (own_count as i64) + (len!(inherited) as i64);
+            if total > (2147483647 as i64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
+            }
+            let names: StringArray = [null; total as i32];
+            i = 0;
+            while i < own_count { names[i] = own[i]; i += 1; }
+            let j: i32 = 0;
+            while j < len!(inherited) { names[i] = inherited[j]; i += 1; j += 1; }
+            return names;
+        }
+
+        fn fs_is_own_enumerable_string(target: anyref, key: String) -> i32 {
+            // Dense slots are always enumerable, even after freeze/seal. Check
+            // them before descriptor lookup: frozen dense slots synthesize a
+            // Property on reflective lookup, which would allocate once per
+            // key when for-in traverses an enumerable prototype chain.
+            if ref_test!(target, Array) {
+                let array: Array = target as Array;
+                let index: i64 = fs_array_index_key(key);
+                if index >= (0 as i64) && index < (array.length as i64) {
+                    if is_array_element_available(array, index as i32) { return 1; }
+                }
+            }
+            let property: Nullable<Property> = get_own_property_str(target, key);
+            if !ref_test!(property, null) {
+                return (property as Property).flags & PROPERTY_ENUMERABLE != 0;
+            }
+            if ref_test!(target, Array) {
+                let index: i64 = fs_array_index_key(key);
+                if index >= (0 as i64) && index < ((target as Array).length as i64) {
+                    return is_array_element_available(target as Array, index as i32);
+                }
+                return 0;
+            }
+            if fs_is_uint8array(target) {
+                let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                let index: i64 = fs_uint8array_index_key(key);
+                return fs_uint8array_valid_index(view, index);
+            }
+            if ref_test!(target, Object) {
+                let inner: anyref = (target as Object).value;
+                if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                    let index: i64 = fs_array_index_key(key);
+                    return index >= (0 as i64) && index < (fs_regex_string_length(inner) as i64);
+                }
+            }
+            return 0;
+        }
+
+        fn fs_for_in_seen_new() -> ForInSeen {
+            return ForInSeen { keys: [null; 16], size: 0 };
+        }
+
+        fn fs_for_in_seen_add(seen: ForInSeen, key: String) -> i32 {
+            let keys: StringArray = seen.keys;
+            if ((seen.size as i64) + 1) * 2 > (len!(keys) as i64) {
+                if len!(keys) >= (1073741824 as i32) {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
+                }
+                let grown: StringArray = [null; len!(keys) * 2];
+                let i: i32 = 0;
+                while i < len!(keys) {
+                    if !ref_test!(keys[i], null) {
+                        let slot: i32 = fs_for_in_seen_insert(grown, keys[i] as String);
+                        grown[slot] = keys[i];
+                    }
+                    i += 1;
+                }
+                seen.keys = grown;
+                keys = grown;
+            }
+            let at: i32 = fs_for_in_seen_insert(keys, key);
+            if ref_test!(keys[at], null) {
+                keys[at] = key;
+                seen.size = seen.size + 1;
+                return 0;
+            }
+            return 1;
+        }
+
+        fn fs_for_in_seen_insert(keys: StringArray, key: String) -> i32 {
+            let hash: i32 = -2128831035;
+            let data: I32Array = key.data;
+            let i: i32 = 0;
+            while i < key.length {
+                hash = (hash ^ data[i]) * 16777619;
+                i += 1;
+            }
+            let at: i32 = hash & (len!(keys) - 1);
+            while !ref_test!(keys[at], null) {
+                if are_strings_eq(keys[at] as String, key) { return at; }
+                at = (at + 1) & (len!(keys) - 1);
+            }
+            return at;
+        }
+
+        // Ordinary Array elements live in dense backing storage, separate from
+        // the named-property map. Reflect them here, where every reflected key
+        // necessarily needs a String, while keeping the Array representation
+        // compact until enumeration is requested. Exceptional indexed
+        // descriptors punch a hole in dense storage and remain in the map; we
+        // merge those indices into the ascending integer-key prefix.
+        fn fs_array_property_names(array: Array, own: i32, flags: i32) -> StringArray {
+            let ordinary: StringArray = fs_empty_string_array;
+            if !ref_test!(array.properties, null) {
+                ordinary = fs_ordinary_property_names(array, 1, flags);
+            }
+            let indexed_count: i32 = 0;
+            let ordinary_count: i32 = 0;
+            let i: i32 = 0;
+            while i < len!(ordinary) {
+                let key: String = ordinary[i] as String;
+                let property_index: i64 = fs_array_index_key(key);
+                if property_index >= (0 as i64) { indexed_count += 1; }
+                else { ordinary_count += 1; }
+                i += 1;
+            }
+            let index_values: Nullable<I64Array> = null;
+            if indexed_count > 0 {
+                index_values = [0; indexed_count];
+                let indices: I64Array = index_values as I64Array;
+                let index_at: i32 = 0;
+                i = 0;
+                while i < len!(ordinary) {
+                    let key: String = ordinary[i] as String;
+                    let property_index: i64 = fs_array_index_key(key);
+                    if property_index >= (0 as i64) {
+                        indices[index_at] = property_index;
+                        index_at += 1;
+                    }
+                    i += 1;
+                }
+                fs_sort_array_indices(indices, indexed_count);
+            }
+
+            let values: AnyrefArray = array.array;
+            let dense_length: i32 = array.length;
+            let result_count: i64 = 0;
+            let indexed_at: i32 = 0;
+            let index: i32 = 0;
+            while index < dense_length {
+                let present: i32 = !is_empty(values[index]);
+                let exceptional: i32 = 0;
+                if indexed_at < indexed_count {
+                    let indices: I64Array = index_values as I64Array;
+                    if indices[indexed_at] == (index as i64) { exceptional = 1; }
+                }
+                if present || exceptional { result_count += 1; }
+                if exceptional { indexed_at += 1; }
+                index += 1;
+            }
+            result_count += (indexed_count - indexed_at) as i64;
+            if flags == 0 { result_count += 1; } // own non-enumerable "length"
+            result_count += ordinary_count as i64;
+
+            let proto_names: StringArray = [];
+            if !own {
+                if !ref_test!(array.own_prototype, null) {
+                    proto_names = get_enumerable_property_names(array.own_prototype);
+                }
+            }
+            let output_count: i64 = result_count + (len!(proto_names) as i64);
+            if output_count > (2147483647 as i64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
+            }
+            let names: StringArray = [null; output_count as i32];
+            let out: i32 = 0;
+            indexed_at = 0;
+            index = 0;
+            while index < dense_length {
+                let present: i32 = !is_empty(values[index]);
+                let exceptional: i32 = 0;
+                if indexed_at < indexed_count {
+                    let indices: I64Array = index_values as I64Array;
+                    if indices[indexed_at] == (index as i64) { exceptional = 1; }
+                }
+                if present || exceptional {
+                    names[out] = fs_array_index_to_string(index as i64);
+                    out += 1;
+                }
+                if exceptional { indexed_at += 1; }
+                index += 1;
+            }
+            while indexed_at < indexed_count {
+                let indices: I64Array = index_values as I64Array;
+                names[out] = fs_array_index_to_string(indices[indexed_at]);
+                out += 1;
+                indexed_at += 1;
+            }
+            if flags == 0 {
+                names[out] = offset_to_string(data!("length"));
+                out += 1;
+            }
+            i = 0;
+            while i < len!(ordinary) {
+                let key: String = ordinary[i] as String;
+                if fs_array_index_key(key) < (0 as i64) {
+                    names[out] = key;
+                    out += 1;
+                }
+                i += 1;
+            }
+            i = 0;
+            while i < len!(proto_names) {
+                names[out] = proto_names[i];
+                out += 1;
+                i += 1;
+            }
+            return names;
+        }
+
+        fn fs_sort_array_indices(values: I64Array, count: i32) {
+            // In-place heap sort avoids quadratic insertion shifts when an
+            // array has many exceptional indexed descriptors.
+            let start: i32 = count / 2;
+            while start > 0 {
+                start -= 1;
+                fs_sift_array_indices(values, start, count);
+            }
+            let end: i32 = count;
+            while end > 1 {
+                end -= 1;
+                let first: i64 = values[0];
+                values[0] = values[end];
+                values[end] = first;
+                fs_sift_array_indices(values, 0, end);
+            }
+        }
+
+        fn fs_sift_array_indices(values: I64Array, start: i32, count: i32) {
+            let root: i32 = start;
+            while root < count / 2 {
+                let child: i32 = root * 2 + 1;
+                if child + 1 < count {
+                    if values[child] < values[child + 1] { child += 1; }
+                }
+                if values[root] >= values[child] { return; }
+                let value: i64 = values[root];
+                values[root] = values[child];
+                values[child] = value;
+                root = child;
+            }
+        }
+
+        fn fs_array_index_to_string(index: i64) -> String {
+            // Array indices are nonnegative integers. Write at most ten
+            // decimal digits directly into the final String backing array,
+            // avoiding Number objects and number_to_string_memory's scratch
+            // digit array.
+            let remaining: i64 = index;
+            let length: i32 = 1;
+            while remaining >= (10 as i64) {
+                remaining = remaining / (10 as i64);
+                length += 1;
+            }
+            let data: I32Array = [0; length];
+            let value: i64 = index;
+            let at: i32 = length;
+            while at > 0 {
+                at -= 1;
+                data[at] = ((value % (10 as i64)) as i32) + 48;
+                value = value / (10 as i64);
+            }
+            return String { data: data, length: length };
         }
 
         fn fs_ordinary_property_names(target: anyref, own: i32, flags: i32) -> StringArray {

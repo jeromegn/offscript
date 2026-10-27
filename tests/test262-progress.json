@@ -8344,6 +8344,68 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 3
+    },
+    {
+      "id": "846db42b55167818481a415c70d5de317329eae937a410b2fcfac8b94312f81c",
+      "label": "Array enumeration before",
+      "reference_only": false,
+      "source_revision": "f780e477e6b6d7cb51c5fa2ac80d2cb5265906a8",
+      "recorded_utc": "2026-10-27T04:18:23.784325+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cb50e3eff53cbf93daff4608b934522e46a4c0d1176f5a39c734bb23bf1bb4a0",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-enumeration-reports/representative-before",
+      "binary_sha256": "dc6441528310b7f6169c9c56d9cf3667543d605c50fc6ed15fde94a06f0b7ca6",
+      "result_integrity": "sha256",
+      "files": 25,
+      "variants": 50,
+      "statuses": {
+        "pass": 36,
+        "runtime-failure": 12,
+        "unsupported-compiler": 2
+      },
+      "positive": {
+        "pass": 36,
+        "runtime-failure": 12,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 18
+    },
+    {
+      "id": "c3b8aa65c52515d0c563c1ce56a157801288cf1902fa632d5a0060ee32a9e452",
+      "label": "Array enumeration after",
+      "reference_only": false,
+      "source_revision": "d6f3c9365d01d5b0f809e5be6fd4a62c1217f146",
+      "recorded_utc": "2026-10-27T04:18:23.839454+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "cb50e3eff53cbf93daff4608b934522e46a4c0d1176f5a39c734bb23bf1bb4a0",
+        "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-enumeration-reports/representative-after-fresh",
+      "binary_sha256": "e0b760bf9911b68756cd63a8f341db94b9055ab7a673648decb2e2208d0a844b",
+      "result_integrity": "sha256",
+      "files": 25,
+      "variants": 50,
+      "statuses": {
+        "pass": 44,
+        "runtime-failure": 4,
+        "unsupported-compiler": 2
+      },
+      "positive": {
+        "pass": 44,
+        "runtime-failure": 4,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 22
     }
   ]
 }
