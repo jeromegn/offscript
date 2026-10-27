@@ -160,6 +160,7 @@
         "Math.atan2 with ordered two-argument conversion, IEEE-754 special cases and builtin metadata",
         "Math.hypot with ordered conversion, scaled summation and infinity/NaN precedence",
         "Math.sin, cos, tan, asin, acos and atan with numeric coercion and builtin metadata",
+        "Math.expm1, log1p, sinh, cosh, tanh, asinh, acosh and atanh with numeric coercion, IEEE-754 edges and builtin metadata",
         "Math.exp with ordered numeric conversion and host exponential",
         "String.concat with ordered coercion and exact-size UTF-16 output",
         "Math.log, pow and random builtin metadata and constructor rejection",

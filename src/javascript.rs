@@ -27,6 +27,14 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("asin", "hostAsin", vec![T::F64], T::F64),
         ("acos", "hostAcos", vec![T::F64], T::F64),
         ("atan", "hostAtan", vec![T::F64], T::F64),
+        ("expm1", "hostExpm1", vec![T::F64], T::F64),
+        ("log1p", "hostLog1p", vec![T::F64], T::F64),
+        ("sinh", "hostSinh", vec![T::F64], T::F64),
+        ("cosh", "hostCosh", vec![T::F64], T::F64),
+        ("tanh", "hostTanh", vec![T::F64], T::F64),
+        ("asinh", "hostAsinh", vec![T::F64], T::F64),
+        ("acosh", "hostAcosh", vec![T::F64], T::F64),
+        ("atanh", "hostAtanh", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         (
             "format",
@@ -72,6 +80,14 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
                 | "asin"
                 | "acos"
                 | "atan"
+                | "expm1"
+                | "log1p"
+                | "sinh"
+                | "cosh"
+                | "tanh"
+                | "asinh"
+                | "acosh"
+                | "atanh"
                 | "pow"
         );
         if math_builtin {
@@ -504,6 +520,26 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
             value.atan()
         },
     )?;
+    macro_rules! host_unary_math {
+        ($name:literal, $method:ident) => {
+            linker.func_wrap(
+                "ferroscript:js",
+                $name,
+                |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+                    caller.data_mut().import_calls += 1;
+                    value.$method()
+                },
+            )?;
+        };
+    }
+    host_unary_math!("expm1", exp_m1);
+    host_unary_math!("log1p", ln_1p);
+    host_unary_math!("sinh", sinh);
+    host_unary_math!("cosh", cosh);
+    host_unary_math!("tanh", tanh);
+    host_unary_math!("asinh", asinh);
+    host_unary_math!("acosh", acosh);
+    host_unary_math!("atanh", atanh);
     linker.func_wrap(
         "ferroscript:js",
         "sqrt",
