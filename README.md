@@ -559,6 +559,21 @@ python3 scripts/test262-progress.py chart --output docs/test262-progress.svg
 python3 scripts/test262-progress.py chart --output target/test262-progress.svg
 ```
 
+For a longer conformance run, the dedicated `test262` Cargo profile optimizes
+Ferro and its dependencies while keeping the large generated JAWSM builder
+unoptimized. It produces the same kind of structured outcomes as the debug
+build but reduces per-test setup time:
+
+```sh
+RUSTC_WRAPPER= NIX_HARDENING_ENABLE='' scripts/cargo.sh build --profile test262 --bin ferroscript
+python3 scripts/test262.py --ferro target/test262/ferroscript --timeout 90 \
+  --sample-per-group 0 --output target/test262-full --jobs 2
+```
+
+The `test262` profile is independent of the normal debug and release profiles.
+On memory-constrained build hosts, use `CARGO_BUILD_JOBS=1`; this limits concurrent
+Rust compiler processes, not the `--jobs` used to execute Test262 variants.
+
 The generated JSON alongside the SVG includes the introducing commit for each
 measurement. Append-only measurements retain raw status counts and source/report
 identifiers. `--merge-results DIR...` combines disjoint completed shards after
@@ -573,8 +588,7 @@ and `ferroscript test262 run OUTPUT.wasm` for structured phase/outcome reporting
 Use `--adapter legacy` for older binaries. Runtime-negative and raw-negative tests
 are now measured by the structured path; module loading and advanced host hooks
 remain blocked until their implementation groups land. Never merge legacy and
-structured results into a single score. Performance work is deferred during this
-correctness campaign at the user's request.
+structured results into a single score.
 
 ## ECMAScript conformance baseline
 

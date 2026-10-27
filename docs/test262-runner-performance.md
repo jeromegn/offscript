@@ -1,0 +1,55 @@
+# Test262 runner setup cost
+
+The Test262 runner launches a compiler process for each supported variant and
+a separate execution process for each successfully compiled variant. The
+execution process compiles the generated module with Wasmtime before it can
+instantiate and run it. These are conformance measurements, not benchmarks of
+normal application throughput.
+
+On source revision `ca2e64a`, a sequential comparison used the same eight
+Test262 files (15 strict/sloppy variants), structured adapter, two workers and
+90-second per-phase timeouts. The ordinary `dev` build was compared with a
+`dev` build using `opt-level=2` for Ferro and dependencies, except JAWSM at
+`opt-level=0`. Both runs produced exactly the same structured outcomes: six
+passes and nine runtime failures. The selection is deliberately small; it does
+not establish a full-suite speedup or conformance rate.
+
+| Measurement | Ordinary `dev` | Optimized dependencies |
+| --- | ---: | ---: |
+| Runner elapsed time | 150.67 s | 22.21 s |
+| Median compile-process time | 5.981 s | 0.915 s |
+| Median execute-process time | 12.234 s | 1.366 s |
+| Median compile-process peak RSS | 91.6 MiB | 68.2 MiB |
+| Median execute-process peak RSS | 489.3 MiB | 468.1 MiB |
+
+The candidate was built with two Cargo jobs in an 8 GiB, no-swap cgroup. It
+took 5m49s, reached the limit, and recorded no cgroup OOM kills. This is a
+build-memory observation, separate from the per-process execution RSS above.
+The dedicated `test262` profile encodes the same package optimization settings.
+A clean build of that profile with one Cargo job completed in 11m48s, peaked at
+approximately 7.97 GiB in the cgroup and recorded no OOM kills. Repeating the
+same selection with that named profile took 22.27 seconds and produced the
+same structured outcomes. An 8 GB CI host must also accommodate its operating
+system, so this does not establish that the build fits there without further
+work. The ordinary `dev` and `release` profiles are unchanged.
+
+The matched reports used for the local comparison are
+`/data/ferro-test262-fast-ab-default` and
+`/data/ferro-test262-fast-ab-optimized`, with the named-profile repeat at
+`/data/ferro-test262-fast-ab-profile`. They include the exact selection,
+binary hashes, individual outcomes and process measurements. A fresh store and
+instance are still created for each test; this profile does not introduce
+cross-test state sharing.
+
+An instrumented run of four runnable variants from the named profile measured a
+median 1.278 seconds in Wasmtime's `Module::new`; engine creation, linker setup,
+instantiation and the guest call together took less than 0.6 milliseconds at
+their respective medians. Two additional parse-negative variants did not enter
+the executor. These stage timings identify the main cost on this small set;
+they do not prove that every test has the same distribution.
+
+On the 15-variant selection above, a same-binary comparison of Wasmtime's
+Cranelift `Speed` and `None` settings took 22.25 and 21.33 seconds respectively,
+with identical structured outcomes. The small observed difference does not
+justify changing the conformance engine's optimization setting without more
+evidence, especially for tests that execute substantial guest code.

@@ -73,5 +73,18 @@ rquickjs-sys = { path = "vendor/rquickjs-sys" }
 [profile.dev]
 debug = 0
 
+# Test262 compiles a fresh Wasm module for each runnable variant. Optimizing
+# Wasmtime and the host frontend makes that substantially faster, while leaving
+# the very large generated JAWSM builder unoptimized keeps rustc memory bounded.
+[profile.test262]
+inherits = "dev"
+opt-level = 2
+
+[profile.test262.package."*"]
+opt-level = 2
+
+[profile.test262.package.jawsm]
+opt-level = 0
+
 [profile.release]
 lto = "thin"
