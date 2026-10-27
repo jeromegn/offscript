@@ -419,6 +419,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_syntax_error_prototype: Nullable<Object> = null;
         static mut fs_eval_error_prototype: Nullable<Object> = null;
         static mut fs_uri_error_prototype: Nullable<Object> = null;
+        static mut fs_aggregate_error_prototype: Nullable<Object> = null;
+        // Reused by AggregateError's per-instance InstallErrorCause check.
+        static mut fs_error_cause_key: Nullable<String> = null;
         static mut pollables: PollablesArray = [null; 2];
         static mut current_string_lookup: Nullable<String> = null;
         static mut global_this: Nullable<GlobalThis>  = null;
@@ -5284,6 +5287,72 @@ pub fn generate_module() -> WatModule {
 
         fn URIError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return fs_native_error(this, arguments, meta, fs_uri_error_prototype as Object);
+        }
+
+        // IterableToList deliberately propagates failures from next, done, or
+        // value access without IteratorClose. The result array grows geometrically
+        // through array_set_length, avoiding a temporary list and a second copy.
+        fn AggregateError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let error: anyref;
+            if is_new_target(meta) {
+                error = this;
+            } else {
+                let object: Object = create_object();
+                object.own_prototype = fs_aggregate_error_prototype as Object;
+                error = object;
+            }
+
+            if len!(arguments) > 1 {
+                let message: anyref = arguments[1];
+                if !ref_test!(message, null) {
+                    set_property(error, data!("message"), Property {
+                        value: ToString(message),
+                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                        key: 0
+                    });
+                }
+            }
+
+            // InstallErrorCause runs before GetIterator, and uses HasProperty so
+            // an explicitly present `cause: undefined` still creates the property.
+            if len!(arguments) > 2 {
+                let options: anyref = arguments[2];
+                if is_object(options) && fs_has_property_key(options, fs_error_cause_key as String) {
+                    let cause: anyref = get_property_value(options, data!("cause"));
+                    set_property(error, data!("cause"), Property {
+                        value: cause,
+                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                        key: 0
+                    });
+                }
+            }
+
+            let errors: anyref = first_argument_or_null(arguments);
+            let iterator: anyref = get_iterator(errors);
+            let next: anyref = get_iterator_next_method(iterator);
+            let errors_list: Array = create_array(0);
+            let mut done: i32 = 0;
+            while !done {
+                let step: anyref = get_iterator_next(iterator, next);
+                if is_iterator_done(step) {
+                    done = 1;
+                } else {
+                    let value: anyref = get_iterator_result_value(step);
+                    let length: i32 = errors_list.length;
+                    if length >= 2147483646 {
+                        throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array length")));
+                    }
+                    array_set_length(errors_list, length + 1);
+                    let elements: AnyrefArray = errors_list.array;
+                    elements[length] = value;
+                }
+            }
+            set_property(error, data!("errors"), Property {
+                value: errors_list,
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            return error;
         }
 
         fn Math_fround(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -13143,10 +13212,13 @@ pub fn generate_module() -> WatModule {
             let syntax_error_constructor: Function = new_function(global_scope as Scope, SyntaxError_constructor, null);
             let eval_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, EvalError_constructor, null), data!("EvalError"), 1);
             let uri_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, URIError_constructor, null), data!("URIError"), 1);
+            let aggregate_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, AggregateError_constructor, null), data!("AggregateError"), 2);
             eval_error_constructor.builtin = eval_error_constructor.builtin & -3;
             uri_error_constructor.builtin = uri_error_constructor.builtin & -3;
+            aggregate_error_constructor.builtin = aggregate_error_constructor.builtin & -3;
             eval_error_constructor.own_prototype = error_constructor;
             uri_error_constructor.own_prototype = error_constructor;
+            aggregate_error_constructor.own_prototype = error_constructor;
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
@@ -13275,6 +13347,11 @@ pub fn generate_module() -> WatModule {
             set_property(uri_error_prototype, data!("name"), Property { value: new_static_string(data!("URIError"), 8), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uri_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uri_error_constructor, data!("prototype"), create_bare_property(uri_error_prototype));
+            let aggregate_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
+            set_property(aggregate_error_prototype, data!("constructor"), Property { value: aggregate_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(aggregate_error_prototype, data!("name"), Property { value: new_static_string(data!("AggregateError"), 14), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(aggregate_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(aggregate_error_constructor, data!("prototype"), create_bare_property(aggregate_error_prototype));
             fs_reference_error_constructor = reference_error_constructor;
             fs_type_error_constructor = type_error_constructor;
             fs_range_error_constructor = range_error_constructor;
@@ -13287,6 +13364,8 @@ pub fn generate_module() -> WatModule {
             fs_syntax_error_prototype = syntax_error_prototype;
             fs_eval_error_prototype = eval_error_prototype;
             fs_uri_error_prototype = uri_error_prototype;
+            fs_aggregate_error_prototype = aggregate_error_prototype;
+            fs_error_cause_key = create_string_from_array("cause");
 
             declare_variable(global_scope as Scope, data!("Promise"), promise_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Object"), object_constructor, VARIABLE_CONST);
@@ -13304,6 +13383,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("SyntaxError"), syntax_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("EvalError"), eval_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("URIError"), uri_error_constructor, VARIABLE_CONST);
+            declare_variable(global_scope as Scope, data!("AggregateError"), aggregate_error_constructor, VARIABLE_CONST);
             let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
             parse_int.builtin = 2;
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);

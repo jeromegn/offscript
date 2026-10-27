@@ -69,6 +69,61 @@ fn native_error_intrinsics_have_constructor_call_and_inheritance_semantics() {
 }
 
 #[test]
+fn aggregate_error_constructor_matches_error_shape_and_iteration_order() {
+    let result = run(
+        concat!(
+            "var order=[], causeMarker={}; ",
+            "var errors={}; errors[Symbol.iterator]=function(){order.push('iterator');var i=0;return {next:function(){return i<2?{value:i++,done:false}:{done:true};}};}; ",
+            "var message={toString:function(){order.push('message');return 'aggregate';}}; ",
+            "var options=Object.create({get cause(){order.push('cause');return causeMarker;}}); ",
+            "var error=new AggregateError(errors,message,options); ",
+            "var mp=Object.getOwnPropertyDescriptor(error,'message'), cp=Object.getOwnPropertyDescriptor(error,'cause'), ep=Object.getOwnPropertyDescriptor(error,'errors'); ",
+            "var ap=Object.getOwnPropertyDescriptor(AggregateError,'prototype'), an=Object.getOwnPropertyDescriptor(AggregateError.prototype,'name'), am=Object.getOwnPropertyDescriptor(AggregateError.prototype,'message'), ac=Object.getOwnPropertyDescriptor(AggregateError.prototype,'constructor'); ",
+            "if(typeof AggregateError!=='function'||AggregateError.name!=='AggregateError'||AggregateError.length!==2)throw 1; ",
+            "if(Object.getPrototypeOf(AggregateError)!==Error||Object.getPrototypeOf(AggregateError.prototype)!==Error.prototype)throw 2; ",
+            "if(ap.writable!==false||ap.enumerable!==false||ap.configurable!==false||an.value!=='AggregateError'||an.writable!==true||an.enumerable!==false||an.configurable!==true)throw 10; ",
+            "if(am.value!==''||am.writable!==true||am.enumerable!==false||am.configurable!==true||ac.value!==AggregateError||ac.writable!==true||ac.enumerable!==false||ac.configurable!==true)throw 11; ",
+            "if(error.name!=='AggregateError'||error.message!=='aggregate'||error.errors.length!==2||error.errors[0]!==0||error.errors[1]!==1)throw 3; ",
+            "if(error.cause!==causeMarker||order.join(',')!=='message,cause,iterator')throw 4; ",
+            "if(mp.writable!==true||mp.enumerable!==false||mp.configurable!==true||cp.writable!==true||cp.enumerable!==false||cp.configurable!==true)throw 5; ",
+            "if(ep.value!==error.errors||ep.writable!==true||ep.enumerable!==false||ep.configurable!==true)throw 6; ",
+            "var absent=new AggregateError([]); var explicitUndefined=new AggregateError([],undefined,{cause:undefined}); ",
+            "if(Object.prototype.hasOwnProperty.call(absent,'message')||Object.prototype.hasOwnProperty.call(absent,'cause')||!Object.prototype.hasOwnProperty.call(explicitUndefined,'cause'))throw 7; ",
+            "class SubAggregate extends AggregateError{} var sub=new SubAggregate([causeMarker]); ",
+            "if(Object.getPrototypeOf(sub)!==SubAggregate.prototype||sub.errors[0]!==causeMarker)throw 8; ",
+            "var receiver={}, called=AggregateError.call(receiver,[3]); ",
+            "if(called===receiver||Object.getPrototypeOf(called)!==AggregateError.prototype||called.errors[0]!==3)throw 9; ",
+            "var intrinsicPrototype=AggregateError.prototype; AggregateError.prototype=Object.create(intrinsicPrototype); ",
+            "if(AggregateError.prototype!==intrinsicPrototype||Object.getPrototypeOf(AggregateError([]))!==intrinsicPrototype)throw 12;"
+        ),
+        "",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+}
+
+#[test]
+fn aggregate_error_abrupt_message_cause_and_iterator_completions_keep_order() {
+    let result = run(
+        concat!(
+            "var marker={}, iteratorGets=0; ",
+            "var iterable={}; iterable[Symbol.iterator]=function(){iteratorGets++;return {next:function(){return {done:true};}};}; ",
+            "try { new AggregateError(iterable,{toString:function(){throw marker;}}); throw 1; } catch(e) { if(e!==marker)throw 2; } ",
+            "if(iteratorGets!==0)throw 3; ",
+            "try { new AggregateError(iterable,undefined,{get cause(){throw marker;}}); throw 4; } catch(e) { if(e!==marker)throw 5; } ",
+            "if(iteratorGets!==0)throw 6; ",
+            "var closes=0, nextThrows={}; var nextIterable={}; nextIterable[Symbol.iterator]=function(){return {next:function(){throw nextThrows;},return:function(){closes++;return {};}};}; ",
+            "try { new AggregateError(nextIterable); throw 7; } catch(e) { if(e!==nextThrows)throw 8; } ",
+            "if(closes!==0)throw 9; ",
+            "var valueThrows={}, valueIterable={}; valueIterable[Symbol.iterator]=function(){return {next:function(){return {done:false,get value(){throw valueThrows;}};},return:function(){closes++;return {};}};}; ",
+            "try { new AggregateError(valueIterable); throw 10; } catch(e) { if(e!==valueThrows)throw 11; } ",
+            "if(closes!==0)throw 12;"
+        ),
+        "",
+    );
+    assert_eq!(result.status, "pass", "{result:?}");
+}
+
+#[test]
 fn structured_phases_distinguish_user_syntax_harness_and_execution() {
     let result = run("var = ;", "");
     assert_eq!(
