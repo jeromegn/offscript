@@ -390,6 +390,7 @@ pub fn generate_module() -> WatModule {
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
+        static fs_empty_i32_array: I32Array = [];
         static fs_empty_binary_bytes: ArrayBufferBytes = [];
         // BigInt primitives are immutable and zero has no writable digits.
         static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
@@ -6867,6 +6868,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_match, null), data!("match"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("replaceAll"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_replaceAll, null), data!("replaceAll"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("search"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -7056,6 +7061,196 @@ pub fn generate_module() -> WatModule {
                     i += 1;
                 }
             }
+        }
+
+        fn fs_string_copy_range(out: I32Array, output_offset: i32, value: anyref, start: i32, length: i32) {
+            if length == 0 { return; }
+            if ref_test!(value, String) {
+                let text: String = value as String;
+                let text_data: I32Array = text.data;
+                array_copy(I32Array, I32Array, out, output_offset, text_data, start, length);
+                return;
+            }
+            let index: i32 = 0;
+            while index < length {
+                out[output_offset + index] = fs_regex_string_code(value, start + index);
+                index += 1;
+            }
+        }
+
+        fn fs_string_index_of(text: anyref, search: anyref, start: i32) -> i32 {
+            let text_length: i32 = fs_regex_string_length(text);
+            let search_length: i32 = fs_regex_string_length(search);
+            if search_length > text_length - start { return -1; }
+            let index: i32 = start;
+            let last: i32 = text_length - search_length;
+            while index <= last {
+                if fs_string_contains_at(text, search, index, search_length, 0) { return index; }
+                index += 1;
+            }
+            return -1;
+        }
+
+        fn fs_string_replacement_length(input: anyref, replacement: anyref, match_start: i32, match_length: i32) -> i32 {
+            let input_length: i32 = fs_regex_string_length(input);
+            let replacement_length: i32 = fs_regex_string_length(replacement);
+            let result_length: i32 = 0;
+            let index: i32 = 0;
+            while index < replacement_length {
+                let current: i32 = fs_regex_string_code(replacement, index);
+                let consumed: i32 = 0;
+                if current == 36 && index + 1 < replacement_length {
+                    let next: i32 = fs_regex_string_code(replacement, index + 1);
+                    if next == 36 { result_length += 1; index += 2; consumed = 1; }
+                    else if next == 38 { result_length += match_length; index += 2; consumed = 1; }
+                    else if next == 96 { result_length += match_start; index += 2; consumed = 1; }
+                    else if next == 39 { result_length += input_length - match_start - match_length; index += 2; consumed = 1; }
+                }
+                if consumed == 0 { result_length += 1; index += 1; }
+            }
+            return result_length;
+        }
+
+        fn fs_string_write_replacement(out: I32Array, output_offset: i32, input: anyref, replacement: anyref, match_start: i32, match_length: i32) -> i32 {
+            let input_length: i32 = fs_regex_string_length(input);
+            let replacement_length: i32 = fs_regex_string_length(replacement);
+            let written: i32 = 0;
+            let index: i32 = 0;
+            while index < replacement_length {
+                let current: i32 = fs_regex_string_code(replacement, index);
+                let consumed: i32 = 0;
+                if current == 36 && index + 1 < replacement_length {
+                    let next: i32 = fs_regex_string_code(replacement, index + 1);
+                    if next == 36 { out[output_offset + written] = 36; written += 1; index += 2; consumed = 1; }
+                    else if next == 38 { fs_string_copy_range(out, output_offset + written, input, match_start, match_length); written += match_length; index += 2; consumed = 1; }
+                    else if next == 96 { fs_string_copy_range(out, output_offset + written, input, 0, match_start); written += match_start; index += 2; consumed = 1; }
+                    else if next == 39 {
+                        let suffix_start: i32 = match_start + match_length;
+                        let suffix_length: i32 = input_length - suffix_start;
+                        fs_string_copy_range(out, output_offset + written, input, suffix_start, suffix_length);
+                        written += suffix_length;
+                        index += 2;
+                        consumed = 1;
+                    }
+                }
+                if consumed == 0 { out[output_offset + written] = current; written += 1; index += 1; }
+            }
+            return written;
+        }
+
+        fn String_replaceAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver"))); }
+            let search_value: anyref = first_argument_or_null(arguments);
+            if is_object(search_value) {
+                if fs_search_is_regexp(search_value) {
+                    let flags_value: anyref = get_property_value(search_value, data!("flags"));
+                    if is_null_or_undefined(flags_value) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp flags must be coercible to string"))); }
+                    let flags: String = ToString(flags_value);
+                    let flags_data: I32Array = flags.data;
+                    let global: i32 = 0;
+                    let flag_index: i32 = 0;
+                    while flag_index < flags.length { if flags_data[flag_index] == 103 { global = 1; } flag_index += 1; }
+                    if !global { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.replaceAll requires a global RegExp"))); }
+                }
+                let replace_method: anyref = get_property_value_sym(search_value, symbol_replace as Symbol);
+                if !is_null_or_undefined(replace_method) {
+                    if !ref_test!(replace_method, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String replace protocol method is not callable"))); }
+                    return call_function(replace_method as Function, search_value, create_arguments_2(this, second_argument_or_null(arguments)), null);
+                }
+            }
+
+            let input: anyref = ToString(this);
+            let search: anyref = ToString(search_value);
+            let replacement_arg: anyref = second_argument_or_null(arguments);
+            let replacement_function: i32 = ref_test!(replacement_arg, Function);
+            let replacement_string: anyref = null;
+            if !replacement_function { replacement_string = ToString(replacement_arg); }
+
+            let input_length: i32 = fs_regex_string_length(input);
+            let search_length: i32 = fs_regex_string_length(search);
+            let match_count: i32 = 0;
+            let next_search_index: i32 = 0;
+            if search_length == 0 {
+                if input_length == 2147483647 { fs_generated_string_limit(); }
+                match_count = input_length + 1;
+            } else {
+                while next_search_index <= input_length - search_length {
+                    let found: i32 = fs_string_index_of(input, search, next_search_index);
+                    if found < 0 { break; }
+                    match_count += 1;
+                    next_search_index = found + search_length;
+                }
+            }
+            if match_count == 0 { return input; }
+            let matches: I32Array = fs_empty_i32_array;
+            if search_length != 0 { matches = [0; match_count]; }
+            next_search_index = 0;
+            let match_index: i32 = 0;
+            while match_index < match_count {
+                if search_length != 0 {
+                    let found: i32 = fs_string_index_of(input, search, next_search_index);
+                    matches[match_index] = found;
+                    next_search_index = found + search_length;
+                }
+                match_index += 1;
+            }
+
+            let functional_replacements: AnyrefArray = fs_empty_array_elements;
+            if replacement_function {
+                functional_replacements = [null; match_count];
+                let callback_index: i32 = 0;
+                while callback_index < match_count {
+                    let match_position: i32 = callback_index;
+                    if search_length != 0 { match_position = matches[callback_index]; }
+                    let callback_args: JSArgs = create_arguments_3(search, new_number(match_position as f64), input);
+                    // Preserve an actual undefined callback receiver. call_function
+                    // treats null as its internal "use Function.this" sentinel.
+                    let result: anyref = fs_call_explicit(replacement_arg as Function, null, callback_args, null);
+                    functional_replacements[callback_index] = ToString(result);
+                    callback_index += 1;
+                }
+            }
+
+            let output_length: i64 = 0 as i64;
+            let source_cursor: i32 = 0;
+            let length_index: i32 = 0;
+            while length_index < match_count {
+                let match_position: i32 = length_index;
+                if search_length != 0 { match_position = matches[length_index]; }
+                output_length += (match_position - source_cursor) as i64;
+                if replacement_function { output_length += fs_regex_string_length(functional_replacements[length_index]) as i64; }
+                else { output_length += fs_string_replacement_length(input, replacement_string, match_position, search_length) as i64; }
+                source_cursor = match_position + search_length;
+                if output_length > (2147483647 as i64) { fs_generated_string_limit(); }
+                length_index += 1;
+            }
+            output_length += (input_length - source_cursor) as i64;
+            if output_length > (2147483647 as i64) { fs_generated_string_limit(); }
+            let output: I32Array = [0; output_length as i32];
+            let output_cursor: i32 = 0;
+            source_cursor = 0;
+            let write_index: i32 = 0;
+            while write_index < match_count {
+                let match_position: i32 = write_index;
+                if search_length != 0 { match_position = matches[write_index]; }
+                let prefix_length: i32 = match_position - source_cursor;
+                fs_string_copy_range(output, output_cursor, input, source_cursor, prefix_length);
+                output_cursor += prefix_length;
+                if replacement_function {
+                    let callback_replacement: anyref = functional_replacements[write_index];
+                    let callback_length: i32 = fs_regex_string_length(callback_replacement);
+                    fs_string_copy_range(output, output_cursor, callback_replacement, 0, callback_length);
+                    output_cursor += callback_length;
+                } else {
+                    output_cursor += fs_string_write_replacement(output, output_cursor, input, replacement_string, match_position, search_length);
+                }
+                source_cursor = match_position + search_length;
+                write_index += 1;
+            }
+            let suffix_length: i32 = input_length - source_cursor;
+            fs_string_copy_range(output, output_cursor, input, source_cursor, suffix_length);
+            return String { data: output, length: output_length as i32 };
         }
 
         // Seed once, then double from the already-written prefix using Wasm GC

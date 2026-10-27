@@ -11932,6 +11932,64 @@
         "unsupported-compiler": 6
       },
       "files_all_variants_pass": 11
+    },
+    {
+      "id": "4d30a5af602e1289d2fdaf3195f4f620bb550be9e50ef640dc0f979d25f4730d",
+      "label": "String replaceAll before",
+      "reference_only": false,
+      "source_revision": "ba9d9460c09d7fe61a9de7b7c904af8a2d75701e",
+      "recorded_utc": "2026-10-27T20:01:19.806256+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "50fb001d3cf94767534e0b24a2778c1e39fdf8034015fa969c00e7b58bebc6c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-replaceall-before-ba9d946",
+      "binary_sha256": "b8afe2ebaf9ad677fe25f4bfb503bc75d44df340356135c9f8ca2f363c5b6eea",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "runtime-failure": 26,
+        "unsupported-compiler": 6
+      },
+      "positive": {
+        "runtime-failure": 26,
+        "unsupported-compiler": 6
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "62e569d85d9a4b1ad689905780eda22593320e505e9f3fbf76992c23e32c31df",
+      "label": "String replaceAll literal and protocol",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T20:06:38.285692+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "50fb001d3cf94767534e0b24a2778c1e39fdf8034015fa969c00e7b58bebc6c1",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-replaceall-v2-after-ba9d946",
+      "binary_sha256": "8b166dc460c2d991dd9d183b311e08b746fe0b8ddce5e4d3b48e35e31628614c",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 26,
+        "unsupported-compiler": 6
+      },
+      "positive": {
+        "pass": 26,
+        "unsupported-compiler": 6
+      },
+      "files_all_variants_pass": 13
     }
   ]
 }
