@@ -27,6 +27,12 @@ fn set_intersection_uses_set_like_protocol_and_direct_iterators() {
       check(values(large)==='2,3','large-side follows keys order and ignores duplicates');
       check(calls.join(',')==='keys-call','large-side calls keys once');
 
+      var negativeZero = new Set([0,1,2]).intersection({
+        size:1, has:function(){throw new Error('has not used');}, keys:function(){return [-0].values();}
+      }).values().next().value;
+      check(Object.is(negativeZero,0) && !Object.is(negativeZero,-0),
+        'large-side keys iteration canonicalizes -0 in returned SetData');
+
       var mutationReceiver=new Set([1,2,3]);
       var mutated=mutationReceiver.intersection({size:3,has:function(v){
         if(v===1){mutationReceiver.delete(2);mutationReceiver.add(4);} return true;

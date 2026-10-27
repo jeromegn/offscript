@@ -14276,7 +14276,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "df7417219c992790241c1e0161634ea30248477a",
     "source_commit": "e07941ec63047ac6a9929fce636a4aff29500625"
   },
   {
@@ -14307,6 +14307,35 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 23,
+    "introducing_commit": "df7417219c992790241c1e0161634ea30248477a",
+    "source_commit": "df7417219c992790241c1e0161634ea30248477a"
+  },
+  {
+    "id": "b1fd87d0540bb08a432f78df384f2e132b901cbe821769933b0492b9ac72a7f8",
+    "label": "Set.intersection negative zero, spread blocked",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-27T23:05:07.434344+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "37358a6b321101d6e2112ebb1be857dc5344a6404aa7e2f64643ed0db1d23821",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-negative-zero-after",
+    "binary_sha256": "6d0642f4c4b73885d2792050f19b582f1b999b78e55ac7fa2b8c958b614341b0",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 0,
     "introducing_commit": null,
     "source_commit": null
   }

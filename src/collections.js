@@ -190,6 +190,9 @@ Set.prototype.intersection = ({intersection(other) {
   } else {
     var otherIterator = __es.call0(otherKeys,other);
     __fsCollectionEachIterator(otherIterator,function(value) {
+      // SetData stores +0 for every zero key. A Set-like keys iterator may
+      // still yield -0, so canonicalize the value as well as the hash key.
+      if (value === 0) value = 0;
       var hash = __fsCollectionHash(value);
       if (__fsCollectionFind(thisState,value,hash) !== undefined &&
           __fsCollectionFind(resultState,value,hash) === undefined) {
