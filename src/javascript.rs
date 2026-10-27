@@ -21,6 +21,12 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("exp", "hostExp", vec![T::F64], T::F64),
         ("cbrt", "hostCbrt", vec![T::F64], T::F64),
         ("atan2", "hostAtan2", vec![T::F64, T::F64], T::F64),
+        ("sin", "hostSin", vec![T::F64], T::F64),
+        ("cos", "hostCos", vec![T::F64], T::F64),
+        ("tan", "hostTan", vec![T::F64], T::F64),
+        ("asin", "hostAsin", vec![T::F64], T::F64),
+        ("acos", "hostAcos", vec![T::F64], T::F64),
+        ("atan", "hostAtan", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         (
             "format",
@@ -60,6 +66,12 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
                 | "exp"
                 | "cbrt"
                 | "atan2"
+                | "sin"
+                | "cos"
+                | "tan"
+                | "asin"
+                | "acos"
+                | "atan"
                 | "pow"
         );
         if math_builtin {
@@ -348,6 +360,54 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         |mut caller: Caller<'_, crate::host::Host>, y: f64, x: f64| {
             caller.data_mut().import_calls += 1;
             ecmascript_atan2(y, x)
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "sin",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.sin()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "cos",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.cos()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "tan",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.tan()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "asin",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.asin()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "acos",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.acos()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "atan",
+        |mut caller: Caller<'_, crate::host::Host>, value: f64| {
+            caller.data_mut().import_calls += 1;
+            value.atan()
         },
     )?;
     linker.func_wrap(
