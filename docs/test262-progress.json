@@ -8550,5 +8550,65 @@
     "files_all_variants_pass": 26,
     "introducing_commit": "696fcafc412ac9cf8b3d423701224803745d079b",
     "source_commit": "5e29a5d91e125dfe731f374036922cef292c663f"
+  },
+  {
+    "id": "76f334b6c67a2c7fdf2b84437e10ebd79b3903c5af4111318a6b7af934472dbb",
+    "label": "Object seal subset before",
+    "reference_only": false,
+    "source_revision": "81a156af4efaadb26b1ae788946ac8e3a94a099e",
+    "recorded_utc": "2026-10-27T03:16:06.642280+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3e14ebe4af73bd6b527ff14fff1a6429ba91f00a27e2937a3e6cbb17d534dc80",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-seal-reports/subset-before",
+    "binary_sha256": "e6991f98170485fc749b18aac255b84a5a1dbc249737c128c81c6f35013382b6",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 50,
+    "statuses": {
+      "runtime-failure": 50
+    },
+    "positive": {
+      "runtime-failure": 50
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": "6c1c84517e14693367eec2b1713095158973a8ed",
+    "source_commit": "81a156af4efaadb26b1ae788946ac8e3a94a099e"
+  },
+  {
+    "id": "89cbc12923c13e0b637ff0541590257fbb819366b46751d5a7480ef160fb3c9c",
+    "label": "Object seal subset",
+    "reference_only": false,
+    "source_revision": "6372b6f0418981a10173986804d8d3ffb63112bb",
+    "recorded_utc": "2026-10-27T03:16:09.919150+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3e14ebe4af73bd6b527ff14fff1a6429ba91f00a27e2937a3e6cbb17d534dc80",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-seal-reports/subset-after",
+    "binary_sha256": "b8216d3f8ebcb30fa85a1d949fb6ee78d53741da0d72fad7b0f1903484b35fa6",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 50,
+    "statuses": {
+      "pass": 48,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 48,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 25,
+    "introducing_commit": "6c1c84517e14693367eec2b1713095158973a8ed",
+    "source_commit": "6372b6f0418981a10173986804d8d3ffb63112bb"
   }
 ]
