@@ -1,7 +1,9 @@
 var __fsOwner = 0, __fsJobs = [], __fsJobIndex = 0;
 // Flat records avoid an Array/property map for each microtask. Reactions use
 // a shared runner instead of allocating a new closure around each record.
-function __fsQueue(fn, value, owner) { __fsJobs.push(owner === undefined ? __fsOwner : owner, fn, value); }
+function __fsQueue(fn, value, owner) {
+  __es.array_push3_data(__fsJobs, owner === undefined ? __fsOwner : owner, fn, value);
+}
 function __fsDrain() {
   var turns = 0;
   while (true) {
@@ -75,7 +77,10 @@ function __fsRunReaction(r) {
 Promise.prototype.then = function (ok, bad) {
   var child = __fsNewPromise(), r = [ok, bad, child, __fsOwner];
   if (this._state) __fsReaction(this, r);
-  else { if (!this._reactions) this._reactions = []; this._reactions.push(r); }
+  else {
+    if (!this._reactions) this._reactions = [];
+    __es.define_array_data_property(this._reactions, this._reactions.length, r);
+  }
   return child;
 };
 Promise.prototype.catch = function (bad) { return this.then(undefined, bad); };
@@ -152,6 +157,37 @@ Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
     return capability.promise;
   }
 });
+Object.defineProperty(Promise, 'allSettled', {writable: true, configurable: true,
+  value: function allSettled(iterable) {
+    'use strict';
+    var C = this, capability = __fsPromiseCapability(C);
+    try {
+      var resolve = __fsPromiseResolveMethod(C), result = [], remaining = 1, index = 0;
+      function watch(value) {
+        var i = index++, called = false;
+        remaining++;
+        var next = __es.call1(resolve, C, value);
+        var onFulfilled = function (v) {
+          if (called) return;
+          called = true; __es.define_array_data_property(result, i, {status: 'fulfilled', value: v});
+          if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
+        };
+        var onRejected = function (reason) {
+          if (called) return;
+          called = true; __es.define_array_data_property(result, i, {status: 'rejected', reason: reason});
+          if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
+        };
+        // Promise.allSettled's element callbacks are builtins: length 1,
+        // empty name, and no [[Construct]]. Metadata stays lazy until read.
+        __es.promise_resolver(onFulfilled); __es.promise_resolver(onRejected);
+        next.then(onFulfilled, onRejected);
+      }
+      __fsEach(iterable, watch);
+      if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
+    } catch (e) { __es.call1(capability.reject, undefined, e); }
+    return capability.promise;
+  }
+});
 Object.defineProperty(Promise, 'race', {writable: true, configurable: true,
   value: function race(iterable) {
     'use strict';
@@ -167,6 +203,9 @@ Object.defineProperty(Promise, 'race', {writable: true, configurable: true,
   }
 });
 __es.builtin(Promise.all);
+__es.promise_static_builtin(Promise.allSettled);
+Object.defineProperty(Promise.allSettled, 'length', {value: 1, configurable: true});
+Object.defineProperty(Promise.allSettled, 'name', {value: 'allSettled', configurable: true});
 __es.builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
 

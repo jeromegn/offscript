@@ -10675,6 +10675,27 @@ pub fn generate_module() -> WatModule {
             if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
         }
 
+        // CreateDataProperty on Promise.allSettled's private fresh result
+        // array. Direct dense storage is safe here because callers retain the
+        // array until all entries settle; no inherited setter can intercept it.
+        fn fs_create_array_data_property(array: Array, index: i32, value: anyref) {
+            if index < 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array index"))); }
+            if index >= array.length { array_set_length(array, index + 1); }
+            let data: AnyrefArray = array.array;
+            data[index] = value;
+        }
+
+        // Append one flat microtask record without consulting Array.prototype.
+        fn fs_array_push3_data(array: Array, first: anyref, second: anyref, third: anyref) {
+            let index: i32 = array.length;
+            if index > 2147483644 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many microtasks"))); }
+            array_set_length(array, index + 3);
+            let data: AnyrefArray = array.array;
+            data[index] = first;
+            data[index + 1] = second;
+            data[index + 2] = third;
+        }
+
         // The existing rest-pattern representation is a clone. Remove the
         // selected key there before evaluating an optional initializer.
         fn fs_destructure_take_property(target: anyref, property_name: i32) -> anyref {

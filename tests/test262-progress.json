@@ -10157,6 +10157,116 @@
       },
       "positive": {},
       "files_all_variants_pass": 1
+    },
+    {
+      "id": "b775ed9766542509f786945491a505ed0e32a651fdd10e4442e43adf0735f4ce",
+      "label": "Promise.allSettled sample before",
+      "reference_only": false,
+      "source_revision": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4",
+      "recorded_utc": "2026-10-27T15:58:42.701179+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8144160382026178f7cb2dd71ec9a105dc04e84b4e4320b92481eaff2c07c356",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-allsettled-before-f44f4fe",
+      "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "runtime-failure": 14,
+        "fail-async": 2
+      },
+      "positive": {
+        "fail-async": 2,
+        "runtime-failure": 14
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "76e364335b94c5a0ad6db3d5770d759e42545c4c0836103ad3cf449f9dbe542b",
+      "label": "Promise.allSettled sample after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:59:03.406783+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8144160382026178f7cb2dd71ec9a105dc04e84b4e4320b92481eaff2c07c356",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-allsettled-after-f44f4fe",
+      "binary_sha256": "f66355a827e1650b12f0a08e39e5029631138a248fb521f52b02832044a7654e",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 16,
+      "statuses": {
+        "pass": 16
+      },
+      "positive": {
+        "pass": 16
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "adaccbde98c5000e861c939968503d37a60516047c9339d12eccf1f75d42c00f",
+      "label": "Promise.allSettled protocols before",
+      "reference_only": false,
+      "source_revision": "f44f4fe677eb2f01877f9a5457a8b9ba0abec5d4",
+      "recorded_utc": "2026-10-27T15:59:09.070324+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "df0a9d965c1deaf3dbd396db8b319604f9dbf8910996c9770c50a402a46abb8a",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-allsettled-critical-before-f44f4fe",
+      "binary_sha256": "32f82112cb9898e31243015486325ced2610c982bbc518d0187fe6b74bd43e2a",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "runtime-failure": 10
+      },
+      "positive": {
+        "runtime-failure": 10
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "8a6e91cfccac7931250edcc7492c99fdc919d8d1d579da679f31be2760b73445",
+      "label": "Promise.allSettled protocols after",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-27T15:59:13.812003+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "df0a9d965c1deaf3dbd396db8b319604f9dbf8910996c9770c50a402a46abb8a",
+        "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-allsettled-critical-after-f44f4fe",
+      "binary_sha256": "f66355a827e1650b12f0a08e39e5029631138a248fb521f52b02832044a7654e",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10
+      },
+      "files_all_variants_pass": 5
     }
   ]
 }

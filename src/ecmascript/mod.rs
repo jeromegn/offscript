@@ -50,6 +50,18 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 6 i32.or struct.set $Function $builtin ref.null any",
         ),
+        // CreateDataProperty for the fresh Promise.allSettled result array.
+        // It must bypass inherited indexed setters and update Array length.
+        (
+            "define_array_data_property",
+            vec![T::Anyref, T::I32, T::Anyref],
+            "local.get $a0 ref.cast (ref $Array) local.get $a1 local.get $a2 call $fs_create_array_data_property ref.null any",
+        ),
+        (
+            "array_push3_data",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Array) local.get $a1 local.get $a2 local.get $a3 call $fs_array_push3_data ref.null any",
+        ),
         // Promise static methods have metadata but no own prototype.
         (
             "promise_static_builtin",
