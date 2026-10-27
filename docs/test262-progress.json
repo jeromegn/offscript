@@ -6443,5 +6443,65 @@
     "files_all_variants_pass": 8,
     "introducing_commit": "8e723379f543a06f1fc1783d8799cf66c8c8cd87",
     "source_commit": "45890d8bb9eee3c1cbf571ca472b4675d5a0bd27"
+  },
+  {
+    "id": "2d770f327b20f49cb8d7efe093776fbb6143a3360194c08c97b02d8e1b3ba361",
+    "label": "String.fromCodePoint before",
+    "reference_only": false,
+    "source_revision": "7e6093f66173ab0b59f5a5d663649ea72f45b331",
+    "recorded_utc": "2026-10-27T00:29:19.352714+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "00ae5816de3786af364695941a322daf98fbc62966a138cc478fcb9f2c6e8e7f",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-string-code-point-before",
+    "binary_sha256": "4a12e23e17aef8fd456f0b82bb9219765259e5b26befa83f0990cfb952976b6e",
+    "result_integrity": "sha256",
+    "files": 11,
+    "variants": 22,
+    "statuses": {
+      "pass": 2,
+      "runtime-failure": 20
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": "dff31547ebe6039cd3d9cabe388b4d009b70853e",
+    "source_commit": "7e6093f66173ab0b59f5a5d663649ea72f45b331"
+  },
+  {
+    "id": "42403fbe8be78259e55402b42528e02a2aa86a9706711710864787c709cfc274",
+    "label": "String.fromCodePoint",
+    "reference_only": false,
+    "source_revision": "9ac02691308f8c9652a1b237e9a2eca1a78894dd",
+    "recorded_utc": "2026-10-27T00:29:19.388046+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "00ae5816de3786af364695941a322daf98fbc62966a138cc478fcb9f2c6e8e7f",
+      "adapter": "c12f7295f3fa8db0d0929bbd4a3c2280881864fa37cf81d41f72011438ce820e",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "target/test262-string-code-point-final",
+    "binary_sha256": "39284b6c945b41d3f90a77846bcc601b99c4f7c65fae375179cfed55f9f98b58",
+    "result_integrity": "sha256",
+    "files": 11,
+    "variants": 22,
+    "statuses": {
+      "pass": 22
+    },
+    "positive": {
+      "pass": 22
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": "dff31547ebe6039cd3d9cabe388b4d009b70853e",
+    "source_commit": "9ac02691308f8c9652a1b237e9a2eca1a78894dd"
   }
 ]
