@@ -33,6 +33,11 @@ same structured outcomes. An 8 GB CI host must also accommodate its operating
 system, so this does not establish that the build fits there without further
 work. The ordinary `dev` and `release` profiles are unchanged.
 
+A second clean build used one Cargo job with `CARGO_INCREMENTAL=0`, a 7 GiB
+no-swap cgroup limit, and completed in 10m06s. Its 15-variant repeat took
+21.96 seconds and returned identical structured outcomes. This establishes a
+successful bounded local build, not a measurement of GitHub's hosted machines.
+
 The matched reports used for the local comparison are
 `/data/ferro-test262-fast-ab-default` and
 `/data/ferro-test262-fast-ab-optimized`, with the named-profile repeat at
