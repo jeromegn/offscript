@@ -3,6 +3,113 @@ use super::raw;
 use tarnik_ast::{WasmType as T, WatModule};
 
 pub(crate) fn install(module: &mut WatModule) {
+    // Generated from the Unicode 17.0.0 UnicodeData.txt and SpecialCasing.txt.
+    // Fixed-width records keep lookup compact and entirely inside guest Wasm.
+    let (uppercase_table_offset, uppercase_table_bytes) =
+        module.add_data(include_bytes!("unicode_uppercase_17.bin").to_vec());
+    let uppercase_record_count = (uppercase_table_bytes / 20) as i32;
+    raw(
+        module,
+        "fs_unicode_uppercase_lookup",
+        &[ ("$source", T::I32) ],
+        Some(T::I32),
+        &[
+            ("$low", T::I32),
+            ("$high", T::I32),
+            ("$middle", T::I32),
+            ("$address", T::I32),
+            ("$key", T::I32),
+        ],
+        &format!(
+            r#"
+      i32.const 0 local.set $low
+      i32.const {uppercase_record_count} local.set $high
+      block $done loop $search
+        local.get $low local.get $high i32.ge_u br_if $done
+        local.get $low local.get $high i32.add i32.const 1 i32.shr_u local.set $middle
+        i32.const {uppercase_table_offset} local.get $middle i32.const 20 i32.mul i32.add local.set $address
+        local.get $address i32.load local.set $key
+        local.get $key local.get $source i32.eq
+        if local.get $middle i32.const 1 i32.add return end
+        local.get $key local.get $source i32.lt_u
+        if local.get $middle i32.const 1 i32.add local.set $low
+        else local.get $middle local.set $high end
+        br $search
+      end end
+      i32.const 0
+    "#
+        ),
+    );
+    raw(
+        module,
+        "fs_unicode_uppercase_scalar",
+        &[ ("$source", T::I32) ],
+        Some(T::I32),
+        &[
+            ("$entry", T::I32),
+            ("$address", T::I32),
+            ("$length", T::I32),
+        ],
+        &format!(
+            r#"
+      local.get $source call $fs_unicode_uppercase_lookup local.tee $entry i32.eqz
+      if local.get $source return end
+      i32.const {uppercase_table_offset} local.get $entry i32.const 1 i32.sub
+      i32.const 20 i32.mul i32.add local.set $address
+      local.get $address i32.const 4 i32.add i32.load local.tee $length i32.const 1 i32.eq
+      if local.get $address i32.const 8 i32.add i32.load return end
+      i32.const 0 local.get $entry i32.sub
+    "#
+        ),
+    );
+    raw(
+        module,
+        "fs_unicode_uppercase_expansion_length",
+        &[ ("$entry", T::I32) ],
+        Some(T::I32),
+        &[ ("$address", T::I32) ],
+        &format!(
+            r#"
+      local.get $entry i32.const 1 i32.lt_s
+      local.get $entry i32.const {uppercase_record_count} i32.gt_u i32.or
+      if (result i32)
+        i32.const 0
+      else
+        i32.const {uppercase_table_offset} local.get $entry i32.const 1 i32.sub
+        i32.const 20 i32.mul i32.add local.set $address
+        local.get $address i32.const 4 i32.add i32.load
+      end
+    "#
+        ),
+    );
+    raw(
+        module,
+        "fs_unicode_uppercase_expansion_value",
+        &[ ("$entry", T::I32), ("$index", T::I32) ],
+        Some(T::I32),
+        &[ ("$address", T::I32), ("$length", T::I32) ],
+        &format!(
+            r#"
+      local.get $entry i32.const 1 i32.lt_s
+      local.get $entry i32.const {uppercase_record_count} i32.gt_u i32.or
+      if (result i32)
+        i32.const 0
+      else
+        i32.const {uppercase_table_offset} local.get $entry i32.const 1 i32.sub
+        i32.const 20 i32.mul i32.add i32.const 8 i32.add
+        local.set $address
+        local.get $address i32.const 4 i32.sub i32.load local.set $length
+        local.get $index local.get $length i32.ge_u
+        if (result i32)
+          i32.const 0
+        else
+          local.get $address local.get $index i32.const 4 i32.mul i32.add i32.load
+        end
+      end
+    "#
+        ),
+    );
+
     // Callers coerce once in JS. Preserve static strings without materializing
     // a GC string when normalization or a full-range slice changes nothing.
     raw(

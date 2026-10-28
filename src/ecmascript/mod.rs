@@ -13,6 +13,8 @@ use tarnik_ast::{StructField, WasmType as T, WatFunction, WatInstruction as W};
 pub(crate) const SOURCE: &str = concat!(
     include_str!("strings.js"),
     "\n",
+    include_str!("case_mapping.js"),
+    "\n",
     include_str!("promises.js"),
     "\n",
     include_str!("array_from_async.js"),
@@ -68,6 +70,21 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "builtin",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
+        ),
+        (
+            "uppercase_scalar",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_uppercase_scalar f64.convert_i32_s call $new_number",
+        ),
+        (
+            "uppercase_expansion_length",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s call $fs_unicode_uppercase_expansion_length f64.convert_i32_s call $new_number",
+        ),
+        (
+            "uppercase_expansion_value",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.get $a1 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_uppercase_expansion_value f64.convert_i32_s call $new_number",
         ),
         (
             "date_record_set",
