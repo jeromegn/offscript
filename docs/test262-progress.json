@@ -20495,7 +20495,7 @@
       "fail-async": 4
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
     "source_commit": "adda69d4e46a5d82c42186cda94d792081c62d5b"
   },
   {
@@ -20524,7 +20524,7 @@
       "pass": 4
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
     "source_commit": "1802084ff30024fb2f576b24e656d80cd6e9dd18"
   },
   {
@@ -20553,8 +20553,8 @@
       "pass": 4
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
+    "source_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4"
   },
   {
     "id": "c1e1992a96dece6988f529fe61e8b9b2b638481c51d98f6e1382aaf749546e35",
@@ -20572,6 +20572,105 @@
     },
     "report": "/data/ferro-promise-integrated-sample-559",
     "binary_sha256": "4b7ddfe97f6d91f8f8227bdd64a6e17fda9c82d8870fbf0ed5d03194a7fa95e3",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 421,
+      "runtime-failure": 59,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 260,
+      "runtime-crash": 2,
+      "runtime-failure": 59,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 222,
+    "introducing_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
+    "source_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4"
+  },
+  {
+    "id": "2255297c8fc6fb198af0a7fcf52f96a5af7412fe19aed8b5ea02a39c711a5030",
+    "label": "Nullish property assignment before",
+    "reference_only": false,
+    "source_revision": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
+    "recorded_utc": "2026-10-28T16:07:03.157268+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5b9e3fd7c2ba7bd3ca46947283aeb417d773615cb7871b3c323a7a161550958b",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-null-assignment-before",
+    "binary_sha256": "4b7ddfe97f6d91f8f8227bdd64a6e17fda9c82d8870fbf0ed5d03194a7fa95e3",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 4,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4"
+  },
+  {
+    "id": "9ecc7774afebca54ddd1e214afcb2d03837cb194f79e7b507d38a5ab114a159e",
+    "label": "Nullish property assignment",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T16:07:03.198170+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5b9e3fd7c2ba7bd3ca46947283aeb417d773615cb7871b3c323a7a161550958b",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-null-assignment-after",
+    "binary_sha256": "cb2de23de385fdd9edeb63709f2d17e7cc40d3871a4fa96d2c56e961a98a66ee",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 8
+    },
+    "positive": {
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "0d1dbd079ad770e3c54e0d1ac79e012463976d61928429c2b6e3071b9cb3447e",
+    "label": "Nullish assignment fixed sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T16:07:03.248865+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-null-assignment-sample-559",
+    "binary_sha256": "cb2de23de385fdd9edeb63709f2d17e7cc40d3871a4fa96d2c56e961a98a66ee",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

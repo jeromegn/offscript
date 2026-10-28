@@ -14098,6 +14098,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property_or_array_value(target: anyref, prop_name: anyref, value: anyref) {
+            // PutValue checks the receiver before converting a computed key.
+            // The reference and assigned value have already been evaluated.
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+            }
             // Only existing dense storage is handled here. Growth and other
             // property keys keep the generic path below.
             if ref_test!(target, Array) && ref_test!(prop_name, Number) {
@@ -14473,6 +14478,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property_value(target: anyref, name: i32, value: anyref) {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+            }
             if ref_test!(target, Object) {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }

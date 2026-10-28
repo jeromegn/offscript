@@ -4066,7 +4066,7 @@ impl WasmTranslator {
                     PropertyAccessField::Const(symbol) => {
                         let offset = self.add_symbol(*symbol);
                         (prefix,
-                         vec![W::local_get(&receiver), W::i32_const(offset), W::call("$get_property"), W::local_get(&receiver), W::call("$get_value_of_property")],
+                         vec![W::local_get(&receiver), W::i32_const(offset), W::call("$fs_read_named_property")],
                          vec![W::local_get(&receiver), W::i32_const(offset), W::local_get(value), W::call("$set_property_value")])
                     }
                     PropertyAccessField::Expr(expression) => {
