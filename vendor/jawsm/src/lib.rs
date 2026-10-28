@@ -3068,11 +3068,20 @@ impl WasmTranslator {
         will_use_return: bool,
     ) -> InstructionsList {
         let mut instructions = Vec::new();
+        let is_suspending_function = self.suspending_function_stack.last().copied().unwrap_or(false);
+        let has_object_spread = object_literal.properties().iter()
+            .any(|property| matches!(property, PropertyDefinition::SpreadObject(_)));
         let new_instance = self.current_function().add_local(
             "$new_instance",
-            WasmType::Ref("$Object".into(), Nullable::False),
+            WasmType::Ref("$Object".into(), if is_suspending_function || has_object_spread { Nullable::True } else { Nullable::False }),
         );
+        let target_get = || {
+            let mut result = vec![W::local_get(&new_instance)];
+            if is_suspending_function || has_object_spread { result.push(W::ref_cast(WasmType::r#ref("$Object"))); }
+            result
+        };
         let temp = self.current_function().add_local("$temp", WasmType::Anyref);
+        let mut spread_scratch = Vec::new();
 
         instructions.push(W::i32_const(
             i32::try_from(object_literal.properties().len()).expect("too many literal properties"),
@@ -3084,14 +3093,16 @@ impl WasmTranslator {
             let mut instr = match property {
                 PropertyDefinition::IdentifierReference(identifier) => {
                     let offset = self.add_identifier(identifier);
-                    vec![
+                    let mut result = vec![
                         ..self.translate_identifier(identifier),
                         W::local_set(&temp),
-                        W::local_get(&new_instance),
+                        ..target_get(),
                         W::i32_const(offset),
                         W::local_get(&temp),
                         W::call("$fs_define_literal_named"),
-                    ]
+                    ];
+                    if has_object_spread { result.extend([W::ref_null_any(), W::local_set(&temp)]); }
+                    result
                 }
                 PropertyDefinition::Property(property_name, expression) => match property_name {
                     PropertyName::Literal(sym) => {
@@ -3104,28 +3115,37 @@ impl WasmTranslator {
                         };
                         result.append(&mut vec![
                             W::local_set(&temp),
-                            W::local_get(&new_instance),
+                            ..target_get(),
                             W::i32_const(offset),
                             W::local_get(&temp),
                             W::call("$fs_define_literal_named"),
                         ]);
+                        if has_object_spread { result.extend([W::ref_null_any(), W::local_set(&temp)]); }
                         result
                     }
                     PropertyName::Computed(computed) => {
                         let key = self.current_function().add_local("$object-literal-key", WasmType::Anyref);
                         let value = self.current_function().add_local("$object-literal-value", WasmType::Anyref);
+                        spread_scratch.push(key.clone());
+                        spread_scratch.push(value.clone());
                         let mut result = vec![
                             ..self.translate_expression(computed, true),
                             W::call("$ToPropertyKey"),
                             W::local_set(&key),
                         ];
                         result.extend(self.translate_named_evaluation_with_key(expression, &key, &value));
-                        result.extend([
-                            W::local_get(&new_instance),
+                        result.extend(vec![
+                            ..target_get(),
                             W::local_get(&key),
                             W::local_get(&value),
                             W::call("$fs_define_literal_property"),
                         ]);
+                        if has_object_spread {
+                            result.extend([
+                                W::ref_null_any(), W::local_set(&key),
+                                W::ref_null_any(), W::local_set(&value),
+                            ]);
+                        }
                         result
                     }
                 },
@@ -3136,7 +3156,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_get_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3149,7 +3169,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_get_function(
@@ -3168,7 +3188,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_set_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3181,7 +3201,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_set_function(
@@ -3200,7 +3220,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_method_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3212,7 +3232,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_method_function(
@@ -3230,7 +3250,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_generator_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3242,7 +3262,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_generator_function(
@@ -3260,7 +3280,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_async_generator_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3272,7 +3292,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_async_generator_function(
@@ -3290,7 +3310,7 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         W::i32_const(offset),
                                         ..self.translate_async_function(
                                             Some(Identifier::new(sym.to_owned())),
@@ -3302,7 +3322,7 @@ impl WasmTranslator {
                                 }
                                 PropertyName::Computed(expr) => {
                                     vec![
-                                        W::local_get(&new_instance),
+                                        ..target_get(),
                                         ..self.translate_expression(expr, true),
                                         W::call("$ToPropertyKey"),
                                         ..self.translate_async_function(
@@ -3317,14 +3337,62 @@ impl WasmTranslator {
                         }
                     }
                 }
-                PropertyDefinition::SpreadObject(_) => todo!(),
+                PropertyDefinition::SpreadObject(expression) => vec![
+                    ..self.translate_expression(expression, true),
+                    W::local_set(&temp),
+                    ..target_get(),
+                    W::local_get(&temp),
+                    W::call("$fs_copy_literal_spread"),
+                    W::ref_null_any(),
+                    W::local_set(&temp),
+                ],
                 PropertyDefinition::CoverInitializedName(_, _) => todo!(),
             };
             instructions.append(&mut instr);
         }
 
-        if will_use_return {
-            instructions.push(W::local_get(&new_instance));
+        if has_object_spread {
+            let exception = self.current_function().add_local("$object-spread-exception", WasmType::Anyref);
+            let mut cleanup_on_throw = vec![W::local_set(&exception)];
+            cleanup_on_throw.extend([
+                W::ref_null(WasmType::ref_null("$Object")),
+                W::local_set(&new_instance),
+                W::ref_null_any(),
+                W::local_set(&temp),
+            ]);
+            for scratch in &spread_scratch {
+                cleanup_on_throw.extend([W::ref_null_any(), W::local_set(scratch)]);
+            }
+            cleanup_on_throw.extend([
+                W::local_get(&exception),
+                W::ref_null_any(),
+                W::local_set(&exception),
+                W::throw("$JSException"),
+            ]);
+            // The generator continuation splitter cannot yet resume multiple
+            // yields within a cleanup try. In suspending functions retain at
+            // most the most recent partial literal per site until overwrite or
+            // activation completion; normal completion still clears it.
+            if !is_suspending_function {
+                instructions = vec![W::r#try(instructions, vec![("$JSException".into(), cleanup_on_throw)], None)];
+            }
+
+            // Keep the expression result on the operand stack while releasing
+            // the temporary roots. A suspending literal keeps these locals
+            // alive until this point so yield/await can snapshot the partial
+            // target and any computed key/value still in use.
+            if will_use_return { instructions.extend(target_get()); }
+            instructions.extend([
+                W::ref_null(WasmType::ref_null("$Object")),
+                W::local_set(&new_instance),
+                W::ref_null_any(),
+                W::local_set(&temp),
+            ]);
+            for scratch in &spread_scratch {
+                instructions.extend([W::ref_null_any(), W::local_set(scratch)]);
+            }
+        } else if will_use_return {
+            instructions.extend(target_get());
         }
 
         instructions

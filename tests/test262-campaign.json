@@ -116,12 +116,14 @@
         "object patterns without rest read the live source with correct getter receiver and repeated keys",
         "arrow functions retain lexical this for explicit and ordinary calls",
         "array literal, call, constructor and optional-call spread with iterator order and temporary-root cleanup",
-        "ordinary sloppy calls box primitive this values while arrows and strict calls preserve their receivers"
+        "ordinary sloppy calls box primitive this values while arrows and strict calls preserve their receivers",
+        "object literal spread copies snapshotted enumerable own string and symbol properties, with generator-safe object locals"
       ],
       "remaining": [
-        "optional private, super, eval, object spread and async iteration cases",
+        "optional private, super, eval and async iteration cases",
         "functions, classes, grammar and lowering from roadmap",
-        "constructibility and prototype reflection for proxies and classes; class computed fields and full class definition ordering"
+        "constructibility and prototype reflection for proxies and classes; class computed fields and full class definition ordering",
+        "cleanup of partial object spread roots on caught exceptions in suspending functions"
       ]
     },
     "03-scalars": {

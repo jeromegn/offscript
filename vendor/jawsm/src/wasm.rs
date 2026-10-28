@@ -1081,6 +1081,55 @@ pub fn generate_module() -> WatModule {
             return target;
         }
 
+        // CopyDataProperties for an object literal. Snapshot all own keys
+        // before invoking any getter; check each current descriptor again as
+        // earlier getters can remove or make later properties non-enumerable.
+        fn fs_copy_literal_spread(target: Object, source_value: anyref) {
+            if is_null_or_undefined(source_value) { return; }
+            let source: anyref = ToObject(source_value);
+            let string_keys: StringArray = get_own_property_names(source);
+            let symbol_keys: AnyrefArray = fs_empty_array_elements;
+            let symbol_count: i32 = 0;
+            let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(source);
+            if !ref_test!(maybe_properties, null) {
+                let source_properties: PropertyMap = maybe_properties as PropertyMap;
+                if !ref_test!(source_properties.interner, null) {
+                    let interner: Interner = source_properties.interner as Interner;
+                    symbol_count = interner.sym_size;
+                    if symbol_count > 0 {
+                        symbol_keys = [null; symbol_count];
+                        let entries: SymPropertyEntriesArray = interner.sym_entries;
+                        let index: i32 = 0;
+                        while index < symbol_count {
+                            symbol_keys[index] = (entries[index] as SymPropertyMapEntry).key;
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            let index: i32 = 0;
+            while index < len!(string_keys) {
+                let string_key: String = string_keys[index] as String;
+                if fs_is_own_enumerable_string(source, string_key) {
+                    let value: anyref = get_property_or_array_value(source, string_key);
+                    fs_define_literal_property(target, string_key, value);
+                }
+                index += 1;
+            }
+            index = 0;
+            while index < symbol_count {
+                let symbol_key: Symbol = symbol_keys[index] as Symbol;
+                let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
+                if !ref_test!(descriptor, null) {
+                    if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                        let value: anyref = get_property_value_sym(source, symbol_key);
+                        fs_define_literal_property(target, symbol_key, value);
+                    }
+                }
+                index += 1;
+            }
+        }
+
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let target: anyref = ToObject(first_argument_or_null(arguments));
             let prototype: anyref = get_own_prototype(target);

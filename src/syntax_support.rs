@@ -5,7 +5,6 @@ use boa_ast::{
     expression::{
         Call, Expression, OptionalOperationKind,
         access::PropertyAccess,
-        literal::PropertyDefinition,
     },
     visitor::{VisitWith, Visitor},
 };
@@ -93,15 +92,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 ControlFlow::Continue(())
             } else {
                 value.visit_with(self)
-            }
-        }
-        fn visit_property_definition(
-            &mut self,
-            value: &'ast PropertyDefinition,
-        ) -> ControlFlow<Self::BreakTy> {
-            match value {
-                PropertyDefinition::SpreadObject(_) => ControlFlow::Break("object spread"),
-                _ => value.visit_with(self),
             }
         }
     }
