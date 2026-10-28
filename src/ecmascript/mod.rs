@@ -17,6 +17,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("promises.js"),
     "\n",
+    include_str!("async_disposable_stack.js"),
+    "\n",
     include_str!("array_from_async.js"),
     include_str!("array_copying.js"),
     include_str!("uri.js"),
@@ -276,6 +278,61 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "promise_prototype",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Object) global.set $promise_prototype ref.null any",
+        ),
+        (
+            "async_stack_init",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_init ref.null any",
+        ),
+        (
+            "async_stack_setup",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_setup ref.null any",
+        ),
+        (
+            "async_stack_validate_active",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_validate_active ref.null any",
+        ),
+        (
+            "async_stack_disposed",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_disposed",
+        ),
+        (
+            "async_stack_push",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_async_stack_push ref.null any",
+        ),
+        (
+            "async_stack_begin",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_begin",
+        ),
+        (
+            "async_resource_next",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_next",
+        ),
+        (
+            "async_resource_is_sync",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_is_sync call $new_boolean",
+        ),
+        (
+            "async_resource_is_marker",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_is_marker call $new_boolean",
+        ),
+        (
+            "async_resource_call",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_call",
+        ),
+        (
+            "async_stack_move",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_async_stack_move ref.null any",
         ),
     ] {
         let mut function = WatFunction::new(format!("fs_es_{name}"));

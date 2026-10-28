@@ -84,11 +84,24 @@ pub fn generate_module() -> WatModule {
             disposed: mut i32,
             resources: mut anyref,
         }
+        struct AsyncDisposableStackRecord {
+            disposed: mut i32,
+            resources: mut anyref,
+            // Keep this branded record layout distinct from DisposableStackRecord:
+            // Wasm GC canonicalizes structurally identical structs.
+            brand: i32,
+        }
         struct DisposableResource {
             method: anyref,
             value: anyref,
             kind: i32,
             next: anyref,
+        }
+        struct AsyncDisposableResource {
+            method: mut anyref,
+            value: mut anyref,
+            kind: mut i32,
+            next: mut anyref,
         }
 
         struct InternedString {
@@ -569,6 +582,8 @@ pub fn generate_module() -> WatModule {
         static mut global_string_iterator_prototype: Nullable<Object> = null;
         static mut global_disposable_stack_prototype: Nullable<Object> = null;
         static mut fs_disposable_stack_constructor: Nullable<Function> = null;
+        static mut global_async_disposable_stack_prototype: Nullable<Object> = null;
+        static mut fs_async_disposable_stack_constructor: Nullable<Function> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
         static mut global_arraybuffer_prototype: Nullable<Object> = null;
         static mut global_dataview_prototype: Nullable<Object> = null;
@@ -617,6 +632,7 @@ pub fn generate_module() -> WatModule {
         static mut symbol_to_string_tag: Nullable<Symbol> = null;
         static mut symbol_unscopables: Nullable<Symbol> = null;
         static mut symbol_dispose: Nullable<Symbol> = null;
+        static mut symbol_async_dispose: Nullable<Symbol> = null;
         static mut thenables: Thenables = [null; 5];
 
         // Memory management functions required by the Component Model
@@ -995,6 +1011,7 @@ pub fn generate_module() -> WatModule {
             symbol_to_string_tag = Symbol { identity: 0, description: create_string_from_array("Symbol.toStringTag") };
             symbol_unscopables = Symbol { identity: 0, description: create_string_from_array("Symbol.unscopables") };
             symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
+            symbol_async_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncDispose") };
         }
 
         fn create_symbol_prototype(constructor: Function) -> Object {
@@ -1066,6 +1083,7 @@ pub fn generate_module() -> WatModule {
             set_property(symbol_constructor, data!("toStringTag"), create_bare_property(symbol_to_string_tag));
             set_property(symbol_constructor, data!("unscopables"), create_bare_property(symbol_unscopables));
             set_property(symbol_constructor, data!("dispose"), create_bare_property(symbol_dispose));
+            set_property(symbol_constructor, data!("asyncDispose"), create_bare_property(symbol_async_dispose));
         }
 
         fn setup_object_constructor(constructor: Function) {
@@ -8748,6 +8766,139 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        fn fs_async_disposable_stack_record(receiver: anyref) -> AsyncDisposableStackRecord {
+            if !ref_test!(receiver, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack method called on incompatible receiver")));
+            }
+            let value: anyref = (receiver as Object).value;
+            if !ref_test!(value, AsyncDisposableStackRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack method called on incompatible receiver")));
+            }
+            return value as AsyncDisposableStackRecord;
+        }
+
+        fn fs_async_stack_init(receiver: anyref) {
+            if !ref_test!(receiver, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack constructor requires an object")));
+            }
+            (receiver as Object).value = AsyncDisposableStackRecord {
+                disposed: 0,
+                resources: null,
+                brand: 0x41534453,
+            };
+        }
+
+        fn fs_async_stack_setup(constructor_value: anyref) {
+            if !ref_test!(constructor_value, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack constructor")));
+            }
+            let constructor: Function = constructor_value as Function;
+            let prototype: anyref = get_property_value(constructor, data!("prototype"));
+            if !ref_test!(prototype, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack prototype")));
+            }
+            fs_async_disposable_stack_constructor = constructor;
+            global_async_disposable_stack_prototype = prototype as Object;
+            set_property(global_this, data!("AsyncDisposableStack"), Property {
+                value: constructor,
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+        }
+
+        fn fs_async_stack_validate_active(receiver: anyref) {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            if state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("AsyncDisposableStack is already disposed")));
+            }
+        }
+
+        fn fs_async_stack_disposed(receiver: anyref) -> anyref {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            return new_boolean(state.disposed != 0);
+        }
+
+        fn fs_async_stack_push(receiver: anyref, method: anyref, value: anyref, kind_value: anyref) {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            // `use` calls user code while looking up the disposal method. That
+            // getter can dispose the stack reentrantly after the guest-side
+            // active check. Match AddDisposableResource's observable result:
+            // return the resource, but do not retain it on the completed stack.
+            if state.disposed != 0 { return; }
+            if ToInt32(kind_value) != 4 && !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack disposer must be callable")));
+            }
+            let previous: anyref = state.resources;
+            state.resources = AsyncDisposableResource {
+                method: method,
+                value: value,
+                kind: ToInt32(kind_value),
+                next: previous,
+            };
+        }
+
+        fn fs_async_stack_begin(receiver: anyref) -> anyref {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            if state.disposed != 0 { return null; }
+            state.disposed = 1;
+            let resources: anyref = state.resources;
+            state.resources = null;
+            return resources;
+        }
+
+        fn fs_async_resource_next(value: anyref) -> anyref {
+            if !ref_test!(value, AsyncDisposableResource) { return null; }
+            let resource: AsyncDisposableResource = value as AsyncDisposableResource;
+            let next: anyref = resource.next;
+            resource.next = null;
+            return next;
+        }
+
+        fn fs_async_resource_is_sync(value: anyref) -> i32 {
+            if !ref_test!(value, AsyncDisposableResource) { return 0; }
+            return ((value as AsyncDisposableResource).kind == 3) as i32;
+        }
+
+        fn fs_async_resource_is_marker(value: anyref) -> i32 {
+            if !ref_test!(value, AsyncDisposableResource) { return 0; }
+            return ((value as AsyncDisposableResource).kind == 4) as i32;
+        }
+
+        fn fs_async_resource_call(value: anyref) -> anyref {
+            if !ref_test!(value, AsyncDisposableResource) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack resource")));
+            }
+            let resource: AsyncDisposableResource = value as AsyncDisposableResource;
+            let method: anyref = resource.method;
+            let receiver: anyref = resource.value;
+            let kind: i32 = resource.kind;
+            resource.method = null;
+            resource.value = null;
+            if kind == 0 || kind == 3 {
+                let ignored_result: anyref = call_function(method, receiver, [], null);
+                if kind == 3 { return null; }
+                return ignored_result;
+            }
+            if kind == 1 {
+                return fs_call_explicit(method as Function, null, create_arguments_1(receiver), null);
+            }
+            return fs_call_explicit(method as Function, null, [], null);
+        }
+
+        fn fs_async_stack_move(receiver: anyref, destination: anyref) {
+            let source_state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            if source_state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("AsyncDisposableStack is already disposed")));
+            }
+            let destination_state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(destination);
+            if destination_state.disposed != 0 || !ref_test!(destination_state.resources, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack move target")));
+            }
+            destination_state.resources = source_state.resources;
+            source_state.resources = null;
+            source_state.disposed = 1;
+        }
+
         fn fs_new_disposable_stack(prototype: anyref) -> Object {
             let stack: Object = create_object();
             stack.own_prototype = prototype;
@@ -12317,6 +12468,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_aggregate_error_constructor as Function { return fs_aggregate_error_prototype; }
             if constructor == fs_suppressed_error_constructor as Function { return fs_suppressed_error_prototype; }
             if constructor == fs_disposable_stack_constructor as Function { return global_disposable_stack_prototype; }
+            if constructor == fs_async_disposable_stack_constructor as Function { return global_async_disposable_stack_prototype; }
             if constructor == fs_arraybuffer_constructor as Function { return global_arraybuffer_prototype; }
             if constructor == fs_dataview_constructor as Function { return global_dataview_prototype; }
             if constructor == fs_typedarray_constructor as Function { return global_typedarray_prototype; }
