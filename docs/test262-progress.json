@@ -16579,7 +16579,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 14,
-    "introducing_commit": null,
+    "introducing_commit": "9cbc146401c053323d18d70fa5593f9f58b1b4b2",
     "source_commit": "ee0fc806fd54aacb5fd9773d0e33d152ff2b2679"
   },
   {
@@ -16608,6 +16608,76 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
+    "introducing_commit": "9cbc146401c053323d18d70fa5593f9f58b1b4b2",
+    "source_commit": "9cbc146401c053323d18d70fa5593f9f58b1b4b2"
+  },
+  {
+    "id": "c774fd831fe5de7246f76158cb214a88e99f285b94f2764538043b44b0bc9619",
+    "label": "Array.flat baseline",
+    "reference_only": false,
+    "source_revision": "9cbc146401c053323d18d70fa5593f9f58b1b4b2",
+    "recorded_utc": "2026-10-28T03:49:40.279223+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "687173c99fd8852cf6beabadb3a23bf01aaa6b0d9091fd2862d698575522300a",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-flat-head-before",
+    "binary_sha256": "42f9c0be2f8860c1aadb5325f0ec3b45b7ed6fd30e2005d4bb70334b02c7180b",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 16,
+      "runtime-failure": 14,
+      "compiler-crash": 1,
+      "compiler-failure": 1
+    },
+    "positive": {
+      "compiler-crash": 1,
+      "compiler-failure": 1,
+      "pass": 16,
+      "runtime-failure": 14
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": null,
+    "source_commit": "9cbc146401c053323d18d70fa5593f9f58b1b4b2"
+  },
+  {
+    "id": "8deb6169a26097afb74d8cf096c75ec00488a48f6bcfd9bbce78a68086bf2ba8",
+    "label": "Array.flat recursive species semantics",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T03:49:42.249445+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "687173c99fd8852cf6beabadb3a23bf01aaa6b0d9091fd2862d698575522300a",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-flat-private-after",
+    "binary_sha256": "79b3d704dbe0f7ff5723eea901080022bdde25979b392f6374316fefda9c3f6c",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 28,
+      "compiler-crash": 1,
+      "compiler-failure": 1,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "compiler-crash": 1,
+      "compiler-failure": 1,
+      "pass": 28,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }

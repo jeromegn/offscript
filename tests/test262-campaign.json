@@ -238,7 +238,8 @@
         "Set.union with set-like iterator protocol, receiver snapshot timing and single-pass hash insertion",
         "Set.symmetricDifference with receiver snapshots and live membership after set-like iterator setup",
         "Array.prototype.toLocaleString for non-Intl runtimes with ordered element calls and bounded chunking",
-        "Array.prototype.toSpliced with ordered coercion, dense own properties and Array unscopables"
+        "Array.prototype.toSpliced with ordered coercion, dense own properties and Array unscopables",
+        "Array.prototype.flat with sparse recursive flattening, species construction and own-property writes"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

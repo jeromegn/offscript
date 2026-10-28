@@ -27,3 +27,75 @@ function __fsIterator(next) {
   iterator[Symbol.iterator] = function () { return this; };
   return iterator;
 }
+
+// Array.prototype.flat. Keep the recursive walk in the guest runtime so each
+// indexed HasProperty/Get and each possible species result retains normal JS
+// semantics. The destination writes use CreateDataProperty to bypass inherited
+// setters, as required by FlattenIntoArray.
+(function () {
+var __fsFlatObject = Object;
+var __fsFlatTypeError = TypeError;
+var __fsFlatFloor = Math.floor;
+var __fsFlatCeil = Math.ceil;
+var __fsFlatArrayIsArray = Array.isArray;
+var __fsFlatArrayPrototype = Array.prototype;
+var __fsFlatSpeciesSymbol = Symbol.species;
+var __fsFlatDefineProperty = Object.defineProperty;
+function __fsFlatIsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
+var __fsFlatDataDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
+
+function __fsFlatIntegerOrInfinity(value) {
+  var number = +value;
+  if (number !== number || number === 0) return 0;
+  if (number === 1 / 0 || number === -1 / 0) return number;
+  return number < 0 ? __fsFlatCeil(number) : __fsFlatFloor(number);
+}
+function __fsFlatLength(value) {
+  var number = +value;
+  if (number !== number || number <= 0) return 0;
+  if (number === 1 / 0) return 9007199254740991;
+  number = __fsFlatFloor(number);
+  return number > 9007199254740991 ? 9007199254740991 : number;
+}
+function __fsFlatSpeciesCreate(source) {
+  if (!__fsFlatArrayIsArray(source)) return [];
+  var constructor = source.constructor;
+  if (__fsFlatIsObject(constructor)) {
+    constructor = constructor[__fsFlatSpeciesSymbol];
+    if (constructor === null) constructor = undefined;
+  }
+  if (constructor === undefined) return [];
+  if (typeof constructor !== 'function') throw new __fsFlatTypeError('Array species must be a constructor');
+  return new constructor(0);
+}
+function __fsFlattenIntoArray(target, source, sourceLength, targetIndex, depth) {
+  for (var sourceIndex = 0; sourceIndex < sourceLength; sourceIndex++) {
+    if (!(sourceIndex in source)) continue;
+    var element = source[sourceIndex];
+    if (depth > 0 && __fsFlatArrayIsArray(element)) {
+      var elementLength = __fsFlatLength(element.length);
+      targetIndex = __fsFlattenIntoArray(target, element, elementLength, targetIndex, depth === 1 / 0 ? 1 / 0 : depth - 1);
+    } else {
+      if (targetIndex >= 9007199254740991) throw new __fsFlatTypeError('Flattened array is too large');
+      __fsFlatDataDescriptor.value = element;
+      __fsFlatDefineProperty(target, targetIndex, __fsFlatDataDescriptor);
+      targetIndex++;
+    }
+  }
+  return targetIndex;
+}
+function __fsArrayFlat(depth) {
+  'use strict';
+  if (this === null || this === undefined) throw new __fsFlatTypeError('Array.prototype.flat called on null or undefined');
+  var source = __fsFlatObject(this);
+  var sourceLength = __fsFlatLength(source.length);
+  var depthNum = arguments.length === 0 || depth === undefined ? 1 : __fsFlatIntegerOrInfinity(depth);
+  var target = __fsFlatSpeciesCreate(source);
+  __fsFlattenIntoArray(target, source, sourceLength, 0, depthNum);
+  return target;
+}
+__es.builtin(__fsArrayFlat);
+__fsFlatDefineProperty(__fsArrayFlat, 'name', { value: 'flat', configurable: true });
+__fsFlatDefineProperty(__fsArrayFlat, 'length', { value: 0, configurable: true });
+__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: __fsArrayFlat, writable: true, enumerable: false, configurable: true });
+})();
