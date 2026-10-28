@@ -22545,7 +22545,7 @@
       "pass": 8
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "6036381cf9b0531b6d960ce2545ea0fbfcf4bf95",
     "source_commit": "22e4ad885763ae64e7a9405ce83e880b81a669ff"
   },
   {
@@ -22576,7 +22576,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "6036381cf9b0531b6d960ce2545ea0fbfcf4bf95",
     "source_commit": "eccd31004681e9764ccdeef5a9d83f876225cc6d"
   },
   {
@@ -22607,7 +22607,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 9,
-    "introducing_commit": null,
+    "introducing_commit": "6036381cf9b0531b6d960ce2545ea0fbfcf4bf95",
     "source_commit": "7a577425c4e4395680055267e08dea45536079f4"
   },
   {
@@ -22646,7 +22646,106 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 233,
-    "introducing_commit": null,
+    "introducing_commit": "6036381cf9b0531b6d960ce2545ea0fbfcf4bf95",
     "source_commit": "fc0312e3d7452bdcb83b6d491db748ed03fc9ab9"
+  },
+  {
+    "id": "2a0dafd0045c5daea565694c408c4d3abc00b6fdcbe74ef9618525cf27ce9145",
+    "label": "instanceof Symbol.hasInstance baseline",
+    "reference_only": false,
+    "source_revision": "22e4ad885763ae64e7a9405ce83e880b81a669ff",
+    "recorded_utc": "2026-10-28T21:16:03.575755+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "28b3a65c3174eac34bfd11ac72fe0e00eeb69c08492541edafe3ba91bef935bd",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-instanceof-test262-baseline-5312417",
+    "binary_sha256": "b274244e222e86c10d62b7215de1e6475e969c35654b4fad3eb28e3601a26a88",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 22,
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 22
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": null,
+    "source_commit": "22e4ad885763ae64e7a9405ce83e880b81a669ff"
+  },
+  {
+    "id": "84aa33c16afccf09de1f6d7fb82edf3fe087c2c97c25c0ad37627fd241fe95ad",
+    "label": "instanceof Symbol.hasInstance candidate",
+    "reference_only": false,
+    "source_revision": "5312417b30778dd83451acd365f85c32b037eb92",
+    "recorded_utc": "2026-10-28T21:16:03.616368+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "28b3a65c3174eac34bfd11ac72fe0e00eeb69c08492541edafe3ba91bef935bd",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-instanceof-test262-candidate-5312417",
+    "binary_sha256": "2c7d34ebaeb40a3d2c7d29966b6e6893ba0c9dea10e45b3ca046e1b039da3ba7",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
+    "introducing_commit": null,
+    "source_commit": "5312417b30778dd83451acd365f85c32b037eb92"
+  },
+  {
+    "id": "22365f27d46166df936990799c5215066dd1753a43e4ec774e1a49ad9179edae",
+    "label": "instanceof integrated fixed sample",
+    "reference_only": false,
+    "source_revision": "c30e93727dec2b7bb0109bd79dd036fddde399ba",
+    "recorded_utc": "2026-10-28T21:20:47.119093+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-instanceof-integrated-sample-559",
+    "binary_sha256": "6822c86fe8b0b320ea37ee174946ba0bf49600be970af292acbbab6b18a9a301",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 443,
+      "runtime-failure": 37,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 282,
+      "runtime-crash": 2,
+      "runtime-failure": 37,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 233,
+    "introducing_commit": null,
+    "source_commit": "c30e93727dec2b7bb0109bd79dd036fddde399ba"
   }
 ]

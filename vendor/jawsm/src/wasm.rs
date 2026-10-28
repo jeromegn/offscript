@@ -509,6 +509,7 @@ pub fn generate_module() -> WatModule {
         static mut global_object_prototype: Nullable<Object> = null;
         static mut global_array_prototype: Nullable<Object> = null;
         static mut global_function_prototype: Nullable<Function> = null;
+        static mut fs_function_has_instance: Nullable<Function> = null;
         static mut fs_object_constructor: Nullable<Function> = null;
         static mut fs_function_constructor: Nullable<Function> = null;
         static mut fs_array_constructor: Nullable<Function> = null;
@@ -8817,6 +8818,10 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        fn Function_prototype_has_instance(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_ordinary_has_instance(first_argument_or_null(arguments), this);
+        }
+
         fn Function_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // Dynamic source compilation is intentionally not implemented by the
             // AOT runtime. Do not pretend to execute source or return a stub.
@@ -8835,12 +8840,21 @@ pub fn generate_module() -> WatModule {
 
             set_property(object, data!("bind"),
                 create_property_function(global_scope as Scope, Function_bind, null));
-
             let apply_property: Property = create_property_function(global_scope as Scope, Function_apply, null);
             fs_builtin_apply = apply_property.value as Function;
             set_property(object, data!("apply"), apply_property);
 
             return object;
+        }
+
+        fn install_function_has_instance() {
+            let has_instance: Function = fs_named_builtin(
+                new_function(global_scope as Scope, Function_prototype_has_instance, null),
+                data!("[Symbol.hasInstance]"),
+                1,
+            );
+            fs_function_has_instance = has_instance;
+            set_property_sym(global_function_prototype as Function, symbol_has_instance as Symbol, create_bare_property(has_instance));
         }
 
         fn fs_forward_apply(method: anyref, target: anyref, this_arg: anyref, source: JSArgs) -> anyref {
@@ -17164,9 +17178,50 @@ pub fn generate_module() -> WatModule {
         }
 
         fn instance_of(instance: anyref, constructor: anyref) -> i31ref {
-            if !ref_test!(constructor, Function) {
-                return 0 as i31ref;
+            if !is_object(constructor) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Right-hand side of 'instanceof' is not an object")));
             }
+
+            // GetMethod(C, @@hasInstance) is observable, even when ordinary
+            // prototype-chain testing will be used below. In particular, a
+            // user supplied method can implement `instanceof` for non-function
+            // objects and a non-callable method must throw.
+            let has_instance: anyref = get_property_value_sym(constructor, symbol_has_instance as Symbol);
+            if !is_null_or_undefined(has_instance) {
+                if !ref_test!(has_instance, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("@@hasInstance must be callable")));
+                }
+                let method: Function = has_instance as Function;
+                // The common intrinsic path still performs the observable
+                // GetMethod above, but avoids creating a one-element argument
+                // buffer and entering a generic builtin call frame.
+                if method == fs_function_has_instance as Function {
+                    return fs_ordinary_has_instance(instance, constructor);
+                }
+                let result: anyref = fs_call_explicit(method, constructor, create_arguments_1(instance), null);
+                return ToBoolean(result);
+            }
+
+            if !ref_test!(constructor, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Right-hand side of 'instanceof' is not callable")));
+            }
+            return fs_ordinary_has_instance(instance, constructor);
+        }
+
+        fn fs_ordinary_has_instance(instance: anyref, constructor: anyref) -> i31ref {
+            if !ref_test!(constructor, Function) { return 0 as i31ref; }
+
+            // Bound functions delegate [[HasInstance]] through the
+            // InstanceofOperator, so the target's custom @@hasInstance hook
+            // and its receiver are observable. Unwrapping only to read the
+            // target's .prototype would skip both.
+            let function: Function = constructor as Function;
+            if function.builtin & 16 != 0 {
+                let entries: EntriesArray = function.scope.entries;
+                let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
+                return instance_of(instance, bound.target);
+            }
+
             if !is_object(instance) { return 0 as i31ref; }
 
             let target_prototype_anyref: anyref = fs_constructor_prototype(constructor as Function);
@@ -17180,7 +17235,7 @@ pub fn generate_module() -> WatModule {
             if is_object(target_prototype_anyref) {
                 target_prototype = target_prototype_anyref;
             } else {
-                return 0 as i31ref;
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function has non-object prototype in instanceof check")));
             }
 
             prototype = get_own_prototype(instance);
@@ -18386,6 +18441,7 @@ pub fn generate_module() -> WatModule {
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
+            install_function_has_instance();
 
             let reflect: Object = create_object();
             set_property(reflect, data!("defineProperty"), Property {
