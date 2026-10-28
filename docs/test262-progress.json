@@ -17253,7 +17253,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "e1cf67a01aca29c5f70d2ceb7b98d4a061c5c9c7",
     "source_commit": "522f44e5eae0535c721cf01edf75a8b9bb138d9d"
   },
   {
@@ -17284,6 +17284,68 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 2,
+    "introducing_commit": "e1cf67a01aca29c5f70d2ceb7b98d4a061c5c9c7",
+    "source_commit": "e1cf67a01aca29c5f70d2ceb7b98d4a061c5c9c7"
+  },
+  {
+    "id": "838e9d76e780c3b20099b12418e83ec62e66f265f5c62b17e597d0e79423c280",
+    "label": "Array.flatMap baseline",
+    "reference_only": false,
+    "source_revision": "e1cf67a01aca29c5f70d2ceb7b98d4a061c5c9c7",
+    "recorded_utc": "2026-10-28T04:55:22.698023+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "e808ef3d9f75bb2ac78b68f87f24e718b28274a4c2fc87f16c09e4c671c6e683",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-flatmap-e1-before",
+    "binary_sha256": "6707a8be798268a1db71a712eb466c28275dbc7704cacb29d482dd64cd27d2a6",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 31,
+    "statuses": {
+      "pass": 21,
+      "runtime-failure": 10
+    },
+    "positive": {
+      "pass": 21,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": null,
+    "source_commit": "e1cf67a01aca29c5f70d2ceb7b98d4a061c5c9c7"
+  },
+  {
+    "id": "63df1b1c4aba83be200eb4e760435d789d1531b82797c2378ead7ddd2c1dcfa7",
+    "label": "Array.flatMap species and mapper semantics",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T04:55:25.341743+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "e808ef3d9f75bb2ac78b68f87f24e718b28274a4c2fc87f16c09e4c671c6e683",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-flatmap-e1-after",
+    "binary_sha256": "5c09b9d4773e151fe821c89825b5d7891678d63cb8adbe5aa80bd7ea12974bea",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 31,
+    "statuses": {
+      "pass": 29,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 29,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 15,
     "introducing_commit": null,
     "source_commit": null
   }

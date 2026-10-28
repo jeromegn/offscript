@@ -38,9 +38,12 @@ var __fsFlatTypeError = TypeError;
 var __fsFlatFloor = Math.floor;
 var __fsFlatCeil = Math.ceil;
 var __fsFlatArrayIsArray = Array.isArray;
+var __fsFlatArrayConstructor = Array;
 var __fsFlatArrayPrototype = Array.prototype;
 var __fsFlatSpeciesSymbol = Symbol.species;
 var __fsFlatDefineProperty = Object.defineProperty;
+var __fsFlatDefineArrayDataProperty = __es.define_array_data_property;
+var __fsFlatCall3 = __es.call3;
 function __fsFlatIsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
 var __fsFlatDataDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
 
@@ -57,28 +60,43 @@ function __fsFlatLength(value) {
   number = __fsFlatFloor(number);
   return number > 9007199254740991 ? 9007199254740991 : number;
 }
-function __fsFlatSpeciesCreate(source) {
-  if (!__fsFlatArrayIsArray(source)) return [];
+function __fsFlatSpeciesCreate(source, fastInfo) {
+  if (!__fsFlatArrayIsArray(source)) {
+    if (fastInfo !== undefined) fastInfo.fast = true;
+    return [];
+  }
   var constructor = source.constructor;
   if (__fsFlatIsObject(constructor)) {
     constructor = constructor[__fsFlatSpeciesSymbol];
     if (constructor === null) constructor = undefined;
   }
-  if (constructor === undefined) return [];
+  if (constructor === undefined) {
+    if (fastInfo !== undefined) fastInfo.fast = true;
+    return [];
+  }
   if (typeof constructor !== 'function') throw new __fsFlatTypeError('Array species must be a constructor');
+  if (fastInfo !== undefined) fastInfo.fast = constructor === __fsFlatArrayConstructor;
   return new constructor(0);
 }
-function __fsFlattenIntoArray(target, source, sourceLength, targetIndex, depth) {
+function __fsFlattenIntoArray(target, source, sourceLength, targetIndex, depth, mapper, thisArg, original, fastTarget) {
   for (var sourceIndex = 0; sourceIndex < sourceLength; sourceIndex++) {
     if (!(sourceIndex in source)) continue;
     var element = source[sourceIndex];
+    if (mapper !== undefined) element = __fsFlatCall3(mapper, thisArg, element, sourceIndex, original);
     if (depth > 0 && __fsFlatArrayIsArray(element)) {
       var elementLength = __fsFlatLength(element.length);
-      targetIndex = __fsFlattenIntoArray(target, element, elementLength, targetIndex, depth === 1 / 0 ? 1 / 0 : depth - 1);
+      targetIndex = __fsFlattenIntoArray(target, element, elementLength, targetIndex, depth === 1 / 0 ? 1 / 0 : depth - 1, undefined, undefined, original, fastTarget);
     } else {
       if (targetIndex >= 9007199254740991) throw new __fsFlatTypeError('Flattened array is too large');
-      __fsFlatDataDescriptor.value = element;
-      __fsFlatDefineProperty(target, targetIndex, __fsFlatDataDescriptor);
+      // A null species/default species creates a fresh intrinsic Array that
+      // callbacks cannot reach. Its data slots can be written directly without
+      // allocating/converting a descriptor on every flattened value.
+      if (fastTarget && targetIndex < 2147483647) {
+        __fsFlatDefineArrayDataProperty(target, targetIndex, element);
+      } else {
+        __fsFlatDataDescriptor.value = element;
+        __fsFlatDefineProperty(target, targetIndex, __fsFlatDataDescriptor);
+      }
       targetIndex++;
     }
   }
@@ -97,4 +115,22 @@ var __fsArrayFlat = ({ flat(depth) {
 __fsFlatDefineProperty(__fsArrayFlat, 'name', { value: 'flat', configurable: true });
 __fsFlatDefineProperty(__fsArrayFlat, 'length', { value: 0, configurable: true });
 __fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: __fsArrayFlat, writable: true, enumerable: false, configurable: true });
+
+// Use a private source-level method name to avoid colliding with the older
+// flatMap function in the prepended compatibility shim. The observable name
+// below is still the required builtin name.
+var __fsArrayFlatMap = ({ __fsFlatMapMethod(callbackfn) {
+  'use strict';
+  if (this === null || this === undefined) throw new __fsFlatTypeError('Array.prototype.flatMap called on null or undefined');
+  var source = __fsFlatObject(this);
+  var sourceLength = __fsFlatLength(source.length);
+  if (typeof callbackfn !== 'function') throw new __fsFlatTypeError('Array.prototype.flatMap callback must be callable');
+  var fastInfo = { fast: false };
+  var target = __fsFlatSpeciesCreate(source, fastInfo);
+  var thisArg = arguments.length > 1 ? arguments[1] : undefined;
+  __fsFlattenIntoArray(target, source, sourceLength, 0, 1, callbackfn, thisArg, source, fastInfo.fast);
+  return target;
+}}).__fsFlatMapMethod;
+__fsFlatDefineProperty(__fsArrayFlatMap, 'name', { value: 'flatMap', configurable: true });
+__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flatMap', { value: __fsArrayFlatMap, writable: true, enumerable: false, configurable: true });
 })();
