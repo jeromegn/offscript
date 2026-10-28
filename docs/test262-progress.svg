@@ -3415,79 +3415,82 @@
 <circle cx="120.0" cy="76606.05545617173" r="5" fill="#34d399"><title>Preflight and bounded splitting, batch 4: 420/559; introducing commit 1013e478d9; measured checkpoint</title></circle>
 <text x="120.0" y="76594.05545617173" font-size="13" text-anchor="middle">420</text>
 <text x="120.0" y="76740" font-size="12" text-anchor="middle">Preflight and bounded splitting, batch 4</text>
-<circle cx="156.66666666666666" cy="76606.05545617173" r="5" fill="#34d399"><title>Preflight and bounded splitting, batch 32: 420/559; introducing commit 1013e478d9; measured checkpoint</title></circle>
-<text x="156.66666666666666" y="76594.05545617173" font-size="13" text-anchor="middle">420</text>
-<text x="156.66666666666666" y="76740" font-size="12" text-anchor="middle">Preflight and bounded splitting, batch 32</text>
-<circle cx="193.33333333333331" cy="76605.79606440071" r="5" fill="#34d399"><title>Delete identifier fixed sample: 421/559; introducing commit b32f6a1064; measured checkpoint</title></circle>
-<text x="193.33333333333331" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="193.33333333333331" y="76740" font-size="12" text-anchor="middle">Delete identifier fixed sample</text>
-<circle cx="230.0" cy="76605.27728085867" r="5" fill="#34d399"><title>Computed property read fixed sample: 423/559; introducing commit 2bae11e9db; measured checkpoint</title></circle>
-<text x="230.0" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
-<text x="230.0" y="76740" font-size="12" text-anchor="middle">Computed property read fixed sample</text>
-<circle cx="266.66666666666663" cy="76605.27728085867" r="5" fill="#34d399"><title>Object.getOwnPropertyNames fixed sample: 423/559; introducing commit adda69d4e4; measured checkpoint</title></circle>
-<text x="266.66666666666663" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
-<text x="266.66666666666663" y="76740" font-size="12" text-anchor="middle">Object.getOwnPropertyNames fixed sample</text>
-<circle cx="303.33333333333337" cy="76605.79606440071" r="5" fill="#34d399"><title>Named reads expose missing arguments descriptor: 421/559; introducing commit 7eb6f9eee2; measured checkpoint</title></circle>
-<text x="303.33333333333337" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="303.33333333333337" y="76740" font-size="12" text-anchor="middle">Named reads expose missing arguments descriptor</text>
-<circle cx="340.0" cy="76605.79606440071" r="5" fill="#34d399"><title>Arguments iterator fixed sample: 421/559; introducing commit 16b79f4a7d; measured checkpoint</title></circle>
-<text x="340.0" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="340.0" y="76740" font-size="12" text-anchor="middle">Arguments iterator fixed sample</text>
-<circle cx="376.6666666666667" cy="76605.79606440071" r="5" fill="#34d399"><title>Promise callbacks fixed sample: 421/559; introducing commit 4f2b770fde; measured checkpoint</title></circle>
-<text x="376.6666666666667" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="376.6666666666667" y="76740" font-size="12" text-anchor="middle">Promise callbacks fixed sample</text>
-<circle cx="413.3333333333333" cy="76605.79606440071" r="5" fill="#34d399"><title>Nullish assignment fixed sample: 421/559; introducing commit 9293038536; measured checkpoint</title></circle>
-<text x="413.3333333333333" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="413.3333333333333" y="76740" font-size="12" text-anchor="middle">Nullish assignment fixed sample</text>
-<circle cx="450.0" cy="76605.79606440071" r="5" fill="#34d399"><title>Delete super fixed sample: 421/559; introducing commit c4938294d4; measured checkpoint</title></circle>
-<text x="450.0" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="450.0" y="76740" font-size="12" text-anchor="middle">Delete super fixed sample</text>
-<circle cx="486.6666666666667" cy="76605.79606440071" r="5" fill="#34d399"><title>Date minute setters fixed sample: 421/559; introducing commit 6d2751b2e8; measured checkpoint</title></circle>
-<text x="486.6666666666667" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
-<text x="486.6666666666667" y="76740" font-size="12" text-anchor="middle">Date minute setters fixed sample</text>
-<circle cx="523.3333333333333" cy="76605.27728085867" r="5" fill="#34d399"><title>Arguments callee fixed sample: 423/559; introducing commit ce98e1f2e5; measured checkpoint</title></circle>
-<text x="523.3333333333333" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
-<text x="523.3333333333333" y="76740" font-size="12" text-anchor="middle">Arguments callee fixed sample</text>
-<circle cx="560.0" cy="76604.75849731664" r="5" fill="#34d399"><title>Collection iterator brands fixed sample: 425/559; introducing commit 4473e90c6b; measured checkpoint</title></circle>
-<text x="560.0" y="76592.75849731664" font-size="13" text-anchor="middle">425</text>
-<text x="560.0" y="76740" font-size="12" text-anchor="middle">Collection iterator brands fixed sample</text>
-<circle cx="596.6666666666667" cy="76604.2397137746" r="5" fill="#34d399"><title>Number formatting fixed sample: 427/559; introducing commit 97faeaac86; measured checkpoint</title></circle>
-<text x="596.6666666666667" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
-<text x="596.6666666666667" y="76740" font-size="12" text-anchor="middle">Number formatting fixed sample</text>
-<circle cx="633.3333333333334" cy="76604.2397137746" r="5" fill="#34d399"><title>Binding reference optimization fixed sample: 427/559; introducing commit 6d876c2826; measured checkpoint</title></circle>
-<text x="633.3333333333334" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
-<text x="633.3333333333334" y="76740" font-size="12" text-anchor="middle">Binding reference optimization fixed sample</text>
-<circle cx="670.0" cy="76604.2397137746" r="5" fill="#34d399"><title>Precision exponent fixed sample: 427/559; introducing commit a6a9c9a7c4; measured checkpoint</title></circle>
-<text x="670.0" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
-<text x="670.0" y="76740" font-size="12" text-anchor="middle">Precision exponent fixed sample</text>
-<circle cx="706.6666666666666" cy="76603.72093023256" r="5" fill="#34d399"><title>ErrorData brand fixed sample: 429/559; introducing commit ee783f9fc0; measured checkpoint</title></circle>
-<text x="706.6666666666666" y="76591.72093023256" font-size="13" text-anchor="middle">429</text>
-<text x="706.6666666666666" y="76740" font-size="12" text-anchor="middle">ErrorData brand fixed sample</text>
-<circle cx="743.3333333333334" cy="76603.20214669051" r="5" fill="#34d399"><title>Date.getYear fixed sample: 431/559; introducing commit 1fd2a990d1; measured checkpoint</title></circle>
-<text x="743.3333333333334" y="76591.20214669051" font-size="13" text-anchor="middle">431</text>
-<text x="743.3333333333334" y="76740" font-size="12" text-anchor="middle">Date.getYear fixed sample</text>
-<circle cx="780.0" cy="76602.68336314848" r="5" fill="#34d399"><title>Iterator prototype and identity fixed sample: 433/559; introducing commit 9ccd75c55f; measured checkpoint</title></circle>
-<text x="780.0" y="76590.68336314848" font-size="13" text-anchor="middle">433</text>
-<text x="780.0" y="76740" font-size="12" text-anchor="middle">Iterator prototype and identity fixed sample</text>
-<circle cx="816.6666666666666" cy="76602.16457960644" r="5" fill="#34d399"><title>Uint8Array setFromBase64 fixed sample: 435/559; introducing commit 59576a7e40; measured checkpoint</title></circle>
-<text x="816.6666666666666" y="76590.16457960644" font-size="13" text-anchor="middle">435</text>
-<text x="816.6666666666666" y="76740" font-size="12" text-anchor="middle">Uint8Array setFromBase64 fixed sample</text>
-<circle cx="853.3333333333334" cy="76601.6457960644" r="5" fill="#34d399"><title>Yield-star delegation fixed sample: 437/559; introducing commit e4ceca42c3; measured checkpoint</title></circle>
-<text x="853.3333333333334" y="76589.6457960644" font-size="13" text-anchor="middle">437</text>
-<text x="853.3333333333334" y="76740" font-size="12" text-anchor="middle">Yield-star delegation fixed sample</text>
-<circle cx="890.0" cy="76601.12701252237" r="5" fill="#34d399"><title>Iterator.every fixed sample: 439/559; introducing commit bc01a3d03e; measured checkpoint</title></circle>
-<text x="890.0" y="76589.12701252237" font-size="13" text-anchor="middle">439</text>
-<text x="890.0" y="76740" font-size="12" text-anchor="middle">Iterator.every fixed sample</text>
-<circle cx="926.6666666666666" cy="76600.08944543828" r="5" fill="#34d399"><title>Private class brands fixed sample: 443/559; introducing commit 0ada75ec9f; measured checkpoint</title></circle>
-<text x="926.6666666666666" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
-<text x="926.6666666666666" y="76740" font-size="12" text-anchor="middle">Private class brands fixed sample</text>
-<circle cx="963.3333333333334" cy="76600.08944543828" r="5" fill="#34d399"><title>Generator block scope fixed sample: 443/559; introducing commit 5112b6a400; measured checkpoint</title></circle>
-<text x="963.3333333333334" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
-<text x="963.3333333333334" y="76740" font-size="12" text-anchor="middle">Generator block scope fixed sample</text>
-<circle cx="1000.0" cy="76600.08944543828" r="5" fill="#34d399"><title>SuppressedError integrated fixed sample: 443/559; introducing commit 5b764bbeae; measured checkpoint</title></circle>
+<circle cx="155.2" cy="76606.05545617173" r="5" fill="#34d399"><title>Preflight and bounded splitting, batch 32: 420/559; introducing commit 1013e478d9; measured checkpoint</title></circle>
+<text x="155.2" y="76594.05545617173" font-size="13" text-anchor="middle">420</text>
+<text x="155.2" y="76740" font-size="12" text-anchor="middle">Preflight and bounded splitting, batch 32</text>
+<circle cx="190.4" cy="76605.79606440071" r="5" fill="#34d399"><title>Delete identifier fixed sample: 421/559; introducing commit b32f6a1064; measured checkpoint</title></circle>
+<text x="190.4" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="190.4" y="76740" font-size="12" text-anchor="middle">Delete identifier fixed sample</text>
+<circle cx="225.6" cy="76605.27728085867" r="5" fill="#34d399"><title>Computed property read fixed sample: 423/559; introducing commit 2bae11e9db; measured checkpoint</title></circle>
+<text x="225.6" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
+<text x="225.6" y="76740" font-size="12" text-anchor="middle">Computed property read fixed sample</text>
+<circle cx="260.8" cy="76605.27728085867" r="5" fill="#34d399"><title>Object.getOwnPropertyNames fixed sample: 423/559; introducing commit adda69d4e4; measured checkpoint</title></circle>
+<text x="260.8" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
+<text x="260.8" y="76740" font-size="12" text-anchor="middle">Object.getOwnPropertyNames fixed sample</text>
+<circle cx="296.0" cy="76605.79606440071" r="5" fill="#34d399"><title>Named reads expose missing arguments descriptor: 421/559; introducing commit 7eb6f9eee2; measured checkpoint</title></circle>
+<text x="296.0" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="296.0" y="76740" font-size="12" text-anchor="middle">Named reads expose missing arguments descriptor</text>
+<circle cx="331.2" cy="76605.79606440071" r="5" fill="#34d399"><title>Arguments iterator fixed sample: 421/559; introducing commit 16b79f4a7d; measured checkpoint</title></circle>
+<text x="331.2" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="331.2" y="76740" font-size="12" text-anchor="middle">Arguments iterator fixed sample</text>
+<circle cx="366.4" cy="76605.79606440071" r="5" fill="#34d399"><title>Promise callbacks fixed sample: 421/559; introducing commit 4f2b770fde; measured checkpoint</title></circle>
+<text x="366.4" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="366.4" y="76740" font-size="12" text-anchor="middle">Promise callbacks fixed sample</text>
+<circle cx="401.6" cy="76605.79606440071" r="5" fill="#34d399"><title>Nullish assignment fixed sample: 421/559; introducing commit 9293038536; measured checkpoint</title></circle>
+<text x="401.6" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="401.6" y="76740" font-size="12" text-anchor="middle">Nullish assignment fixed sample</text>
+<circle cx="436.8" cy="76605.79606440071" r="5" fill="#34d399"><title>Delete super fixed sample: 421/559; introducing commit c4938294d4; measured checkpoint</title></circle>
+<text x="436.8" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="436.8" y="76740" font-size="12" text-anchor="middle">Delete super fixed sample</text>
+<circle cx="472.0" cy="76605.79606440071" r="5" fill="#34d399"><title>Date minute setters fixed sample: 421/559; introducing commit 6d2751b2e8; measured checkpoint</title></circle>
+<text x="472.0" y="76593.79606440071" font-size="13" text-anchor="middle">421</text>
+<text x="472.0" y="76740" font-size="12" text-anchor="middle">Date minute setters fixed sample</text>
+<circle cx="507.2" cy="76605.27728085867" r="5" fill="#34d399"><title>Arguments callee fixed sample: 423/559; introducing commit ce98e1f2e5; measured checkpoint</title></circle>
+<text x="507.2" y="76593.27728085867" font-size="13" text-anchor="middle">423</text>
+<text x="507.2" y="76740" font-size="12" text-anchor="middle">Arguments callee fixed sample</text>
+<circle cx="542.4" cy="76604.75849731664" r="5" fill="#34d399"><title>Collection iterator brands fixed sample: 425/559; introducing commit 4473e90c6b; measured checkpoint</title></circle>
+<text x="542.4" y="76592.75849731664" font-size="13" text-anchor="middle">425</text>
+<text x="542.4" y="76740" font-size="12" text-anchor="middle">Collection iterator brands fixed sample</text>
+<circle cx="577.6" cy="76604.2397137746" r="5" fill="#34d399"><title>Number formatting fixed sample: 427/559; introducing commit 97faeaac86; measured checkpoint</title></circle>
+<text x="577.6" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
+<text x="577.6" y="76740" font-size="12" text-anchor="middle">Number formatting fixed sample</text>
+<circle cx="612.8" cy="76604.2397137746" r="5" fill="#34d399"><title>Binding reference optimization fixed sample: 427/559; introducing commit 6d876c2826; measured checkpoint</title></circle>
+<text x="612.8" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
+<text x="612.8" y="76740" font-size="12" text-anchor="middle">Binding reference optimization fixed sample</text>
+<circle cx="648.0" cy="76604.2397137746" r="5" fill="#34d399"><title>Precision exponent fixed sample: 427/559; introducing commit a6a9c9a7c4; measured checkpoint</title></circle>
+<text x="648.0" y="76592.2397137746" font-size="13" text-anchor="middle">427</text>
+<text x="648.0" y="76740" font-size="12" text-anchor="middle">Precision exponent fixed sample</text>
+<circle cx="683.2" cy="76603.72093023256" r="5" fill="#34d399"><title>ErrorData brand fixed sample: 429/559; introducing commit ee783f9fc0; measured checkpoint</title></circle>
+<text x="683.2" y="76591.72093023256" font-size="13" text-anchor="middle">429</text>
+<text x="683.2" y="76740" font-size="12" text-anchor="middle">ErrorData brand fixed sample</text>
+<circle cx="718.4" cy="76603.20214669051" r="5" fill="#34d399"><title>Date.getYear fixed sample: 431/559; introducing commit 1fd2a990d1; measured checkpoint</title></circle>
+<text x="718.4" y="76591.20214669051" font-size="13" text-anchor="middle">431</text>
+<text x="718.4" y="76740" font-size="12" text-anchor="middle">Date.getYear fixed sample</text>
+<circle cx="753.6" cy="76602.68336314848" r="5" fill="#34d399"><title>Iterator prototype and identity fixed sample: 433/559; introducing commit 9ccd75c55f; measured checkpoint</title></circle>
+<text x="753.6" y="76590.68336314848" font-size="13" text-anchor="middle">433</text>
+<text x="753.6" y="76740" font-size="12" text-anchor="middle">Iterator prototype and identity fixed sample</text>
+<circle cx="788.8" cy="76602.16457960644" r="5" fill="#34d399"><title>Uint8Array setFromBase64 fixed sample: 435/559; introducing commit 59576a7e40; measured checkpoint</title></circle>
+<text x="788.8" y="76590.16457960644" font-size="13" text-anchor="middle">435</text>
+<text x="788.8" y="76740" font-size="12" text-anchor="middle">Uint8Array setFromBase64 fixed sample</text>
+<circle cx="824.0" cy="76601.6457960644" r="5" fill="#34d399"><title>Yield-star delegation fixed sample: 437/559; introducing commit e4ceca42c3; measured checkpoint</title></circle>
+<text x="824.0" y="76589.6457960644" font-size="13" text-anchor="middle">437</text>
+<text x="824.0" y="76740" font-size="12" text-anchor="middle">Yield-star delegation fixed sample</text>
+<circle cx="859.2" cy="76601.12701252237" r="5" fill="#34d399"><title>Iterator.every fixed sample: 439/559; introducing commit bc01a3d03e; measured checkpoint</title></circle>
+<text x="859.2" y="76589.12701252237" font-size="13" text-anchor="middle">439</text>
+<text x="859.2" y="76740" font-size="12" text-anchor="middle">Iterator.every fixed sample</text>
+<circle cx="894.4" cy="76600.08944543828" r="5" fill="#34d399"><title>Private class brands fixed sample: 443/559; introducing commit 0ada75ec9f; measured checkpoint</title></circle>
+<text x="894.4" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
+<text x="894.4" y="76740" font-size="12" text-anchor="middle">Private class brands fixed sample</text>
+<circle cx="929.6" cy="76600.08944543828" r="5" fill="#34d399"><title>Generator block scope fixed sample: 443/559; introducing commit 5112b6a400; measured checkpoint</title></circle>
+<text x="929.6" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
+<text x="929.6" y="76740" font-size="12" text-anchor="middle">Generator block scope fixed sample</text>
+<circle cx="964.8" cy="76600.08944543828" r="5" fill="#34d399"><title>SuppressedError integrated fixed sample: 443/559; introducing commit 5b764bbeae; measured checkpoint</title></circle>
+<text x="964.8" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
+<text x="964.8" y="76740" font-size="12" text-anchor="middle">SuppressedError integrated fixed sample</text>
+<circle cx="1000.0" cy="76600.08944543828" r="5" fill="#34d399"><title>TypedArray every and some integrated fixed sample: 443/559; introducing commit working tr; measured checkpoint</title></circle>
 <text x="1000.0" y="76588.08944543828" font-size="13" text-anchor="middle">443</text>
-<text x="1000.0" y="76740" font-size="12" text-anchor="middle">SuppressedError integrated fixed sample</text>
-<polyline points="120.0,76606.05545617173 156.66666666666666,76606.05545617173 193.33333333333331,76605.79606440071 230.0,76605.27728085867 266.66666666666663,76605.27728085867 303.33333333333337,76605.79606440071 340.0,76605.79606440071 376.6666666666667,76605.79606440071 413.3333333333333,76605.79606440071 450.0,76605.79606440071 486.6666666666667,76605.79606440071 523.3333333333333,76605.27728085867 560.0,76604.75849731664 596.6666666666667,76604.2397137746 633.3333333333334,76604.2397137746 670.0,76604.2397137746 706.6666666666666,76603.72093023256 743.3333333333334,76603.20214669051 780.0,76602.68336314848 816.6666666666666,76602.16457960644 853.3333333333334,76601.6457960644 890.0,76601.12701252237 926.6666666666666,76600.08944543828 963.3333333333334,76600.08944543828 1000.0,76600.08944543828" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="76740" font-size="12" text-anchor="middle">TypedArray every and some integrated fixed sample</text>
+<polyline points="120.0,76606.05545617173 155.2,76606.05545617173 190.4,76605.79606440071 225.6,76605.27728085867 260.8,76605.27728085867 296.0,76605.79606440071 331.2,76605.79606440071 366.4,76605.79606440071 401.6,76605.79606440071 436.8,76605.79606440071 472.0,76605.79606440071 507.2,76605.27728085867 542.4,76604.75849731664 577.6,76604.2397137746 612.8,76604.2397137746 648.0,76604.2397137746 683.2,76603.72093023256 718.4,76603.20214669051 753.6,76602.68336314848 788.8,76602.16457960644 824.0,76601.6457960644 859.2,76601.12701252237 894.4,76600.08944543828 929.6,76600.08944543828 964.8,76600.08944543828 1000.0,76600.08944543828" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="76805" font-size="16">104 variants · structured · timeout 90.0s</text>
 <path d="M 90 76830 V 76975 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="76979.0" font-size="12" text-anchor="end">0</text>
@@ -3788,10 +3791,10 @@
 <path d="M 90 84110 V 84255 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="84259.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="84114.0" font-size="12" text-anchor="end">176</text>
-<circle cx="120.0" cy="84235.22727272728" r="5" fill="#34d399"><title>TypedArray every and some baseline: 24/176; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="84235.22727272728" r="5" fill="#34d399"><title>TypedArray every and some baseline: 24/176; introducing commit b7f89e7c0d; measured checkpoint</title></circle>
 <text x="120.0" y="84223.22727272728" font-size="13" text-anchor="middle">24</text>
 <text x="120.0" y="84280" font-size="12" text-anchor="middle">TypedArray every and some baseline</text>
-<circle cx="1000.0" cy="84119.88636363637" r="5" fill="#34d399"><title>TypedArray every and some: 164/176; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="84119.88636363637" r="5" fill="#34d399"><title>TypedArray every and some: 164/176; introducing commit b7f89e7c0d; measured checkpoint</title></circle>
 <text x="1000.0" y="84107.88636363637" font-size="13" text-anchor="middle">164</text>
 <text x="1000.0" y="84280" font-size="12" text-anchor="middle">TypedArray every and some</text>
 <polyline points="120.0,84235.22727272728 1000.0,84119.88636363637" fill="none" stroke="#34d399" stroke-width="2"/>

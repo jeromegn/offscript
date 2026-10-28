@@ -14,8 +14,10 @@ failures are the six resizable-ArrayBuffer files in both modes. The 58 results
 completed by a separate individual candidate run all matched the batched run.
 That comparison used the candidate before the independent generator-scope and
 SuppressedError changes. The combined build passed the focused TypedArray and
-SuppressedError Rust tests; its fixed 559-variant sample was stopped before
-completion as system memory became scarce, and has not been counted.
+SuppressedError Rust tests. Its fixed 559-variant sample was interrupted when
+system memory became scarce, then resumed with 32 validated results reused.
+The completed sample had 443 passes and matched every status from the previous
+combined baseline.
 
 Each callback currently allocates a fresh three-argument vector and boxes the
 index and element value. A fresh vector preserves calls whose arguments escape
