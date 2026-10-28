@@ -221,7 +221,8 @@
         "BigInt/string relational comparison with non-throwing StringToBigInt and unordered invalid strings",
         "Date.prototype setFullYear and setUTCFullYear with ordered optional coercion, invalid-date recovery and calendar normalization",
         "Date setMonth/setUTCMonth and setDate/setUTCDate with ordered coercion, saved invalid-time behavior and calendar normalization",
-        "Date setMilliseconds/setUTCMilliseconds with ordered coercion, saved invalid-time behavior and time normalization"
+        "Date setMilliseconds/setUTCMilliseconds with ordered coercion, saved invalid-time behavior and time normalization",
+        "Date setSeconds/setUTCSeconds with ordered optional coercion, saved invalid-time behavior and time normalization"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

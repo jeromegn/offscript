@@ -19355,7 +19355,7 @@
       "pass": 2
     },
     "files_all_variants_pass": 1,
-    "introducing_commit": null,
+    "introducing_commit": "4b01bbe2e9ea856b49da4615de9bb540768870fd",
     "source_commit": "79add6048a3507ce04cd3c8180c205b59b32f093"
   },
   {
@@ -19386,6 +19386,64 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 3,
+    "introducing_commit": "4b01bbe2e9ea856b49da4615de9bb540768870fd",
+    "source_commit": "4b01bbe2e9ea856b49da4615de9bb540768870fd"
+  },
+  {
+    "id": "5bc90ce3b8135ca35965f3d0dd77d9ccfbcf8db6fbc4d210ba3ba3c0d1fb7bdc",
+    "label": "Date second setters baseline",
+    "reference_only": false,
+    "source_revision": "4b01bbe2e9ea856b49da4615de9bb540768870fd",
+    "recorded_utc": "2026-10-28T08:18:24.135186+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "161f0f858f2dcff36891f69ff94264ec913740deb0ff332cd3e42a1baf958d41",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-seconds-4b-before",
+    "binary_sha256": "0826b11343d742c820acd989b3b56e8606a851f5653b5a6c1fd24e1d13662eb4",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 52,
+    "statuses": {
+      "runtime-failure": 52
+    },
+    "positive": {
+      "runtime-failure": 52
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "4b01bbe2e9ea856b49da4615de9bb540768870fd"
+  },
+  {
+    "id": "1e83dd9e34b4db93bf45a4cef260ff6a3a135151a29b9339e9c5fff244c9bd64",
+    "label": "Date second setters",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T08:18:24.171037+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "161f0f858f2dcff36891f69ff94264ec913740deb0ff332cd3e42a1baf958d41",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-seconds-4b-after",
+    "binary_sha256": "59b04d8cf1c43c20e8d1b6ba25886182a3a572a435859ba24ec69b5213d9d843",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 52,
+    "statuses": {
+      "pass": 52
+    },
+    "positive": {
+      "pass": 52
+    },
+    "files_all_variants_pass": 26,
     "introducing_commit": null,
     "source_commit": null
   }
