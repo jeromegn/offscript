@@ -41,6 +41,6 @@ to 1,105,808 bytes (+13,775 bytes). Five end-to-end CLI timings ranged from
 made these results noisy, and they include Wasmtime compilation and process
 startup. They do not establish a runtime performance or memory change.
 
-Calling a class constructor without `new` is a pre-existing runtime gap; a
-separate ignored regression records its effect on a class callback until the
-general class call guard is implemented.
+Class constructors reject ordinary calls through the general class call guard.
+The previously ignored regression for a class callback now passes and checks
+that the iterator is closed when that call throws.

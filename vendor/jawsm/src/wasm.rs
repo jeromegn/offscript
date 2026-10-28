@@ -118,6 +118,35 @@ pub fn generate_module() -> WatModule {
         type PropertyEntriesArray = [mut Nullable<Property>];
         type SymPropertyEntriesArray = [mut Nullable<SymPropertyMapEntry>];
         type PropertyValuesArray = [mut anyref];
+        rec! {
+            struct PrivateElementDescriptor {
+                kind: i32,
+                storage_slot: i32,
+                method: mut anyref,
+                getter: mut anyref,
+                setter: mut anyref,
+            }
+        }
+        type PrivateElementDescriptors = [mut Nullable<PrivateElementDescriptor>];
+        rec! {
+            struct PrivateEnvironment {
+                parent: Nullable<PrivateEnvironment>,
+                descriptor_count: i32,
+                instance_slot_count: i32,
+                static_slot_count: i32,
+                descriptors: PrivateElementDescriptors,
+            }
+        }
+        type PrivateValues = [mut anyref];
+        rec! {
+            struct PrivateBrandRecord {
+                environment: PrivateEnvironment,
+                is_static: i32,
+                values: PrivateValues,
+                states: I32Array,
+            }
+        }
+        type PrivateBrandArray = [mut Nullable<PrivateBrandRecord>];
         // Cold map state: ordinary known-name objects need neither a local
         // string interner nor symbol storage. Keep their typed lookup fields
         // in PropertyMap and allocate this state only on the first cold write.
@@ -127,6 +156,10 @@ pub fn generate_module() -> WatModule {
             current_offset: mut i32,
             sym_entries: mut SymPropertyEntriesArray,
             sym_size: mut i32,
+            // Kept separate from ordinary property/name/symbol entries. This
+            // cold auxiliary record is created only when a map needs uncommon
+            // string storage or a private field.
+            private_brands: mut PrivateBrandArray,
         }
         rec! {
             struct PropertyShape {
@@ -158,6 +191,16 @@ pub fn generate_module() -> WatModule {
         // Unlike intrinsic properties, declared global vars prevent later
         // global lexical declarations with the same name.
         static VARIABLE_GLOBAL_DECLARED: i32 = 0b01000000;
+        // Compiler source identifiers use positive module-data offsets. This
+        // negative key is an internal Scope entry and is never read through
+        // JavaScript binding or reflection operations.
+        static fs_private_environment_binding: i32 = (-2147483647 - 1);
+        static FS_PRIVATE_INSTANCE_FIELD: i32 = 1;
+        static FS_PRIVATE_STATIC_FIELD: i32 = 2;
+        static FS_PRIVATE_INSTANCE_METHOD: i32 = 3;
+        static FS_PRIVATE_STATIC_METHOD: i32 = 4;
+        static FS_PRIVATE_INSTANCE_ACCESSOR: i32 = 5;
+        static FS_PRIVATE_STATIC_ACCESSOR: i32 = 6;
 
         // Common binding metadata is an immediate (26-bit key, 5-bit flags).
         // Large/negative keys or unusual flags retain a lossless GC fallback.
@@ -422,6 +465,7 @@ pub fn generate_module() -> WatModule {
         static fs_empty_string_array: StringArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
+        static fs_empty_private_brands: PrivateBrandArray = [];
         // Promise resolving callbacks often remain lazy; share the immutable
         // empty function name for the rare already-materialized case.
         static mut fs_empty_function_name: Nullable<StaticString> = null;
@@ -586,6 +630,10 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class constructor cannot be invoked without 'new'")));
             }
             return (meta as FunctionMetadata).current_constructor;
+        }
+
+        fn fs_class_constructor_call_error() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class constructor cannot be invoked without 'new'")));
         }
 
         fn fs_call_super(meta: anyref, constructor: Function, this: anyref, arguments: JSArgs) -> anyref {
@@ -11981,6 +12029,7 @@ pub fn generate_module() -> WatModule {
                 current_offset: -1,
                 sym_entries: fs_empty_symbol_entries,
                 sym_size: 0,
+                private_brands: fs_empty_private_brands,
             };
         }
 
@@ -12884,6 +12933,279 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) { return fs_array_properties(target as Array); }
             if ref_test!(target, Promise) { return fs_promise_properties(target as Promise); }
             return get_propertymap(target);
+        }
+
+        fn fs_existing_private_environment(scope: Nullable<Scope>) -> Nullable<PrivateEnvironment> {
+            let mut current: Nullable<Scope> = scope;
+            let slot: i32;
+            let entries: EntriesArray;
+            while !ref_test!(current, null) {
+                slot = variablemap_get(current as Scope, fs_private_environment_binding);
+                if slot >= 0 {
+                    entries = (current as Scope).entries;
+                    return entries[slot * 2 + 1] as PrivateEnvironment;
+                }
+                current = (current as Scope).parent;
+            }
+            return null;
+        }
+
+        fn fs_private_environment_at(scope: Scope, depth: i32) -> PrivateEnvironment {
+            let mut environment: Nullable<PrivateEnvironment> = fs_existing_private_environment(scope);
+            let mut remaining: i32 = depth;
+            while remaining > 0 && !ref_test!(environment, null) {
+                environment = (environment as PrivateEnvironment).parent;
+                remaining -= 1;
+            }
+            if ref_test!(environment, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid private environment")));
+            }
+            return environment as PrivateEnvironment;
+        }
+
+        fn fs_install_private_environment(scope: Scope, descriptor_count: i32, instance_slot_count: i32, static_slot_count: i32) {
+            let environment: PrivateEnvironment = PrivateEnvironment {
+                parent: fs_existing_private_environment(scope.parent),
+                descriptor_count: descriptor_count,
+                instance_slot_count: instance_slot_count,
+                static_slot_count: static_slot_count,
+                descriptors: [null; descriptor_count],
+            };
+            let key: i32 = fs_private_environment_binding;
+            let existing: i32 = variablemap_get(scope, key);
+            if existing >= 0 {
+                let entries: EntriesArray = scope.entries;
+                entries[existing * 2 + 1] = environment;
+            } else {
+                variablemap_set(scope, fs_binding_metadata(key, 0), environment);
+            }
+        }
+
+        fn fs_configure_private_descriptor(environment: PrivateEnvironment, slot: i32, kind: i32, storage_slot: i32) {
+            if slot < 0 || slot >= environment.descriptor_count { fs_private_type_error(); }
+            let descriptors: PrivateElementDescriptors = environment.descriptors;
+            if !ref_test!(descriptors[slot], null) { fs_private_type_error(); }
+            descriptors[slot] = PrivateElementDescriptor {
+                kind: kind,
+                storage_slot: storage_slot,
+                method: null,
+                getter: null,
+                setter: null,
+            };
+        }
+
+        fn fs_private_descriptor(environment: PrivateEnvironment, slot: i32) -> Nullable<PrivateElementDescriptor> {
+            if slot < 0 || slot >= environment.descriptor_count { return null; }
+            let descriptors: PrivateElementDescriptors = environment.descriptors;
+            return descriptors[slot];
+        }
+
+        fn fs_private_kind_is_static(kind: i32) -> i32 {
+            return kind == FS_PRIVATE_STATIC_FIELD || kind == FS_PRIVATE_STATIC_METHOD || kind == FS_PRIVATE_STATIC_ACCESSOR;
+        }
+
+        fn fs_private_brand(map: PropertyMap, environment: PrivateEnvironment, is_static: i32) -> Nullable<PrivateBrandRecord> {
+            if ref_test!(map.interner, null) { return null; }
+            let interner: Interner = map.interner as Interner;
+            let brands: PrivateBrandArray = interner.private_brands;
+            let mut index: i32 = 0;
+            while index < len!(brands) {
+                if ref_test!(brands[index], null) { return null; }
+                let brand: PrivateBrandRecord = brands[index] as PrivateBrandRecord;
+                if brand.environment == environment && brand.is_static == is_static { return brand; }
+                index += 1;
+            }
+            return null;
+        }
+
+        fn fs_private_type_error() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Private field access on an object without the required brand")));
+        }
+
+        fn fs_private_brand_record(target: anyref, environment: PrivateEnvironment, is_static: i32) -> PrivateBrandRecord {
+            if !is_object(target) { fs_private_type_error(); }
+            let maybe_map: Nullable<PropertyMap> = fs_ensure_propertymap(target);
+            if ref_test!(maybe_map, null) { fs_private_type_error(); }
+            let map: PropertyMap = maybe_map as PropertyMap;
+            if ref_test!(map.interner, null) { map.interner = create_interner(); }
+            let interner: Interner = map.interner as Interner;
+            let brand: Nullable<PrivateBrandRecord> = fs_private_brand(map, environment, is_static);
+            if !ref_test!(brand, null) { return brand as PrivateBrandRecord; }
+            let mut slot_count: i32 = environment.instance_slot_count;
+            if is_static != 0 { slot_count = environment.static_slot_count; }
+            let values: PrivateValues = [null; slot_count];
+            let states: I32Array = [0; slot_count];
+            let created: PrivateBrandRecord = PrivateBrandRecord { environment: environment, is_static: is_static, values: values, states: states };
+            let mut brands: PrivateBrandArray = interner.private_brands;
+            let capacity: i32 = len!(brands);
+            let mut size: i32 = 0;
+            while size < capacity {
+                if ref_test!(brands[size], null) { break; }
+                size += 1;
+            }
+            if size >= capacity {
+                let next: i32 = capacity * 2;
+                if next == 0 { next = 2; }
+                let grown: PrivateBrandArray = [null; next];
+                array_copy(PrivateBrandArray, PrivateBrandArray, grown, 0, brands, 0, size);
+                interner.private_brands = grown;
+                brands = grown;
+            }
+            brands[size] = created;
+            return created;
+        }
+
+        fn fs_brand_private_element(target: anyref, environment: PrivateEnvironment, slot: i32) {
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let kind: i32 = (maybe_descriptor as PrivateElementDescriptor).kind;
+            if kind != FS_PRIVATE_INSTANCE_METHOD && kind != FS_PRIVATE_STATIC_METHOD
+                && kind != FS_PRIVATE_INSTANCE_ACCESSOR && kind != FS_PRIVATE_STATIC_ACCESSOR {
+                fs_private_type_error();
+            }
+            let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
+            let brand: PrivateBrandRecord = fs_private_brand_record(target, environment, fs_private_kind_is_static(kind));
+            let storage_slot: i32 = descriptor.storage_slot;
+            let states: I32Array = brand.states;
+            // Each constructor application installs each instance private
+            // method/accessor brand once. Seeing it again means an object was
+            // stamped twice (for example, a derived constructor returned the
+            // same object on two invocations), which must throw.
+            if states[storage_slot] != 0 { fs_private_type_error(); }
+            states[storage_slot] = 2;
+        }
+
+        fn fs_define_private_callable(target: anyref, environment: PrivateEnvironment, slot: i32, callable: Function, call_kind: i32, name_offset: i32) {
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
+            let mut name: String = add_strings(create_string_from_array("#"), offset_to_string(name_offset) as String);
+            if call_kind == 1 { name = add_strings(create_string_from_array("get "), name); }
+            else if call_kind == 2 { name = add_strings(create_string_from_array("set "), name); }
+            fs_set_function_name(callable, name);
+            callable.home_object = target;
+            if descriptor.kind == FS_PRIVATE_INSTANCE_METHOD || descriptor.kind == FS_PRIVATE_STATIC_METHOD {
+                if call_kind != 0 { fs_private_type_error(); }
+                descriptor.method = callable;
+            } else if descriptor.kind == FS_PRIVATE_INSTANCE_ACCESSOR || descriptor.kind == FS_PRIVATE_STATIC_ACCESSOR {
+                if call_kind == 1 {
+                    if !ref_test!(descriptor.getter, null) { fs_private_type_error(); }
+                    descriptor.getter = callable;
+                }
+                else if call_kind == 2 {
+                    if !ref_test!(descriptor.setter, null) { fs_private_type_error(); }
+                    descriptor.setter = callable;
+                }
+                else { fs_private_type_error(); }
+            } else {
+                fs_private_type_error();
+            }
+            if descriptor.kind == FS_PRIVATE_STATIC_METHOD {
+                fs_brand_private_element(target, environment, slot);
+            } else if descriptor.kind == FS_PRIVATE_STATIC_ACCESSOR {
+                // A getter and setter form one private element. Brand on its
+                // first half; permit only the complementary second half.
+                let brand: PrivateBrandRecord = fs_private_brand_record(target, environment, 1);
+                let states: I32Array = brand.states;
+                let storage_slot: i32 = descriptor.storage_slot;
+                if states[storage_slot] == 0 {
+                    fs_brand_private_element(target, environment, slot);
+                } else if states[storage_slot] != 2
+                    || ref_test!(descriptor.getter, null)
+                    || ref_test!(descriptor.setter, null) {
+                    fs_private_type_error();
+                }
+            }
+        }
+
+        fn fs_define_private_field(target: anyref, environment: PrivateEnvironment, slot: i32, value: anyref) {
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let kind: i32 = (maybe_descriptor as PrivateElementDescriptor).kind;
+            if kind != FS_PRIVATE_INSTANCE_FIELD && kind != FS_PRIVATE_STATIC_FIELD { fs_private_type_error(); }
+            let brand: PrivateBrandRecord = fs_private_brand_record(target, environment, fs_private_kind_is_static(kind));
+            let storage_slot: i32 = (maybe_descriptor as PrivateElementDescriptor).storage_slot;
+            let values: PrivateValues = brand.values;
+            let states: I32Array = brand.states;
+            if states[storage_slot] != 0 { fs_private_type_error(); }
+            values[storage_slot] = value;
+            states[storage_slot] = 1;
+        }
+
+        fn fs_get_private_field(target: anyref, environment: PrivateEnvironment, slot: i32) -> anyref {
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(maybe_map, null) { fs_private_type_error(); }
+            let brand: Nullable<PrivateBrandRecord> = fs_private_brand(maybe_map as PropertyMap, environment, fs_private_kind_is_static(descriptor.kind));
+            if ref_test!(brand, null) { fs_private_type_error(); }
+            let record: PrivateBrandRecord = brand as PrivateBrandRecord;
+            let storage_slot: i32 = descriptor.storage_slot;
+            let values: PrivateValues = record.values;
+            let states: I32Array = record.states;
+            if states[storage_slot] == 0 { fs_private_type_error(); }
+            if descriptor.kind == FS_PRIVATE_INSTANCE_FIELD || descriptor.kind == FS_PRIVATE_STATIC_FIELD {
+                if states[storage_slot] != 1 { fs_private_type_error(); }
+                return values[storage_slot];
+            }
+            if descriptor.kind == FS_PRIVATE_INSTANCE_METHOD || descriptor.kind == FS_PRIVATE_STATIC_METHOD {
+                if states[storage_slot] == 2 && ref_test!(descriptor.method, Function) {
+                    return descriptor.method;
+                }
+                fs_private_type_error();
+            }
+            if descriptor.kind == FS_PRIVATE_INSTANCE_ACCESSOR || descriptor.kind == FS_PRIVATE_STATIC_ACCESSOR {
+                if states[storage_slot] == 2 && ref_test!(descriptor.getter, Function) {
+                    return call_function(descriptor.getter, target, create_arguments_0(), null);
+                }
+                fs_private_type_error();
+            }
+            fs_private_type_error();
+            return null;
+        }
+
+        fn fs_private_field_in(target: anyref, environment: PrivateEnvironment, slot: i32) -> i32 {
+            if !is_object(target) { fs_private_type_error(); }
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(maybe_map, null) { return 0; }
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
+            let brand: Nullable<PrivateBrandRecord> = fs_private_brand(maybe_map as PropertyMap, environment, fs_private_kind_is_static(descriptor.kind));
+            if ref_test!(brand, null) { return 0; }
+            let record: PrivateBrandRecord = brand as PrivateBrandRecord;
+            let states: I32Array = record.states;
+            let storage_slot: i32 = descriptor.storage_slot;
+            return states[storage_slot] != 0;
+        }
+
+        fn fs_set_private_field(target: anyref, environment: PrivateEnvironment, slot: i32, value: anyref) -> anyref {
+            let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
+            if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
+            let descriptor: PrivateElementDescriptor = maybe_descriptor as PrivateElementDescriptor;
+            let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            if ref_test!(maybe_map, null) { fs_private_type_error(); }
+            let brand: Nullable<PrivateBrandRecord> = fs_private_brand(maybe_map as PropertyMap, environment, fs_private_kind_is_static(descriptor.kind));
+            if ref_test!(brand, null) { fs_private_type_error(); }
+            let record: PrivateBrandRecord = brand as PrivateBrandRecord;
+            let storage_slot: i32 = descriptor.storage_slot;
+            let values: PrivateValues = record.values;
+            let states: I32Array = record.states;
+            if states[storage_slot] == 0 { fs_private_type_error(); }
+            if descriptor.kind == FS_PRIVATE_INSTANCE_FIELD || descriptor.kind == FS_PRIVATE_STATIC_FIELD {
+                if states[storage_slot] != 1 { fs_private_type_error(); }
+                values[storage_slot] = value;
+                return value;
+            }
+            if descriptor.kind == FS_PRIVATE_INSTANCE_ACCESSOR || descriptor.kind == FS_PRIVATE_STATIC_ACCESSOR {
+                if states[storage_slot] == 2 && ref_test!(descriptor.setter, Function) {
+                    call_function(descriptor.setter, target, create_arguments_1(value), null);
+                    return value;
+                }
+            }
+            fs_private_type_error();
+            return value;
         }
 
         fn get_enumerable_property_names(target: anyref) -> StringArray {
@@ -14037,6 +14359,9 @@ pub fn generate_module() -> WatModule {
                 current_offset: interner.current_offset,
                 sym_entries: symbol_entries,
                 sym_size: interner.sym_size,
+                // A map clone copies only public property storage. Private
+                // brands belong to the original object and must not transfer.
+                private_brands: fs_empty_private_brands,
             };
             let old_symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
             let i: i32 = 0;

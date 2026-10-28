@@ -59,6 +59,12 @@ pub(crate) mod wat_converter;
 // Translation-only marker: a bare `var x;` declares a binding but must not
 // assign undefined at its source position. Hoisting removes this bit.
 pub(crate) const VAR_WITHOUT_INITIALIZER: i32 = 4 | 32;
+const PRIVATE_INSTANCE_FIELD: i32 = 1;
+const PRIVATE_STATIC_FIELD: i32 = 2;
+const PRIVATE_INSTANCE_METHOD: i32 = 3;
+const PRIVATE_STATIC_METHOD: i32 = 4;
+const PRIVATE_INSTANCE_ACCESSOR: i32 = 5;
+const PRIVATE_STATIC_ACCESSOR: i32 = 6;
 
 #[derive(Clone)]
 pub enum VarType {
@@ -171,6 +177,10 @@ pub struct WasmTranslator {
     pub tagged_template_namespace: String,
     tagged_template_source: u64,
     tagged_template_sites: HashMap<(u64, u64), String>,
+    /// Lexical private names for the class bodies currently being lowered.
+    /// The index in each frame is a class-local private field slot; at runtime
+    /// the enclosing class scope captures a fresh environment for each eval.
+    private_name_environments: Vec<Vec<(Sym, i32, i32, i32)>>,
 }
 
 impl WasmTranslator {
@@ -214,7 +224,29 @@ impl WasmTranslator {
             tagged_template_namespace: "module".to_owned(),
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
+            private_name_environments: Vec::new(),
         }
+    }
+
+    fn resolve_private_name(&self, name: Sym) -> Option<(i32, i32)> {
+        let mut depth = 0;
+        for environment in self.private_name_environments.iter().rev() {
+            if let Some((_, slot, _, _)) = environment.iter().find(|(candidate, _, _, _)| *candidate == name) {
+                return Some((depth, *slot));
+            }
+            if !environment.is_empty() {
+                depth += 1;
+            }
+        }
+        None
+    }
+
+    fn private_environment_instructions(&mut self, depth: i32) -> InstructionsList {
+        vec![
+            W::local_get("$scope"),
+            W::i32_const(depth),
+            W::call("$fs_private_environment_at"),
+        ]
     }
 
     pub fn translate_script(&mut self, script: &boa_ast::Script) {
@@ -349,13 +381,6 @@ impl WasmTranslator {
         }
     }
 
-    fn private_field_offset(&mut self, offset: i32) -> i32 {
-        // private fields are interned with the same symbols as non private fields
-        // I don't want to create special maps for private fields, though, so I will use
-        // regular offsets. As offsets are i32 numbers, we can use part of the offset as
-        // we won't likely need the entire space
-        1_000_000_000 + offset
-    }
     fn add_new_symbol(&mut self, sym: Sym, value: &[u16]) -> i32 {
         if let Some(offset) = self.identifiers_map.get(&(sym.get() as i32)) {
             *offset
@@ -684,12 +709,15 @@ impl WasmTranslator {
             }
             PropertyAccess::Private(private) => {
                 let target = self.translate_expression(private.target(), true);
-                let symbol = self.add_symbol(private.field().description());
-                let offset = self.private_field_offset(symbol);
+                let (depth, slot) = self
+                    .resolve_private_name(private.field().description())
+                    .expect("private access has a lexically validated declaration");
                 vec![
                     ..target, W::local_set(&base), ..assign, W::local_set(&value),
-                    W::local_get(&base), W::i32_const(offset), W::local_get(&value),
-                    W::call("$set_property_value"),
+                    W::local_get(&base),
+                    ..self.private_environment_instructions(depth),
+                    W::i32_const(slot), W::local_get(&value),
+                    W::call("$fs_set_private_field"),
                     W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
                 ]
             }
@@ -1648,16 +1676,13 @@ impl WasmTranslator {
                         call_this = W::local_get(&receiver);
                     } else if let Expression::PropertyAccess(PropertyAccess::Private(access)) = callee {
                         let receiver = self.current_function().add_local("$call_receiver", WasmType::Anyref);
-                        let offset = self.add_symbol(access.field().description());
-                        let offset = self.private_field_offset(offset);
+                        let (depth, slot) = self
+                            .resolve_private_name(access.field().description())
+                            .expect("private call has a lexically validated declaration");
                         instructions.extend(self.translate_expression(access.target(), true));
-                        instructions.extend([
-                            W::local_tee(&receiver),
-                            W::i32_const(offset),
-                            W::call("$get_property"),
-                            W::local_get(&receiver),
-                            W::call("$get_value_of_property"),
-                        ]);
+                        instructions.push(W::local_tee(&receiver));
+                        instructions.extend(self.private_environment_instructions(depth));
+                        instructions.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
                         call_this = W::local_get(&receiver);
                     } else if let Expression::PropertyAccess(PropertyAccess::Super(_)) = callee {
                         instructions.extend(self.translate_expression(call.function(), true));
@@ -2161,28 +2186,30 @@ impl WasmTranslator {
             }
             PropertyAccess::Private(private_property_access) => {
                 let mut target = self.translate_expression(private_property_access.target(), true);
-                let offset = self.add_symbol(private_property_access.field().description());
+                let (depth, slot) = self
+                    .resolve_private_name(private_property_access.field().description())
+                    .expect("private access has a lexically validated declaration");
                 let temp = self.current_function().add_local("$temp", WasmType::Anyref);
+                let base = self.current_function().add_local("$private_base", WasmType::Anyref);
 
                 if let Some(mut assign_instructions) = assign {
-                    let mut result = vec![];
+                    let mut result = target;
+                    result.push(W::local_set(&base));
                     result.append(&mut assign_instructions);
                     result.push(W::local_set(&temp));
-                    result.append(&mut target);
-                    result.append(&mut vec![
-                        W::i32_const(self.private_field_offset(offset)),
-                        W::local_get(&temp),
-                        W::call("$set_property_value"),
+                    result.push(W::local_get(&base));
+                    result.extend(self.private_environment_instructions(depth));
+                    result.extend([
+                        W::i32_const(slot), W::local_get(&temp),
+                        W::call("$fs_set_private_field"),
                     ]);
                     result
                 } else {
                     target.append(&mut vec![
                         W::local_tee(&temp),
-                        W::i32_const(self.private_field_offset(offset)),
-                        W::call("$get_property"),
-                        W::local_get(&temp),
-                        W::call("$get_value_of_property"),
                     ]);
+                    target.extend(self.private_environment_instructions(depth));
+                    target.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
                     target
                 }
             }
@@ -2390,7 +2417,19 @@ impl WasmTranslator {
             Expression::Unary(unary) => self.translate_unary(unary, will_use_return),
             Expression::Update(update) => self.translate_update(update, will_use_return),
             Expression::Binary(binary) => self.translate_binary(binary),
-            Expression::BinaryInPrivate(_binary_in_private) => todo!(),
+            Expression::BinaryInPrivate(binary_in_private) => {
+                let (depth, slot) = self
+                    .resolve_private_name(binary_in_private.lhs().description())
+                    .expect("private brand check has a lexically validated declaration");
+                let mut result = self.translate_expression(binary_in_private.rhs(), true);
+                result.extend(self.private_environment_instructions(depth));
+                result.extend([
+                    W::i32_const(slot),
+                    W::call("$fs_private_field_in"),
+                    W::ref_i31(),
+                ]);
+                result
+            }
             Expression::Conditional(conditional) => self.translate_conditional(conditional),
             Expression::Await(await_expr) => {
                 self.translate_await_expression(await_expr, will_use_return)
@@ -2543,6 +2582,56 @@ impl WasmTranslator {
         // code regardless of the surrounding script's strictness.
         let enclosing_strict = self.strict;
         self.strict = true;
+        let mut private_environment: Vec<(Sym, i32, i32, i32)> = Vec::new();
+        let mut instance_private_slot_count = 0;
+        let mut static_private_slot_count = 0;
+        for element in elements {
+            let declaration = match element {
+                ClassElement::PrivateFieldDefinition(field) => Some((
+                    field.name().description(),
+                    PRIVATE_INSTANCE_FIELD,
+                )),
+                ClassElement::PrivateStaticFieldDefinition(name, _) => {
+                    Some((name.description(), PRIVATE_STATIC_FIELD))
+                }
+                ClassElement::MethodDefinition(method) => {
+                    if let boa_ast::function::ClassElementName::PrivateName(name) = method.name() {
+                        let kind = match method.kind() {
+                            boa_ast::property::MethodDefinitionKind::Get
+                            | boa_ast::property::MethodDefinitionKind::Set => {
+                                if method.is_static() { PRIVATE_STATIC_ACCESSOR } else { PRIVATE_INSTANCE_ACCESSOR }
+                            }
+                            _ => if method.is_static() { PRIVATE_STATIC_METHOD } else { PRIVATE_INSTANCE_METHOD },
+                        };
+                        Some((name.description(), kind))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            if let Some((name, kind)) = declaration {
+                if let Some((_, _, existing_kind, _)) = private_environment.iter().find(|(known, _, _, _)| *known == name) {
+                    debug_assert_eq!(*existing_kind, kind, "private accessor pair must share one descriptor");
+                } else {
+                    let is_static = matches!(kind, PRIVATE_STATIC_FIELD | PRIVATE_STATIC_METHOD | PRIVATE_STATIC_ACCESSOR);
+                    let storage_slot = if is_static {
+                        let slot = static_private_slot_count;
+                        static_private_slot_count += 1;
+                        slot
+                    } else {
+                        let slot = instance_private_slot_count;
+                        instance_private_slot_count += 1;
+                        slot
+                    };
+                    private_environment.push((name, private_environment.len() as i32, kind, storage_slot));
+                }
+            }
+        }
+        let private_descriptor_count = private_environment.len() as i32;
+        let has_private_elements = private_descriptor_count != 0;
+        let private_descriptor_layout = private_environment.clone();
+        self.private_name_environments.push(private_environment);
         let has_computed_instance_field = elements.iter().any(|element| matches!(
             element,
             boa_ast::function::ClassElement::FieldDefinition(field)
@@ -2564,8 +2653,17 @@ impl WasmTranslator {
             // inserted to the end of the functions vector.
             // TODO: fix it, cause it will break when how functions are persisted changes
             //
-            // TODO: implement error when using constructor without new()
+            // A class constructor is construct-only. Insert the check into the
+            // generated body before scope setup and parameter initialization;
+            // the closure-creation instructions below do not execute it.
             let function_name = self.module.functions().last().unwrap().name.clone();
+            self.module.get_function_mut(&function_name).unwrap()
+                .body.borrow_mut().splice(0..0, [
+                    W::local_get("$meta"),
+                    W::call("$is_new_target"),
+                    W::I32Eqz,
+                    W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
+                ]);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -2584,6 +2682,13 @@ impl WasmTranslator {
                 .unwrap()
                 .name
                 .clone();
+            self.module.get_function_mut(&function_name).unwrap()
+                .body.borrow_mut().splice(0..0, [
+                    W::local_get("$meta"),
+                    W::call("$is_new_target"),
+                    W::I32Eqz,
+                    W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
+                ]);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -2642,6 +2747,20 @@ impl WasmTranslator {
             ]);
         }
 
+        // Private methods and accessors brand every instance before the first
+        // field initializer. Keep these entries in the hidden brand store;
+        // none are installed on the receiver or prototype as public keys.
+        for (_, slot, kind, _) in &private_descriptor_layout {
+            if *kind == PRIVATE_INSTANCE_METHOD || *kind == PRIVATE_INSTANCE_ACCESSOR {
+                additional_constructor_instructions.push(W::local_get("$this"));
+                additional_constructor_instructions.extend(self.private_environment_instructions(0));
+                additional_constructor_instructions.extend([
+                    W::i32_const(*slot),
+                    W::call("$fs_brand_private_element"),
+                ]);
+            }
+        }
+
         let constructor_local = self.current_function().add_local(
             "$constructor",
             WasmType::Ref("$Function".to_string(), Nullable::True),
@@ -2668,7 +2787,14 @@ impl WasmTranslator {
         ]);
 
         if let Some(super_expr) = super_ref {
+            // Private names declared by this class are not in scope in its
+            // heritage expression. Lower it against the enclosing class
+            // environment, then restore this class's frame for its body.
+            let class_private_names = self.private_name_environments.pop();
             let superclass_instructions = self.translate_expression(super_expr, true);
+            if let Some(class_private_names) = class_private_names {
+                self.private_name_environments.push(class_private_names);
+            }
 
             constructor_instructions.append(&mut vec![
                 W::local_get(&constructor_local),
@@ -2705,6 +2831,25 @@ impl WasmTranslator {
                 W::local_get(&super_prototype_local),
                 W::call("$set_own_prototype"),
             ]);
+        }
+
+        if has_private_elements {
+            constructor_instructions.extend([
+                W::local_get("$scope"),
+                W::i32_const(private_descriptor_count),
+                W::i32_const(instance_private_slot_count),
+                W::i32_const(static_private_slot_count),
+                W::call("$fs_install_private_environment"),
+            ]);
+            for (_, slot, kind, storage_slot) in &private_descriptor_layout {
+                constructor_instructions.extend(self.private_environment_instructions(0));
+                constructor_instructions.extend([
+                    W::i32_const(*slot),
+                    W::i32_const(*kind),
+                    W::i32_const(*storage_slot),
+                    W::call("$fs_configure_private_descriptor"),
+                ]);
+            }
         }
 
         // The class constructor's home object is its instance prototype. This
@@ -2846,13 +2991,25 @@ impl WasmTranslator {
                             }
                         },
                         ClassElementName::PrivateName(private_name) => {
-                            let offset = self.add_symbol(private_name.description());
-                            vec![
-                                target_instruction,
-                                W::i32_const(self.private_field_offset(offset)),
-                                ..function_instructions,
-                                W::call("$fs_define_class_private_method"),
-                            ]
+                            let (depth, slot) = self
+                                .resolve_private_name(private_name.description())
+                                .expect("private method declaration is in the current class environment");
+                            let name_offset = self.add_symbol(private_name.description());
+                            let target = self.current_function().add_local("$private_method_home", WasmType::Anyref);
+                            let call_kind = match class_method_definition.kind() {
+                                boa_ast::property::MethodDefinitionKind::Get => 1,
+                                boa_ast::property::MethodDefinitionKind::Set => 2,
+                                _ => 0,
+                            };
+                            let mut private_method = vec![target_instruction, W::local_tee(&target)];
+                            private_method.extend(self.private_environment_instructions(depth));
+                            private_method.push(W::i32_const(slot));
+                            private_method.extend(function_instructions);
+                            private_method.extend([
+                                W::i32_const(call_kind), W::i32_const(name_offset),
+                                W::call("$fs_define_private_callable"),
+                            ]);
+                            private_method
                         }
                     };
 
@@ -2917,12 +3074,15 @@ impl WasmTranslator {
                         vec![W::ref_null_any()]
                     };
 
-                    let offset = self.add_symbol(private_field_definition.name().description());
+                    let (depth, slot) = self
+                        .resolve_private_name(private_field_definition.name().description())
+                        .expect("private field declaration is in the current class environment");
                     let mut instructions = vec![
                         W::local_get("$this"),
-                        W::i32_const(self.private_field_offset(offset)),
+                        ..self.private_environment_instructions(depth),
+                        W::i32_const(slot),
                         ..assign,
-                        W::call("$set_property_value"),
+                        W::call("$fs_define_private_field"),
                     ];
 
                     additional_constructor_instructions.append(&mut instructions);
@@ -3033,13 +3193,16 @@ impl WasmTranslator {
                         W::local_get(&field_value),
                     ];
 
-                    let offset = self.add_symbol(private_name.description());
+                    let (_, slot) = self
+                        .resolve_private_name(private_name.description())
+                        .expect("private static field declaration is in the current class environment");
                     let mut instructions = vec![
                         W::local_get(&constructor_local),
                         W::ref_cast(WasmType::r#ref("$Function")),
-                        W::i32_const(self.private_field_offset(offset)),
+                        ..self.private_environment_instructions(0),
+                        W::i32_const(slot),
                         ..assign,
-                        W::call("$set_property_value"),
+                        W::call("$fs_define_private_field"),
                     ];
 
                     static_initialization_instructions.append(&mut instructions);
@@ -3164,7 +3327,7 @@ impl WasmTranslator {
             debug_assert!(name.is_some(), "class declaration without a name");
         }
 
-        let result = if let Some(name_offset) = class_name_binding {
+        let mut result = if let Some(name_offset) = class_name_binding {
             let outer_scope = self
                 .current_function()
                 .add_local("$outer-class-name-scope", WasmType::r#ref("$Scope"));
@@ -3210,7 +3373,37 @@ impl WasmTranslator {
         } else {
             constructor_instructions
         };
+        if class_name_binding.is_none() && has_private_elements {
+            let outer_scope = self
+                .current_function()
+                .add_local("$outer-private-class-scope", WasmType::r#ref("$Scope"));
+            let class_result = will_use_return.then(|| {
+                self.current_function()
+                    .add_local("$private-class-result", WasmType::Anyref)
+            });
+            let setup = vec![
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set("$scope"),
+                ..result,
+            ];
+            let mut setup = setup;
+            if let Some(class_result) = &class_result {
+                setup.push(W::local_set(class_result));
+            }
+            let mut wrapped = vec![W::local_get("$scope"), W::local_set(&outer_scope)];
+            wrapped.extend(finally::lower(
+                self.current_function(),
+                setup,
+                vec![W::local_get(&outer_scope), W::local_set("$scope")],
+            ));
+            if let Some(class_result) = class_result {
+                wrapped.push(W::local_get(&class_result));
+            }
+            result = wrapped;
+        }
         self.strict = enclosing_strict;
+        self.private_name_environments.pop();
         result
     }
 
@@ -3254,11 +3447,13 @@ impl WasmTranslator {
             call_this = W::local_get(&receiver);
         } else if let Expression::PropertyAccess(PropertyAccess::Private(access)) = callee {
             let receiver = self.current_function().add_local("$template_receiver", WasmType::Anyref);
-            let offset = self.add_symbol(access.field().description());
-            let offset = self.private_field_offset(offset);
+            let (depth, slot) = self
+                .resolve_private_name(access.field().description())
+                .expect("private call has a lexically validated declaration");
             result.extend(self.translate_expression(access.target(), true));
-            result.extend([W::local_tee(&receiver), W::i32_const(offset), W::call("$get_property"),
-                W::local_get(&receiver), W::call("$get_value_of_property")]);
+            result.push(W::local_tee(&receiver));
+            result.extend(self.private_environment_instructions(depth));
+            result.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
             call_this = W::local_get(&receiver);
         } else if let Expression::PropertyAccess(PropertyAccess::Super(_)) = callee {
             result.extend(self.translate_expression(callee, true));
@@ -4280,6 +4475,36 @@ impl WasmTranslator {
                         )
                     }
                 }
+            }
+            AssignTarget::Access(PropertyAccess::Private(access)) => {
+                let receiver = self.current_function().add_local("$private_assignment_receiver", WasmType::Anyref);
+                let environment = self.current_function().add_local(
+                    "$private_assignment_environment",
+                    WasmType::Ref("$PrivateEnvironment".into(), Nullable::False),
+                );
+                let (depth, slot) = self
+                    .resolve_private_name(access.field().description())
+                    .expect("private assignment has a lexically validated declaration");
+                let mut prefix = self.translate_expression(access.target(), true);
+                prefix.push(W::local_set(&receiver));
+                prefix.extend(self.private_environment_instructions(depth));
+                prefix.push(W::local_set(&environment));
+                (
+                    prefix,
+                    vec![
+                        W::local_get(&receiver),
+                        W::local_get(&environment),
+                        W::i32_const(slot),
+                        W::call("$fs_get_private_field"),
+                    ],
+                    vec![
+                        W::local_get(&receiver),
+                        W::local_get(&environment),
+                        W::i32_const(slot),
+                        W::local_get(value),
+                        W::call("$fs_set_private_field"),
+                    ],
+                )
             }
             AssignTarget::Access(access) => (vec![], self.translate_property_access(access, None),
                 self.translate_property_access(access, Some(vec![W::local_get(value)]))),

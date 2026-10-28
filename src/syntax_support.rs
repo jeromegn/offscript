@@ -9,17 +9,52 @@ use boa_ast::{
     try_break,
     visitor::{VisitWith, Visitor},
 };
-use boa_interner::{Interner, ToInternedString};
+use boa_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
 
 pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> {
     struct Check<'i> {
         interner: &'i Interner,
         derived_constructor: bool,
+        private_names: Vec<Vec<Sym>>,
+    }
+    impl Check<'_> {
+        fn push_class_private_names(&mut self, elements: &[ClassElement]) {
+            let mut names = Vec::new();
+            for element in elements {
+                match element {
+                    ClassElement::PrivateFieldDefinition(field) => {
+                        names.push(field.name().description());
+                    }
+                    ClassElement::PrivateStaticFieldDefinition(name, _) => {
+                        names.push(name.description());
+                    }
+                    ClassElement::MethodDefinition(method) => {
+                        if let boa_ast::function::ClassElementName::PrivateName(name) = method.name() {
+                            names.push(name.description());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.private_names.push(names);
+        }
     }
     impl<'ast> Visitor<'ast> for Check<'_> {
         type BreakTy = &'static str;
         fn visit_expression(&mut self, value: &'ast Expression) -> ControlFlow<Self::BreakTy> {
+            if let Expression::PropertyAccess(PropertyAccess::Private(access)) = value {
+                let name = access.field().description();
+                if !self.private_names.iter().rev().any(|names| names.contains(&name)) {
+                    return ControlFlow::Break("unresolved private names");
+                }
+            }
+            if let Expression::BinaryInPrivate(binary) = value {
+                let name = binary.lhs().description();
+                if !self.private_names.iter().rev().any(|names| names.contains(&name)) {
+                    return ControlFlow::Break("unresolved private names");
+                }
+            }
             let missing = match value {
                 Expression::RegExpLiteral(_) => Some("regular expression literals"),
                 Expression::Spread(_) => Some("spread expressions outside supported positions"),
@@ -75,7 +110,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                     Some("tagged template representation limit")
                 }
                 Expression::ImportMeta => Some("import.meta"),
-                Expression::BinaryInPrivate(_) => Some("private brand checks"),
                 _ => None,
             };
             if let Some(feature) = missing {
@@ -93,6 +127,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             if let Some(super_ref) = value.super_ref() {
                 try_break!(self.visit_expression(super_ref));
             }
+            self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
                 try_break!(self.visit_function_expression(constructor));
@@ -101,6 +136,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
             }
+            self.private_names.pop();
             self.derived_constructor = outer_constructor;
             let result = ControlFlow::Continue(());
             result
@@ -117,6 +153,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             if let Some(super_ref) = value.super_ref() {
                 try_break!(self.visit_expression(super_ref));
             }
+            self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
                 try_break!(self.visit_function_expression(constructor));
@@ -125,6 +162,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
             }
+            self.private_names.pop();
             self.derived_constructor = outer_constructor;
             let result = ControlFlow::Continue(());
             result
@@ -136,8 +174,13 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             let outer_constructor = self.derived_constructor;
             let result = match value {
                 ClassElement::MethodDefinition(method) => {
-                    if let boa_ast::function::ClassElementName::PropertyName(name) = method.name() {
-                        try_break!(self.visit_property_name(name));
+                    match method.name() {
+                        boa_ast::function::ClassElementName::PropertyName(name) => {
+                            try_break!(self.visit_property_name(name));
+                        }
+                        boa_ast::function::ClassElementName::PrivateName(name) => {
+                            try_break!(self.visit_private_name(name));
+                        }
                     }
                     self.derived_constructor = false;
                     try_break!(method.parameters().visit_with(self));
@@ -235,6 +278,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
     if let ControlFlow::Break(feature) = script.visit_with(&mut Check {
         interner,
         derived_constructor: false,
+        private_names: Vec::new(),
     }) {
         anyhow::bail!("unsupported JavaScript lowering: {feature}");
     }

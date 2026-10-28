@@ -123,7 +123,6 @@ fn iterator_every_matches_direct_iterator_semantics() {
 }
 
 #[test]
-#[ignore = "pending the shared class-constructor call guard in JAWSM class lowering"]
 fn iterator_every_base_class_predicate_throws_and_closes() {
     let source = r#"
       var closeCalls = 0;
