@@ -495,6 +495,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_shim_constructor: Nullable<Function> = null;
         static mut generator_prototype: Nullable<Object> = null;
         static mut generator_function_prototype: Nullable<Object> = null;
+        static mut async_function_prototype: Nullable<Object> = null;
+        static mut global_async_function_constructor: Nullable<Function> = null;
         static mut async_generator_prototype: Nullable<Object> = null;
         static mut global_generator_constructor: Nullable<Function> = null;
         static mut current_generator_function: Nullable<Function> = null;
@@ -768,6 +770,22 @@ pub fn generate_module() -> WatModule {
                 value: new_static_string(data!("GeneratorFunction"), 17),
                 flags: PROPERTY_CONFIGURABLE,
                 key: 0,
+            });
+            return object;
+        }
+
+        fn create_async_function_prototype() -> Object {
+            let object: Object = create_object();
+            object.own_prototype = global_function_prototype;
+            set_property(object, data!("constructor"), Property {
+                value: global_async_function_constructor as Function,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property_sym(object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("AsyncFunction"), 13),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0
             });
             return object;
         }
@@ -11945,6 +11963,15 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Async functions are callable but inherit from the distinct
+        // %AsyncFunction.prototype% intrinsic. Keep the per-function cost to
+        // one prototype assignment and the existing constructibility bits.
+        fn fs_async_function(function: Function) -> Function {
+            function.own_prototype = async_function_prototype;
+            function.builtin = function.builtin | 2 | 8;
+            return function;
+        }
+
         // Generator functions are non-constructible but retain an own writable
         // prototype object, whose instances inherit from %GeneratorPrototype%.
         // Bit 30 is reserved for this internal function kind. Lazy arities
@@ -18306,6 +18333,16 @@ pub fn generate_module() -> WatModule {
             length_property.flags = PROPERTY_CONFIGURABLE;
             set_property(function_constructor, data!("length"), length_property);
             declare_variable(global_scope as Scope, data!("Function"), function_constructor, VARIABLE_VAR);
+            let async_function_constructor: Function = fs_named_builtin(
+                new_function(global_scope as Scope, Function_constructor, null),
+                data!("AsyncFunction"), 1,
+            );
+            // Like Function, the dynamic AsyncFunction constructor is an
+            // intrinsic constructor even though dynamic source compilation is
+            // currently unsupported by this AOT runtime.
+            async_function_constructor.builtin = async_function_constructor.builtin & -3;
+            async_function_constructor.own_prototype = fs_function_constructor;
+            global_async_function_constructor = async_function_constructor;
             let promise_constructor: Function = new_function(global_scope as Scope, Promise_constructor, null);
             let generator_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Generator_constructor, null), data!("GeneratorFunction"), 1);
             // This runtime currently implements the dynamic constructor as a
@@ -18440,6 +18477,12 @@ pub fn generate_module() -> WatModule {
             set_property(generator_prototype as Object, data!("constructor"), Property {
                 value: generator_function_prototype as Object,
                 flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            async_function_prototype = create_async_function_prototype();
+            set_property(async_function_constructor, data!("prototype"), Property {
+                value: async_function_prototype as Object,
+                flags: 0,
                 key: 0,
             });
             global_string_prototype = create_string_prototype();

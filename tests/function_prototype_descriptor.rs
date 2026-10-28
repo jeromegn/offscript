@@ -22,6 +22,27 @@ fn ordinary_function_prototypes_have_standard_attributes() {
       var arrow=()=>{};lacksPrototype(arrow);
       async function af(){};lacksPrototype(af);
       var asyncArrow=async()=>{};lacksPrototype(asyncArrow);
+      var asyncFunction=(async function(){}), asyncConstructor=asyncFunction.constructor;
+      var asyncPrototype=asyncConstructor.prototype;
+      check(asyncConstructor!==Function && asyncConstructor.name==='AsyncFunction' && asyncConstructor.length===1);
+      check(Object.getPrototypeOf(asyncConstructor)===Function);
+      check(Object.getPrototypeOf(asyncPrototype)===Function.prototype);
+      check(asyncPrototype.constructor===asyncConstructor);
+      var asyncConstructorDescriptor=Object.getOwnPropertyDescriptor(asyncPrototype,'constructor');
+      check(asyncConstructorDescriptor.value===asyncConstructor && !asyncConstructorDescriptor.writable &&
+        !asyncConstructorDescriptor.enumerable && asyncConstructorDescriptor.configurable);
+      check(Object.getPrototypeOf(asyncFunction)===asyncPrototype);
+      check(Object.getPrototypeOf(asyncArrow)===asyncPrototype);
+      var asyncObject = { async method() {} };
+      var AsyncClass = class { async method() {} };
+      check(Object.getPrototypeOf(asyncObject.method)===asyncPrototype);
+      check(Object.getPrototypeOf(AsyncClass.prototype.method)===asyncPrototype);
+      lacksPrototype(asyncObject.method);
+      lacksPrototype(AsyncClass.prototype.method);
+      check(Object.prototype.toString.call(asyncPrototype)==='[object AsyncFunction]');
+      var asyncPrototypeDescriptor=Object.getOwnPropertyDescriptor(asyncConstructor,'prototype');
+      check(asyncPrototypeDescriptor.value===asyncPrototype && !asyncPrototypeDescriptor.writable &&
+        !asyncPrototypeDescriptor.enumerable && !asyncPrototypeDescriptor.configurable);
       var object={method(){},get value(){return 1;}};
       lacksPrototype(object.method);
       lacksPrototype(Object.getOwnPropertyDescriptor(object,'value').get);

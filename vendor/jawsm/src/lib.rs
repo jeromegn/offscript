@@ -2302,7 +2302,6 @@ impl WasmTranslator {
             W::global_get("$current_home_object"),
             W::call("$fs_set_function_execution_context"),
             ..bind_instructions,
-            W::call("$fs_nonconstructible_without_prototype"),
         ]
     }
 
@@ -3742,7 +3741,7 @@ impl WasmTranslator {
         let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
-        result.push(W::call("$fs_nonconstructible_without_prototype"));
+        result.push(W::call("$fs_async_function"));
         result
     }
 
