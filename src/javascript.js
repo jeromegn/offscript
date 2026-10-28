@@ -12,6 +12,7 @@ var Date = (function () {
   var RangeErrorIntrinsic = RangeError;
   var symbolToPrimitive = Symbol.toPrimitive;
   var callFunction = Function.prototype.call.bind(Function.prototype.call);
+  var ObjectIntrinsic = Object;
   var dateUTCForConstruction;
   var parseDateStringForConstruction;
   function thisTimeValue(receiver) {
@@ -69,12 +70,12 @@ var Date = (function () {
   function isPrimitive(value) {
     return value === null || (typeof value !== 'object' && typeof value !== 'function');
   }
-  function toPrimitiveDefault(value) {
+  function toPrimitive(value, hint) {
     if (isPrimitive(value)) return value;
     var exotic = value[symbolToPrimitive];
     if (exotic !== undefined && exotic !== null) {
       if (typeof exotic !== 'function') throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
-      var result = callFunction(exotic, value, 'default');
+      var result = callFunction(exotic, value, hint);
       if (isPrimitive(result)) return result;
       throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
     }
@@ -110,7 +111,7 @@ var Date = (function () {
       var dateTime = getDateRecord(value);
       if (dateTime !== undefined) timestamp = thisTimeValue(value);
       else {
-        var primitive = toPrimitiveDefault(value);
+        var primitive = toPrimitive(value, 'default');
         timestamp = typeof primitive === 'string' ? parseDateStringForConstruction(primitive) : +primitive;
       }
     }
@@ -195,6 +196,18 @@ var Date = (function () {
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
+  var toJSONMethod = ({toJSON(key) {
+    'use strict';
+    var receiver = this;
+    if (receiver === null || receiver === undefined) throw new TypeErrorIntrinsic('Date.prototype.toJSON called on null or undefined');
+    var object = ObjectIntrinsic(receiver);
+    var primitive = toPrimitive(object, 'number');
+    if (typeof primitive === 'number' &&
+        (primitive !== primitive || primitive === Infinity || primitive === -Infinity)) return null;
+    var method = object.toISOString;
+    return callFunction(method, object);
+  }}).toJSON;
+  defineProperty(Date.prototype, 'toJSON', {value: toJSONMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, symbolToPrimitive, {value: toPrimitiveMethod, writable: false, configurable: true});
   defineProperty(Date.prototype, 'toUTCString', {value: toUTCStringMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
