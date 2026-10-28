@@ -22677,7 +22677,7 @@
       "runtime-failure": 22
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "253ce6243b9cc5b18e82bcd18d7f1202237ce5e8",
     "source_commit": "22e4ad885763ae64e7a9405ce83e880b81a669ff"
   },
   {
@@ -22706,7 +22706,7 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "253ce6243b9cc5b18e82bcd18d7f1202237ce5e8",
     "source_commit": "5312417b30778dd83451acd365f85c32b037eb92"
   },
   {
@@ -22745,7 +22745,106 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 233,
-    "introducing_commit": null,
+    "introducing_commit": "253ce6243b9cc5b18e82bcd18d7f1202237ce5e8",
     "source_commit": "c30e93727dec2b7bb0109bd79dd036fddde399ba"
+  },
+  {
+    "id": "2cbe866ee35fd27c18cd25de08934bd32278558ef0c3a0043047b62f03c8169c",
+    "label": "Annex B catch alias baseline",
+    "reference_only": false,
+    "source_revision": "22e4ad885763ae64e7a9405ce83e880b81a669ff",
+    "recorded_utc": "2026-10-28T21:33:29.590427+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f49c289f5b262140f08bac6054a0033cbb1b86cb6706fcc779e0ceb42cbe5645",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-annex-b-test262-baseline",
+    "binary_sha256": "b274244e222e86c10d62b7215de1e6475e969c35654b4fad3eb28e3601a26a88",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 14,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "22e4ad885763ae64e7a9405ce83e880b81a669ff"
+  },
+  {
+    "id": "41c86cb95c3c57d120eaceb9f5f41f3330e87ec0a752bd1ad11f8939f6e699ba",
+    "label": "Annex B catch alias candidate",
+    "reference_only": false,
+    "source_revision": "6ac168e13fae23d1ec7f39e0415340f093373b75",
+    "recorded_utc": "2026-10-28T21:33:29.640946+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f49c289f5b262140f08bac6054a0033cbb1b86cb6706fcc779e0ceb42cbe5645",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-annex-b-test262-candidate",
+    "binary_sha256": "ec811fd05143266b0699c4c6672b4da8c351c7cd1822e00175cde0b443bee1b5",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 14,
+    "statuses": {
+      "pass": 14
+    },
+    "positive": {
+      "pass": 14
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": "6ac168e13fae23d1ec7f39e0415340f093373b75"
+  },
+  {
+    "id": "f06653d1e1368f50a2b08dda3a3e1078899d48f95fbc70350a70bfb4043954be",
+    "label": "Annex B integrated fixed sample",
+    "reference_only": false,
+    "source_revision": "a532ee399aee68f9bb17334a2b92894dd7778bed",
+    "recorded_utc": "2026-10-28T21:43:40.961177+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-annex-b-integrated-sample-559",
+    "binary_sha256": "b602327bf6fcebfd90df934425e9a0de47003b34b7f01a88a3e5bfe2a2346cdb",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 444,
+      "runtime-failure": 36,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 283,
+      "runtime-crash": 2,
+      "runtime-failure": 36,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 234,
+    "introducing_commit": null,
+    "source_commit": "a532ee399aee68f9bb17334a2b92894dd7778bed"
   }
 ]

@@ -32,7 +32,7 @@ use boa_interner::{Interner, Sym, ToInternedString};
 use boa_parser::{Parser, Source};
 use rand::{distributions::Alphanumeric, Rng};
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{hash_map::Entry, HashMap, HashSet},
     io::Read,
     ops::ControlFlow,
     process::exit,
@@ -65,6 +65,105 @@ const PRIVATE_INSTANCE_METHOD: i32 = 3;
 const PRIVATE_STATIC_METHOD: i32 = 4;
 const PRIVATE_INSTANCE_ACCESSOR: i32 = 5;
 const PRIVATE_STATIC_ACCESSOR: i32 = 6;
+
+/// Finds Annex B block functions while skipping nested function and class
+/// bodies, so unaffected functions pay no generated-local cost.
+struct AnnexBBlockFunctionDetector {
+    lexical_depth: usize,
+    found: bool,
+}
+
+impl<'ast> Visitor<'ast> for AnnexBBlockFunctionDetector {
+    type BreakTy = ();
+
+    fn visit_block(&mut self, block: &'ast Block) -> ControlFlow<Self::BreakTy> {
+        self.lexical_depth += 1;
+        let result = block.statement_list().visit_with(self);
+        self.lexical_depth -= 1;
+        result
+    }
+
+    fn visit_switch(&mut self, switch: &'ast Switch) -> ControlFlow<Self::BreakTy> {
+        self.lexical_depth += 1;
+        let result = (|| {
+            switch.val().visit_with(self)?;
+            for case in switch.cases() {
+                case.visit_with(self)?;
+            }
+            ControlFlow::Continue(())
+        })();
+        self.lexical_depth -= 1;
+        result
+    }
+
+    fn visit_declaration(&mut self, declaration: &'ast Declaration) -> ControlFlow<Self::BreakTy> {
+        if self.lexical_depth > 0 && matches!(declaration, Declaration::FunctionDeclaration(_)) {
+            self.found = true;
+            return ControlFlow::Continue(());
+        }
+        declaration.visit_with(self)
+    }
+
+    fn visit_function_declaration(&mut self, _: &'ast boa_ast::function::FunctionDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_function_expression(&mut self, _: &'ast FunctionExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_generator_declaration(&mut self, _: &'ast GeneratorDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_generator_expression(&mut self, _: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_async_function_declaration(&mut self, _: &'ast boa_ast::function::AsyncFunctionDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_async_function_expression(&mut self, _: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_async_generator_declaration(&mut self, _: &'ast boa_ast::function::AsyncGeneratorDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_async_generator_expression(&mut self, _: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_arrow_function(&mut self, _: &'ast ArrowFunction) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_async_arrow_function(&mut self, _: &'ast AsyncArrowFunction) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_class_declaration(&mut self, _: &'ast boa_ast::function::ClassDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+    fn visit_class_expression(&mut self, _: &'ast boa_ast::function::ClassExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+}
+
+fn has_annex_b_block_function<N: VisitWith>(node: &N) -> bool {
+    let mut detector = AnnexBBlockFunctionDetector {
+        lexical_depth: 0,
+        found: false,
+    };
+    let _ = node.visit_with(&mut detector);
+    detector.found
+}
+
+fn lexical_names_in_statement_list(statements: &boa_ast::StatementList) -> HashSet<Identifier> {
+    statements
+        .statements()
+        .iter()
+        .filter_map(|statement| match statement {
+            StatementListItem::Declaration(
+                declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_)),
+            ) => Some(boa_ast::operations::bound_names(declaration)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
 
 #[derive(Clone)]
 pub enum VarType {
@@ -181,6 +280,9 @@ pub struct WasmTranslator {
     /// The index in each frame is a class-local private field slot; at runtime
     /// the enclosing class scope captures a fresh environment for each eval.
     private_name_environments: Vec<Vec<(Sym, i32, i32, i32)>>,
+    /// Active lexical names that suppress Annex B var copies. A simple catch
+    /// BindingIdentifier is intentionally omitted under Annex B.3.5.
+    annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
 }
 
 impl WasmTranslator {
@@ -225,6 +327,7 @@ impl WasmTranslator {
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
             private_name_environments: Vec::new(),
+            annex_b_lexical_scopes: Vec::new(),
         }
     }
 
@@ -261,6 +364,13 @@ impl WasmTranslator {
         self.current_function().add_instructions(vec![
             W::i32_const(strict), W::global_set("$global_strict_mode"),
         ]);
+        if !self.strict && has_annex_b_block_function(script.statements()) {
+            self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
+            ]);
+        }
+        self.annex_b_lexical_scopes.push(lexical_names_in_statement_list(script.statements()));
         let mut lexical_names = Vec::new();
         let mut function_names = Vec::new();
         for statement in script.statements().statements() {
@@ -322,6 +432,7 @@ impl WasmTranslator {
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
         }
         let _ = script.visit_with(self);
+        self.annex_b_lexical_scopes.pop();
         let instructions = body.borrow_mut().split_off(start);
         body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
     }
@@ -1246,6 +1357,13 @@ impl WasmTranslator {
         });
         let parameter_names = boa_ast::operations::bound_names(params);
         let body_vars = boa_ast::operations::var_declared_names(body);
+        let mut function_lexical_names: HashSet<Identifier> = parameter_names.iter().copied().collect();
+        function_lexical_names.extend(lexical_names_in_statement_list(body.statement_list()));
+        let outer_annex_b_lexical_scopes = std::mem::replace(
+            &mut self.annex_b_lexical_scopes,
+            vec![function_lexical_names],
+        );
+        let has_annex_b_block_functions = !self.strict && has_annex_b_block_function(body);
         // Literals and references to non-parameter identifiers cannot observe
         // a parameter TDZ or capture the parameter environment. Any other
         // default expression, pattern or rest binding stays on checked paths.
@@ -1344,6 +1462,13 @@ impl WasmTranslator {
             ]);
         }
 
+        if has_annex_b_block_functions {
+            self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
+            ]);
+        }
+
         for statement in body.statements() {
             let declaration = match statement {
                 StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) => declaration,
@@ -1394,6 +1519,7 @@ impl WasmTranslator {
 
         self.suspending_function_stack.pop();
         self.exit_function();
+        self.annex_b_lexical_scopes = outer_annex_b_lexical_scopes;
         self.strict = enclosing_strict;
 
         vec![
@@ -5081,6 +5207,10 @@ impl WasmTranslator {
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
             _ => None,
         };
+        if let Some((binding, _)) = &lexical {
+            self.annex_b_lexical_scopes
+                .push(boa_ast::operations::bound_names(*binding).into_iter().collect());
+        }
         let predeclared = lexical.as_ref().map(|(binding, kind)|
             self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
         let outer = self.current_function().add_local("$for_of_scope", WasmType::r#ref("$Scope"));
@@ -5252,6 +5382,9 @@ impl WasmTranslator {
             ])];
 
         self.exit_block();
+        if lexical.is_some() {
+            self.annex_b_lexical_scopes.pop();
+        }
 
         result
     }
@@ -5272,6 +5405,10 @@ impl WasmTranslator {
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
             _ => None,
         };
+        if let Some((binding, _)) = &lexical {
+            self.annex_b_lexical_scopes
+                .push(boa_ast::operations::bound_names(*binding).into_iter().collect());
+        }
         let predeclared = lexical.as_ref().map(|(binding, kind)|
             self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
         let outer = self.current_function().add_local("$for_in_scope", WasmType::r#ref("$Scope"));
@@ -5437,6 +5574,9 @@ impl WasmTranslator {
             ..finally::lower(self.current_function(), evaluation, cleanup)];
 
         self.exit_block();
+        if lexical.is_some() {
+            self.annex_b_lexical_scopes.pop();
+        }
 
         result
     }
@@ -5449,6 +5589,9 @@ impl WasmTranslator {
         for_loop: &ForLoop,
         declaration: &LexicalDeclaration,
     ) -> InstructionsList {
+        self.annex_b_lexical_scopes.push(
+            boa_ast::operations::bound_names(declaration).into_iter().collect(),
+        );
         let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
         let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
         let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
@@ -5513,6 +5656,7 @@ impl WasmTranslator {
             W::local_get(&outer), W::local_set("$scope"),
             W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous),
         ];
+        self.annex_b_lexical_scopes.pop();
         vec![W::local_get("$scope"), W::local_set(&outer),
             ..finally::lower(self.current_function(), evaluation, cleanup)]
     }
@@ -5688,7 +5832,19 @@ impl WasmTranslator {
             } else {
                 vec![W::drop()]
             };
+            // Destructuring catch bindings are lexical conflicts for Annex B
+            // var copies. A simple BindingIdentifier has the B.3.5 exception.
+            let pattern_scope = catch.parameter().and_then(|binding| match binding {
+                Binding::Pattern(pattern) => Some(boa_ast::operations::bound_names(pattern).into_iter().collect()),
+                Binding::Identifier(_) => None,
+            });
+            if let Some(names) = pattern_scope {
+                self.annex_b_lexical_scopes.push(names);
+            }
             binding_instr.append(&mut self.translate_block(catch.block()));
+            if catch.parameter().is_some_and(|binding| matches!(binding, Binding::Pattern(_))) {
+                self.annex_b_lexical_scopes.pop();
+            }
             binding_instr
         } else {
             vec![]
@@ -5757,6 +5913,13 @@ impl WasmTranslator {
                 ))
             })
         });
+        if needs_environment {
+            let mut names = HashSet::new();
+            for case in switch.cases() {
+                names.extend(lexical_names_in_statement_list(case.body()));
+            }
+            self.annex_b_lexical_scopes.push(names);
+        }
         let mut instructions = self.translate_expression(switch.val(), true);
         instructions.push(W::local_set(&value_local));
 
@@ -5815,6 +5978,9 @@ impl WasmTranslator {
                                 .as_ref()
                                 .expect("switch function declarations require an environment");
                             for name in names {
+                                if self.annex_b_lexical_scopes.iter().any(|scope| scope.contains(&name)) {
+                                    continue;
+                                }
                                 let offset = self.add_identifier(&name);
                                 function_entries.extend([
                                     W::local_get("$scope"),
@@ -5822,7 +5988,7 @@ impl WasmTranslator {
                                     W::ref_null_any(),
                                     W::i32_const(VAR_WITHOUT_INITIALIZER),
                                     W::call("$declare_variable"),
-                                    W::local_get(outer_scope),
+                                    W::local_get("$annex_b_var_scope"),
                                     W::i32_const(offset),
                                     W::local_get("$scope"),
                                     W::i32_const(offset),
@@ -5920,6 +6086,9 @@ impl WasmTranslator {
         }
 
         self.exit_block();
+        if needs_environment {
+            self.annex_b_lexical_scopes.pop();
+        }
 
         instructions
     }
@@ -6032,6 +6201,9 @@ impl WasmTranslator {
                 .flat_map(|statement| self.translate_statement_list_item(statement)).collect();
         }
 
+        self.annex_b_lexical_scopes
+            .push(lexical_names_in_statement_list(block.statement_list()));
+
         let outer = self.current_function().add_local("$block_scope", WasmType::r#ref("$Scope"));
         let mut predeclared = vec![];
         for statement in block.statement_list().statements() {
@@ -6070,11 +6242,14 @@ impl WasmTranslator {
                     // Annex B creates an enclosing var binding during script or
                     // function instantiation and updates it at this statement.
                     for name in names {
+                        if self.annex_b_lexical_scopes.iter().any(|scope| scope.contains(&name)) {
+                            continue;
+                        }
                         let offset = self.add_identifier(&name);
                         instructions.extend([
                             W::local_get("$scope"), W::i32_const(offset), W::ref_null_any(),
                             W::i32_const(VAR_WITHOUT_INITIALIZER), W::call("$declare_variable"),
-                            W::local_get(&outer), W::i32_const(offset),
+                            W::local_get("$annex_b_var_scope"), W::i32_const(offset),
                             W::local_get("$scope"), W::i32_const(offset), W::call("$get_variable"),
                             W::call("$assign_variable"),
                         ]);
@@ -6086,6 +6261,7 @@ impl WasmTranslator {
         }
         let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
         let body = finally::lower(self.current_function(), instructions, cleanup);
+        self.annex_b_lexical_scopes.pop();
         vec![
             W::local_get("$scope"), W::local_tee(&outer),
             W::call("$new_scope"), W::local_set("$scope"),
