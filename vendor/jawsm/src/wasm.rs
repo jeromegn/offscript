@@ -8490,19 +8490,11 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(callback as Function, this_value, forwarded, null);
         }
 
-        fn fs_check_call_receiver(target: anyref) {
-            if is_null_or_undefined(target) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read method of null or undefined")));
-            }
-        }
-
         fn fs_get_call_property(target: anyref, name: i32) -> anyref {
-            fs_check_call_receiver(target);
             return fs_read_named_property(target, name);
         }
 
         fn fs_get_computed_call_property(target: anyref, name: anyref) -> anyref {
-            fs_check_call_receiver(target);
             return get_property_or_array_value(target, name);
         }
 
@@ -13277,6 +13269,9 @@ pub fn generate_module() -> WatModule {
         // entering the prototype walker and generic descriptor extractor.
         // This is an index hint only: validate the live entry and its flags.
         fn fs_read_named_property(target: anyref, name: i32) -> anyref {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
+            }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
                 let object: Object = target as Object;
                 let map: PropertyMap = object.properties;
