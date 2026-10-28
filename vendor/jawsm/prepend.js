@@ -753,25 +753,6 @@
     }
   });
 
-  // `Array.prototype.toReversed` method
-  // https://tc39.es/ecma262/#sec-array.prototype.toReversed
-  Object.defineProperty(Array.prototype, "toReversed", {
-    writable: true, configurable: true,
-    value: function() {
-      var O = toObject(this);
-      var len = lengthOfArrayLike(O);
-      var A = arraySpeciesCreate(O, len);
-
-      let i = 0;
-      while (i < len) {
-        A[len - 1 - i] = O[i];
-        i++;
-      }
-
-      return A;
-    }
-  });
-
   // `Array.prototype.toSorted` method
   // https://tc39.es/ecma262/#sec-array.prototype.toSorted
   Object.defineProperty(Array.prototype, "toSorted", {

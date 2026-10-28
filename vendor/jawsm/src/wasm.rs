@@ -847,6 +847,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_at, null), data!("at"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("toReversed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_toReversed, null), data!("toReversed"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             let values: Function = fs_named_builtin(new_function(global_scope as Scope, Array_values, null), data!("values"), 0);
             global_array_values = values;
             set_property(object, data!("values"), Property {
@@ -2139,6 +2143,32 @@ pub fn generate_module() -> WatModule {
             // Preserve generic property lookup (including inherited indexed
             // getters and sparse-array prototypes) without copying the array.
             return fs_get_numeric_index(target, position);
+        }
+
+        fn Array_toReversed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            // Length is observed once, then each source property is read from
+            // the end toward the start. The fresh array is written directly so
+            // inherited numeric setters on Array.prototype are never invoked.
+            let length_value: f64 = LengthOfArrayLike(target).value;
+            // ToLength is at most 2^53 - 1, so first convert to i64 (which is
+            // representable) and check the runtime Array allocation limit
+            // before narrowing to i32. A direct f64-to-i32 conversion traps
+            // at 2^31 even when the following branch intends to throw.
+            let length_wide: i64 = length_value as i64;
+            if length_wide >= (2147483647 as i64) {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array-like length is too large")));
+            }
+            let length: i32 = length_wide as i32;
+            let result: Array = create_array(length);
+            let output: AnyrefArray = result.array;
+            let index: i32 = 0;
+            while index < length {
+                output[index] = fs_get_numeric_index(target, (length - index - 1) as f64);
+                index += 1;
+            }
+            return result;
         }
 
         fn Array_join(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -11494,8 +11524,11 @@ pub fn generate_module() -> WatModule {
             callable.builtin = 3;
             // Non-constructible builtins must not lazily acquire a .prototype.
             callable.properties = create_propertymap();
-            set_property(callable, data!("name"), Property { value: ToString(offset_to_string(name)), flags: PROPERTY_CONFIGURABLE, key: 0 });
             set_property(callable, data!("length"), Property { value: new_number(arity as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            // Function own-key order places the non-enumerable length before
+            // name. Property-map insertion order is observable through
+            // Object.getOwnPropertyNames, so materialize them in spec order.
+            set_property(callable, data!("name"), Property { value: ToString(offset_to_string(name)), flags: PROPERTY_CONFIGURABLE, key: 0 });
             return callable;
         }
 
