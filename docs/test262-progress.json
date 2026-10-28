@@ -18322,7 +18322,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "a6ac224fe78eb7b0f0dbfe8956491ad549628f82",
     "source_commit": "68e1030d3eaeb768196f30b43e4d1057b5588243"
   },
   {
@@ -18351,6 +18351,66 @@
       "pass": 16
     },
     "files_all_variants_pass": 8,
+    "introducing_commit": "a6ac224fe78eb7b0f0dbfe8956491ad549628f82",
+    "source_commit": "a6ac224fe78eb7b0f0dbfe8956491ad549628f82"
+  },
+  {
+    "id": "f73b99f99853da0027ca99ab140ed1e80063cf5c4fbfa8dc0052817fa486dd45",
+    "label": "Hoisted value block and void baseline",
+    "reference_only": false,
+    "source_revision": "a6ac224fe78eb7b0f0dbfe8956491ad549628f82",
+    "recorded_utc": "2026-10-28T06:35:15.782585+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3f619e08b9cb53ca6a26fa1e2b799e05a6e6e41761ec5816e9a1d340efe541bf",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hoisting-a6a-before",
+    "binary_sha256": "1469c5d28000f1cdb0ffd4ba5418cd1ad8af447ea6208997b4ca1e9494a4fa58",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "compiler-crash": 1,
+      "compiler-failure": 1
+    },
+    "positive": {
+      "compiler-crash": 1,
+      "compiler-failure": 1
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "a6ac224fe78eb7b0f0dbfe8956491ad549628f82"
+  },
+  {
+    "id": "b31c75f6902df167bd5f108fe82bc8e5fd2f9b3ec3aa3195d17fe07b6193bcab",
+    "label": "Hoisted value block and void stack effects",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T06:35:18.123475+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3f619e08b9cb53ca6a26fa1e2b799e05a6e6e41761ec5816e9a1d340efe541bf",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hoisting-a6a-after",
+    "binary_sha256": "817be118f933e3a6e584b1c08e92c1e3d3bfe1b3868072949d142665076c36c1",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
     "introducing_commit": null,
     "source_commit": null
   }

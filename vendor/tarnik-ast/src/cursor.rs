@@ -519,7 +519,10 @@ impl<'a> InstructionsCursor<'a> {
                     (0, 0)
                 }
             }
-            WatInstruction::Block { .. } => (0, 0),
+            WatInstruction::Block { signature, .. } => (
+                signature.params.len(),
+                if signature.result.is_some() { 1 } else { 0 },
+            ),
             WatInstruction::Loop { .. } => (0, 0),
             WatInstruction::If { .. } => (1, 0),
             WatInstruction::BrIf(_) => (1, 0),
@@ -529,7 +532,7 @@ impl<'a> InstructionsCursor<'a> {
             WatInstruction::Log => (1, 0),
             // TODO: this will break if we allow more than one return types
             WatInstruction::Identifier(_) => (0, 0),
-            WatInstruction::Drop => (1, -1),
+            WatInstruction::Drop => (1, 0),
             WatInstruction::RefI31 => (1, 1),
             // TODO: we need to check how many arguments does the exception type need
             WatInstruction::Throw(_) => (1, 0),
@@ -1825,6 +1828,44 @@ mod tests {
         assert_eq!(parts[1][0], WatInstruction::I32Const(1));
         assert_eq!(parts[1][1], WatInstruction::I32Const(2));
         assert_eq!(parts[1][2], WatInstruction::I32Add);
+    }
+
+    #[test]
+    fn test_function_arguments_with_result_block() {
+        let mut module = create_test_module();
+        // The WAT parser currently drops block result types, so build the
+        // result-producing instruction directly to exercise cursor accounting.
+        let input_func = parse_wat_function(r#"
+            (func $test (param $a i32) (param $b i32)
+                i32.const 10
+                i32.const 20
+                call $foo
+            )"#);
+        input_func.body.borrow_mut()[0] = WatInstruction::Block {
+            label: "$value".to_string(),
+            signature: crate::Signature {
+                params: vec![],
+                result: Some(WasmType::I32),
+            },
+            instructions: Rc::new(RefCell::new(vec![WatInstruction::I32Const(10)])),
+        };
+        module.add_function(input_func);
+
+        let mut cursor = InstructionsCursor::new(&mut module);
+        cursor.set_current_function("test").unwrap();
+        while cursor.next() != Some(WatInstruction::Call("$foo".to_string())) {}
+
+        let parts = cursor.get_call_arguments().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert!(matches!(parts[0].first(), Some(WatInstruction::Block { .. })));
+        assert_eq!(parts[1], vec![WatInstruction::I32Const(20)]);
+    }
+
+    #[test]
+    fn test_drop_stack_effect_is_one_pop_and_no_push() {
+        let mut module = create_test_module();
+        let cursor = InstructionsCursor::new(&mut module);
+        assert_eq!(cursor.instruction_stack_effect(&WatInstruction::Drop), (1, 0));
     }
 
     #[test]

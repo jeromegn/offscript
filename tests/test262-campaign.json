@@ -47,6 +47,7 @@
       "status": "in-progress",
       "implemented": [
         "independent runtime/user source parsing",
+        "argument stack analysis for value-producing Wasm blocks and drop expressions during variable hoisting",
         "lexical function strictness",
         "strictness restoration across calls and guest exceptions",
         "independent REPL cell directives",

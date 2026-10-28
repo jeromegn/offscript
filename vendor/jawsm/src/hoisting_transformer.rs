@@ -165,7 +165,13 @@ fn gather_declarations(cursor: &mut InstructionsCursor) -> Vec<InstructionsList>
                     let arguments = cursor.get_call_arguments();
 
                     if let Some(args) = arguments {
-                        if let WatInstruction::I32Const(var_type) = args[3][0] {
+                        // Some generated `$declare_variable` calls are not source
+                        // variable declarations (for example, calls produced by
+                        // special lowering paths). Only rewrite the canonical
+                        // four-argument form with an explicit variable kind.
+                        if let Some(WatInstruction::I32Const(var_type)) =
+                            args.get(3).and_then(|argument| argument.first()).cloned()
+                        {
                             if var_type == VarType::Var.to_i32() || var_type == VAR_WITHOUT_INITIALIZER {
                                 // it's a variable. First, let's change the instruction to assign
                                 // variable
