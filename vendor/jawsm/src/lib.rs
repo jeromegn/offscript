@@ -151,6 +151,216 @@ fn has_annex_b_block_function<N: VisitWith>(node: &N) -> bool {
     detector.found
 }
 
+/// Rejects resource declarations whose owning lexical scope is not yet lowered.
+struct ResourceDeclarationDetector {
+    supported_scope: bool,
+}
+
+impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
+    type BreakTy = ();
+
+    fn visit_lexical_declaration(
+        &mut self,
+        declaration: &'ast LexicalDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        let malformed_using = declaration.is_using()
+            && declaration.variable_list().as_ref().iter().any(|variable| {
+                variable.init().is_none()
+                    || !matches!(
+                        variable.binding(),
+                        boa_ast::declaration::Binding::Identifier(_)
+                    )
+            });
+        if declaration.is_await_using()
+            || (declaration.is_using() && (!self.supported_scope || malformed_using))
+        {
+            ControlFlow::Break(())
+        } else {
+            declaration.visit_with(self)
+        }
+    }
+
+    fn visit_script(&mut self, script: &'ast boa_ast::Script) -> ControlFlow<Self::BreakTy> {
+        let previous = self.supported_scope;
+        self.supported_scope = true;
+        let result = script.statements().visit_with(self);
+        self.supported_scope = previous;
+        result
+    }
+
+    fn visit_function_body(&mut self, body: &'ast FunctionBody) -> ControlFlow<Self::BreakTy> {
+        let previous = self.supported_scope;
+        self.supported_scope = true;
+        let mut result = ControlFlow::Continue(());
+        for statement in body.statements() {
+            result = statement.visit_with(self);
+            if result.is_break() {
+                break;
+            }
+        }
+        self.supported_scope = previous;
+        result
+    }
+
+    fn visit_block(&mut self, block: &'ast Block) -> ControlFlow<Self::BreakTy> {
+        let previous = self.supported_scope;
+        self.supported_scope = true;
+        let result = block.statement_list().visit_with(self);
+        self.supported_scope = previous;
+        result
+    }
+
+    fn visit_switch(&mut self, switch: &'ast Switch) -> ControlFlow<Self::BreakTy> {
+        let previous = self.supported_scope;
+        let result = (|| {
+            switch.val().visit_with(self)?;
+            // Switch cases share a lexical environment, but lowering does not
+            // yet attach a resource stack to that environment. Nested blocks
+            // can still establish their own supported scope.
+            self.supported_scope = false;
+            for case in switch.cases() {
+                if let Some(condition) = case.condition() {
+                    condition.visit_with(self)?;
+                }
+                case.body().visit_with(self)?;
+            }
+            ControlFlow::Continue(())
+        })();
+        self.supported_scope = previous;
+        result
+    }
+
+    fn visit_for_loop(&mut self, loop_node: &'ast ForLoop) -> ControlFlow<Self::BreakTy> {
+        if matches!(
+            loop_node.init(),
+            Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(initializer))
+                if initializer.declaration().is_using() || initializer.declaration().is_await_using()
+        ) {
+            return ControlFlow::Break(());
+        }
+        if let Some(initializer) = loop_node.init() {
+            initializer.visit_with(self)?;
+        }
+        if let Some(condition) = loop_node.condition() {
+            condition.visit_with(self)?;
+        }
+        if let Some(final_expr) = loop_node.final_expr() {
+            final_expr.visit_with(self)?;
+        }
+        loop_node.body().visit_with(self)
+    }
+
+    fn visit_for_of_loop(&mut self, loop_node: &'ast ForOfLoop) -> ControlFlow<Self::BreakTy> {
+        if matches!(
+            loop_node.initializer(),
+            boa_ast::statement::iteration::IterableLoopInitializer::Using(_)
+        ) {
+            return ControlFlow::Break(());
+        }
+        loop_node.initializer().visit_with(self)?;
+        loop_node.iterable().visit_with(self)?;
+        loop_node.body().visit_with(self)
+    }
+
+    fn visit_for_in_loop(&mut self, loop_node: &'ast ForInLoop) -> ControlFlow<Self::BreakTy> {
+        if matches!(
+            loop_node.initializer(),
+            boa_ast::statement::iteration::IterableLoopInitializer::Using(_)
+        ) {
+            return ControlFlow::Break(());
+        }
+        loop_node.initializer().visit_with(self)?;
+        loop_node.target().visit_with(self)?;
+        loop_node.body().visit_with(self)
+    }
+}
+
+fn has_unsupported_resource_declaration(script: &boa_ast::Script) -> bool {
+    // Script implements VisitWith by walking its StatementList directly, so
+    // the top-level visitor hook is not dispatched. Keep the root unsupported:
+    // direct Script using declarations are an early error. Blocks and function
+    // bodies opt into their own resource scope when visited.
+    matches!(
+        script.visit_with(&mut ResourceDeclarationDetector { supported_scope: false }),
+        ControlFlow::Break(())
+    )
+}
+
+fn statement_list_has_using(statements: &boa_ast::StatementList) -> bool {
+    statements.statements().iter().any(|statement| {
+        matches!(
+            statement,
+            StatementListItem::Declaration(Declaration::Lexical(LexicalDeclaration::Using(_)))
+        )
+    })
+}
+
+#[cfg(test)]
+mod resource_declaration_tests {
+    use super::{has_unsupported_resource_declaration, WasmTranslator};
+    use boa_ast::{
+        declaration::{Declaration, LexicalDeclaration, Variable, VariableList},
+        expression::Identifier,
+        Script, StatementList, StatementListItem,
+    };
+    use boa_interner::Interner;
+
+    fn script_with(declaration: LexicalDeclaration) -> Script {
+        Script::new(StatementList::new(
+            vec![StatementListItem::from(Declaration::Lexical(declaration))],
+            false,
+        ))
+    }
+
+    fn resource_declaration(interner: &mut Interner, asynchronous: bool) -> LexicalDeclaration {
+        let identifier = Identifier::new(interner.get_or_intern("resource"));
+        let variables = VariableList::try_from(vec![Variable::from_identifier(identifier, None)])
+            .expect("one declaration should form a variable list");
+        if asynchronous {
+            LexicalDeclaration::AwaitUsing(variables)
+        } else {
+            LexicalDeclaration::Using(variables)
+        }
+    }
+
+    #[test]
+    fn supported_sync_resources_and_unsupported_async_resources_are_classified() {
+        for asynchronous in [false, true] {
+            let mut interner = Interner::default();
+            let declaration = resource_declaration(&mut interner, asynchronous);
+            let script = script_with(declaration);
+            assert_eq!(has_unsupported_resource_declaration(&script), asynchronous);
+
+            let mut translator = WasmTranslator::new(
+                interner,
+                crate::wasm::generate_module(),
+            );
+            if asynchronous {
+                assert_eq!(
+                    translator.translate_script(&script),
+                    Err("explicit resource declarations in this scope are not supported by lowering")
+                );
+            } else {
+                assert_eq!(translator.translate_script(&script), Ok(()));
+                let body = format!("{:?}", translator.function_stack[0].body.borrow());
+                assert!(body.contains("$fs_create_disposable_resources"));
+                assert!(body.contains("$fs_declare_using"));
+                assert!(body.contains("$fs_dispose_resources"));
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_lexical_declarations_pass_resource_preflight() {
+        let mut interner = Interner::default();
+        let identifier = Identifier::new(interner.get_or_intern("value"));
+        let variables = VariableList::try_from(vec![Variable::from_identifier(identifier, None)])
+            .expect("one declaration should form a variable list");
+        let script = script_with(LexicalDeclaration::Const(variables));
+        assert!(!has_unsupported_resource_declaration(&script));
+    }
+}
+
 fn lexical_names_in_statement_list(statements: &boa_ast::StatementList) -> HashSet<Identifier> {
     statements
         .statements()
@@ -283,6 +493,8 @@ pub struct WasmTranslator {
     /// Active lexical names that suppress Annex B var copies. A simple catch
     /// BindingIdentifier is intentionally omitted under Annex B.3.5.
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
+    /// Resource-stack locals for the lexical scopes currently being lowered.
+    resource_stack_locals: Vec<String>,
 }
 
 impl WasmTranslator {
@@ -328,6 +540,7 @@ impl WasmTranslator {
             tagged_template_sites: HashMap::new(),
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
+            resource_stack_locals: Vec::new(),
         }
     }
 
@@ -352,7 +565,10 @@ impl WasmTranslator {
         ]
     }
 
-    pub fn translate_script(&mut self, script: &boa_ast::Script) {
+    pub fn translate_script(&mut self, script: &boa_ast::Script) -> Result<(), &'static str> {
+        if has_unsupported_resource_declaration(script) {
+            return Err("explicit resource declarations in this scope are not supported by lowering");
+        }
         self.tagged_template_source += 1;
         self.strict = script.strict();
         let strict = i32::from(self.strict);
@@ -386,7 +602,11 @@ impl WasmTranslator {
                 _ => continue,
             };
             let var_type = match declaration {
-                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                Declaration::Lexical(
+                    LexicalDeclaration::Const(_)
+                    | LexicalDeclaration::Using(_)
+                    | LexicalDeclaration::AwaitUsing(_),
+                ) => VarType::Const,
                 _ => VarType::Let,
             };
             for name in boa_ast::operations::bound_names(declaration) {
@@ -431,10 +651,45 @@ impl WasmTranslator {
             }
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
         }
+        let resource_stack = if statement_list_has_using(script.statements()) {
+            let stack = self.current_function().add_local("$script_resources", WasmType::ref_null("$Object"));
+            self.current_function().add_instructions(vec![
+                W::call("$fs_create_disposable_resources"),
+                W::local_set(&stack),
+            ]);
+            self.resource_stack_locals.push(stack.clone());
+            Some(stack)
+        } else {
+            None
+        };
         let _ = script.visit_with(self);
+        if resource_stack.is_some() {
+            self.resource_stack_locals.pop();
+        }
         self.annex_b_lexical_scopes.pop();
         let instructions = body.borrow_mut().split_off(start);
+        let instructions = if let Some(resource_stack) = resource_stack {
+            finally::lower_with_completion_and_value(
+                self.current_function(),
+                instructions,
+                |function, kind, value| {
+                    finally::lower(
+                        function,
+                        vec![
+                            W::local_get(&resource_stack),
+                            W::local_get(kind),
+                            W::local_get(value),
+                            W::call("$fs_dispose_resources"),
+                        ],
+                        vec![W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack)],
+                    )
+                },
+            )
+        } else {
+            instructions
+        };
         body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
+        Ok(())
     }
 
     // this is exactly the same as the gen function name, but it just gets
@@ -1475,7 +1730,11 @@ impl WasmTranslator {
                 _ => continue,
             };
             let var_type = match declaration {
-                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                Declaration::Lexical(
+                    LexicalDeclaration::Const(_)
+                    | LexicalDeclaration::Using(_)
+                    | LexicalDeclaration::AwaitUsing(_),
+                ) => VarType::Const,
                 _ => VarType::Let,
             };
             for name in boa_ast::operations::bound_names(declaration) {
@@ -1492,24 +1751,58 @@ impl WasmTranslator {
         self.current_function()
             .add_instruction(W::call("$arguments_declared"));
 
-        let forwarding = if ordinary && self.optimize_argument_forwarding && params.as_ref().is_empty() {
+        let has_using_resources = statement_list_has_using(body.statement_list());
+        let resource_stack = if has_using_resources {
+            let stack = self.current_function().add_local("$function_resources", WasmType::ref_null("$Object"));
+            self.current_function().add_instructions(vec![
+                W::call("$fs_create_disposable_resources"), W::local_set(&stack),
+            ]);
+            self.resource_stack_locals.push(stack.clone());
+            Some(stack)
+        } else {
+            None
+        };
+        let forwarding = if !has_using_resources && ordinary && self.optimize_argument_forwarding && params.as_ref().is_empty() {
             self.translate_arguments_forwarder(body)
         } else { None };
         if let Some(instructions) = forwarding {
             self.forwarded_functions.push(function_name.clone());
             self.current_function().add_instructions(instructions);
-        } else { for statement in body.statements() {
-            match statement {
-                boa_ast::StatementListItem::Statement(statement) => {
-                    let res = self.translate_statement(statement);
-                    self.current_function().add_instructions(res);
-                }
-                boa_ast::StatementListItem::Declaration(declaration) => {
-                    let declaration = self.translate_declaration(declaration);
-                    self.current_function().add_instructions(declaration);
+        } else {
+            let mut body_instructions = Vec::new();
+            for statement in body.statements() {
+                match statement {
+                    boa_ast::StatementListItem::Statement(statement) => {
+                        body_instructions.extend(self.translate_statement(statement));
+                    }
+                    boa_ast::StatementListItem::Declaration(declaration) => {
+                        body_instructions.extend(self.translate_declaration(declaration));
+                    }
                 }
             }
-        } }
+            if let Some(resource_stack) = resource_stack {
+                self.resource_stack_locals.pop();
+                let body_instructions = finally::lower_with_completion_and_value(
+                    self.current_function(),
+                    body_instructions,
+                    |function, kind, value| {
+                        finally::lower(
+                            function,
+                            vec![
+                                W::local_get(&resource_stack),
+                                W::local_get(kind),
+                                W::local_get(value),
+                                W::call("$fs_dispose_resources"),
+                            ],
+                            vec![W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack)],
+                        )
+                    },
+                );
+                self.current_function().add_instructions(body_instructions);
+            } else {
+                self.current_function().add_instructions(body_instructions);
+            }
+        }
 
         // This is a bit dumb, but it will work for now - every $JSFunc
         // has to return a value. If we already returned this will get ignored
@@ -1623,10 +1916,45 @@ impl WasmTranslator {
             LexicalDeclaration::Const(variable_list) => {
                 self.translate_let_vars(variable_list, VarType::Const)
             }
+            LexicalDeclaration::Using(variable_list) => self.translate_using_vars(variable_list),
+            // `translate_script` rejects async disposal until await-suspension
+            // lowering can preserve cleanup across suspension.
+            LexicalDeclaration::AwaitUsing(_) => vec![W::call("$fs_unsupported_resource_management")],
             LexicalDeclaration::Let(variable_list) => {
                 self.translate_let_vars(variable_list, VarType::Let)
             }
         }
+    }
+
+    fn translate_using_vars(&mut self, variable_list: &VariableList) -> InstructionsList {
+        use boa_ast::declaration::Binding;
+
+        let Some(resources) = self.resource_stack_locals.last().cloned() else {
+            // The Script preflight rejects declarations without an owning
+            // scope stack before code generation begins.
+            return vec![W::call("$fs_unsupported_resource_management")];
+        };
+
+        let mut instructions = Vec::new();
+        for variable in variable_list.as_ref() {
+            let (Binding::Identifier(identifier), Some(initializer)) =
+                (variable.binding(), variable.init())
+            else {
+                // Parser early errors prevent this; malformed hand-built ASTs
+                // are rejected by preflight.
+                return vec![W::call("$fs_unsupported_resource_management")];
+            };
+            let offset = self.add_identifier(identifier);
+            let name = self.interner.resolve_expect(identifier.sym()).to_string();
+            instructions.extend([
+                W::local_get("$scope"),
+                W::i32_const(offset),
+                W::local_get(&resources),
+            ]);
+            instructions.extend(self.translate_named_evaluation(initializer, &name));
+            instructions.push(W::call("$fs_declare_using"));
+        }
+        instructions
     }
 
     fn translate_var(&mut self, decl: &VarDeclaration) -> InstructionsList {
@@ -5205,6 +5533,7 @@ impl WasmTranslator {
         let lexical = match for_of_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
+            IterableLoopInitializer::Using(_) => None,
             _ => None,
         };
         if let Some((binding, _)) = &lexical {
@@ -5300,6 +5629,9 @@ impl WasmTranslator {
                     Some(VarType::Const),
                 ),
             },
+            IterableLoopInitializer::Using(_) => {
+                vec![W::call("$fs_unsupported_resource_management")]
+            }
             IterableLoopInitializer::Pattern(pattern) => self.translate_pattern(
                 vec![W::local_get(&current)],
                 vec![W::ref_null_any()],
@@ -5403,6 +5735,7 @@ impl WasmTranslator {
         let lexical = match for_in_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
+            IterableLoopInitializer::Using(_) => None,
             _ => None,
         };
         if let Some((binding, _)) = &lexical {
@@ -5494,6 +5827,9 @@ impl WasmTranslator {
                     Some(VarType::Const),
                 ),
             },
+            IterableLoopInitializer::Using(_) => {
+                vec![W::call("$fs_unsupported_resource_management")]
+            }
             IterableLoopInitializer::Pattern(pattern) => self.translate_pattern(
                 vec![W::local_get(&current)],
                 vec![W::ref_null_any()],
@@ -5948,7 +6284,11 @@ impl WasmTranslator {
                 match declaration {
                     Declaration::Lexical(_) | Declaration::ClassDeclaration(_) => {
                         let var_type = match declaration {
-                            Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                            Declaration::Lexical(
+                                LexicalDeclaration::Const(_)
+                                | LexicalDeclaration::Using(_)
+                                | LexicalDeclaration::AwaitUsing(_),
+                            ) => VarType::Const,
                             _ => VarType::Let,
                         };
                         for name in boa_ast::operations::bound_names(declaration) {
@@ -6186,6 +6526,7 @@ impl WasmTranslator {
     }
 
     fn translate_block(&mut self, block: &Block) -> InstructionsList {
+        let has_using_resources = statement_list_has_using(block.statement_list());
         // Blocks with lexical declarations own an environment captured by
         // closures. Ordinary blocks need no new environment; var/function
         // declarations are handled by the function/script hoisting pass.
@@ -6212,7 +6553,11 @@ impl WasmTranslator {
                 _ => continue,
             };
             let var_type = match declaration {
-                Declaration::Lexical(LexicalDeclaration::Const(_)) => VarType::Const,
+                Declaration::Lexical(
+                    LexicalDeclaration::Const(_)
+                    | LexicalDeclaration::Using(_)
+                    | LexicalDeclaration::AwaitUsing(_),
+                ) => VarType::Const,
                 _ => VarType::Let,
             };
             for name in boa_ast::operations::bound_names(declaration) {
@@ -6224,7 +6569,19 @@ impl WasmTranslator {
             }
         }
         let mut entry = vec![];
-        let mut instructions = vec![];
+        let resource_stack = if has_using_resources {
+            Some(self.current_function().add_local("$block_resources", WasmType::ref_null("$Object")))
+        } else {
+            None
+        };
+        let mut instructions = Vec::new();
+        if let Some(resource_stack) = &resource_stack {
+            instructions.extend([
+                W::call("$fs_create_disposable_resources"),
+                W::local_set(resource_stack),
+            ]);
+            self.resource_stack_locals.push(resource_stack.clone());
+        }
         for statement in block.statement_list().statements() {
             if let StatementListItem::Declaration(declaration @ (
                 Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
@@ -6259,8 +6616,36 @@ impl WasmTranslator {
                 instructions.append(&mut self.translate_statement_list_item(statement));
             }
         }
-        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
-        let body = finally::lower(self.current_function(), instructions, cleanup);
+        if resource_stack.is_some() {
+            self.resource_stack_locals.pop();
+        }
+        let body = if let Some(resource_stack) = resource_stack {
+            finally::lower_with_completion_and_value(
+                self.current_function(),
+                instructions,
+                |function, kind, value| {
+                    finally::lower(
+                        function,
+                        vec![
+                            W::local_get(&resource_stack),
+                            W::local_get(kind),
+                            W::local_get(value),
+                            W::call("$fs_dispose_resources"),
+                        ],
+                        vec![
+                            W::local_get(&outer), W::local_set("$scope"),
+                            W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack),
+                        ],
+                    )
+                },
+            )
+        } else {
+            finally::lower(
+                self.current_function(),
+                instructions,
+                vec![W::local_get(&outer), W::local_set("$scope")],
+            )
+        };
         self.annex_b_lexical_scopes.pop();
         vec![
             W::local_get("$scope"), W::local_tee(&outer),

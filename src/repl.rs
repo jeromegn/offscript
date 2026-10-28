@@ -1,7 +1,7 @@
 //! Incremental synchronous JavaScript evaluation in one Wasmtime store.
 //! Cells share GC globals, exception tags and canonical literal addresses.
 use anyhow::{Context, Result, ensure};
-use boa_ast::{scope::Scope, visitor::VisitWith};
+use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::WasmTranslator;
@@ -324,7 +324,9 @@ fn compile_cell(
     translator.tagged_template_namespace = format!("repl_{cell_number}");
     for script in scripts {
         crate::syntax_support::check(&script, &translator.interner)?;
-        translator.translate_script(&script);
+        translator
+            .translate_script(&script)
+            .map_err(|error| anyhow::anyhow!("JavaScript lowering: {error}"))?;
     }
     ensure!(
         translator.async_functions.is_empty()

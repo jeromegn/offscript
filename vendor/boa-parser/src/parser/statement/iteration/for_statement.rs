@@ -12,7 +12,7 @@ use crate::{
     parser::{
         expression::{AssignmentExpression, Expression},
         statement::{
-            declaration::{allowed_token_after_let, LexicalDeclaration},
+            declaration::{allowed_token_after_let, LexicalDeclaration, UsingDeclaration},
             variable::VariableDeclarationList,
             Statement,
         },
@@ -112,7 +112,28 @@ where
         };
 
         let mut init_is_async_of = false;
-        let init = match cursor.peek(0, interner).or_abrupt()?.kind().clone() {
+        let using_sym = interner.get_or_intern("using");
+        let (init_kind, init_line, init_is_using) = {
+            let init_token = cursor.peek(0, interner).or_abrupt()?;
+            (
+                init_token.kind().clone(),
+                init_token.span().end().line_number(),
+                matches!(
+                    init_token.kind(),
+                    TokenKind::IdentifierName((sym, escaped))
+                        if *sym == using_sym && !escaped.0
+                ),
+            )
+        };
+        let binding_is_of = init_is_using
+            && cursor
+                .peek(1, interner)?
+                .is_some_and(|token| matches!(token.kind(), TokenKind::Keyword((Keyword::Of, _))));
+        let using_of_of = binding_is_of
+            && cursor
+                .peek(2, interner)?
+                .is_some_and(|token| matches!(token.kind(), TokenKind::Keyword((Keyword::Of, _))));
+        let init = match init_kind {
             TokenKind::Keyword((Keyword::Var, _)) => {
                 cursor.advance(interner);
                 Some(
@@ -135,6 +156,24 @@ where
                     .parse(cursor, interner)?
                     .into(),
             ),
+            TokenKind::IdentifierName((sym, escaped))
+                if !escaped.0
+                    && sym == using_sym
+                    && cursor.peek(1, interner)?.is_some_and(|next| {
+                        init_line == next.span().start().line_number()
+                    })
+                    && !using_of_of
+                    && matches!(
+                        cursor.peek(1, interner)?.map(crate::lexer::Token::kind),
+                        Some(TokenKind::IdentifierName(_) | TokenKind::Keyword(_))
+                    ) =>
+            {
+                Some(
+                    UsingDeclaration::new_for_head(self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
             TokenKind::Keyword((Keyword::Async, false)) if !r#await => {
                 if matches!(
                     cursor.peek(1, interner).or_abrupt()?.kind(),
@@ -273,6 +312,14 @@ where
                     }
                 }
             }
+            if let ast::declaration::LexicalDeclaration::Using(list) = initializer.declaration() {
+                if list.as_ref().iter().any(|declaration| declaration.init().is_none()) {
+                    return Err(Error::general(
+                        "using declarations in a classic for-loop require an initializer",
+                        position,
+                    ));
+                }
+            }
         }
 
         cursor.expect(Punctuator::Semicolon, "for statement", interner)?;
@@ -396,6 +443,16 @@ fn initializer_to_iterable_loop_initializer(
                         }
                         ast::declaration::LexicalDeclaration::Let(_) => {
                             IterableLoopInitializer::Let(decl.binding().clone())
+                        }
+                        ast::declaration::LexicalDeclaration::Using(_) if loop_type == "for-of" => {
+                            IterableLoopInitializer::Using(decl.binding().clone())
+                        }
+                        ast::declaration::LexicalDeclaration::Using(_)
+                        | ast::declaration::LexicalDeclaration::AwaitUsing(_) => {
+                            return Err(Error::lex(LexError::Syntax(
+                                "resource declarations are not valid in this iterable loop".into(),
+                                position,
+                            )));
                         }
                     })
                 }

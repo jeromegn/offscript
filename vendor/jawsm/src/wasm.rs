@@ -621,6 +621,7 @@ pub fn generate_module() -> WatModule {
         };
         static mut symbol_iterator: Nullable<Symbol> = null;
         static mut symbol_async_iterator: Nullable<Symbol> = null;
+        static mut symbol_dispose: Nullable<Symbol> = null;
         static mut symbol_to_primitive: Nullable<Symbol> = null;
         static mut symbol_has_instance: Nullable<Symbol> = null;
         static mut symbol_is_concat_spreadable: Nullable<Symbol> = null;
@@ -632,7 +633,6 @@ pub fn generate_module() -> WatModule {
         static mut symbol_split: Nullable<Symbol> = null;
         static mut symbol_to_string_tag: Nullable<Symbol> = null;
         static mut symbol_unscopables: Nullable<Symbol> = null;
-        static mut symbol_dispose: Nullable<Symbol> = null;
         static mut symbol_async_dispose: Nullable<Symbol> = null;
         static mut thenables: Thenables = [null; 5];
 
@@ -1000,6 +1000,7 @@ pub fn generate_module() -> WatModule {
         fn create_known_symbols() {
             symbol_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.iterator") };
             symbol_async_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncIterator") };
+            symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
             symbol_to_primitive = Symbol { identity: 0, description: create_string_from_array("Symbol.toPrimitive") };
             symbol_has_instance = Symbol { identity: 0, description: create_string_from_array("Symbol.hasInstance") };
             symbol_is_concat_spreadable = Symbol { identity: 0, description: create_string_from_array("Symbol.isConcatSpreadable") };
@@ -1011,7 +1012,6 @@ pub fn generate_module() -> WatModule {
             symbol_split = Symbol { identity: 0, description: create_string_from_array("Symbol.split") };
             symbol_to_string_tag = Symbol { identity: 0, description: create_string_from_array("Symbol.toStringTag") };
             symbol_unscopables = Symbol { identity: 0, description: create_string_from_array("Symbol.unscopables") };
-            symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
             symbol_async_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncDispose") };
         }
 
@@ -1072,6 +1072,7 @@ pub fn generate_module() -> WatModule {
             });
             set_property(symbol_constructor, data!("iterator"), create_bare_property(symbol_iterator));
             set_property(symbol_constructor, data!("asyncIterator"), create_bare_property(symbol_async_iterator));
+            set_property(symbol_constructor, data!("dispose"), create_bare_property(symbol_dispose));
             set_property(symbol_constructor, data!("toPrimitive"), create_bare_property(symbol_to_primitive));
             set_property(symbol_constructor, data!("hasInstance"), create_bare_property(symbol_has_instance));
             set_property(symbol_constructor, data!("isConcatSpreadable"), create_bare_property(symbol_is_concat_spreadable));
@@ -1083,7 +1084,6 @@ pub fn generate_module() -> WatModule {
             set_property(symbol_constructor, data!("split"), create_bare_property(symbol_split));
             set_property(symbol_constructor, data!("toStringTag"), create_bare_property(symbol_to_string_tag));
             set_property(symbol_constructor, data!("unscopables"), create_bare_property(symbol_unscopables));
-            set_property(symbol_constructor, data!("dispose"), create_bare_property(symbol_dispose));
             set_property(symbol_constructor, data!("asyncDispose"), create_bare_property(symbol_async_dispose));
         }
 
@@ -8982,43 +8982,7 @@ pub fn generate_module() -> WatModule {
 
         fn DisposableStack_dispose(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let state: DisposableStackRecord = fs_disposable_stack_record(this);
-            if state.disposed != 0 { return null; }
-            // Mark disposed and detach the chain before invoking user code, so
-            // reentrant calls observe the final state and completed stacks do
-            // not retain callback closures or resources.
-            state.disposed = 1;
-            let mut current: anyref = state.resources;
-            state.resources = null;
-            let mut has_error: i32 = 0;
-            let mut error: anyref = null;
-            while ref_test!(current, DisposableResource) {
-                let resource: DisposableResource = current as DisposableResource;
-                current = resource.next;
-                try {
-                    if resource.kind == 0 {
-                        call_function(resource.method, resource.value, [], null);
-                    } else if resource.kind == 1 {
-                        fs_call_explicit(resource.method as Function, null, create_arguments_1(resource.value), null);
-                    } else {
-                        fs_call_explicit(resource.method as Function, null, [], null);
-                    }
-                }
-                catch(JSException, exception: anyref) {
-                    if has_error == 0 {
-                        error = exception;
-                        has_error = 1;
-                    } else {
-                        error = call_function(
-                            fs_suppressed_error_constructor as Function,
-                            null,
-                            create_arguments_2(exception, error),
-                            null,
-                        );
-                    }
-                }
-            }
-            if has_error != 0 { throw!(JSException, error); }
+            fs_dispose_resources(this, 0, null);
             return null;
         }
 
@@ -14573,6 +14537,78 @@ pub fn generate_module() -> WatModule {
             }
 
             return null;
+        }
+
+        // Compiler-generated using scopes use the same linked resource records
+        // as DisposableStack without exposing their stack object to JavaScript.
+        fn fs_create_disposable_resources() -> Object {
+            return fs_new_disposable_stack(null);
+        }
+
+        fn fs_unsupported_resource_management() {
+            throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Unsupported resource declaration scope")));
+        }
+
+        fn fs_add_disposable_resource(resources: anyref, value: anyref) {
+            if is_null_or_undefined(value) { return; }
+            if !is_object(value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Disposable resources must be objects")));
+            }
+
+            let method: anyref = get_property_value_sym(value, symbol_dispose as Symbol);
+            if is_null_or_undefined(method) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Resource is not disposable")));
+            }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.dispose is not callable")));
+            }
+
+            let state: DisposableStackRecord = fs_disposable_stack_record(resources);
+            fs_disposable_stack_push(state, method as Function, value, 0);
+        }
+
+        fn fs_declare_using(scope: Scope, name: i32, resources: anyref, value: anyref) {
+            fs_add_disposable_resource(resources, value);
+            declare_variable(scope, name, value, VARIABLE_CONST);
+        }
+
+        fn fs_dispose_resources(resources: anyref, completion_kind: i32, completion_value: anyref) {
+            let state: DisposableStackRecord = fs_disposable_stack_record(resources);
+            if state.disposed != 0 { return; }
+            state.disposed = 1;
+            let mut current: anyref = state.resources;
+            state.resources = null;
+            let mut completion_error: anyref = completion_value;
+            let mut has_completion_error: i32 = completion_kind == 2;
+            while ref_test!(current, DisposableResource) {
+                let resource: DisposableResource = current as DisposableResource;
+                current = resource.next;
+                try {
+                    if resource.kind == 0 {
+                        call_function(resource.method, resource.value, create_arguments_0(), null);
+                    } else if resource.kind == 1 {
+                        fs_call_explicit(resource.method as Function, null, create_arguments_1(resource.value), null);
+                    } else {
+                        fs_call_explicit(resource.method as Function, null, create_arguments_0(), null);
+                    }
+                } catch(JSException, dispose_error: anyref) {
+                    if has_completion_error {
+                        completion_error = call_function(
+                            fs_suppressed_error_constructor as Function,
+                            null,
+                            create_arguments_2(dispose_error, completion_error),
+                            null,
+                        );
+                    } else {
+                        completion_error = dispose_error;
+                        has_completion_error = 1;
+                    }
+                }
+            }
+
+            if has_completion_error {
+                throw!(JSException, completion_error);
+            }
         }
 
         fn get_value_of_property(property_arg: anyref, target: anyref) -> anyref {

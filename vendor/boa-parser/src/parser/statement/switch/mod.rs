@@ -177,6 +177,18 @@ where
                     )
                     .parse(cursor, interner)?;
 
+                    if statement_list.statements().iter().any(|item| matches!(
+                        item,
+                        ast::StatementListItem::Declaration(ast::Declaration::Lexical(
+                            ast::declaration::LexicalDeclaration::Using(_)
+                        ))
+                    )) {
+                        return Err(Error::general(
+                            "using declarations are not allowed directly in a CaseClause",
+                            token.span().start(),
+                        ));
+                    }
+
                     cases.push(statement::Case::new(cond, statement_list));
                 }
                 TokenKind::Keyword((Keyword::Default, false)) => {
@@ -200,6 +212,18 @@ where
                         false,
                     )
                     .parse(cursor, interner)?;
+
+                    if statement_list.statements().iter().any(|item| matches!(
+                        item,
+                        ast::StatementListItem::Declaration(ast::Declaration::Lexical(
+                            ast::declaration::LexicalDeclaration::Using(_)
+                        ))
+                    )) {
+                        return Err(Error::general(
+                            "using declarations are not allowed directly in a DefaultClause",
+                            token.span().start(),
+                        ));
+                    }
 
                     cases.push(statement::Case::default(statement_list));
 

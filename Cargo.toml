@@ -67,6 +67,7 @@ tarnik-ast = { path = "vendor/tarnik-ast" }
 tarnik = { path = "vendor/tarnik" }
 
 [patch.crates-io]
+boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
 reqwest = { path = "vendor/reqwest" }
 wasmtime = { path = "vendor/wasmtime" }

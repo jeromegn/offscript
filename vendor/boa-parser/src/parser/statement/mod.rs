@@ -26,7 +26,7 @@ use self::{
     block::BlockStatement,
     break_stm::BreakStatement,
     continue_stm::ContinueStatement,
-    declaration::{allowed_token_after_let, Declaration, ExportDeclaration, ImportDeclaration},
+    declaration::{allowed_token_after_let, Declaration, ExportDeclaration, ImportDeclaration, UsingDeclaration},
     expression::ExpressionStatement,
     if_stm::IfStatement,
     iteration::{DoWhileStatement, ForStatement, WhileStatement},
@@ -418,7 +418,31 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("StatementListItem", "Parsing");
-        let tok = cursor.peek(0, interner).or_abrupt()?;
+        let tok = cursor.peek(0, interner).or_abrupt()?.clone();
+
+        let using_sym = interner.get_or_intern("using");
+        let is_using_declaration = match tok.kind() {
+            TokenKind::IdentifierName((sym, escaped)) if *sym == using_sym && !escaped.0 => {
+                let next = cursor.peek(1, interner)?;
+                let same_line = next.is_some_and(|next| {
+                    tok.span().end().line_number() == next.span().start().line_number()
+                });
+                same_line
+                    && matches!(
+                        next.map(Token::kind),
+                        Some(TokenKind::IdentifierName(_) | TokenKind::Keyword(_))
+                    )
+            }
+            _ => false,
+        };
+
+        if is_using_declaration {
+            return UsingDeclaration::new(self.allow_yield, self.allow_await)
+                .parse(cursor, interner)
+                .map(|declaration| {
+                    ast::StatementListItem::from(ast::Declaration::Lexical(declaration))
+                });
+        }
 
         match tok.kind().clone() {
             TokenKind::Keyword((Keyword::Function | Keyword::Class | Keyword::Const, _)) => {

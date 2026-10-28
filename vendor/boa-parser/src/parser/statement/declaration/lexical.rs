@@ -123,6 +123,104 @@ where
     }
 }
 
+/// Parses a synchronous explicit-resource declaration.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::parser) struct UsingDeclaration {
+    allow_yield: AllowYield,
+    allow_await: AllowAwait,
+    expect_semicolon: bool,
+    loop_init: bool,
+}
+
+impl UsingDeclaration {
+    pub(in crate::parser) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
+    where
+        Y: Into<AllowYield>,
+        A: Into<AllowAwait>,
+    {
+        Self {
+            allow_yield: allow_yield.into(),
+            allow_await: allow_await.into(),
+            expect_semicolon: true,
+            loop_init: false,
+        }
+    }
+
+    pub(in crate::parser) fn new_for_head<Y, A>(allow_yield: Y, allow_await: A) -> Self
+    where
+        Y: Into<AllowYield>,
+        A: Into<AllowAwait>,
+    {
+        Self {
+            allow_yield: allow_yield.into(),
+            allow_await: allow_await.into(),
+            expect_semicolon: false,
+            loop_init: true,
+        }
+    }
+}
+
+impl<R> TokenParser<R> for UsingDeclaration
+where
+    R: ReadChar,
+{
+    type Output = ast::declaration::LexicalDeclaration;
+
+    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let token = cursor.next(interner).or_abrupt()?;
+        let using_sym = interner.get_or_intern("using");
+        match token.kind() {
+            TokenKind::IdentifierName((sym, escaped)) if *sym == using_sym => {
+                if escaped.0 {
+                    return Err(Error::general(
+                        "The contextual keyword 'using' must not contain escapes",
+                        token.span().start(),
+                    ));
+                }
+            }
+            _ => return Err(Error::unexpected(token.to_string(interner), token.span(), "using declaration")),
+        }
+
+        cursor.peek_expect_no_lineterminator(0, "using declaration", interner)?;
+        let declaration = BindingList::new_using(self.allow_yield, self.allow_await, self.loop_init)
+            .parse(cursor, interner)?;
+        let ast::declaration::LexicalDeclaration::Using(variables) = declaration else {
+            unreachable!("using binding-list parser must produce a using declaration");
+        };
+
+        // The grammar permits BindingIdentifier only, never binding patterns.
+        for variable in variables.as_ref() {
+            if !matches!(variable.binding(), ast::declaration::Binding::Identifier(_)) {
+                return Err(Error::general(
+                    "using declarations require identifier bindings",
+                    token.span().start(),
+                ));
+            }
+        }
+
+        let mut names = FxHashSet::default();
+        for name in bound_names(&variables) {
+            if name.sym() == Sym::LET {
+                return Err(Error::general(
+                    "'let' is disallowed as a lexically bound name",
+                    token.span().start(),
+                ));
+            }
+            if !names.insert(name) {
+                return Err(Error::general(
+                    "lexical name declared multiple times",
+                    token.span().start(),
+                ));
+            }
+        }
+
+        if self.expect_semicolon {
+            cursor.expect_semicolon("using declaration", interner)?;
+        }
+        Ok(ast::declaration::LexicalDeclaration::Using(variables))
+    }
+}
+
 /// Check if the given token is valid after the `let` keyword of a lexical declaration.
 pub(crate) fn allowed_token_after_let(token: Option<&Token>) -> bool {
     matches!(
@@ -153,6 +251,7 @@ struct BindingList {
     allow_yield: AllowYield,
     allow_await: AllowAwait,
     is_const: bool,
+    is_using: bool,
     loop_init: bool,
 }
 
@@ -175,6 +274,22 @@ impl BindingList {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
             is_const,
+            is_using: false,
+            loop_init,
+        }
+    }
+
+    fn new_using<Y, A>(allow_yield: Y, allow_await: A, loop_init: bool) -> Self
+    where
+        Y: Into<AllowYield>,
+        A: Into<AllowAwait>,
+    {
+        Self {
+            allow_in: true.into(),
+            allow_yield: allow_yield.into(),
+            allow_await: allow_await.into(),
+            is_const: true,
+            is_using: true,
             loop_init,
         }
     }
@@ -253,7 +368,9 @@ where
             .try_into()
             .expect("`LexicalBinding` must return at least one variable");
 
-        if self.is_const {
+        if self.is_using {
+            Ok(ast::declaration::LexicalDeclaration::Using(decls))
+        } else if self.is_const {
             Ok(ast::declaration::LexicalDeclaration::Const(decls))
         } else {
             Ok(ast::declaration::LexicalDeclaration::Let(decls))

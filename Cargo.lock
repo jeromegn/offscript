@@ -129,8 +129,6 @@ dependencies = [
 [[package]]
 name = "boa_ast"
 version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c340fe0f0b267787095cbe35240c6786ff19da63ec7b69367ba338eace8169b"
 dependencies = [
  "bitflags",
  "boa_interner",

@@ -2,7 +2,7 @@ use crate::parser::tests::{check_invalid_script, check_script_parser};
 use boa_ast::{
     declaration::{LexicalDeclaration, VarDeclaration, Variable},
     expression::literal::Literal,
-    Declaration, Statement,
+    statement::Block, Declaration, Statement,
 };
 use boa_interner::{Interner, Sym};
 use boa_macros::utf16;
@@ -144,6 +144,36 @@ fn let_declaration() {
         .into()],
         interner,
     );
+}
+
+#[test]
+fn using_declaration_requires_identifier_bindings_with_initializers() {
+    let interner = &mut Interner::default();
+    check_script_parser(
+        "{ using resource = 5; }",
+        vec![Statement::Block(Block::from(vec![
+            Declaration::Lexical(LexicalDeclaration::Using(
+                vec![Variable::from_identifier(
+                    interner.get_or_intern_static("resource", utf16!("resource")).into(),
+                    Some(Literal::from(5).into()),
+                )]
+                .try_into()
+                .unwrap(),
+            ))
+            .into(),
+        ]))
+        .into()],
+        interner,
+    );
+
+    for source in [
+        "using resource;",
+        "using { resource } = object;",
+        "using resource = null;",
+        "switch (0) { case 0: using resource = null; }",
+    ] {
+        check_invalid_script(source);
+    }
 }
 
 /// Checks `let` declaration parsing with reserved words.

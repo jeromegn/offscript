@@ -21650,6 +21650,161 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 236
+    },
+    {
+      "id": "fad78b1c6a7488bd8af9a7ab6d1a7f4b6b312d5c2a9e343e40e6a6c0988a70a7",
+      "label": "Synchronous using directory baseline",
+      "reference_only": false,
+      "source_revision": "a9127d2547de40baec6539c3e915b806bfd190e1",
+      "recorded_utc": "2026-10-28T23:36:47.382607+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ce7c7f64fd5b459a38c09308e045a5bd6792955f55e2f0089eea91edabda290a",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-using-directory-baseline",
+      "binary_sha256": "75c45fb2de7fa1731cacc1b4c521ccd59d4f7de85cf369d825e585150089614f",
+      "result_integrity": "sha256",
+      "files": 80,
+      "variants": 154,
+      "statuses": {
+        "syntax-rejected": 88,
+        "unsupported-compiler": 4,
+        "harness-blocked": 4,
+        "pass": 58
+      },
+      "positive": {
+        "harness-blocked": 4,
+        "pass": 5,
+        "syntax-rejected": 84,
+        "unsupported-compiler": 4
+      },
+      "files_all_variants_pass": 30
+    },
+    {
+      "id": "589a8c90e18ec48591ef7fa1ba1b8467a7871742b24b50bf380c4f3e76bed32e",
+      "label": "Synchronous using directory candidate",
+      "reference_only": false,
+      "source_revision": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4",
+      "recorded_utc": "2026-10-28T23:36:47.423995+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ce7c7f64fd5b459a38c09308e045a5bd6792955f55e2f0089eea91edabda290a",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-using-directory-candidate-no-regressions",
+      "binary_sha256": "53ebf07d47330c28818b8f7246180c163482be8b91d6a623c543f7fe088d52d8",
+      "result_integrity": "sha256",
+      "files": 80,
+      "variants": 154,
+      "statuses": {
+        "unsupported-compiler": 18,
+        "pass": 132,
+        "harness-blocked": 4
+      },
+      "positive": {
+        "harness-blocked": 4,
+        "pass": 75,
+        "unsupported-compiler": 18
+      },
+      "files_all_variants_pass": 67
+    },
+    {
+      "id": "ba073c0a81f979d28f89f9dfcf117ac419eb83e6a502ea9564aa94483cbba925",
+      "label": "Ordinary for-of parser baseline",
+      "reference_only": false,
+      "source_revision": "a9127d2547de40baec6539c3e915b806bfd190e1",
+      "recorded_utc": "2026-10-28T23:36:47.462761+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "3450364f3b90cc5e438dfdf203c3f5096a591907e2b3a46b497631a3d4ade083",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-using-forhead-baseline",
+      "binary_sha256": "75c45fb2de7fa1731cacc1b4c521ccd59d4f7de85cf369d825e585150089614f",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "a8909899158aade240cd7a6ca051d93e8117aa76ee58f1387669cc46dfb544b9",
+      "label": "Ordinary for-of parser with using",
+      "reference_only": false,
+      "source_revision": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4",
+      "recorded_utc": "2026-10-28T23:36:47.502251+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "3450364f3b90cc5e438dfdf203c3f5096a591907e2b3a46b497631a3d4ade083",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-using-forhead-candidate",
+      "binary_sha256": "53ebf07d47330c28818b8f7246180c163482be8b91d6a623c543f7fe088d52d8",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 14,
+      "statuses": {
+        "pass": 14
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "b4f0679cba22dabe215bd47a6aff368b756d1be3d4ebd63119ebd19682446ad8",
+      "label": "Synchronous using integrated fixed sample",
+      "reference_only": false,
+      "source_revision": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4",
+      "recorded_utc": "2026-10-28T23:39:49.644146+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-using-final-integrated-sample-559",
+      "binary_sha256": "53ebf07d47330c28818b8f7246180c163482be8b91d6a623c543f7fe088d52d8",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 2,
+        "pass": 454,
+        "runtime-failure": 32,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 291,
+        "runtime-crash": 2,
+        "runtime-failure": 32,
+        "syntax-rejected": 2,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 239
     }
   ]
 }

@@ -17,6 +17,14 @@ pub fn lower_with_completion(
     body: InstructionsList,
     cleanup: impl FnOnce(&str) -> InstructionsList,
 ) -> InstructionsList {
+    lower_with_completion_and_value(function, body, |_, kind, _| cleanup(kind))
+}
+
+pub fn lower_with_completion_and_value(
+    function: &mut WatFunction,
+    body: InstructionsList,
+    cleanup: impl FnOnce(&mut WatFunction, &str, &str) -> InstructionsList,
+) -> InstructionsList {
     let kind = function.add_local("$completion", T::I32);
     let value = function.add_local("$completion_value", T::Anyref);
     let done = format!("$finally{}", kind);
@@ -42,7 +50,7 @@ pub fn lower_with_completion(
             vec![W::r#try(body, catches, None)],
         ),
     ];
-    result.extend(cleanup(&kind));
+    result.extend(cleanup(function, &kind, &value));
     for (code, action) in [
         (1, vec![W::local_get(&value), W::Return]),
         (2, vec![W::local_get(&value), W::throw("$JSException")]),

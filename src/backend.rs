@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow, ensure};
-use boa_ast::{scope::Scope, visitor::VisitWith};
+use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::{
@@ -193,7 +193,9 @@ pub(crate) fn start_scripts_with_hook(
     translator.legacy_timers = legacy_timers;
     for (index, script) in scripts.into_iter().enumerate() {
         before_script(&mut translator, index);
-        translator.translate_script(&script);
+        translator
+            .translate_script(&script)
+            .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
     }
     Ok(translator)
 }

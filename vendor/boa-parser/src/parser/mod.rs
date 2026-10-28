@@ -147,6 +147,21 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     ) -> ParseResult<boa_ast::Script> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         let mut ast = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        // A Script may contain a using declaration only under one of the
+        // grammar's permitted resource scopes. At this stage, blocks and
+        // function bodies already form nested StatementLists; only declarations
+        // directly owned by the Script are disallowed here.
+        if ast.statements().statements().iter().any(|item| matches!(
+            item,
+            boa_ast::StatementListItem::Declaration(boa_ast::declaration::Declaration::Lexical(
+                boa_ast::declaration::LexicalDeclaration::Using(_)
+            ))
+        )) {
+            return Err(Error::general(
+                "using declarations are not allowed at the top level of a Script",
+                Position::new(1, 1),
+            ));
+        }
         if !ast.analyze_scope(scope, interner) {
             return Err(Error::general(
                 "invalid scope analysis",
