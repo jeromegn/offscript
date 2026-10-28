@@ -19,7 +19,11 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{FileType, Mode, OFlags, fstat, open, openat};
 use wasmtime::{CacheStore, Config};
 
-const SLOT_COUNT: usize = 8192;
+// A full shard repeatedly compiles a shared runtime alongside many distinct
+// test functions. Keep enough direct-mapped slots for the common functions to
+// survive between variants. The file is sparse: 2 GiB is a strict logical
+// limit, while only written slots consume disk blocks.
+const SLOT_COUNT: usize = 65_536;
 const SLOT_BYTES: usize = 32 * 1024;
 const HEADER_BYTES: usize = 48;
 const MAX_ENTRY_BYTES: usize = SLOT_BYTES - HEADER_BYTES;
@@ -337,7 +341,7 @@ fn open_fixed_file(directory_fd: &OwnedFd) -> Result<File> {
     // NOFOLLOW and the post-open inode checks reject symlinks and hard links.
     let fd = openat(
         directory_fd,
-        "functions-v1.slots",
+        "functions-v2.slots",
         OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::RUSR | Mode::WUSR,
     )
@@ -589,7 +593,7 @@ mod tests {
         symlink(&other.path, &link).unwrap();
         assert!(DiskCache::new(&link, &dir.root).is_err());
 
-        let linked_file = dir.path.join("functions-v1.slots");
+        let linked_file = dir.path.join("functions-v2.slots");
         let external_file = dir.root.join("external-slots");
         fs::write(&external_file, b"private").unwrap();
         fs::set_permissions(&external_file, fs::Permissions::from_mode(0o600)).unwrap();

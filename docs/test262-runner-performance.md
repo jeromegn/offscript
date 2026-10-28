@@ -222,3 +222,40 @@ medians only from 2.203 to 2.164 seconds, so metadata size is not the main
 driver. The existing Test262-only incremental cache and the proposed shared
 runtime split are described above; neither effect is included in this
 cursor-key comparison.
+
+## Larger bounded Wasmtime function cache
+
+On source `0de1a4a`, the fixed 302-file / 559-variant core and Annex B sample
+was run locally with four workers, a 90-second timeout, and the same runner,
+selection, and test inputs. Each cache-enabled run started with a fresh empty
+cache. The uncached run was the preceding clean-source checkpoint; the 8,192-
+slot run used the existing `test262-cache` feature; the 65,536-slot candidate
+changed only the slot count and cache-file version. All 559 outcomes (420
+passes) and all generated Wasm hashes matched across the three runs.
+
+| Measurement | No cache | 8,192 slots | 65,536 slots |
+| --- | ---: | ---: | ---: |
+| Runner elapsed time | 365.8 s | 338.0 s | 283.4 s |
+| Sum of execution-process time | 747.4 s | 585.3 s | 415.9 s |
+| Median execution-process time | 2.218 s | 1.616 s | 1.166 s |
+| Median execution-process peak RSS | 744.2 MiB | 478.1 MiB | 372.9 MiB |
+| Cranelift cache hit rate | — | 81.5% | 91.7% |
+| Slot collisions | — | 209,154 | 43,793 |
+| Cache bytes written | — | 971 MB | 539 MB |
+
+The larger cache cut runner time 22.5% relative to uncached and 16.2%
+relative to the old cache in these single cold-cache runs. Execution-process
+time and collision counts support the direction of the result. Compiler-process
+time did not improve: it still rebuilds the complete shared runtime for each
+variant. The 65,536 slots impose a 2 GiB logical file limit; the file is sparse
+and occupied about 283 MiB of disk blocks when 450 variants had completed.
+The runner deletes its private cache directory on exit, so final physical disk
+use was not recorded. Per-process RSS excludes the cache's reclaimable OS page
+cache and is not total runner memory. The cache remains opt-in behind the
+`test262-cache` build feature and `--wasmtime-cache` runner flag.
+
+The exact reports are `/data/ferro-t262-key-559`,
+`/data/ferro-t262-cache-559-0de`, and
+`/data/ferro-t262-cache-large-559-0de`. A full-suite result and repeated
+large-sample timings are still needed before projecting the gain to the entire
+Test262 corpus.
