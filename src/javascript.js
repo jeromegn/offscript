@@ -220,6 +220,47 @@ var Date = (function () {
     'use strict';
     return setFullYearValue(this, year, month, date, arguments.length);
   }}).setUTCFullYear;
+  function setMonthValue(receiver, monthArg, dateArg, argumentCount) {
+    var time = thisTimeValue(receiver);
+    var month = +monthArg;
+    var date = argumentCount < 2 ? timeField(time, 2) : +dateArg;
+    // An invalid saved time remains invalid for this operation even if an
+    // argument conversion re-enters and changes the receiver.
+    if (time !== time) return NaN;
+    var year = timeField(time, 0);
+    var timeWithinDay = time - floor(time / 86400000) * 86400000;
+    var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }
+  var setMonthMethod = ({setMonth(month, date) {
+    'use strict';
+    return setMonthValue(this, month, date, arguments.length);
+  }}).setMonth;
+  var setUTCMonthMethod = ({setUTCMonth(month, date) {
+    'use strict';
+    return setMonthValue(this, month, date, arguments.length);
+  }}).setUTCMonth;
+  function setDateValue(receiver, dateArg) {
+    var time = thisTimeValue(receiver);
+    var date = +dateArg;
+    // As with month setters, preserve invalidity from the saved time even if
+    // argument conversion re-enters and changes the receiver.
+    if (time !== time) return NaN;
+    var year = timeField(time, 0), month = timeField(time, 1);
+    var timeWithinDay = time - floor(time / 86400000) * 86400000;
+    var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }
+  var setDateMethod = ({setDate(date) {
+    'use strict';
+    return setDateValue(this, date);
+  }}).setDate;
+  var setUTCDateMethod = ({setUTCDate(date) {
+    'use strict';
+    return setDateValue(this, date);
+  }}).setUTCDate;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -299,6 +340,10 @@ var Date = (function () {
   defineProperty(Date.prototype, 'setTime', {value: setTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setFullYear', {value: setFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setUTCFullYear', {value: setUTCFullYearMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setMonth', {value: setMonthMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setUTCMonth', {value: setUTCMonthMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setDate', {value: setDateMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setUTCDate', {value: setUTCDateMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});

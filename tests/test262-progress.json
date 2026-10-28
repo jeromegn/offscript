@@ -17906,6 +17906,114 @@
       },
       "positive": {},
       "files_all_variants_pass": 8
+    },
+    {
+      "id": "4f09417f3fa3268cdcb44e67315c6038067bdb76752e86102594068b80c3e490",
+      "label": "Date month setters baseline",
+      "reference_only": false,
+      "source_revision": "dc0aafdd5691744bd0d60c2a1cd74746297f2166",
+      "recorded_utc": "2026-10-28T08:02:20.725172+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a2dd84c9f5c276a3b2a906d0e844110e275bee89f6e2a4fee504c0036b6e599d",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-date-month-dc-before",
+      "binary_sha256": "3c7459948817074bd6820bc6d3f167ab47e5b70dcf75fb55916f0d76674bc2c8",
+      "result_integrity": "sha256",
+      "files": 26,
+      "variants": 52,
+      "statuses": {
+        "runtime-failure": 52
+      },
+      "positive": {
+        "runtime-failure": 52
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "e26de5c478c548c6ed74228aa70eef01b54482b4bf90de7694eae8e7b60f7d4a",
+      "label": "Date month setters",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T08:02:20.762033+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a2dd84c9f5c276a3b2a906d0e844110e275bee89f6e2a4fee504c0036b6e599d",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-date-month-day-dc-month-after",
+      "binary_sha256": "7b4d89335d9f126c7ac882d4c46e476d6b231938511a8782721555f4daee2139",
+      "result_integrity": "sha256",
+      "files": 26,
+      "variants": 52,
+      "statuses": {
+        "pass": 52
+      },
+      "positive": {
+        "pass": 52
+      },
+      "files_all_variants_pass": 26
+    },
+    {
+      "id": "54ee48d55ba9bcf27faa5108c788d9513ac2b53046e6aaca67e30cceedda0314",
+      "label": "Date day setters baseline",
+      "reference_only": false,
+      "source_revision": "dc0aafdd5691744bd0d60c2a1cd74746297f2166",
+      "recorded_utc": "2026-10-28T08:02:20.798239+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "06736728f0596e82db3b17327723a9b63f1ea549d8d29f0505348c62ab4b30b0",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-date-day-dc-before",
+      "binary_sha256": "3c7459948817074bd6820bc6d3f167ab47e5b70dcf75fb55916f0d76674bc2c8",
+      "result_integrity": "sha256",
+      "files": 21,
+      "variants": 42,
+      "statuses": {
+        "runtime-failure": 42
+      },
+      "positive": {
+        "runtime-failure": 42
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "1b0a7944b347069f9b5606e921008c44336373ebb0030fb402adf9b0995ae12d",
+      "label": "Date day setters",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T08:02:20.833323+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "06736728f0596e82db3b17327723a9b63f1ea549d8d29f0505348c62ab4b30b0",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-date-month-day-dc-day-after",
+      "binary_sha256": "7b4d89335d9f126c7ac882d4c46e476d6b231938511a8782721555f4daee2139",
+      "result_integrity": "sha256",
+      "files": 21,
+      "variants": 42,
+      "statuses": {
+        "pass": 42
+      },
+      "positive": {
+        "pass": 42
+      },
+      "files_all_variants_pass": 21
     }
   ]
 }

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="74710" viewBox="0 0 1100 74710">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="75230" viewBox="0 0 1100 75230">
 <rect width="100%" height="100%" fill="#101827"/>
 <g font-family="sans-serif" fill="#e5e7eb">
 <text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>
@@ -3306,12 +3306,34 @@
 <path d="M 90 74490 V 74635 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="74639.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="74494.0" font-size="12" text-anchor="end">13</text>
-<circle cx="120.0" cy="74635.0" r="5" fill="#34d399"><title>Annex B HTML comments baseline: 0/13; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="74635.0" r="5" fill="#34d399"><title>Annex B HTML comments baseline: 0/13; introducing commit dc0aafdd56; measured checkpoint</title></circle>
 <text x="120.0" y="74623.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="74660" font-size="12" text-anchor="middle">Annex B HTML comments baseline</text>
-<circle cx="1000.0" cy="74490.0" r="5" fill="#34d399"><title>Annex B HTML comments: 13/13; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="74490.0" r="5" fill="#34d399"><title>Annex B HTML comments: 13/13; introducing commit dc0aafdd56; measured checkpoint</title></circle>
 <text x="1000.0" y="74478.0" font-size="13" text-anchor="middle">13</text>
 <text x="1000.0" y="74660" font-size="12" text-anchor="middle">Annex B HTML comments</text>
 <polyline points="120.0,74635.0 1000.0,74490.0" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="35" y="74725" font-size="16">52 variants · structured · timeout 20s</text>
+<path d="M 90 74750 V 74895 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="74899.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="74754.0" font-size="12" text-anchor="end">52</text>
+<circle cx="120.0" cy="74895.0" r="5" fill="#34d399"><title>Date month setters baseline: 0/52; introducing commit working tr; measured checkpoint</title></circle>
+<text x="120.0" y="74883.0" font-size="13" text-anchor="middle">0</text>
+<text x="120.0" y="74920" font-size="12" text-anchor="middle">Date month setters baseline</text>
+<circle cx="1000.0" cy="74750.0" r="5" fill="#34d399"><title>Date month setters: 52/52; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="74738.0" font-size="13" text-anchor="middle">52</text>
+<text x="1000.0" y="74920" font-size="12" text-anchor="middle">Date month setters</text>
+<polyline points="120.0,74895.0 1000.0,74750.0" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="35" y="74985" font-size="16">42 variants · structured · timeout 20s</text>
+<path d="M 90 75010 V 75155 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="75159.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="75014.0" font-size="12" text-anchor="end">42</text>
+<circle cx="120.0" cy="75155.0" r="5" fill="#34d399"><title>Date day setters baseline: 0/42; introducing commit working tr; measured checkpoint</title></circle>
+<text x="120.0" y="75143.0" font-size="13" text-anchor="middle">0</text>
+<text x="120.0" y="75180" font-size="12" text-anchor="middle">Date day setters baseline</text>
+<circle cx="1000.0" cy="75010.0" r="5" fill="#34d399"><title>Date day setters: 42/42; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="74998.0" font-size="13" text-anchor="middle">42</text>
+<text x="1000.0" y="75180" font-size="12" text-anchor="middle">Date day setters</text>
+<polyline points="120.0,75155.0 1000.0,75010.0" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>
