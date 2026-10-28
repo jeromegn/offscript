@@ -107,6 +107,13 @@ fn map_group_by_preserves_key_identity_order_and_iterator_close() {
         var bucketSafe = method(manyKeys, function (value) { return value; });
         check(bucketSafe.size === 24 && bucketSafe.get(candidate)[0] === candidate,
           'hash bucket reads and rehash ignore inherited numeric accessors');
+        var groupBuckets = __fsCollectionState(bucketSafe).buckets;
+        check(Array.isArray(groupBuckets) && Object.getPrototypeOf(groupBuckets) === null,
+          'groupBy uses indexed arrays without inherited bucket slots');
+        var indexedGroup = method([10, 11, 12], function () { return 'same'; });
+        check(indexedGroup.get('same').length === 3 &&
+          indexedGroup.get('same')[0] === 10 && indexedGroup.get('same')[2] === 12,
+          'fresh group writes bypass inherited numeric setters');
       } finally {
         if (priorZero) Object.defineProperty(Array.prototype, '0', priorZero);
         else delete Array.prototype[0];

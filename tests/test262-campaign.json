@@ -244,7 +244,8 @@
         "Array.prototype.toSpliced with ordered coercion, dense own properties and Array unscopables",
         "Array.prototype.flat with sparse recursive flattening, species construction and own-property writes",
         "Array.prototype.copyWithin with overlap, sparse deletion, generic receivers and builtin metadata",
-        "Map.groupBy with SameValueZero grouping, iterator closing and ordered result construction"
+        "Map.groupBy with SameValueZero grouping, iterator closing and ordered result construction",
+        "Map and Set storage resists inherited indexed accessors and mutable Array.prototype.push"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

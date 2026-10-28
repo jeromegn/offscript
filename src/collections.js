@@ -3,13 +3,38 @@
 var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
 var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
 var __fsCollectionObjectCreate = Object.create, __fsCollectionTrunc = Math.trunc;
+var __fsCollectionSetArraySlot = (function () {
+  var defineProperty = Object.defineProperty;
+  var defineArrayDataProperty = __es.define_array_data_property;
+  var descriptor = {value:undefined,writable:true,enumerable:true,configurable:true};
+  return function (array, index, value) {
+    // Collection-owned arrays are fresh intrinsic arrays. The native helper
+    // bypasses poisoned inherited numeric setters without allocating a key or
+    // converting a descriptor for each entry. Keep the generic path for large
+    // JS array indices that cannot cross the Wasm i32 boundary safely.
+    if (index <= 2147483647) {
+      defineArrayDataProperty(array, index, value);
+      return;
+    }
+    descriptor.value = value;
+    defineProperty(array, index, descriptor);
+  };
+})();
+var __fsCollectionFreshBuckets = (function () {
+  var ArrayConstructor = Array, setPrototypeOf = Object.setPrototypeOf;
+  return function (capacity) {
+    // A real Array keeps the engine's indexed lookup path. Its null prototype
+    // prevents any inherited numeric getter or setter from observing slots.
+    return setPrototypeOf(new ArrayConstructor(capacity), null);
+  };
+})();
 function __fsCollection(self, kind) {
   var state = __fsCollectionState(self);
   if (!state || state.kind !== kind) throw new TypeError('Incompatible collection receiver');
   return state;
 }
 function __fsCollectionFreshState(kind) {
-  return {kind:kind, buckets:new Array(16), mask:15, entries:[], size:0, sequence:0};
+  return {kind:kind, buckets:__fsCollectionFreshBuckets(16), mask:15, entries:[], size:0, sequence:0};
 }
 function __fsCollectionNew(self, kind) {
   return __fsCollectionBind(self, __fsCollectionFreshState(kind));
@@ -20,10 +45,15 @@ function __fsCollectionFind(state, key, hash) {
   return undefined;
 }
 function __fsCollectionRehash(state, capacity) {
-  var buckets = new Array(capacity), entries = [], mask = capacity - 1;
+  var buckets = __fsCollectionFreshBuckets(capacity), entries = [], mask = capacity - 1;
   for (var i = 0; i < state.entries.length; i++) {
     var node = state.entries[i];
-    if (node.alive) { node.next = buckets[node.hash & mask]; buckets[node.hash & mask] = node; entries.push(node); }
+    if (node.alive) {
+      var slot = node.hash & mask;
+      node.next = buckets[slot];
+      buckets[slot] = node;
+      __fsCollectionSetArraySlot(entries, entries.length, node);
+    }
   }
   state.entries = entries; state.buckets = buckets; state.mask = mask;
 }
@@ -33,8 +63,11 @@ function __fsCollectionPut(state, key, value) {
   if (node) { node.value = value; return; }
   if ((state.size + 1) * 4 > (state.mask + 1) * 3) __fsCollectionRehash(state,(state.mask + 1) * 2);
   if (state.sequence >= 9007199254740991) throw new RangeError('Collection insertion sequence exhausted');
-  node = {key:key,value:value,hash:hash,sequence:++state.sequence,alive:true,next:state.buckets[hash & state.mask]};
-  state.buckets[hash & state.mask] = node; state.entries.push(node); state.size++;
+  var slot = hash & state.mask;
+  node = {key:key,value:value,hash:hash,sequence:++state.sequence,alive:true,next:state.buckets[slot]};
+  state.buckets[slot] = node;
+  __fsCollectionSetArraySlot(state.entries, state.entries.length, node);
+  state.size++;
 }
 function __fsCollectionDelete(state, key) {
   var hash = __fsCollectionHash(key), slot = hash & state.mask, node = state.buckets[slot], previous;
@@ -52,7 +85,7 @@ function __fsCollectionDelete(state, key) {
   }
   return false;
 }
-function __fsCollectionClear(state) { state.entries = []; state.buckets = new Array(16); state.mask = 15; state.size = 0; }
+function __fsCollectionClear(state) { state.entries = []; state.buckets = __fsCollectionFreshBuckets(16); state.mask = 15; state.size = 0; }
 function __fsCollectionNext(state, sequence) {
   var lo = 0, hi = state.entries.length;
   while (lo < hi) { var mid = (lo + hi) >>> 1; if (state.entries[mid].sequence <= sequence) lo = mid + 1; else hi = mid; }
@@ -412,8 +445,14 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
   var call0 = __es.call0, call2 = __es.call2;
   var hash = __fsCollectionHash, equal = __fsCollectionEqual;
   var bindState = __fsCollectionBind;
-  var defineProperty = Object.defineProperty, createDictionary = Object.create;
+  var defineProperty = Object.defineProperty, ArrayConstructor = Array;
+  var setPrototypeOf = Object.setPrototypeOf;
+  var defineArrayDataProperty = __es.define_array_data_property;
   var TypeErrorConstructor = TypeError, RangeErrorConstructor = RangeError;
+
+  function createBuckets(capacity) {
+    return setPrototypeOf(new ArrayConstructor(capacity), null);
+  }
 
   function findGroup(state, key, keyHash) {
     var node = state.buckets[keyHash & state.mask];
@@ -424,15 +463,16 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
     return undefined;
   }
   function rehashGroups(state, capacity, slotDescriptor) {
-    var buckets = createDictionary(null);
+    var buckets = createBuckets(capacity);
     var entries = [];
     var mask = capacity - 1;
     for (var i = 0; i < state.entries.length; i++) {
       var node = state.entries[i];
-      node.next = buckets[node.hash & mask];
+      var slot = node.hash & mask;
+      node.next = buckets[slot];
       slotDescriptor.value = node;
-      defineProperty(buckets, node.hash & mask, slotDescriptor);
-      defineProperty(entries, i, slotDescriptor);
+      buckets[slot] = node;
+      appendGroupValue(entries, i, node, slotDescriptor);
     }
     state.entries = entries;
     state.buckets = buckets;
@@ -447,11 +487,20 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
     var slot = keyHash & state.mask;
     var node = {key:key, value:group, hash:keyHash, sequence:state.sequence + 1, alive:true, next:state.buckets[slot]};
     slotDescriptor.value = node;
-    defineProperty(state.buckets, slot, slotDescriptor);
-    defineProperty(state.entries, state.entries.length, slotDescriptor);
+    state.buckets[slot] = node;
+    appendGroupValue(state.entries, state.entries.length, node, slotDescriptor);
     state.sequence++;
     state.size++;
     return node;
+  }
+
+  function appendGroupValue(group, index, value, descriptor) {
+    if (index <= 2147483647) {
+      defineArrayDataProperty(group, index, value);
+      return;
+    }
+    descriptor.value = value;
+    defineProperty(group, '' + index, descriptor);
   }
 
   var groupBy = ({ groupBy(items, callback) {
@@ -472,7 +521,7 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
 
     // Group by keys in an internal temporary state. Construct the public Map
     // only after all callbacks and iterator steps have completed, as required.
-    var state = {kind:0, buckets:createDictionary(null), mask:15, entries:[], size:0, sequence:0};
+    var state = {kind:0, buckets:createBuckets(16), mask:15, entries:[], size:0, sequence:0};
     var index = 0;
     var descriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
     var slotDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
@@ -516,8 +565,7 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
           insertGroup(state, key, keyHash, group, slotDescriptor);
         }
         var groupIndex = group.length;
-        descriptor.value = value;
-        defineProperty(group, groupIndex, descriptor);
+        appendGroupValue(group, groupIndex, value, descriptor);
         index++;
       } catch (error) {
         try {
