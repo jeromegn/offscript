@@ -29,7 +29,8 @@
         "streaming summary and result-log hashing; harness-aware reuse and legacy provenance",
         "separate script execution boundaries and per-script var/function hoisting",
         "authenticated periodic result checkpoints for interrupted structured Test262 runs",
-        "complete pre-git full Test262 reference using legacy adapter and legacy-unhashed reused results"
+        "complete pre-git full Test262 reference using legacy adapter and legacy-unhashed reused results",
+        "avoid redundant UTF-8 encoding and unused structured-adapter source files while preserving per-variant hashes"
       ],
       "remaining": [
         "complete host hooks with owning feature groups",

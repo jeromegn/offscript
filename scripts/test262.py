@@ -494,9 +494,11 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
               'features': entry.get('features', []), 'flags': entry.get('flags', []),
               'negative': entry.get('negative'), 'source_sha256': entry['sha256']}
     result.update(ownership(entry))
-    source = (suite / 'test' / entry['path']).read_bytes().decode('utf-8')
-    if digest(source.encode()) != entry['sha256']:
+    source_bytes = (suite / 'test' / entry['path']).read_bytes()
+    source = source_bytes.decode('utf-8')
+    if digest(source_bytes) != entry['sha256']:
         raise ValueError('suite changed during run: ' + entry['path'])
+    del source_bytes
     if 'metadata_error' in entry:
         return dict(result, status='harness-blocked', reason=entry['metadata_error'])
     try:
@@ -509,12 +511,16 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
         return dict(result, status='harness-blocked', reason=blocker)
     ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
     prepared = assemble(source, harness, mode, ready)
-    result['prepared_sha256'] = digest(prepared.encode())
+    prepared_bytes = prepared.encode('utf-8')
+    result['prepared_sha256'] = digest(prepared_bytes)
     result['processes'] = []
     with tempfile.TemporaryDirectory(prefix='case-', dir=work) as temporary:
         directory = Path(temporary)
         source_path = directory / 'test.js'
-        source_path.write_bytes(prepared.encode('utf-8'))
+        # The structured adapter passes source and harness in request.json.
+        if not structured:
+            source_path.write_bytes(prepared_bytes)
+        del prepared_bytes
         if engine == 'ferro':
             wasm = directory / 'test.wasm'
             if structured:

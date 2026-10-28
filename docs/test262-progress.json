@@ -14791,7 +14791,7 @@
       "runtime-failure": 48
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "e53e46ca069cc2344cc3d448a58fde7dfdf71110",
     "source_commit": "c07e7f34adce09e807308c934f0d84254f987c9d"
   },
   {
@@ -14820,6 +14820,68 @@
       "pass": 58
     },
     "files_all_variants_pass": 29,
+    "introducing_commit": "e53e46ca069cc2344cc3d448a58fde7dfdf71110",
+    "source_commit": "e53e46ca069cc2344cc3d448a58fde7dfdf71110"
+  },
+  {
+    "id": "f88a3ee7ba7702299715f1effd97c78ace9d1a1a0020bc7a7a9cb3ac0246b639",
+    "label": "Runner setup baseline",
+    "reference_only": false,
+    "source_revision": "e53e46ca069cc2344cc3d448a58fde7dfdf71110",
+    "recorded_utc": "2026-10-28T00:32:39.511493+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1694844937453a729a7d6270a9f23093cc71a491b050e29b0d8799d9254e24e9",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-runner-opt-baseline",
+    "binary_sha256": "672c7de68656c0e1c46150cbecefa1e576d14005a155f084847eba23b42e4add",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 6,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "e53e46ca069cc2344cc3d448a58fde7dfdf71110"
+  },
+  {
+    "id": "fd59a047a0ed65ffbdf4d8f72ccd8248cde950a2e2fd48004a35da9129b76c5b",
+    "label": "Runner setup",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:32:42.429401+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "1694844937453a729a7d6270a9f23093cc71a491b050e29b0d8799d9254e24e9",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-runner-opt-after",
+    "binary_sha256": "672c7de68656c0e1c46150cbecefa1e576d14005a155f084847eba23b42e4add",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 6,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 3,
     "introducing_commit": null,
     "source_commit": null
   }
