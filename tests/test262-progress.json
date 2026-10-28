@@ -14496,6 +14496,118 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 14
+    },
+    {
+      "id": "acf857c38154949afdfb8f9c9951d1ce5970bdd6fb5ee4b3f25efd0057889c30",
+      "label": "Array destructuring assignment iterator baseline",
+      "reference_only": false,
+      "source_revision": "6c0dc9f1e4a0bc9c3d50d9d4f75af6bda072bbbe",
+      "recorded_utc": "2026-10-28T01:39:04.697170+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ba9a8561338128ae08212f356b7f68aa7b8b58573eea2ddb61cf3c2d916d0aa0",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-pattern-iterator-before",
+      "binary_sha256": "0d2125a51d8c57bdd9aa9bf622a4757e5588cbd40e0decd41743163a34157f92",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "runtime-failure": 18,
+        "compiler-crash": 6
+      },
+      "positive": {
+        "compiler-crash": 6,
+        "runtime-failure": 18
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "cbe2698b871e190140685bd75105f412d25ff826f46ba1f1f474c47bf60ae671",
+      "label": "Array destructuring assignment iterators",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T01:39:07.152954+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ba9a8561338128ae08212f356b7f68aa7b8b58573eea2ddb61cf3c2d916d0aa0",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-pattern-iterator-v4-after",
+      "binary_sha256": "10a589413906cd145af64d0c7b0234437c321da0f83b82075fe468eec4419256",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "pass": 24
+      },
+      "positive": {
+        "pass": 24
+      },
+      "files_all_variants_pass": 12
+    },
+    {
+      "id": "4645cba1b44c04ad062873d5762c8eca9a7daf198c91312322c6718ecf669724",
+      "label": "Array destructuring variable iterator baseline",
+      "reference_only": false,
+      "source_revision": "6c0dc9f1e4a0bc9c3d50d9d4f75af6bda072bbbe",
+      "recorded_utc": "2026-10-28T01:39:09.934415+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8a9ef2e02c8b186b57d35c07778cd65204bdc68c03c45fc6dca48e8cb9a6d1eb",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-pattern-var-before",
+      "binary_sha256": "0d2125a51d8c57bdd9aa9bf622a4757e5588cbd40e0decd41743163a34157f92",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "runtime-failure": 8,
+        "pass": 16
+      },
+      "positive": {
+        "pass": 16,
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "4e3abfb4f9bfefe9573f880ec00d148c54864f41f02b780d9388ab0f382919f1",
+      "label": "Array destructuring variable iterators",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T01:39:12.504282+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8a9ef2e02c8b186b57d35c07778cd65204bdc68c03c45fc6dca48e8cb9a6d1eb",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-pattern-var-v4-after",
+      "binary_sha256": "10a589413906cd145af64d0c7b0234437c321da0f83b82075fe468eec4419256",
+      "result_integrity": "sha256",
+      "files": 12,
+      "variants": 24,
+      "statuses": {
+        "pass": 24
+      },
+      "positive": {
+        "pass": 24
+      },
+      "files_all_variants_pass": 12
     }
   ]
 }

@@ -112,7 +112,7 @@
         "for-in and for-of lexical head TDZ, per-iteration bindings and scope restoration",
         "three-clause lexical loop TDZ, per-iteration let environments and completion cleanup",
         "nonlexical three-clause loop scope cleanup on continue, break and exceptions",
-        "lazy default expressions in array patterns including nested and assignment targets",
+        "array destructuring consumes live iterators with elisions, rest, ordered references, default expressions, suspension and completion-aware IteratorClose",
         "lazy default expressions in object patterns and assignment targets",
         "object patterns without rest read the live source with correct getter receiver and repeated keys",
         "arrow functions retain lexical this and arguments for explicit and ordinary calls, including nested and async arrows",
@@ -126,7 +126,8 @@
         "optional private, super, eval and async iteration cases",
         "functions, classes, grammar and lowering from roadmap",
         "constructibility and prototype reflection for proxies and classes; class computed fields and full class definition ordering",
-        "cleanup of partial object spread roots on caught exceptions in suspending functions"
+        "cleanup of partial object spread roots on caught exceptions in suspending functions",
+        "remaining super-computed assignment targets and full generator return/throw support"
       ]
     },
     "03-scalars": {

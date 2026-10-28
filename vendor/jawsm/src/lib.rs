@@ -570,6 +570,108 @@ impl WasmTranslator {
         value
     }
 
+    // IteratorStepValue marks an iterator exhausted when next, done, or value
+    // throws. Set the flag before invoking guest code and clear it only once
+    // an element has been obtained; cleanup must not close a failed step.
+    fn pattern_iterator_step(
+        iterator: &str,
+        next: &str,
+        done: &str,
+        step: &str,
+        value: &str,
+        read_value: bool,
+    ) -> InstructionsList {
+        let mut available = Vec::new();
+        if read_value {
+            available.extend([
+                W::local_get(step), W::call("$get_iterator_result_value"),
+                W::local_set(value),
+            ]);
+        }
+        available.extend([W::i32_const(0), W::local_set(done)]);
+        vec![
+            W::ref_null_any(), W::local_set(value),
+            W::local_get(done), W::I32Eqz,
+            W::r#if(vec![
+                W::i32_const(1), W::local_set(done),
+                W::local_get(iterator), W::local_get(next),
+                W::call("$get_iterator_next"), W::local_set(step),
+                W::local_get(step), W::call("$is_iterator_done"), W::I32Eqz,
+                W::r#if(available, None),
+                W::ref_null_any(), W::local_set(step),
+            ], None),
+        ]
+    }
+
+    // Destructuring assignment evaluates a property reference before reading
+    // the next iterator value. Keep its base and key in locals so this order
+    // also survives a suspended default initializer.
+    fn translate_pattern_property_target(
+        &mut self,
+        access: &PropertyAccess,
+        assign: InstructionsList,
+        roots: &mut Vec<String>,
+    ) -> InstructionsList {
+        use boa_ast::expression::access::PropertyAccessField;
+        let base = self.current_function().add_local("$pattern_target", WasmType::Anyref);
+        let value = self.current_function().add_local("$pattern_assigned", WasmType::Anyref);
+        roots.push(base.clone());
+        roots.push(value.clone());
+        match access {
+            PropertyAccess::Simple(simple) => {
+                let target = self.translate_expression(simple.target(), true);
+                match simple.field() {
+                    PropertyAccessField::Const(sym) => {
+                        let offset = self.add_symbol(*sym);
+                        vec![
+                            ..target, W::local_set(&base), ..assign, W::local_set(&value),
+                            W::local_get(&base), W::i32_const(offset), W::local_get(&value),
+                            W::call("$set_property_value"),
+                            W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
+                        ]
+                    }
+                    PropertyAccessField::Expr(expression) => {
+                        let key = self.current_function().add_local("$pattern_key", WasmType::Anyref);
+                        roots.push(key.clone());
+                        let key_value = self.translate_expression(expression, true);
+                        vec![
+                            ..target, W::local_set(&base), ..key_value, W::local_set(&key),
+                            ..assign, W::local_set(&value),
+                            W::local_get(&base), W::local_get(&key), W::local_get(&value),
+                            W::call("$set_property_or_array_value"),
+                            W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&key),
+                            W::ref_null_any(), W::local_set(&value),
+                        ]
+                    }
+                }
+            }
+            PropertyAccess::Private(private) => {
+                let target = self.translate_expression(private.target(), true);
+                let symbol = self.add_symbol(private.field().description());
+                let offset = self.private_field_offset(symbol);
+                vec![
+                    ..target, W::local_set(&base), ..assign, W::local_set(&value),
+                    W::local_get(&base), W::i32_const(offset), W::local_get(&value),
+                    W::call("$set_property_value"),
+                    W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
+                ]
+            }
+            PropertyAccess::Super(super_access) => match super_access.field() {
+                PropertyAccessField::Const(sym) => {
+                    let offset = self.add_symbol(*sym);
+                    vec![
+                        W::local_get("$this"), W::call("$get_super"), W::local_set(&base),
+                        ..assign, W::local_set(&value),
+                        W::local_get(&base), W::i32_const(offset), W::local_get(&value),
+                        W::call("$set_property_value"),
+                        W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
+                    ]
+                }
+                PropertyAccessField::Expr(_) => self.translate_property_access(access, Some(assign)),
+            },
+        }
+    }
+
     fn translate_pattern(
         &mut self,
         var_instructions: InstructionsList,
@@ -595,7 +697,7 @@ impl WasmTranslator {
                 W::r#if(vec![..assign, W::local_set(&current_argument)], None),
             ]);
         }
-        if !object_without_rest {
+        if !object_without_rest && !matches!(pattern, Pattern::Array(_)) {
             result.extend([
                 W::local_get(&current_argument), W::call("$clone"), W::local_set(&current_argument),
             ]);
@@ -759,39 +861,62 @@ impl WasmTranslator {
                 }
             }
             Pattern::Array(array_pattern) => {
-                for (i, element) in array_pattern.bindings().iter().enumerate() {
+                let iterator = self.current_function().add_local("$pattern_iterator", WasmType::Anyref);
+                let next = self.current_function().add_local("$pattern_next", WasmType::Anyref);
+                let done = self.current_function().add_local("$pattern_done", WasmType::I32);
+                let step = self.current_function().add_local("$pattern_step", WasmType::Anyref);
+                let value = self.current_function().add_local("$pattern_value", WasmType::Anyref);
+                // Acquisition is inside cleanup so a throwing next getter does
+                // not retain the iterator in a reusable function local. It is
+                // not yet a complete IteratorRecord and must not be closed.
+                result.extend([W::i32_const(1), W::local_set(&done)]);
+                let mut bindings = vec![
+                    W::local_get(&current_argument), W::call("$get_iterator"), W::local_set(&iterator),
+                    W::ref_null_any(), W::local_set(&current_argument),
+                    W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next),
+                    W::i32_const(0), W::local_set(&done),
+                ];
+                let mut temporary_roots = Vec::new();
+                let mut binding_references = Vec::new();
+                for element in array_pattern.bindings() {
                     match element {
-                        // TODO: ellision is empty, I don't remember if this is correct or should
-                        // it be implemented?
-                        boa_ast::pattern::ArrayPatternElement::Elision => {}
+                        boa_ast::pattern::ArrayPatternElement::Elision => {
+                            bindings.extend(Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, false));
+                        }
                         boa_ast::pattern::ArrayPatternElement::SingleName {
                             ident,
                             default_init,
                         } => {
                             let offset = self.add_identifier(ident);
                             let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
-                            let value = self.translate_pattern_default(vec![
-                                W::local_get(&current_argument), W::I32Const(i as i32),
-                                W::call("$get_array_element"),
-                            ], default_init.as_ref(), Some(&inferred_name));
-                            result.extend([W::local_get("$scope"), W::I32Const(offset)]);
-                            result.extend(value);
+                            let reference = if var_type.is_none() {
+                                let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
+                                bindings.extend([W::local_get("$scope"), W::i32_const(offset),
+                                    W::call("$fs_resolve_binding"), W::local_set(&reference)]);
+                                binding_references.push(reference.clone());
+                                Some(reference)
+                            } else { None };
+                            let mut selected = Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, true);
+                            selected.push(W::local_get(&value));
+                            let selected = self.translate_pattern_default(selected, default_init.as_ref(), Some(&inferred_name));
+                            bindings.extend(selected);
+                            bindings.push(W::local_set(&value));
                             if let Some(var_type) = &var_type {
-                                result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                                bindings.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&value),
+                                    W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
                             } else {
-                                result.push(W::call("$assign_variable"));
+                                bindings.extend([W::local_get(reference.as_ref().unwrap()), W::I32Const(offset),
+                                    W::local_get(&value), W::call("$fs_put_binding_reference")]);
                             }
                         }
                         boa_ast::pattern::ArrayPatternElement::PropertyAccess {
                             access,
                             default_init,
                         } => {
-                            let assign = self.translate_pattern_default(vec![
-                                W::local_get(&current_argument), W::I32Const(i as i32),
-                                W::call("$get_array_element"),
-                            ], default_init.as_ref(), None);
-                            result
-                                .append(&mut self.translate_property_access(access, Some(assign)));
+                            let mut selected = Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, true);
+                            selected.push(W::local_get(&value));
+                            let assign = self.translate_pattern_default(selected, default_init.as_ref(), None);
+                            bindings.append(&mut self.translate_pattern_property_target(access, assign, &mut temporary_roots));
                         }
                         boa_ast::pattern::ArrayPatternElement::Pattern {
                             pattern,
@@ -803,55 +928,82 @@ impl WasmTranslator {
                                 vec![W::ref_null_any()]
                             };
 
-                            let var_instructions = vec![
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
-                                W::call("$get_array_element"),
-                            ];
+                            let mut var_instructions = Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, true);
+                            var_instructions.push(W::local_get(&value));
 
-                            result.append(&mut self.translate_pattern(
+                            bindings.append(&mut self.translate_pattern(
                                 var_instructions,
                                 assign,
                                 pattern,
                                 var_type.clone(),
                             ));
                         }
-                        boa_ast::pattern::ArrayPatternElement::SingleNameRest { ident } => {
-                            let offset = self.add_identifier(ident);
-                            result.append(&mut vec![
-                                W::local_get("$scope"),
-                                W::I32Const(offset),
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
-                                W::call("$get_array_rest"),
-                                W::I32Const(var_type.clone().unwrap().to_i32()),
-                                W::call("$declare_variable"),
+                        rest => {
+                            // A rest element consumes the iterator into a fresh
+                            // dense Array. Keep the temporary nullable for
+                            // generator/async frame snapshots.
+                            let array = self.current_function().add_local("$pattern_rest", WasmType::Anyref);
+                            temporary_roots.push(array.clone());
+                            let loop_label = format!("$pattern_rest_loop{}", array);
+                            let break_label = format!("$pattern_rest_break{}", array);
+                            let mut consume = vec![
+                                W::i32_const(0), W::call("$create_array"), W::local_set(&array),
+                            ];
+                            let mut iteration = vec![W::local_get(&done), W::br_if(&break_label)];
+                            iteration.extend(Self::pattern_iterator_step(&iterator, &next, &done, &step, &value, true));
+                            iteration.extend([
+                                W::local_get(&done), W::br_if(&break_label),
+                                W::local_get(&array), W::ref_cast(WasmType::r#ref("$Array")),
+                                W::local_get(&value), W::call("$fs_spread_append"), W::br(&loop_label),
                             ]);
-                        }
-                        boa_ast::pattern::ArrayPatternElement::PropertyAccessRest { access } => {
-                            let assign = vec![
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
-                                W::call("$get_array_rest"),
-                            ];
-                            result
-                                .append(&mut self.translate_property_access(access, Some(assign)));
-                        }
-                        boa_ast::pattern::ArrayPatternElement::PatternRest { pattern } => {
-                            let var_instructions = vec![
-                                W::local_get(&current_argument),
-                                W::I32Const(i as i32),
-                                W::call("$get_array_rest"),
-                            ];
-                            result.append(&mut self.translate_pattern(
-                                var_instructions,
-                                vec![W::ref_null_any()],
-                                pattern,
-                                var_type.clone(),
-                            ));
+                            consume.push(W::block(&break_label, Signature::default(), vec![W::r#loop(&loop_label, iteration)]));
+                            consume.push(W::local_get(&array));
+                            match rest {
+                                boa_ast::pattern::ArrayPatternElement::SingleNameRest { ident } => {
+                                    let offset = self.add_identifier(ident);
+                                    let reference = if var_type.is_none() {
+                                        let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
+                                        bindings.extend([W::local_get("$scope"), W::i32_const(offset),
+                                            W::call("$fs_resolve_binding"), W::local_set(&reference)]);
+                                        binding_references.push(reference.clone());
+                                        Some(reference)
+                                    } else { None };
+                                    bindings.extend(consume);
+                                    bindings.push(W::local_set(&value));
+                                    if let Some(var_type) = &var_type {
+                                        bindings.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&value),
+                                            W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                                    } else {
+                                        bindings.extend([W::local_get(reference.as_ref().unwrap()), W::I32Const(offset),
+                                            W::local_get(&value), W::call("$fs_put_binding_reference")]);
+                                    }
+                                }
+                                boa_ast::pattern::ArrayPatternElement::PropertyAccessRest { access } => {
+                                    bindings.append(&mut self.translate_pattern_property_target(access, consume, &mut temporary_roots));
+                                }
+                                boa_ast::pattern::ArrayPatternElement::PatternRest { pattern } => {
+                                    bindings.append(&mut self.translate_pattern(consume, vec![W::ref_null_any()], pattern, var_type.clone()));
+                                }
+                                _ => unreachable!(),
+                            }
+                            bindings.extend([W::ref_null_any(), W::local_set(&array)]);
                         }
                     }
                 }
+                result.extend(finally::lower_with_completion(self.current_function(), bindings, |kind| vec![
+                    W::ref_null_any(), W::local_set(&current_argument),
+                    W::ref_null_any(), W::local_set(&next),
+                    W::ref_null_any(), W::local_set(&step),
+                    W::ref_null_any(), W::local_set(&value),
+                    ..temporary_roots.iter().flat_map(|root| [W::ref_null_any(), W::local_set(root)]),
+                    ..binding_references.iter().flat_map(|reference| [W::ref_null(WasmType::ref_null("$Scope")), W::local_set(reference)]),
+                    W::local_get(&done), W::I32Eqz,
+                    W::r#if(vec![
+                        W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
+                        W::local_get(kind), W::i32_const(2), W::I32Eq,
+                        W::call("$fs_iterator_close"),
+                    ], Some(vec![W::ref_null_any(), W::local_set(&iterator)])),
+                ]));
             }
         }
         if object_without_rest {
