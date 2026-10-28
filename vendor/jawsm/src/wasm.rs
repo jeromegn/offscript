@@ -689,9 +689,6 @@ pub fn generate_module() -> WatModule {
                 key: 0,
             });
 
-            set_property_sym(object, symbol_iterator as Symbol,
-                create_property_function(global_scope as Scope, Generator_iterator, null));
-
             return object;
         }
 
@@ -10755,10 +10752,6 @@ pub fn generate_module() -> WatModule {
             // return result;
         }
 
-        fn Generator_iterator(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return this;
-        }
-
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return Generator_resume(scope, this, arguments, meta, 0);
         }
@@ -16205,6 +16198,15 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(arg1, GlobalThis) && ref_test!(arg2, GlobalThis) {
                 return (arg1 as GlobalThis == arg2 as GlobalThis) as i31ref;
+            }
+            if ref_test!(arg1, Promise) && ref_test!(arg2, Promise) {
+                return (arg1 as Promise == arg2 as Promise) as i31ref;
+            }
+            if ref_test!(arg1, Generator) && ref_test!(arg2, Generator) {
+                return (arg1 as Generator == arg2 as Generator) as i31ref;
+            }
+            if ref_test!(arg1, AsyncGenerator) && ref_test!(arg2, AsyncGenerator) {
+                return (arg1 as AsyncGenerator == arg2 as AsyncGenerator) as i31ref;
             }
 
             return 0 as i31ref;

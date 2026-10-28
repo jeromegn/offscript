@@ -20200,6 +20200,153 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 227
+    },
+    {
+      "id": "94229db04b4a54e77050f2e190944960c70977f75eacdc6519e9b5dc865d0145",
+      "label": "Map and Set iterator prototype baseline",
+      "reference_only": false,
+      "source_revision": "4473e90c6b0087d3ea3e8375280564ce6aa208e9",
+      "recorded_utc": "2026-10-28T18:08:03.270385+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c3796eba458fa117effa45cc68ec51680f46b43b101c6f21c8936ac9ce107523",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-set-iterator-next-before.json",
+      "binary_sha256": "0dbeb2694f896d1af0411cea59aa123e41823d57985626eb82a348f1395452a0",
+      "result_integrity": "sha256",
+      "files": 22,
+      "variants": 44,
+      "statuses": {
+        "runtime-failure": 12,
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32,
+        "runtime-failure": 12
+      },
+      "files_all_variants_pass": 16
+    },
+    {
+      "id": "570c218234997c543f4c9a22446337c96ddbd376de3efa722df7567c1ee4bc0c",
+      "label": "Map and Set iterator prototypes",
+      "reference_only": false,
+      "source_revision": "55c8e767aaae5c70c31b5b51795467b34b041345",
+      "recorded_utc": "2026-10-28T18:08:05.278413+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "c3796eba458fa117effa45cc68ec51680f46b43b101c6f21c8936ac9ce107523",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-set-iterator-next-after.json",
+      "binary_sha256": "bde1f4679484885e57b600c282d0ff57c08117883622c3b36737cbc7ad65dcfa",
+      "result_integrity": "sha256",
+      "files": 22,
+      "variants": 44,
+      "statuses": {
+        "pass": 44
+      },
+      "positive": {
+        "pass": 44
+      },
+      "files_all_variants_pass": 22
+    },
+    {
+      "id": "fd3f24e735026f2fe58297c93d333bcdf9b5c8713c416a922bf33933f31f5fc5",
+      "label": "Generator prototype baseline",
+      "reference_only": false,
+      "source_revision": "4473e90c6b0087d3ea3e8375280564ce6aa208e9",
+      "recorded_utc": "2026-10-28T18:08:07.780578+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "845c5978eecdbb90c39fbbdb03e7310c02f9cd64e18b23d6cc163511f86f213f",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-set-iterator-generator-before.json",
+      "binary_sha256": "0dbeb2694f896d1af0411cea59aa123e41823d57985626eb82a348f1395452a0",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "e8c2c34ad6ee6245ba2804f59fa8d10692dc5d99d5857eb4d9bc20ee8ba70be8",
+      "label": "Generator shared iterator identity",
+      "reference_only": false,
+      "source_revision": "55c8e767aaae5c70c31b5b51795467b34b041345",
+      "recorded_utc": "2026-10-28T18:08:10.660709+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "845c5978eecdbb90c39fbbdb03e7310c02f9cd64e18b23d6cc163511f86f213f",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-set-iterator-generator-after.json",
+      "binary_sha256": "bde1f4679484885e57b600c282d0ff57c08117883622c3b36737cbc7ad65dcfa",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "3dba1450f8b9aee7ca7ab52e5514c1dd508141fb69ede53e2b8596752a565d89",
+      "label": "Iterator prototype and identity fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T18:13:03.115188+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-iterator-integrated-sample-559",
+      "binary_sha256": "1d55fa7b81e2961e60677901c09ba89f2a2309f607cc1782bbe66056c1944610",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 433,
+        "runtime-failure": 47,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 272,
+        "runtime-crash": 2,
+        "runtime-failure": 47,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 228
     }
   ]
 }

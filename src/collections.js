@@ -3,6 +3,7 @@
 var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
 var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
 var __fsCollectionObjectCreate = Object.create, __fsCollectionTrunc = Math.trunc;
+var __fsCollectionDefineProperty = Object.defineProperty;
 var __fsCollectionSetArraySlot = (function () {
   var defineProperty = Object.defineProperty;
   var defineArrayDataProperty = __es.define_array_data_property;
@@ -109,15 +110,27 @@ function __fsCollectionIteratorNext(receiver, expectedKind) {
   record.sequence = node.sequence;
   return {value:record.kind === 0 ? node.key : record.kind === 1 ? node.value : [node.key,node.value],done:false};
 }
-function __fsMapCollectionIteratorNext() { return __fsCollectionIteratorNext(this,0); }
-function __fsSetCollectionIteratorNext() { return __fsCollectionIteratorNext(this,1); }
-function __fsCollectionIteratorIdentity() { 'use strict'; return this; }
-Object.defineProperty(__fsMapCollectionIteratorNext,'name',{value:'next',configurable:true});
-Object.defineProperty(__fsSetCollectionIteratorNext,'name',{value:'next',configurable:true});
-Object.defineProperty(__fsCollectionIteratorIdentity,'name',{value:'[Symbol.iterator]',configurable:true});
+var __fsMapCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,0); }}).next;
+var __fsSetCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,1); }}).next;
+var __fsCollectionIteratorPrototype = Object.getPrototypeOf(
+  Object.getPrototypeOf([][Symbol.iterator]())
+);
+var __fsMapCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
+var __fsSetCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
+__fsCollectionDefineProperty(__fsMapCollectionIteratorPrototype,'next',{
+  value:__fsMapCollectionIteratorNext,writable:true,configurable:true
+});
+__fsCollectionDefineProperty(__fsSetCollectionIteratorPrototype,'next',{
+  value:__fsSetCollectionIteratorNext,writable:true,configurable:true
+});
+__fsCollectionDefineProperty(__fsMapCollectionIteratorPrototype,Symbol.toStringTag,{
+  value:'Map Iterator',configurable:true
+});
+__fsCollectionDefineProperty(__fsSetCollectionIteratorPrototype,Symbol.toStringTag,{
+  value:'Set Iterator',configurable:true
+});
 function __fsCollectionIterator(state, kind) {
-  var iterator = {next:state.kind === 0 ? __fsMapCollectionIteratorNext : __fsSetCollectionIteratorNext};
-  iterator[Symbol.iterator] = __fsCollectionIteratorIdentity;
+  var iterator = {__proto__:state.kind === 0 ? __fsMapCollectionIteratorPrototype : __fsSetCollectionIteratorPrototype};
   __fsCollectionBind(iterator,{state:state,kind:kind,collectionKind:state.kind,sequence:0,done:false});
   return iterator;
 }

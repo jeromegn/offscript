@@ -6,7 +6,7 @@ fn generator_prototype_has_standard_to_string_tag() {
       function check(value, message) { if (!value) throw new Error(message); }
       function* values() { yield 1; }
       var iterator = values();
-      var generatorPrototype = Object.getPrototypeOf(iterator);
+      var generatorPrototype = Object.getPrototypeOf(Object.getPrototypeOf(iterator));
       var tag = Object.getOwnPropertyDescriptor(generatorPrototype, Symbol.toStringTag);
       check(tag.value === 'Generator', 'generator prototype tag value');
       check(tag.writable === false && tag.enumerable === false && tag.configurable === true,
