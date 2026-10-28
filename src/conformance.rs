@@ -97,6 +97,33 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
                                 W::i32_const(phase),
                                 W::global_set("$fs_test_phase"),
                             ]);
+                        // The Test262 harness supplies a deliberate custom
+                        // Test262Error type. Capture its prototype after the
+                        // harness script has run and before test code can
+                        // replace the constructor or its prototype.
+                        if index == 6 {
+                            let (name, _) = translator.module.add_data(
+                                "Test262Error".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                            );
+                            let (prototype, _) = translator.module.add_data(
+                                "prototype".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                            );
+                            let scope_type = T::r#ref("$Scope");
+                            translator.function_stack.last_mut().unwrap().add_instructions(vec![
+                                W::global_get("$global_scope"), W::ref_cast(scope_type.clone()),
+                                W::i32_const(name as i32), W::call("$get_variable_for_typeof"),
+                                W::ref_test(T::r#ref("$Function")),
+                                W::r#if(
+                                    vec![
+                                        W::global_get("$global_scope"), W::ref_cast(scope_type),
+                                        W::i32_const(name as i32), W::call("$get_variable_for_typeof"),
+                                        W::i32_const(prototype as i32), W::call("$get_property_value"),
+                                        W::global_set("$fs_test_test262_error_prototype"),
+                                    ],
+                                    Some(vec![W::ref_null_any(), W::global_set("$fs_test_test262_error_prototype")]),
+                                ),
+                            ]);
+                        }
                     },
                 )?;
                 crate::javascript::install(&mut translator)?;
@@ -126,6 +153,15 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
             format!("${name}"),
         );
     }
+    module.globals.insert(
+        "$fs_test_test262_error_prototype".into(),
+        Global {
+            name: "$fs_test_test262_error_prototype".into(),
+            ty: T::Anyref,
+            mutable: true,
+            init: vec![W::ref_null_any()],
+        },
+    );
     let mut cases = String::new();
     // Capture intrinsic prototype identity before the harness/test can replace
     // globals or mutate Error.name. Unknown thrown values remain unclassified.
@@ -178,6 +214,7 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
         init.add_instruction(W::global_set(&global));
         cases.push_str(&format!("local.get $error ref.cast (ref $Object) struct.get $Object $own_prototype ref.cast (ref null eq) global.get {global} ref.cast (ref null eq) ref.eq if i32.const {} return end\n", index + 1));
     }
+    cases.push_str("global.get $fs_test_test262_error_prototype ref.test (ref $Object) if local.get $error ref.cast (ref $Object) struct.get $Object $own_prototype ref.cast (ref null eq) global.get $fs_test_test262_error_prototype ref.cast (ref null eq) ref.eq if i32.const 8 return end end\n");
     crate::ecmascript::raw(
         module,
         "fs_test_error_kind",
@@ -285,6 +322,7 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
                 "SyntaxError",
                 "EvalError",
                 "URIError",
+                "Test262Error",
             ][kind as usize - 1]
                 .into(),
         );

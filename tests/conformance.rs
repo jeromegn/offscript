@@ -29,6 +29,41 @@ fn structured_errors_are_not_classified_from_names_or_messages() {
 }
 
 #[test]
+fn test262_harness_error_type_is_classified_by_captured_prototype_identity() {
+    let harness = "function Test262Error(message) { this.message = message || ''; }";
+    let result = run(
+        "var thrown = new Test262Error('expected'); Test262Error.name = 'TypeError'; Test262Error.prototype = {}; throw thrown;",
+        harness,
+    );
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type.as_deref(), Some("Test262Error"));
+
+    let result = run("throw {name:'Test262Error',message:'spoofed'};", harness);
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type, None);
+}
+
+#[test]
+fn missing_test262_error_capture_does_not_match_null_prototype_thrown_values() {
+    let result = run("throw Object.create(null);", "");
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type, None);
+
+    let request = Request {
+        source: "throw Object.create(null);".into(),
+        harness: String::new(),
+        strict: false,
+        raw: true,
+    };
+    let result = match conformance::compile(&request).unwrap() {
+        Ok(artifact) => conformance::execute(&artifact.wasm).unwrap(),
+        Err(outcome) => outcome,
+    };
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type, None);
+}
+
+#[test]
 fn native_error_intrinsics_have_constructor_call_and_inheritance_semantics() {
     let result = run(
         concat!(

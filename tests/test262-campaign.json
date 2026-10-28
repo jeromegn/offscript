@@ -30,7 +30,8 @@
         "separate script execution boundaries and per-script var/function hoisting",
         "authenticated periodic result checkpoints for interrupted structured Test262 runs",
         "complete pre-git full Test262 reference using legacy adapter and legacy-unhashed reused results",
-        "avoid redundant UTF-8 encoding and unused structured-adapter source files while preserving per-variant hashes"
+        "avoid redundant UTF-8 encoding and unused structured-adapter source files while preserving per-variant hashes",
+        "identity-based classification of the harness Test262Error prototype, with unknown thrown values kept unclassified"
       ],
       "remaining": [
         "complete host hooks with owning feature groups",

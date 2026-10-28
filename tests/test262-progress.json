@@ -17806,6 +17806,56 @@
         "pass": 52
       },
       "files_all_variants_pass": 26
+    },
+    {
+      "id": "a57798d7ba4f8284672189a8e30104812a57a63b1cf4e7be8e360d0db3854d0e",
+      "label": "Harness Test262Error classification baseline",
+      "reference_only": false,
+      "source_revision": "500b33eb162ff5fcca100d771eb33129df67bbc1",
+      "recorded_utc": "2026-10-28T07:47:10.058182+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ff138aa41d938ba4215d13ffe0ee762d59bb3ed3e5268f5ce3534512870732f9",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-test262error-500-before",
+      "binary_sha256": "c3d5853792715aa7c951fbca0e62cc57bd595268c0a3058fa63f10e15f62277e",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "fail-error-type": 8
+      },
+      "positive": {},
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "fc9961871a7ffcfaaa1e2b672114f49e9efe4a3484c0a63594dca5c01d8b88aa",
+      "label": "Harness Test262Error classification",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T07:47:10.094749+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ff138aa41d938ba4215d13ffe0ee762d59bb3ed3e5268f5ce3534512870732f9",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-test262error-500-after",
+      "binary_sha256": "a30e6edc4e2d59a922d044b2bf9fc3271021e26150493f0ea771e0bc6c0b850f",
+      "result_integrity": "sha256",
+      "files": 4,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {},
+      "files_all_variants_pass": 4
     }
   ]
 }
