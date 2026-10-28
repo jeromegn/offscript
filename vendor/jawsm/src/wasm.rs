@@ -3777,6 +3777,18 @@ pub fn generate_module() -> WatModule {
             return strict_equal(left, right) as i32;
         }
 
+        // SameValueZero is used by TypedArray.prototype.includes: NaNs match
+        // each other and the two zero signs are equivalent.
+        fn fs_same_value_zero(left: anyref, right: anyref) -> i32 {
+            if ref_test!(left, Number) && ref_test!(right, Number) {
+                let a: f64 = (left as Number).value;
+                let b: f64 = (right as Number).value;
+                if a != a { return b != b; }
+                return (a == b) as i32;
+            }
+            return strict_equal(left, right) as i32;
+        }
+
         fn Object_is(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return new_boolean(fs_same_value(first_argument_or_null(arguments), second_argument_or_null(arguments)));
@@ -6377,6 +6389,120 @@ pub fn generate_module() -> WatModule {
             else if integer > length as f64 { integer = length as f64; }
             return integer as i32;
         }
+        // mode 0 is indexOf, 1 is lastIndexOf, and 2 is includes. Typed-array
+        // length is captured before fromIndex coercion, while each indexed
+        // read remains live so a resize during coercion is observed.
+        fn fs_typedarray_search(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            if length == 0 {
+                if mode == 2 { return new_boolean(0); }
+                return new_number(-1 as f64);
+            }
+            let search: anyref = first_argument_or_null(arguments);
+            let index: f64 = 0.0;
+            if mode == 1 { index = (length - 1) as f64; }
+            if len!(arguments) > 1 {
+                let from: Number = ToIntegerOrInfinity(arguments[1]);
+                if mode == 1 {
+                    if is_infinity(from) {
+                        if from.value < 0.0 { return new_number(-1 as f64); }
+                    } else if from.value >= 0.0 {
+                        if from.value < index { index = from.value; }
+                    } else {
+                        index = (length as f64) + from.value;
+                    }
+                } else {
+                    if is_infinity(from) && from.value > 0.0 { if mode == 2 { return new_boolean(0); } return new_number(-1 as f64); }
+                    if is_infinity(from) { index = 0.0; }
+                    else if from.value >= 0.0 { index = from.value; }
+                    else { index = (length as f64) + from.value; if index < 0.0 { index = 0.0; } }
+                }
+            }
+            // For Number typed arrays and primitive Number searches, pin the
+            // post-coercion bytes and live view length once. There are no JS
+            // callbacks or host crossings in this scan, so the snapshot stays
+            // valid for the full operation. This avoids boxing every element
+            // and reacquiring the buffer/length on each index.
+            if view.length_tracking & 768 == 0 && ref_test!(search, Number) {
+                let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                let bytes: ArrayBufferBytes = buffer.bytes;
+                let live_length: i32 = fs_uint8array_length_for(view, buffer, bytes);
+                if live_length >= 0 {
+                    let search_number: f64 = (search as Number).value;
+                    let search_is_nan: i32 = (search_number != search_number) as i32;
+                    let element_size: i32 = fs_uint8array_element_size(view);
+                    if mode == 1 {
+                        if index >= live_length as f64 { index = (live_length - 1) as f64; }
+                        while index >= 0.0 {
+                            let offset: i32 = view.byte_offset + (index as i32) * element_size;
+                            let numeric_value: f64 = fs_typedarray_read_number(view, bytes, offset, element_size);
+                            if numeric_value == search_number { return new_number(index); }
+                            index -= 1.0;
+                        }
+                    } else {
+                        if index < live_length as f64 {
+                            while index < length as f64 && index < live_length as f64 {
+                                let offset: i32 = view.byte_offset + (index as i32) * element_size;
+                                let numeric_value: f64 = fs_typedarray_read_number(view, bytes, offset, element_size);
+                                let equal: i32 = (numeric_value == search_number) as i32;
+                                if mode == 2 && search_is_nan != 0 { equal = (numeric_value != numeric_value) as i32; }
+                                if equal != 0 {
+                                    if mode == 2 { return new_boolean(1); }
+                                    return new_number(index);
+                                }
+                                index += 1.0;
+                            }
+                        }
+                    }
+                    if mode == 2 { return new_boolean(0); }
+                    return new_number(-1 as f64);
+                }
+            }
+            if mode == 1 {
+                while index >= 0.0 {
+                    // indexOf/lastIndexOf perform HasProperty before Get.
+                    // A detached or shrunken view has no property at these
+                    // captured indices; only includes observes undefined.
+                    if fs_uint8array_valid_index(view, index as i64) {
+                        let value: anyref = fs_uint8array_get_index(view, index);
+                        if strict_equal(value, search) as i32 != 0 { return new_number(index); }
+                    }
+                    index -= 1.0;
+                }
+            } else {
+                while index < length as f64 {
+                    let equal: i32 = 0;
+                    if mode == 2 {
+                        let value: anyref = fs_uint8array_get_index(view, index);
+                        equal = fs_same_value_zero(value, search);
+                    } else if fs_uint8array_valid_index(view, index as i64) {
+                        let value: anyref = fs_uint8array_get_index(view, index);
+                        equal = strict_equal(value, search) as i32;
+                    }
+                    if equal != 0 {
+                        if mode == 2 { return new_boolean(1); }
+                        return new_number(index);
+                    }
+                    index += 1.0;
+                }
+            }
+            if mode == 2 { return new_boolean(0); }
+            return new_number(-1 as f64);
+        }
+        fn TypedArray_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_search(this, arguments, 0);
+        }
+        fn TypedArray_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_search(this, arguments, 1);
+        }
+        fn TypedArray_includes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_search(this, arguments, 2);
+        }
         fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -6572,6 +6698,9 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("keys"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_keys, null), data!("keys"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("at"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_at, null), data!("at"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("includes"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_includes, null), data!("includes"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("indexOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_indexOf, null), data!("indexOf"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("lastIndexOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_lastIndexOf, null), data!("lastIndexOf"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("reverse"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reverse, null), data!("reverse"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("copyWithin"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_copyWithin, null), data!("copyWithin"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });

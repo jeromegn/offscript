@@ -15,6 +15,20 @@ fn typedarray_slice_uses_species_and_preserves_copy_semantics() {
         'omitted end argument does not read beyond the arguments list');
       check(source.slice(Infinity).length === 0 && source.slice(-Infinity).length === 4, 'infinite endpoints');
 
+      class Subclass extends Uint8Array {}
+      var subclassSource = new Subclass([5, 6, 7]);
+      var subclassCopy = subclassSource.slice(1);
+      check(subclassCopy instanceof Subclass && subclassCopy instanceof Uint8Array &&
+        subclassCopy.length === 2 && subclassCopy[0] === 6 && subclassCopy[1] === 7,
+        'default species preserves an explicit TypedArray subclass');
+      var CustomPrototype = {};
+      function NewTarget(length) { return Reflect.construct(Uint8Array, [length], NewTarget); }
+      NewTarget.prototype = CustomPrototype;
+      var customPrototypeArray = Reflect.construct(Uint8Array, [2], NewTarget);
+      check(Object.getPrototypeOf(customPrototypeArray) === CustomPrototype &&
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get.call(customPrototypeArray) === 2,
+        'TypedArray newTarget controls the instance prototype and retains its internal view');
+
       var nullConstructor = new Uint8Array([1, 2]);
       nullConstructor.constructor = null;
       check(throwsType(function(){nullConstructor.slice(0);}),
