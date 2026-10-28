@@ -119,10 +119,38 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         let additional_keys = self.transform_await_keywords(additional_keys);
 
         if self.replaced_await {
-            // WHY?
-            self.cursor
-                .current_function_mut()
-                .add_instruction(W::ref_null_any());
+            // A transformed function needs a result on fallthrough. Keep one
+            // null result when needed, but do not leave result values after a
+            // terminal instruction. In particular, a callback may already
+            // end in a tail call; a null appended here can later be moved into
+            // another callback when that callback is split at a subsequent
+            // yield, making the generated Wasm invalid.
+            let instructions = self.cursor.current_instructions_list();
+            let mut instructions = instructions.borrow_mut();
+            let trailing_nulls = instructions
+                .iter()
+                .rev()
+                .take_while(|instruction| {
+                    matches!(instruction, W::RefNull(WasmType::Anyref))
+                })
+                .count();
+            let terminal_before_nulls = instructions
+                .get(instructions.len().saturating_sub(trailing_nulls + 1))
+                .is_some_and(|instruction| {
+                    matches!(instruction, W::Return | W::ReturnCall(_) | W::Throw(_))
+                });
+            if terminal_before_nulls {
+                let terminal_end = instructions.len() - trailing_nulls;
+                instructions.truncate(terminal_end);
+            } else if trailing_nulls == 0 {
+                instructions.push(W::ref_null_any());
+            } else if trailing_nulls > 1 {
+                // Keep one result sentinel at fallthrough. These nulls are a
+                // suffix, so collapsing them cannot consume or reorder any
+                // earlier operand-stack values.
+                let single_result_end = instructions.len() - trailing_nulls + 1;
+                instructions.truncate(single_result_end);
+            }
         }
 
         if !additional_keys.is_empty() {

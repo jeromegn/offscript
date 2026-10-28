@@ -15826,6 +15826,60 @@
         "pass": 28
       },
       "files_all_variants_pass": 14
+    },
+    {
+      "id": "2f1939d4defb544a7edab726187461328d7c2d66373d67ee7561b921b9bc34a0",
+      "label": "Nested generator finally baseline",
+      "reference_only": false,
+      "source_revision": "431ba72031c8947ca3020f780cf6a8e15035a2a2",
+      "recorded_utc": "2026-10-28T04:16:19.901623+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0981329a8a2a8211d47bcfdfe7001faa8670117c765a6a0197b56da52aeba141",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-generator-nested-before",
+      "binary_sha256": "cde9188054e55d521d5fa1bbe5f86300d9682bdee0eb1d30eeba83dfda69464c",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "compiler-failure": 2
+      },
+      "positive": {
+        "compiler-failure": 2
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "3c8d6e298875f75c48093f41f02d752a55c012105fac68d551ef4af8a4711a7a",
+      "label": "Nested generator finally stack shape",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T04:16:21.962603+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "0981329a8a2a8211d47bcfdfe7001faa8670117c765a6a0197b56da52aeba141",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-generator-nested-after",
+      "binary_sha256": "646d168ed57efc26a7779baf88717c6772e3effdc84ed0e525cdfd2d17ad82b0",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2
+      },
+      "files_all_variants_pass": 1
     }
   ]
 }
