@@ -24,6 +24,32 @@ var Date = (function () {
   var floor = Math.floor;
   var defineProperty = Object.defineProperty;
   var hostNow = JAWSM.hostNow;
+  function dateField(receiver, field) {
+    var time = thisTimeValue(receiver);
+    if (time !== time) return NaN;
+    var day = floor(time / 86400000), within = time - day * 86400000;
+    if (field === 4) return floor(within / 3600000);
+    if (field === 5) return floor(within / 60000) % 60;
+    if (field === 6) return floor(within / 1000) % 60;
+    if (field === 7) return within - floor(within / 1000) * 1000;
+    if (field === 3) {
+      var weekday = (day + 4) % 7;
+      return weekday < 0 ? weekday + 7 : weekday;
+    }
+    // Convert the epoch day to a proleptic Gregorian civil date.
+    var z = day + 719468;
+    var era = floor(z / 146097), doe = z - era * 146097;
+    var yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
+    var year = yoe + era * 400;
+    var doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
+    var mp = floor((5 * doy + 2) / 153);
+    var date = doy - floor((153 * mp + 2) / 5) + 1;
+    var month = mp + (mp < 10 ? 3 : -9);
+    year += month <= 2 ? 1 : 0;
+    if (field === 0) return year;
+    if (field === 1) return month - 1;
+    return date;
+  }
   var weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   function twoDigits(value) { return value < 10 ? '0' + value : '' + value; }
@@ -135,6 +161,22 @@ var Date = (function () {
   defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
   var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
   var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
+  var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
+  var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
+  var getUTCDayMethod = ({getUTCDay() { return dateField(this, 3); }}).getUTCDay;
+  var getUTCHoursMethod = ({getUTCHours() { return dateField(this, 4); }}).getUTCHours;
+  var getUTCMinutesMethod = ({getUTCMinutes() { return dateField(this, 5); }}).getUTCMinutes;
+  var getUTCSecondsMethod = ({getUTCSeconds() { return dateField(this, 6); }}).getUTCSeconds;
+  var getUTCMillisecondsMethod = ({getUTCMilliseconds() { return dateField(this, 7); }}).getUTCMilliseconds;
+  var getFullYearMethod = ({getFullYear() { return dateField(this, 0); }}).getFullYear;
+  var getMonthMethod = ({getMonth() { return dateField(this, 1); }}).getMonth;
+  var getDateMethod = ({getDate() { return dateField(this, 2); }}).getDate;
+  var getDayMethod = ({getDay() { return dateField(this, 3); }}).getDay;
+  var getHoursMethod = ({getHours() { return dateField(this, 4); }}).getHours;
+  var getMinutesMethod = ({getMinutes() { return dateField(this, 5); }}).getMinutes;
+  var getSecondsMethod = ({getSeconds() { return dateField(this, 6); }}).getSeconds;
+  var getMillisecondsMethod = ({getMilliseconds() { return dateField(this, 7); }}).getMilliseconds;
   var toPrimitiveMethod = ({[symbolToPrimitive](hint) {
     'use strict';
     var receiver = this;
@@ -195,6 +237,22 @@ var Date = (function () {
   var toStringMethod = ({toString() { return formatDateString(thisTimeValue(this), false); }}).toString;
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCDay', {value: getUTCDayMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCHours', {value: getUTCHoursMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCMinutes', {value: getUTCMinutesMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCSeconds', {value: getUTCSecondsMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getUTCMilliseconds', {value: getUTCMillisecondsMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getFullYear', {value: getFullYearMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getMonth', {value: getMonthMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getDate', {value: getDateMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getDay', {value: getDayMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getHours', {value: getHoursMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getMinutes', {value: getMinutesMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getSeconds', {value: getSecondsMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getMilliseconds', {value: getMillisecondsMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
   var toJSONMethod = ({toJSON(key) {
     'use strict';
