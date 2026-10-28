@@ -19179,7 +19179,7 @@
       "runtime-failure": 52
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c",
     "source_commit": "dc0aafdd5691744bd0d60c2a1cd74746297f2166"
   },
   {
@@ -19208,8 +19208,8 @@
       "pass": 52
     },
     "files_all_variants_pass": 26,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c",
+    "source_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c"
   },
   {
     "id": "54ee48d55ba9bcf27faa5108c788d9513ac2b53046e6aaca67e30cceedda0314",
@@ -19237,7 +19237,7 @@
       "runtime-failure": 42
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c",
     "source_commit": "dc0aafdd5691744bd0d60c2a1cd74746297f2166"
   },
   {
@@ -19266,6 +19266,64 @@
       "pass": 42
     },
     "files_all_variants_pass": 21,
+    "introducing_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c",
+    "source_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c"
+  },
+  {
+    "id": "abe67bcff323dd3c40b409ee9105d1a621dc8d2274b3a756c1cc9c776639161a",
+    "label": "Date millisecond setters baseline",
+    "reference_only": false,
+    "source_revision": "cf6955df952bcb86c4d5264d25980a7a283a056c",
+    "recorded_utc": "2026-10-28T08:08:56.141332+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6506e586ad7f7acd3b2b4b50f4a72683512510271e0548e5d6821e88078242ce",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-ms-cf-before",
+    "binary_sha256": "7b4d89335d9f126c7ac882d4c46e476d6b231938511a8782721555f4daee2139",
+    "result_integrity": "sha256",
+    "files": 22,
+    "variants": 44,
+    "statuses": {
+      "runtime-failure": 44
+    },
+    "positive": {
+      "runtime-failure": 44
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c"
+  },
+  {
+    "id": "f09f361b2150aab5cb810d4dcb44545b8a615e3c6bcfafb5e7e1efd922bb0dcb",
+    "label": "Date millisecond setters",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T08:08:56.175615+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "6506e586ad7f7acd3b2b4b50f4a72683512510271e0548e5d6821e88078242ce",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-ms-cf-after",
+    "binary_sha256": "a76f0979ff22ba529b2d509bff4d740c91e7ac6b77b58e39bd044011c58c0e54",
+    "result_integrity": "sha256",
+    "files": 22,
+    "variants": 44,
+    "statuses": {
+      "pass": 44
+    },
+    "positive": {
+      "pass": 44
+    },
+    "files_all_variants_pass": 22,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -261,6 +261,27 @@ var Date = (function () {
     'use strict';
     return setDateValue(this, date);
   }}).setUTCDate;
+  function setMillisecondsValue(receiver, millisecondsArg) {
+    var time = thisTimeValue(receiver);
+    var milliseconds = +millisecondsArg;
+    // Keep the saved invalid value authoritative after any reentrant coercion.
+    if (time !== time) return NaN;
+    var hour = timeField(time, 4), minute = timeField(time, 5), second = timeField(time, 6);
+    var timeWithinDay = ((hour * 3600000 + minute * 60000) + second * 1000) +
+      toIntegerOrInfinity(milliseconds);
+    var day = floor(time / 86400000);
+    var clipped = timeClip(day * 86400000 + timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }
+  var setMillisecondsMethod = ({setMilliseconds(milliseconds) {
+    'use strict';
+    return setMillisecondsValue(this, milliseconds);
+  }}).setMilliseconds;
+  var setUTCMillisecondsMethod = ({setUTCMilliseconds(milliseconds) {
+    'use strict';
+    return setMillisecondsValue(this, milliseconds);
+  }}).setUTCMilliseconds;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -344,6 +365,8 @@ var Date = (function () {
   defineProperty(Date.prototype, 'setUTCMonth', {value: setUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setDate', {value: setDateMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setUTCDate', {value: setUTCDateMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setMilliseconds', {value: setMillisecondsMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setUTCMilliseconds', {value: setUTCMillisecondsMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});

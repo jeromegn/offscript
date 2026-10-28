@@ -219,7 +219,8 @@
         "BigInt abstract equality with exact Number comparisons and non-throwing StringToBigInt conversion",
         "BigInt/string relational comparison with non-throwing StringToBigInt and unordered invalid strings",
         "Date.prototype setFullYear and setUTCFullYear with ordered optional coercion, invalid-date recovery and calendar normalization",
-        "Date setMonth/setUTCMonth and setDate/setUTCDate with ordered coercion, saved invalid-time behavior and calendar normalization"
+        "Date setMonth/setUTCMonth and setDate/setUTCDate with ordered coercion, saved invalid-time behavior and calendar normalization",
+        "Date setMilliseconds/setUTCMilliseconds with ordered coercion, saved invalid-time behavior and time normalization"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",
