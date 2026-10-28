@@ -417,7 +417,7 @@ fn javascript_date_has_an_unforgeable_internal_brand() {
           check(throwsTypeError(function () { Date.prototype.valueOf.call(proxy); }),
             "proxy around a Date is not itself branded");
         }
-        check(__es.date_record_set === undefined && __es.date_record_get === undefined,
+        check(__es.date_record_set === undefined && __es.date_record_get === undefined && __es.date_record_update === undefined,
           "registration helpers are removed before guest code runs");
         print("Date internal brand ok");
         "#,

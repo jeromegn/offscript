@@ -6,8 +6,10 @@ var Date = (function () {
   // Remove their temporary namespace entries before guest code can access them.
   var setDateRecord = __es.date_record_set;
   var getDateRecord = __es.date_record_get;
+  var updateDateRecord = __es.date_record_update;
   delete __es.date_record_set;
   delete __es.date_record_get;
+  delete __es.date_record_update;
   var TypeErrorIntrinsic = TypeError;
   var RangeErrorIntrinsic = RangeError;
   var symbolToPrimitive = Symbol.toPrimitive;
@@ -24,6 +26,13 @@ var Date = (function () {
   var floor = Math.floor;
   var defineProperty = Object.defineProperty;
   var hostNow = JAWSM.hostNow;
+  function timeClip(timestamp) {
+    if (timestamp !== timestamp || timestamp === Infinity || timestamp === -Infinity ||
+        timestamp < -8640000000000000 || timestamp > 8640000000000000) return NaN;
+    timestamp = truncate(timestamp);
+    // TimeClip returns mathematical zero as +0, including negative fractions.
+    return timestamp === 0 ? 0 : timestamp;
+  }
   function dateField(receiver, field) {
     var time = thisTimeValue(receiver);
     if (time !== time) return NaN;
@@ -141,15 +150,7 @@ var Date = (function () {
         timestamp = typeof primitive === 'string' ? parseDateStringForConstruction(primitive) : +primitive;
       }
     }
-    if (timestamp !== timestamp || timestamp === Infinity || timestamp === -Infinity ||
-        timestamp < -8640000000000000 || timestamp > 8640000000000000) {
-      timestamp = NaN;
-    } else {
-      timestamp = truncate(timestamp);
-      // TimeClip returns mathematical zero as +0, including for negative
-      // zero and negative fractional milliseconds.
-      if (timestamp === 0) timestamp = 0;
-    }
+    timestamp = timeClip(timestamp);
     setDateRecord(this, timestamp);
   }
   // Explicitly name the constructor because it is declared inside the
@@ -161,6 +162,16 @@ var Date = (function () {
   defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
   var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
   var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  var setTimeMethod = ({setTime(value) {
+    'use strict';
+    var receiver = this;
+    // Require the private Date brand before coercing value; coercion may
+    // re-enter this Date or otherwise have observable side effects.
+    thisTimeValue(receiver);
+    var timestamp = timeClip(+value);
+    updateDateRecord(receiver, timestamp);
+    return timestamp;
+  }}).setTime;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -237,6 +248,7 @@ var Date = (function () {
   var toStringMethod = ({toString() { return formatDateString(thisTimeValue(this), false); }}).toString;
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setTime', {value: setTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});

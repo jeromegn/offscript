@@ -153,6 +153,7 @@
         "Date.prototype Symbol.toPrimitive with generic receiver checks and hint-dependent ordinary conversion",
         "Date.prototype.toJSON with generic receiver coercion, nonfinite handling and dynamic toISOString dispatch",
         "Date local and UTC calendar/time field getters with branded receivers and UTC timezone semantics",
+        "Date.prototype.setTime with ordered coercion, shared TimeClip and in-place private record updates",
         "Date.parse standardized date-time strings, expanded years, ordered ToString and UTC-offset handling",
         "URI encode and decode globals with UTF-8 validation, surrogate rejection and reserved-escape preservation",
         "String.prototype.toUpperCase with Unicode 17 default mappings, expansions and UTF-16 preservation",

@@ -43,7 +43,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             StructField {
                 name: Some("$time_value".into()),
                 ty: T::r#ref("$Number"),
-                mutable: false,
+                mutable: true,
             },
             StructField {
                 name: Some("$brand_tag".into()),
@@ -120,6 +120,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "date_record_get",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $DateRecord) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) struct.get $DateRecord $time_value return end end ref.null any",
+        ),
+        (
+            "date_record_update",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) local.get $a1 ref.cast (ref $Number) struct.set $DateRecord $time_value ref.null any",
         ),
         // The helper clears inferred names, denies construction, and records
         // lazy resolving-function metadata without a prototype property.
