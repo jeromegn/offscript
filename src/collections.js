@@ -250,6 +250,55 @@ Set.prototype.intersection = ({intersection(other) {
   return result;
 }}).intersection;
 
+Set.prototype.symmetricDifference = ({symmetricDifference(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.symmetricDifference requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+
+  // GetIteratorFromMethod runs before the SetData copy. keys() and the
+  // iterator's next getter may mutate the receiver, so snapshot after both.
+  var iterator = __es.call0(otherKeys,other);
+  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
+  var next = iterator.next;
+  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
+
+  var resultState = __fsCollectionFreshState(1);
+  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
+  for (var i=0;i<sourceLength;i++) {
+    var node = sourceEntries[i];
+    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
+  }
+
+  // SetDataHas queries the live receiver on every key, while membership in
+  // resultState reflects the snapshot plus earlier iterator values.
+  while (true) {
+    var step = __es.call0(next,iterator);
+    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
+    if (step.done) {
+      var result = __fsCollectionObjectCreate(__fsSetPrototype);
+      __fsCollectionBind(result,resultState);
+      return result;
+    }
+    var value = step.value;
+    if (value === 0) value = 0;
+    var hash = __fsCollectionHash(value);
+    // Delete and Put already perform their own membership check. Both are
+    // no-ops for a missing deletion or a duplicate insertion, respectively.
+    if (__fsCollectionFind(thisState,value,hash) !== undefined) {
+      __fsCollectionDelete(resultState,value);
+    } else {
+      __fsCollectionPut(resultState,value,value);
+    }
+  }
+}}).symmetricDifference;
+
 Set.prototype.isSubsetOf = ({isSubsetOf(other) {
   var thisState = __fsCollection(this,1);
   if (!__fsObject(other)) throw new TypeError('Set.prototype.isSubsetOf requires an object argument');
@@ -353,4 +402,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','isSubsetOf','isSupersetOf','isDisjointFrom']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);

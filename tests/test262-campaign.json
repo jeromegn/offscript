@@ -226,7 +226,8 @@
         "Set.intersection canonicalizes negative zero returned by set-like iterators",
         "Array.findLast/findLastIndex callback validation, metadata and captured receiver invocation",
         "Set.isSupersetOf with live set-like keys and IteratorClose on early mismatch",
-        "Set.union with set-like iterator protocol, receiver snapshot timing and single-pass hash insertion"
+        "Set.union with set-like iterator protocol, receiver snapshot timing and single-pass hash insertion",
+        "Set.symmetricDifference with receiver snapshots and live membership after set-like iterator setup"
       ],
       "remaining": [
         "large sparse lengths, full indexed descriptor coherence and remaining ArraySetLength semantics",

@@ -14851,7 +14851,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "451f934bcc17acef554e6c47667ae21f5661d86f",
     "source_commit": "e53e46ca069cc2344cc3d448a58fde7dfdf71110"
   },
   {
@@ -14882,6 +14882,66 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 3,
+    "introducing_commit": "451f934bcc17acef554e6c47667ae21f5661d86f",
+    "source_commit": "451f934bcc17acef554e6c47667ae21f5661d86f"
+  },
+  {
+    "id": "31eb89e61b296c18dc0f9d2ce1a8c469e853d3766055b922a5de4d432073e86d",
+    "label": "Set.symmetricDifference baseline",
+    "reference_only": false,
+    "source_revision": "451f934bcc17acef554e6c47667ae21f5661d86f",
+    "recorded_utc": "2026-10-28T00:40:06.650834+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "88c77aeedd999fb1519f73ffeaf01f6c19a1742526c4266249cff85a181899ce",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-symdiff-baseline",
+    "binary_sha256": "672c7de68656c0e1c46150cbecefa1e576d14005a155f084847eba23b42e4add",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "runtime-failure": 46,
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 46
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": null,
+    "source_commit": "451f934bcc17acef554e6c47667ae21f5661d86f"
+  },
+  {
+    "id": "97d59c2d35c3611fbc344a186c46926d93d3fd754581a8e779f38356d8d98f64",
+    "label": "Set.symmetricDifference",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:40:09.490832+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "88c77aeedd999fb1519f73ffeaf01f6c19a1742526c4266249cff85a181899ce",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-symdiff-after",
+    "binary_sha256": "4079af18ed420f21b2787f019323802d1dc86c40f7a8bfac4115294c6ebcd863",
+    "result_integrity": "sha256",
+    "files": 28,
+    "variants": 56,
+    "statuses": {
+      "pass": 56
+    },
+    "positive": {
+      "pass": 56
+    },
+    "files_all_variants_pass": 28,
     "introducing_commit": null,
     "source_commit": null
   }
