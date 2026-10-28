@@ -11392,9 +11392,11 @@ pub fn generate_module() -> WatModule {
 
         // Generator functions are non-constructible but retain an own writable
         // prototype object, whose instances inherit from %GeneratorPrototype%.
-        // Bit 7 is reserved for this internal function kind.
+        // Bit 30 is reserved for this internal function kind. Lazy arities
+        // occupy only bits 6..29; keeping this marker out of that field lets
+        // every common arity preserve generator invocation semantics.
         fn fs_generator_function(function: Function) -> Function {
-            function.builtin = function.builtin | 2 | 128;
+            function.builtin = function.builtin | 2 | (1 << 30);
             function.own_prototype = generator_function_prototype;
             return function;
         }
@@ -11592,11 +11594,12 @@ pub fn generate_module() -> WatModule {
 
         // Store common arities in the existing function flags so ordinary
         // closures allocate nothing until their properties are observed.
-        // Bit 5 marks packed arity; bits 6..30 carry its nonnegative value.
-        // The rare larger arity uses a property map and bit 6 as a deferred
-        // prototype marker, with bit 5 clear to disambiguate the encoding.
+        // Bit 5 marks packed arity; bits 6..29 carry its nonnegative value.
+        // Bit 30 is reserved for generator functions. The rare larger arity
+        // uses a property map and bit 6 as a deferred prototype marker, with
+        // bit 5 clear to disambiguate the encoding.
         fn fs_function_with_length(function: Function, length: i32) -> Function {
-            if length <= 33554431 {
+            if length <= 16777215 {
                 function.builtin = function.builtin | 32 | (length << 6);
             } else {
                 let properties: PropertyMap = create_propertymap();
@@ -11636,7 +11639,7 @@ pub fn generate_module() -> WatModule {
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
-                    let length: i32 = (function.builtin >> 6) & 33554431;
+                    let length: i32 = (function.builtin >> 6) & 16777215;
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 4 != 0 {
                     propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
@@ -11644,7 +11647,7 @@ pub fn generate_module() -> WatModule {
                 let function_name: anyref = new_static_string(data!(""), 0);
                 if !ref_test!(lazy_name, null) { function_name = lazy_name; }
                 propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
-                if function.builtin & 128 != 0 {
+                if function.builtin & (1 << 30) != 0 {
                     let prototype: Object = create_object();
                     prototype.own_prototype = generator_prototype as Object;
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
@@ -11659,12 +11662,17 @@ pub fn generate_module() -> WatModule {
             if function.builtin & 32 == 0 && function.builtin & 64 != 0 {
                 function.builtin = function.builtin & -65;
                 if function.builtin & 8 == 0 {
-                    let prototype: Object = create_object();
                     let properties: PropertyMap = function.properties as PropertyMap;
-                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
-                    let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
-                    if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
-                    propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                    let prototype: Object = create_object();
+                    if function.builtin & (1 << 30) != 0 {
+                        prototype.own_prototype = generator_prototype as Object;
+                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                    } else {
+                        propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                        let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                        if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
+                        propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                    }
                 }
             }
             return function.properties as PropertyMap;
@@ -14898,7 +14906,7 @@ pub fn generate_module() -> WatModule {
             let current_this: anyref = this;
             let previous_home_object: anyref = current_home_object;
             let previous_generator_function: Nullable<Function> = null;
-            let is_generator_function: i32 = function.builtin & 128 != 0;
+            let is_generator_function: i32 = function.builtin & (1 << 30) != 0;
             current_home_object = function.home_object;
             if is_generator_function {
                 previous_generator_function = current_generator_function;

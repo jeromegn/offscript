@@ -17437,7 +17437,7 @@
       "runtime-failure": 20
     },
     "files_all_variants_pass": 6,
-    "introducing_commit": null,
+    "introducing_commit": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d",
     "source_commit": "e9b1da384b0e22d90b5eb8365896c3099bcce150"
   },
   {
@@ -17466,6 +17466,66 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
+    "introducing_commit": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d",
+    "source_commit": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d"
+  },
+  {
+    "id": "3e80e40e478b1683a2d20fdce47556d9dcee64e791643c49ac4791f55d903ce9",
+    "label": "Generator identity and arity baseline",
+    "reference_only": false,
+    "source_revision": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d",
+    "recorded_utc": "2026-10-28T05:12:43.082828+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3b9cc8b720a06312be587858e74a482e5d61bd0bd442138bd1b7c551c7cfa5ea",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-flag-2afa-before",
+    "binary_sha256": "99442d9f5787480c48fb1b33f5287e51d5cd1b9b5d63a919168666b0a00babe8",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "runtime-failure": 4,
+      "pass": 6
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d"
+  },
+  {
+    "id": "7ac2d0d4cd95d8c0f613bb60371653fc08a0f27041ce4aeffcedbbdbb9aba71a",
+    "label": "Disjoint generator and arity flags",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:12:45.819558+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "3b9cc8b720a06312be587858e74a482e5d61bd0bd442138bd1b7c551c7cfa5ea",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-flag-2afa-after",
+    "binary_sha256": "eb3400ea0dc9fd13646a00862adaf826839a469f1a249c6ea99f60cde6769266",
+    "result_integrity": "sha256",
+    "files": 5,
+    "variants": 10,
+    "statuses": {
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10
+    },
+    "files_all_variants_pass": 5,
     "introducing_commit": null,
     "source_commit": null
   }
