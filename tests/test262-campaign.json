@@ -103,6 +103,8 @@
         "nonconstructible ordinary object and class methods and accessors",
         "tagged-template site identity with frozen raw/cooked arrays and source-unit/REPL isolation",
         "computed class methods and accessors use string or symbol property keys and non-enumerable own descriptors",
+        "super property references use method home objects, receiver-aware reads and writes, computed-key ordering and async continuation capture",
+        "object literal __proto__ setter uses object or null prototype without creating a property",
         "identifier assignment named evaluation and class static initialization ordering with lazy function names",
         "variable, destructuring and object-literal name inference with lazy method and accessor names",
         "identifier parameter-default function and class name inference",
@@ -128,7 +130,7 @@
         "functions, classes, grammar and lowering from roadmap",
         "constructibility and prototype reflection for proxies and classes; class computed fields and full class definition ordering",
         "cleanup of partial object spread roots on caught exceptions in suspending functions",
-        "remaining super-computed assignment targets and full generator return/throw support"
+        "remaining super reference and class initialization edge cases, and full generator return/throw support"
       ]
     },
     "03-scalars": {

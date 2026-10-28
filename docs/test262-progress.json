@@ -16273,7 +16273,7 @@
       "pass": 4
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "cbb1f9c3471c8573c4cc5c2819a58bb348b73403",
     "source_commit": "e0e38cd79413e1063aa06ad44bf42edefdeebb25"
   },
   {
@@ -16302,6 +16302,64 @@
       "pass": 6
     },
     "files_all_variants_pass": 3,
+    "introducing_commit": "cbb1f9c3471c8573c4cc5c2819a58bb348b73403",
+    "source_commit": "cbb1f9c3471c8573c4cc5c2819a58bb348b73403"
+  },
+  {
+    "id": "c9f92fb9d7cde883e00761ebdf0c33d37a7b1b7077621dac08c2d1ee5accfa42",
+    "label": "Super reference baseline",
+    "reference_only": false,
+    "source_revision": "cbb1f9c3471c8573c4cc5c2819a58bb348b73403",
+    "recorded_utc": "2026-10-28T03:15:31.944565+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2d4a2ba9443cd3907725b55e3f048079468a2745f3f795c26b1d58559029e7eb",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-super-before-v2",
+    "binary_sha256": "a13d48194098d265aaa24a6bd8903086230af35d04dbc45cb4d3cab6e0b2bdb0",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "compiler-crash": 8
+    },
+    "positive": {
+      "compiler-crash": 8
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "cbb1f9c3471c8573c4cc5c2819a58bb348b73403"
+  },
+  {
+    "id": "cf5ae2bc83791f6a3fe45ff76a61329ebd2a94d2d2edaa9f429e86cd0e85f483",
+    "label": "Super home-object references",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T03:15:34.507123+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2d4a2ba9443cd3907725b55e3f048079468a2745f3f795c26b1d58559029e7eb",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-super-v3-after",
+    "binary_sha256": "6e6b1cb583a8a6f952c68e7f6735637e26733c78c8c53462693e9aabaab937f0",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 8
+    },
+    "positive": {
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
     "introducing_commit": null,
     "source_commit": null
   }

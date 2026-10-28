@@ -677,10 +677,10 @@ impl WasmTranslator {
                 PropertyAccessField::Const(sym) => {
                     let offset = self.add_symbol(*sym);
                     vec![
-                        W::local_get("$this"), W::call("$get_super"), W::local_set(&base),
+                        W::call("$get_super"), W::local_set(&base),
                         ..assign, W::local_set(&value),
-                        W::local_get(&base), W::i32_const(offset), W::local_get(&value),
-                        W::call("$set_property_value"),
+                        W::local_get(&base), W::i32_const(offset), W::local_get("$this"),
+                        W::local_get(&value), W::call("$fs_set_named_super_property"),
                         W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
                     ]
                 }
@@ -2161,26 +2161,67 @@ impl WasmTranslator {
                     let offset = self.add_symbol(*sym);
                     if let Some(assign_instructions) = assign {
                         vec![
-                            W::local_get("$this"),
                             W::call("$get_super"),
                             W::I32Const(offset),
+                            W::local_get("$this"),
                             ..assign_instructions,
-                            W::call("$set_property_value"),
+                            W::call("$fs_set_named_super_property"),
                         ]
                     } else {
                         vec![
-                            W::local_get("$this"),
                             W::call("$get_super"),
-                            W::I32Const(offset),
-                            W::call("$get_property"),
+                            W::i32_const(offset),
                             W::local_get("$this"),
-                            W::call("$get_value_of_property"),
+                            W::call("$fs_get_named_property_with_receiver"),
                         ]
                     }
                 }
                 PropertyAccessField::Expr(expression) => {
-                    println!("PropertyAccessField: {expression:?}");
-                    todo!();
+                    let receiver = self
+                        .current_function()
+                        .add_local("$super_receiver", WasmType::Anyref);
+                    let base = self
+                        .current_function()
+                        .add_local("$super_base", WasmType::Anyref);
+                    let key = self
+                        .current_function()
+                        .add_local("$super_key", WasmType::Anyref);
+                    let mut instructions = vec![
+                        W::local_get("$this"),
+                        W::local_tee(&receiver),
+                        ..self.translate_expression(expression, true),
+                        W::local_set(&key),
+                        W::call("$get_super"),
+                        W::local_set(&base),
+                    ];
+                    if let Some(assign_instructions) = assign {
+                        let value = self
+                            .current_function()
+                            .add_local("$super_value", WasmType::Anyref);
+                        instructions.extend(assign_instructions);
+                        instructions.extend([
+                            W::local_set(&value),
+                            W::local_get(&key),
+                            W::call("$ToPropertyKey"),
+                            W::local_set(&key),
+                            W::local_get(&base),
+                            W::local_get(&key),
+                            W::local_get(&receiver),
+                            W::local_get(&value),
+                            W::call("$fs_set_super_property"),
+                        ]);
+                    } else {
+                        instructions.extend([
+                            W::local_get(&key),
+                            W::call("$ToPropertyKey"),
+                            W::local_set(&key),
+                            W::local_get(&base),
+                            W::local_get(&key),
+                            W::local_get(&receiver),
+                            W::call("$fs_get_property_with_receiver"),
+                        ]);
+                    }
+                    instructions
                 }
             },
         }
@@ -2201,6 +2242,8 @@ impl WasmTranslator {
         };
         vec![
             ..self.translate_async_function(f.name(), f.parameters(), f.body(), false),
+            W::global_get("$current_home_object"),
+            W::call("$fs_set_function_execution_context"),
             ..bind_instructions,
             W::call("$fs_nonconstructible_without_prototype"),
         ]
@@ -2466,6 +2509,10 @@ impl WasmTranslator {
         inferred_name: Option<&str>,
         inferred_name_local: Option<&str>,
     ) -> InstructionsList {
+        // Class definitions, including constructors and methods, are strict
+        // code regardless of the surrounding script's strictness.
+        let enclosing_strict = self.strict;
+        self.strict = true;
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
         let (mut constructor_instructions, constructor_function_name) = if let Some(constructor) =
             constructor
@@ -2606,6 +2653,17 @@ impl WasmTranslator {
             ]);
         }
 
+        // The class constructor's home object is its instance prototype. This
+        // also gives instance field initializers the correct lexical `super`
+        // base when they execute during construction.
+        constructor_instructions.extend([
+            W::local_get(&constructor_local),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::local_get(&prototype_local),
+            W::call("$fs_set_function_home_object"),
+            W::drop(),
+        ]);
+
         // NamedEvaluation of a class expression must set the constructor name
         // before static field initializers observe `this.name`. Static fields
         // run later in this same instruction stream and may redefine it.
@@ -2739,7 +2797,7 @@ impl WasmTranslator {
                                 target_instruction,
                                 W::i32_const(self.private_field_offset(offset)),
                                 ..function_instructions,
-                                W::call("$set_property_value"),
+                                W::call("$fs_define_class_private_method"),
                             ]
                         }
                     };
@@ -3002,7 +3060,27 @@ impl WasmTranslator {
             ]);
         }
 
-        constructor_instructions.append(&mut static_initialization_instructions);
+        if !static_initialization_instructions.is_empty() {
+            let previous_home_object = self
+                .current_function()
+                .add_local("$previous_class_home_object", WasmType::Anyref);
+            let cleanup = vec![
+                W::local_get(&previous_home_object),
+                W::global_set("$current_home_object"),
+            ];
+            let initialization = vec![
+                W::global_get("$current_home_object"),
+                W::local_set(&previous_home_object),
+                W::local_get(&constructor_local),
+                W::global_set("$current_home_object"),
+                ..static_initialization_instructions,
+            ];
+            constructor_instructions.extend(finally::lower(
+                self.current_function(),
+                initialization,
+                cleanup,
+            ));
+        }
 
         if will_use_return {
             constructor_instructions.push(W::local_get(&constructor_local));
@@ -3010,7 +3088,7 @@ impl WasmTranslator {
             debug_assert!(name.is_some(), "class declaration without a name");
         }
 
-        if let Some(name_offset) = class_name_binding {
+        let result = if let Some(name_offset) = class_name_binding {
             let outer_scope = self
                 .current_function()
                 .add_local("$outer-class-name-scope", WasmType::r#ref("$Scope"));
@@ -3055,7 +3133,9 @@ impl WasmTranslator {
             result
         } else {
             constructor_instructions
-        }
+        };
+        self.strict = enclosing_strict;
+        result
     }
 
     fn translate_tagged_template(&mut self, template: &TaggedTemplate) -> InstructionsList {
@@ -3414,8 +3494,12 @@ impl WasmTranslator {
         let temp = self.current_function().add_local("$temp", WasmType::Anyref);
         let mut spread_scratch = Vec::new();
 
+        let property_capacity = object_literal.properties().iter().filter(|property| {
+            !matches!(**property,
+                PropertyDefinition::Property(PropertyName::Literal(Sym::__PROTO__), _))
+        }).count();
         instructions.push(W::i32_const(
-            i32::try_from(object_literal.properties().len()).expect("too many literal properties"),
+            i32::try_from(property_capacity).expect("too many literal properties"),
         ));
         instructions.push(W::call("$create_object_literal"));
         instructions.push(W::local_set(&new_instance));
@@ -3444,13 +3528,22 @@ impl WasmTranslator {
                         } else {
                             self.translate_named_evaluation(expression, &name)
                         };
-                        result.append(&mut vec![
-                            W::local_set(&temp),
-                            ..target_get(),
-                            W::i32_const(offset),
-                            W::local_get(&temp),
-                            W::call("$fs_define_literal_named"),
-                        ]);
+                        if *sym == Sym::__PROTO__ {
+                            result.extend(vec![
+                                W::local_set(&temp),
+                                ..target_get(),
+                                W::local_get(&temp),
+                                W::call("$fs_set_literal_prototype"),
+                            ]);
+                        } else {
+                            result.extend(vec![
+                                W::local_set(&temp),
+                                ..target_get(),
+                                W::i32_const(offset),
+                                W::local_get(&temp),
+                                W::call("$fs_define_literal_named"),
+                            ]);
+                        }
                         if has_object_spread { result.extend([W::ref_null_any(), W::local_set(&temp)]); }
                         result
                     }
@@ -3820,6 +3913,8 @@ impl WasmTranslator {
                 false,
                 false,
             ),
+            W::global_get("$current_home_object"),
+            W::call("$fs_set_function_execution_context"),
             ..bind_instructions,
             W::call("$fs_nonconstructible_without_prototype"),
         ]
@@ -3840,7 +3935,7 @@ impl WasmTranslator {
             UpdateTarget::PropertyAccess(access) => AssignTarget::Access(access.clone()),
         };
         let (prefix, fetch_instructions, save_instructions) =
-            self.assignment_reference(&target, &var);
+            self.assignment_reference(&target, &var, true);
 
         let instruction = match update.op() {
             UpdateOp::IncrementPost => W::call("$increment_number"),
@@ -3875,7 +3970,7 @@ impl WasmTranslator {
     // Resolve a reference before evaluating the RHS. In particular, x[i] =
     // f(++i) must write the original index, and compound assignments must not
     // evaluate their receiver/index twice.
-    fn assignment_reference(&mut self, target: &AssignTarget, value: &str)
+    fn assignment_reference(&mut self, target: &AssignTarget, value: &str, will_read: bool)
         -> (InstructionsList, InstructionsList, InstructionsList)
     {
         use boa_ast::expression::access::PropertyAccessField;
@@ -3909,6 +4004,80 @@ impl WasmTranslator {
                     }
                 }
             }
+            AssignTarget::Access(PropertyAccess::Super(access)) => {
+                let receiver = self
+                    .current_function()
+                    .add_local("$super_receiver", WasmType::Anyref);
+                let base = self
+                    .current_function()
+                    .add_local("$super_base", WasmType::Anyref);
+                let mut prefix = vec![
+                    W::local_get("$this"),
+                    W::local_tee(&receiver),
+                ];
+                match access.field() {
+                    PropertyAccessField::Const(symbol) => {
+                        let key = self.add_symbol(*symbol);
+                        prefix.extend([
+                            W::call("$get_super"),
+                            W::local_set(&base),
+                        ]);
+                        (
+                            prefix,
+                            vec![
+                                W::local_get(&base),
+                                W::i32_const(key),
+                                W::local_get(&receiver),
+                                W::call("$fs_get_named_property_with_receiver"),
+                            ],
+                            vec![
+                                W::local_get(&base),
+                                W::i32_const(key),
+                                W::local_get(&receiver),
+                                W::local_get(value),
+                                W::call("$fs_set_named_super_property"),
+                            ],
+                        )
+                    }
+                    PropertyAccessField::Expr(expression) => {
+                        let key = self
+                            .current_function()
+                            .add_local("$super_key", WasmType::Anyref);
+                        prefix.extend(self.translate_expression(expression, true));
+                        prefix.extend([
+                            W::local_set(&key),
+                            W::call("$get_super"),
+                            W::local_set(&base),
+                        ]);
+                        if will_read {
+                            prefix.extend([
+                                W::local_get(&key),
+                                W::call("$ToPropertyKey"),
+                                W::local_set(&key),
+                            ]);
+                        }
+                        let mut write = vec![W::local_get(&base), W::local_get(&key)];
+                        if !will_read {
+                            write.push(W::call("$ToPropertyKey"));
+                        }
+                        write.extend([
+                            W::local_get(&receiver),
+                            W::local_get(value),
+                            W::call("$fs_set_super_property"),
+                        ]);
+                        (
+                            prefix,
+                            vec![
+                                W::local_get(&base),
+                                W::local_get(&key),
+                                W::local_get(&receiver),
+                                W::call("$fs_get_property_with_receiver"),
+                            ],
+                            write,
+                        )
+                    }
+                }
+            }
             AssignTarget::Access(access) => (vec![], self.translate_property_access(access, None),
                 self.translate_property_access(access, Some(vec![W::local_get(value)]))),
             AssignTarget::Pattern(_) => unreachable!(),
@@ -3924,7 +4093,9 @@ impl WasmTranslator {
             result.push(W::local_set(&value));
             result.extend(self.translate_pattern(vec![W::local_get(&value)], vec![W::ref_null_any()], pattern, None));
         } else {
-            let (prefix, read, write) = self.assignment_reference(assign.lhs(), &value);
+            let will_read = !matches!(assign.op(), AssignOp::Assign);
+            let (prefix, read, write) =
+                self.assignment_reference(assign.lhs(), &value, will_read);
             result = prefix;
             if matches!(assign.op(), AssignOp::Assign) {
                 result.extend(self.translate_assignment_rhs(assign.lhs(), assign.rhs()));

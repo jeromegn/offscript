@@ -654,6 +654,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 W::local_get("$state"),
                 // this will be the callback function
                 W::call("$new_function"),
+                W::global_get("$current_home_object"),
+                W::call("$fs_set_function_execution_context"),
                 W::return_call("$resolve_custom_generator_callback"),
             ]);
 
@@ -878,6 +880,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 W::local_get("$state"),
                 // this will be the callback function
                 W::call("$new_function"),
+                W::global_get("$current_home_object"),
+                W::call("$fs_set_function_execution_context"),
                 W::local_get(&yield_arg_local),
                 W::return_call("$return_custom_generator_callback"),
             ]);
@@ -1093,6 +1097,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 W::local_get("$state"),
                 // this will be the callback function
                 W::call("$new_function"),
+                W::global_get("$current_home_object"),
+                W::call("$fs_set_function_execution_context"),
                 W::local_get(&thenable_obj_local),
                 W::return_call("$push_thenable"),
             ]);

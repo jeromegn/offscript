@@ -50,6 +50,7 @@ pub fn generate_module() -> WatModule {
         static PROPERTY_ANY: i32   = 0b11111111;
 
         static mut global_strict_mode: i32 = 0;
+        static mut current_home_object: anyref = null;
 
 
         type I32Array = [mut i32];
@@ -188,6 +189,7 @@ pub fn generate_module() -> WatModule {
             scope: mut Scope,
             func: mut JSFunc,
             this: mut anyref,
+            home_object: mut anyref,
             // null, a PropertyMap, or a lazy function-name string. The
             // existing slot carries names until property reflection/mutation
             // needs a full map.
@@ -4184,7 +4186,7 @@ pub fn generate_module() -> WatModule {
             // Walk the target's prototype chain. Dense array elements do not
             // have Property objects; check them without materializing one.
             let current: anyref = target;
-            let descriptor: Nullable<Property> = null;
+            let mut descriptor: Nullable<Property> = null;
             let found: i32 = 0;
             while !ref_test!(current, null) && !found {
                 if symbol { descriptor = get_own_property_sym(current, key as Symbol); }
@@ -4274,11 +4276,8 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
-        fn get_super(this: anyref) -> anyref {
-            let constructor: anyref = get_property_value(this, data!("constructor"));
-            let own_prototype: anyref = get_own_prototype(constructor);
-            let prototype: anyref = get_property_value(own_prototype, data!("prototype"));
-            return prototype;
+        fn get_super() -> anyref {
+            return get_own_prototype(current_home_object);
         }
 
         fn is_primitive(value: anyref) -> i32 {
@@ -10722,6 +10721,14 @@ pub fn generate_module() -> WatModule {
         // Object literal properties are created as own properties; unlike
         // assignment they do not invoke inherited setters. The compiler has
         // already performed ToPropertyKey before evaluating the value.
+        // The noncomputed `__proto__: value` form is handled separately by
+        // the parser/compiler as the literal's prototype setter.
+        fn fs_set_literal_prototype(target: Object, prototype: anyref) {
+            if is_null(prototype) || is_object(prototype) {
+                target.own_prototype = prototype;
+            }
+        }
+
         fn fs_define_literal_named(target: Object, key: i32, value: anyref) {
             if fs_compact_store(target.properties, key, value) { return; }
             set_property(target, key, create_property(value));
@@ -10754,6 +10761,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_define_literal_method(target: Object, key: anyref, callable: Function) {
             fs_literal_function_name(callable, key, 0);
+            callable.home_object = target;
             fs_define_literal_property(target, key, callable);
         }
 
@@ -10771,6 +10779,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
             fs_literal_function_name(callable, key, 0);
+            callable.home_object = target;
             let property: Property = Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
             else { set_property_str(target, key, property); }
@@ -10781,6 +10790,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_accessor(target: anyref, key: anyref, callable: Function, is_set: i32, enumerable: i32) {
+            callable.home_object = target;
             if is_set { fs_literal_function_name(callable, key, 2); }
             else { fs_literal_function_name(callable, key, 1); }
             let flags: i32 = PROPERTY_CONFIGURABLE | PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
@@ -11178,6 +11188,7 @@ pub fn generate_module() -> WatModule {
                 scope: scope,
                 func: function,
                 this: this,
+                home_object: null,
                 properties: null,
                 own_prototype: global_function_prototype,
                 builtin: 0,
@@ -11311,6 +11322,25 @@ pub fn generate_module() -> WatModule {
 
         fn fs_define_class_method_named(target: anyref, name: i32, callable: Function) {
             fs_define_class_method(target, offset_to_string(name), callable);
+        }
+
+        fn fs_define_class_private_method(target: anyref, name: i32, callable: Function) {
+            callable.home_object = target;
+            set_property_value(target, name, callable);
+        }
+
+        fn fs_set_function_home_object(callable: Function, home_object: anyref) -> Function {
+            callable.home_object = home_object;
+            return callable;
+        }
+
+        fn fs_set_function_execution_context(callable: Function, home_object: anyref) -> Function {
+            callable.home_object = home_object;
+            // Generated lexical and suspension callbacks execute the source
+            // function's body. Preserve its strict receiver semantics as
+            // well as its [[HomeObject]] when they are invoked later.
+            callable.strict = global_strict_mode;
+            return callable;
         }
 
         fn fs_define_class_accessor_named(target: anyref, name: i32, callable: Function, is_set: i32) {
@@ -12636,6 +12666,114 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // `super[key]` looks up on the home object's prototype but invokes an
+        // accessor with the current method receiver. Keep that receiver
+        // separate from the lookup base, including for symbol keys.
+        fn fs_get_property_with_receiver(target: anyref, key: anyref, receiver: anyref) -> anyref {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
+            }
+            if ref_test!(key, Symbol) {
+                let mut current: anyref = target;
+                while !ref_test!(current, null) {
+                    let property: Nullable<Property> = get_own_property_sym(current, key as Symbol);
+                    if !ref_test!(property, null) { return get_value_of_property(property, receiver); }
+                    current = get_super_lookup_prototype(current);
+                }
+                return null;
+            }
+
+            let name: String = key as String;
+            let offset: i32 = get_data_offset_str(name.data);
+            if offset == 0 { current_string_lookup = name; }
+            // Dense array elements do not have Property records. Walk the
+            // prototype chain explicitly so accessors on later prototypes
+            // still receive the original super receiver.
+            let index: i64 = fs_array_index_key(name);
+            let mut current: anyref = target;
+            while !ref_test!(current, null) {
+                let property: Nullable<Property> = get_own_property(current, offset);
+                if !ref_test!(property, null) { return get_value_of_property(property, receiver); }
+                if index >= (0 as i64) && index < (2147483647 as i64) && ref_test!(current, Array) {
+                    let array: Array = current as Array;
+                    if is_array_element_available(array, index as i32) {
+                        let values: AnyrefArray = array.array;
+                        return values[index as i32];
+                    }
+                }
+                current = get_super_lookup_prototype(current);
+            }
+            return null;
+        }
+
+        fn get_super_lookup_prototype(value: anyref) -> anyref {
+            if ref_test!(value, Array) { return (value as Array).own_prototype; }
+            return get_own_prototype(value);
+        }
+
+        fn fs_get_named_property_with_receiver(target: anyref, offset: i32, receiver: anyref) -> anyref {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
+            }
+            let property: Nullable<Property> = get_property(target, offset);
+            if !ref_test!(property, null) {
+                return get_value_of_property(property, receiver);
+            }
+            return null;
+        }
+
+        fn fs_set_super_property(target: anyref, key: anyref, receiver: anyref, value: anyref) {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set super property with null prototype")));
+            }
+            if !fs_reflect_set(target, key, value, receiver) {
+                fs_assignment_rejected();
+            }
+        }
+
+        fn fs_set_named_super_property(target: anyref, name: i32, receiver: anyref, value: anyref) {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set super property with null prototype")));
+            }
+            if !fs_reflect_set_named(target, name, value, receiver) {
+                fs_assignment_rejected();
+            }
+        }
+
+        fn fs_reflect_set_named(target: anyref, name: i32, value: anyref, receiver: anyref) -> i32 {
+            let mut current: anyref = target;
+            let mut descriptor: Nullable<Property> = null;
+            while !ref_test!(current, null) {
+                descriptor = get_own_property(current, name);
+                if !ref_test!(descriptor, null) { break; }
+                current = get_own_prototype(current);
+            }
+            if !ref_test!(descriptor, null) {
+                let property: Property = descriptor as Property;
+                if ref_test!(property.value, AccessorMethod) {
+                    let setter: Nullable<Function> = (property.value as AccessorMethod).set;
+                    if ref_test!(setter, null) { return 0; }
+                    call_function(setter as Function, receiver, create_arguments_1(value), null);
+                    return 1;
+                }
+                if property.flags & PROPERTY_WRITABLE == 0 { return 0; }
+            }
+
+            if !is_object(receiver) { return 0; }
+            let own: Nullable<Property> = get_own_property(receiver, name);
+            if !ref_test!(own, null) {
+                let property: Property = own as Property;
+                if ref_test!(property.value, AccessorMethod) || property.flags & PROPERTY_WRITABLE == 0 {
+                    return 0;
+                }
+                set_property_value(receiver, name, value);
+                return 1;
+            }
+            if !fs_is_extensible(receiver) { return 0; }
+            set_property(receiver, name, create_property(value));
+            return 1;
+        }
+
         fn get_property_value_str(target: anyref, name: String) -> anyref {
             let offset: i32 = get_data_offset_str(name.data);
             if offset == 0 { current_string_lookup = name; }
@@ -13024,6 +13162,7 @@ pub fn generate_module() -> WatModule {
                     scope: function.scope,
                     func: function.func,
                     this: function.this,
+                    home_object: function.home_object,
                     properties: clone_propertymap(fs_function_properties(function)),
                     own_prototype: function.own_prototype,
                     builtin: function.builtin,
@@ -14322,6 +14461,8 @@ pub fn generate_module() -> WatModule {
 
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
+            let previous_home_object: anyref = current_home_object;
+            current_home_object = function.home_object;
             if function.builtin & (1 << 31) != 0 { current_this = function.this; }
             let js_func: JSFunc = function.func;
             // Builtins perform their own receiver checks. Arrows retain their
@@ -14343,9 +14484,11 @@ pub fn generate_module() -> WatModule {
                 result = js_func(function.scope, current_this, arguments, meta);
             } catch(JSException, exception: anyref) {
                 global_strict_mode = previous_strict;
+                current_home_object = previous_home_object;
                 throw!(JSException, exception);
             }
             global_strict_mode = previous_strict;
+            current_home_object = previous_home_object;
             return result;
         }
 

@@ -108,6 +108,8 @@ fn transform_generator_function(
         // TODO: I'm not sure if this is should be undefined, but for now it seems fine
         W::ref_null_any(),
         W::call("$new_function"),
+        W::global_get("$current_home_object"),
+        W::call("$fs_set_function_execution_context"),
         W::call("$create_async_generator"),
     ];
 

@@ -578,6 +578,8 @@ impl<'a> Compiler<'a> {
             W::ref_func(format!("${name}")),
             W::local_get("$frame"),
             W::call("$new_function"),
+            W::global_get("$current_home_object"),
+            W::call("$fs_set_function_execution_context"),
         ]
     }
     fn callback(&self, name: &str) -> WatFunction {
