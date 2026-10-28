@@ -19357,6 +19357,101 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 222
+    },
+    {
+      "id": "f4d2384b1f3e93e183e817ecf064a19da887aabb71c1fd37675d07ed7266f8c0",
+      "label": "Delete super isolated",
+      "reference_only": false,
+      "source_revision": "15c1ec957a7e188cd23281635e7cc45282804637",
+      "recorded_utc": "2026-10-28T16:07:57.036305+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e8ad4a86b81aa51cb7f346c9bac8703cd9e81b883a9bbae955640b121175393f",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-super-delete-focused-final-onepass",
+      "binary_sha256": "afc65188b1273f507339c4e560bf7f6167c9059d1b83d12836dc3b89e7dd1079",
+      "result_integrity": "sha256",
+      "files": 70,
+      "variants": 104,
+      "statuses": {
+        "pass": 94,
+        "unsupported-compiler": 7,
+        "runtime-failure": 3
+      },
+      "positive": {
+        "pass": 92,
+        "runtime-failure": 3,
+        "unsupported-compiler": 7
+      },
+      "files_all_variants_pass": 63
+    },
+    {
+      "id": "ade01d950bdc4e65589c3d88a1b32712c80a150082bf0adc4e15cf7aca0e60f4",
+      "label": "Delete super combined",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T16:11:07.862300+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b817992f6db21ba319d43f85b55d4d091ec0f2ebb74b7b3d5dc9a0143cdb9db8",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-super-integrated-focused",
+      "binary_sha256": "78356fd018654a11acd91008ce3d1f64df4c4e843e4b10f0c89dc7498a6700df",
+      "result_integrity": "sha256",
+      "files": 3,
+      "variants": 6,
+      "statuses": {
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "f688a232484df422968343261947538de9633a37aa9261cefceb69102c06bec5",
+      "label": "Delete super fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T16:11:07.908647+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-super-integrated-sample-559",
+      "binary_sha256": "78356fd018654a11acd91008ce3d1f64df4c4e843e4b10f0c89dc7498a6700df",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 421,
+        "runtime-failure": 59,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 260,
+        "runtime-crash": 2,
+        "runtime-failure": 59,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 222
     }
   ]
 }

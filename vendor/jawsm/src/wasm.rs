@@ -14218,6 +14218,11 @@ pub fn generate_module() -> WatModule {
             return success as i31ref;
         }
 
+        fn fs_delete_super_reference() -> i31ref {
+            throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Cannot delete a super property")));
+            return 0 as i31ref;
+        }
+
         fn fs_delete_property_value(target: anyref, input_key: anyref) -> i31ref {
             let result: i31ref = fs_delete_property_raw(target, input_key);
             return fs_delete_result(result as i32);

@@ -4449,10 +4449,21 @@ impl WasmTranslator {
                 }
                 instructions.push(W::call("$fs_delete_property_value"));
                 instructions
+            } else if let Expression::PropertyAccess(PropertyAccess::Super(access)) = target {
+                // A SuperReference is never deletable. Evaluate the computed
+                // property expression as part of evaluating the reference,
+                // but do not convert it to a property key or read the base.
+                let mut instructions = Vec::new();
+                if let PropertyAccessField::Expr(expression) = access.field() {
+                    instructions.extend(self.translate_expression(expression, true));
+                    instructions.push(W::Drop);
+                }
+                instructions.push(W::call("$fs_delete_super_reference"));
+                instructions
             } else {
-                // Deleting lexical identifiers and private/super references is
+                // Deleting lexical identifiers and private references is
                 // outside the generic compiler's supported delete forms.
-                assert!(!matches!(target, Expression::Identifier(_) | Expression::PropertyAccess(_)), "unsupported delete reference");
+                assert!(!matches!(target, Expression::Identifier(_) | Expression::PropertyAccess(_)), "unsupported delete reference: {target:?}");
                 let mut instructions = self.translate_expression(target, true);
                 instructions.extend([W::Drop, W::i32_const(1), W::ref_i31()]);
                 instructions
