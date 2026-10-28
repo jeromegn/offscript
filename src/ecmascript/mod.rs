@@ -17,6 +17,7 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("array_from_async.js"),
     include_str!("array_copying.js"),
+    include_str!("uri.js"),
     "\n",
     include_str!("json.js"),
     "\n",

@@ -145,6 +145,7 @@
         "coercing global isNaN/isFinite and non-coercing Number numeric predicates",
         "Date.UTC with ordered coercion, Gregorian calendar normalization, time clipping and specified floating-point evaluation order",
         "Date.parse standardized date-time strings, expanded years, ordered ToString and UTC-offset handling",
+        "URI encode and decode globals with UTF-8 validation, surrogate rejection and reserved-escape preservation",
         "Number IEEE-754 constants with intrinsic property attributes",
         "ordinary Number wrappers use the intrinsic prototype and inherit their constructor",
         "Symbol wrappers inherit the intrinsic constructor without consulting the mutable global binding",
