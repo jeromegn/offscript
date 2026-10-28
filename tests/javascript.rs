@@ -343,6 +343,89 @@ fn javascript_clock_math_and_score_formatting() {
 }
 
 #[test]
+fn javascript_date_has_an_unforgeable_internal_brand() {
+    run_both(
+        r#"
+        function check(value, label) { if (!value) throw new Error("Date brand: " + label); }
+        var date = new Date(1234);
+        check(Object.keys(date).length === 0, "internal time storage is not an own property");
+        check(Date.name === "Date", "Date constructor name");
+        check(Date.length === 7, "Date constructor length");
+        var dateName = Object.getOwnPropertyDescriptor(Date, "name");
+        var dateLength = Object.getOwnPropertyDescriptor(Date, "length");
+        var datePrototype = Object.getOwnPropertyDescriptor(Date, "prototype");
+        check(dateName.value === "Date" && !dateName.writable && !dateName.enumerable && dateName.configurable &&
+          dateLength.value === 7 && !dateLength.writable && !dateLength.enumerable && dateLength.configurable,
+          "Date constructor name and length descriptors");
+        check(datePrototype.value === Date.prototype && !datePrototype.writable &&
+          !datePrototype.enumerable && !datePrototype.configurable && Date.prototype.constructor === Date,
+          "Date constructor prototype descriptor and identity");
+        var nowMethod = Date.now;
+        var nowDescriptor = Object.getOwnPropertyDescriptor(Date, "now");
+        var nowName = Object.getOwnPropertyDescriptor(nowMethod, "name");
+        var nowLength = Object.getOwnPropertyDescriptor(nowMethod, "length");
+        check(nowMethod.name === "now" && nowMethod.length === 0 &&
+          !Object.prototype.hasOwnProperty.call(nowMethod, "prototype") &&
+          nowDescriptor.writable && !nowDescriptor.enumerable && nowDescriptor.configurable,
+          "Date.now metadata, nonconstructibility and descriptor");
+        check(nowName.value === "now" && !nowName.writable && !nowName.enumerable && nowName.configurable &&
+          nowLength.value === 0 && !nowLength.writable && !nowLength.enumerable && nowLength.configurable,
+          "Date.now name and length descriptors");
+        date.__ferroscriptTime = 9;
+        check(date.valueOf() === 1234 && date.getTime() === 1234 && +date === 1234,
+          "a forged public property cannot change the internal time value");
+        function throwsTypeError(fn) {
+          try { fn(); } catch (error) { return error instanceof TypeError; }
+          return false;
+        }
+        check(throwsTypeError(function () { new nowMethod(); }), "Date.now rejects construction");
+        check(Date.prototype.valueOf.name === "valueOf" && Date.prototype.valueOf.length === 0 &&
+          !Object.prototype.hasOwnProperty.call(Date.prototype.valueOf, "prototype"),
+          "valueOf method metadata and nonconstructibility");
+        check(Date.prototype.getTime.name === "getTime" && Date.prototype.getTime.length === 0 &&
+          !Object.prototype.hasOwnProperty.call(Date.prototype.getTime, "prototype"),
+          "getTime method metadata and nonconstructibility");
+        check(throwsTypeError(function () { new Date.prototype.valueOf(); }) &&
+          throwsTypeError(function () { new Date.prototype.getTime(); }),
+          "Date methods reject construction");
+        check(new Date(1234.9).valueOf() === 1234 && new Date(-1234.9).valueOf() === -1234,
+          "Date constructor truncates fractional milliseconds toward zero");
+        check(1 / new Date(-0).valueOf() === Infinity &&
+          1 / new Date(-0.5).valueOf() === Infinity,
+          "TimeClip normalizes zero results to positive zero");
+        check(new Date(8640000000000000).valueOf() === 8640000000000000 &&
+          new Date(-8640000000000000).valueOf() === -8640000000000000,
+          "Date constructor accepts both TimeClip boundaries");
+        check(new Date(Infinity).valueOf() !== new Date(Infinity).valueOf() &&
+          new Date(8640000000000001).valueOf() !== new Date(8640000000000001).valueOf(),
+          "Date constructor clips infinities and out-of-range values to NaN");
+        var forged = Object.create(Date.prototype);
+        forged.__ferroscriptTime = 1234;
+        check(throwsTypeError(function () { Date.prototype.valueOf.call(forged); }),
+          "prototype lookalike has no Date brand");
+        check(throwsTypeError(function () { Date.prototype.getTime.call({__ferroscriptTime: 1234}); }),
+          "plain object has no Date brand");
+        check(throwsTypeError(function () { Date.prototype.valueOf.call(Object(1234)); }) &&
+          throwsTypeError(function () { Date.prototype.valueOf.call(Object(NaN)); }),
+          "boxed Numbers are not Dates despite internal value storage");
+        var invalidDate = new Date(NaN);
+        check(invalidDate.valueOf() !== invalidDate.valueOf() &&
+          Date.prototype.valueOf.call(invalidDate) !== Date.prototype.valueOf.call(invalidDate),
+          "invalid Date remains branded while retaining NaN time value");
+        if (typeof Proxy === "function") {
+          var proxy = new Proxy(date, {});
+          check(throwsTypeError(function () { Date.prototype.valueOf.call(proxy); }),
+            "proxy around a Date is not itself branded");
+        }
+        check(__es.date_record_set === undefined && __es.date_record_get === undefined,
+          "registration helpers are removed before guest code runs");
+        print("Date internal brand ok");
+        "#,
+        "Date internal brand ok\n",
+    );
+}
+
+#[test]
 fn javascript_string_separator_split() {
     run_both(
         r#"

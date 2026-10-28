@@ -8,7 +8,7 @@ pub(crate) use raw::raw;
 
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
-use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+use tarnik_ast::{StructField, WasmType as T, WatFunction, WatInstruction as W};
 
 pub(crate) const SOURCE: &str = concat!(
     include_str!("strings.js"),
@@ -33,6 +33,28 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         "for-await-of is not supported by the shared promise runtime"
     );
     let m = &mut translator.module;
+    // Keep this shape distinct from Number and source-lowerable records. The
+    // nullable Function reference is a GC type no guest closed record can name.
+    m.add_type(
+        "$DateRecord",
+        T::Struct(vec![
+            StructField {
+                name: Some("$time_value".into()),
+                ty: T::r#ref("$Number"),
+                mutable: false,
+            },
+            StructField {
+                name: Some("$brand_tag".into()),
+                ty: T::I32,
+                mutable: false,
+            },
+            StructField {
+                name: Some("$brand_guard".into()),
+                ty: T::ref_null("$Function"),
+                mutable: false,
+            },
+        ]),
+    );
     numbers::install(m);
     strings::install(m);
     json_strings::install(m);
@@ -46,6 +68,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "builtin",
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
+        ),
+        (
+            "date_record_set",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) local.get $a1 ref.cast (ref $Number) i32.const 1146243405 ref.null $Function struct.new $DateRecord struct.set $Object $value ref.null any",
+        ),
+        (
+            "date_record_get",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $DateRecord) if local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $DateRecord) struct.get $DateRecord $time_value return end end ref.null any",
         ),
         // The helper clears inferred names, denies construction, and records
         // lazy resolving-function metadata without a prototype property.

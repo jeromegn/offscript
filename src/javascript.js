@@ -1,15 +1,52 @@
 // Runtime additions for the diagnostic classic-JavaScript compiler.
 // The input script itself is appended without changes.
 function print(value) { console.log(value); }
-function Date(value) {
-  if (arguments.length > 1 || (arguments.length === 1 && typeof value === "string")) {
-    throw new Error("Date calendar construction and parsing are unsupported");
+var Date = (function () {
+  // The host brand helpers are only needed while this private constructor runs.
+  // Remove their temporary namespace entries before guest code can access them.
+  var setDateRecord = __es.date_record_set;
+  var getDateRecord = __es.date_record_get;
+  delete __es.date_record_set;
+  delete __es.date_record_get;
+  var TypeErrorIntrinsic = TypeError;
+  function thisTimeValue(receiver) {
+    var value = getDateRecord(receiver);
+    if (value === undefined) throw new TypeErrorIntrinsic('Date method called on incompatible receiver');
+    return value;
   }
-  this.__ferroscriptTime = arguments.length === 0 ? JAWSM.hostNow() : +value;
-}
-Date.now = JAWSM.hostNow;
-Date.prototype.valueOf = function () { return this.__ferroscriptTime; };
-Date.prototype.getTime = Date.prototype.valueOf;
+  var truncate = Math.trunc;
+  var defineProperty = Object.defineProperty;
+  var hostNow = JAWSM.hostNow;
+  function Date(value) {
+    // The callable Date() form, which returns a formatted date string, is not
+    // implemented yet; only construction is supported by this runtime shim.
+    if (!new.target) throw new TypeErrorIntrinsic('Date constructor requires new');
+    if (arguments.length > 1 || (arguments.length === 1 && typeof value === "string")) {
+      throw new Error("Date calendar construction and parsing are unsupported");
+    }
+    var timestamp = arguments.length === 0 ? hostNow() : +value;
+    if (timestamp !== timestamp || timestamp === Infinity || timestamp === -Infinity ||
+        timestamp < -8640000000000000 || timestamp > 8640000000000000) {
+      timestamp = NaN;
+    } else {
+      timestamp = truncate(timestamp);
+      // TimeClip returns mathematical zero as +0, including for negative
+      // zero and negative fractional milliseconds.
+      if (timestamp === 0) timestamp = 0;
+    }
+    setDateRecord(this, timestamp);
+  }
+  // Explicitly name the constructor because it is declared inside the
+  // private wrapper, and match the built-in constructor's argument count.
+  defineProperty(Date, 'name', {value: 'Date', configurable: true});
+  defineProperty(Date, 'length', {value: 7, configurable: true});
+  defineProperty(Date, 'prototype', {writable: false});
+  var nowMethod = ({now() { return hostNow(); }}).now;
+  defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
+  var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
+  var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
 // Date time range. Keep the calendar arithmetic in JS so this helper does not
 // add a host crossing for each argument or date field.
@@ -167,6 +204,8 @@ Date.prototype.getTime = Date.prototype.valueOf;
   var parse = (value) => parseDateString(value);
   Object.defineProperty(parse, 'name', {value: 'parse', configurable: true});
   Object.defineProperty(Date, 'parse', {value: parse, writable: true, configurable: true});
+})();
+  return Date;
 })();
 Number.prototype.toFixed = function (digits) {
   digits = digits === undefined ? 0 : Math.trunc(+digits);
