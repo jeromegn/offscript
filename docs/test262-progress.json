@@ -14913,7 +14913,7 @@
       "runtime-failure": 46
     },
     "files_all_variants_pass": 5,
-    "introducing_commit": null,
+    "introducing_commit": "180f19a93a10eb0b8724d9304041b1b8340ae8e8",
     "source_commit": "451f934bcc17acef554e6c47667ae21f5661d86f"
   },
   {
@@ -14942,6 +14942,64 @@
       "pass": 56
     },
     "files_all_variants_pass": 28,
+    "introducing_commit": "180f19a93a10eb0b8724d9304041b1b8340ae8e8",
+    "source_commit": "180f19a93a10eb0b8724d9304041b1b8340ae8e8"
+  },
+  {
+    "id": "2c2cca77e4b1e1482533dde05f7f1f8cfe49e1aedaa384ea15ddc8868453a2ed",
+    "label": "Object spread var hoisting baseline",
+    "reference_only": false,
+    "source_revision": "180f19a93a10eb0b8724d9304041b1b8340ae8e8",
+    "recorded_utc": "2026-10-28T00:50:08.571605+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d770ecde0351a0c007cfdfe553d24ee632d4635da2f865ccb0f8e96ddc20781a",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hoist-check-before",
+    "binary_sha256": "4079af18ed420f21b2787f019323802d1dc86c40f7a8bfac4115294c6ebcd863",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 8
+    },
+    "positive": {
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": "180f19a93a10eb0b8724d9304041b1b8340ae8e8"
+  },
+  {
+    "id": "352a989c89cbee2585096c758c1fc8ba466d4cd16b6b31f0d2fa62495e395020",
+    "label": "Object spread var hoisting",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:50:11.275882+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d770ecde0351a0c007cfdfe553d24ee632d4635da2f865ccb0f8e96ddc20781a",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-hoist-check-after",
+    "binary_sha256": "bf240b52f7faf273337fe3fc6beb595d5be8be587de436bf4bdcfd57cc21d4d5",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 8
+    },
+    "positive": {
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
     "introducing_commit": null,
     "source_commit": null
   }

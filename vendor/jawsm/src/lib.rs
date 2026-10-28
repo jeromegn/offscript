@@ -101,6 +101,14 @@ fn expression_contains_spread(expression: &Expression) -> bool {
                 expression.visit_with(self)
             }
         }
+
+        fn visit_property_definition(&mut self, property: &'ast PropertyDefinition) -> ControlFlow<()> {
+            if matches!(property, PropertyDefinition::SpreadObject(_)) {
+                ControlFlow::Break(())
+            } else {
+                property.visit_with(self)
+            }
+        }
     }
 
     matches!(expression.visit_with(&mut FindSpread), ControlFlow::Break(()))
