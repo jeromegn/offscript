@@ -16,6 +16,7 @@ Error.prototype.toString = function () {
   };
 
   const toObject = JAWSM.ToObject;
+  const objectSetPrototypeOf = Object.setPrototypeOf;
   // TODO: in core-js they split string, but I'm not sure why would that be needed
   const IndexedObject = function(arg) { return arg; };
   const lengthOfArrayLike = JAWSM.LengthOfArrayLike;
@@ -96,6 +97,10 @@ Error.prototype.toString = function () {
   const $ArrayBuffer = ArrayBuffer;
   const $species = Symbol.species;
   const call = Function.prototype.call;
+  // A stable generic call helper avoids reading a guest-overridable .call on
+  // each array element when Array.prototype.toLocaleString dispatches.
+  const callFunction = bind(call, call);
+  const arrayJoin = Array.prototype.join;
   const arrayBufferCopyBytes = JAWSM.ArrayBufferCopyBytes;
   const arrayBufferByteLength = bind(
     call,
@@ -286,6 +291,43 @@ Error.prototype.toString = function () {
     value: function(el /* , fromIndex = 0 */) {
       return includes(this, el, arguments.length > 1 ? arguments[1] : undefined);
     }
+  });
+
+  // Without ECMA-402, invoke each non-nullish element's toLocaleString with no
+  // arguments; this runtime chooses comma as its implementation-defined list separator.
+  const arrayToLocaleString = { toLocaleString() {
+    "use strict";
+    var O = toObject(this);
+    var length = lengthOfArrayLike(O);
+    if (length === 0) return '';
+    var chunks = [];
+    objectSetPrototypeOf(chunks, null);
+    var chunkCount = 0;
+    var chunk = '';
+    for (var index = 0; index < length; index++) {
+      if (index > 0) chunk += ',';
+      var element = O[index];
+      if (!isNullOrUndefined(element)) {
+        var method = element.toLocaleString;
+        aCallable(method);
+        chunk += toString(callFunction(method, element));
+      }
+      // Bound repeated string-copy work while avoiding storage proportional to
+      // the input's claimed length. A throwing early getter needs no capacity
+      // reservation for the remaining array-like range.
+      if ((index & 255) === 255) {
+        chunks[chunkCount++] = chunk;
+        chunk = '';
+      }
+    }
+    if (chunk !== '') chunks[chunkCount++] = chunk;
+    // Every full chunk contains at least 255 separator characters, so the
+    // chunk array stays far below its index limit before the output string's
+    // own runtime length limit is reached.
+    return callFunction(arrayJoin, chunks, '');
+  }}.toLocaleString;
+  Object.defineProperty(Array.prototype, "toLocaleString", {
+    writable: true, configurable: true, value: arrayToLocaleString
   });
 
   let findLast = createIterationFromLastMethod(0);

@@ -15093,7 +15093,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 6,
-    "introducing_commit": null,
+    "introducing_commit": "4d8385464e57f0be43383185fa8f80d34b4a0caa",
     "source_commit": "32d946501d33345dc95aa205a8238961223028f5"
   },
   {
@@ -15122,6 +15122,68 @@
       "pass": 18
     },
     "files_all_variants_pass": 9,
+    "introducing_commit": "4d8385464e57f0be43383185fa8f80d34b4a0caa",
+    "source_commit": "4d8385464e57f0be43383185fa8f80d34b4a0caa"
+  },
+  {
+    "id": "293f4a4ae5c7b88dea9a9cf41f7bf28a514485e03db31514e33718f3e1721332",
+    "label": "Array.toLocaleString baseline",
+    "reference_only": false,
+    "source_revision": "4d8385464e57f0be43383185fa8f80d34b4a0caa",
+    "recorded_utc": "2026-10-28T00:59:35.148513+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d8c52d325982350606d303012128f236ead355d7efb9ebbde56c3608b1071d70",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-locale-before",
+    "binary_sha256": "a99ce706e86e2e15b73af3a4372b4cb299303c8b19be9b14a2bc413186ba7092",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 22,
+    "statuses": {
+      "runtime-failure": 16,
+      "pass": 6
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 16
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "4d8385464e57f0be43383185fa8f80d34b4a0caa"
+  },
+  {
+    "id": "f36409212ba60b8d887f30120b896e2a0c447a73b32481ed7f985237f16bf87b",
+    "label": "Array.toLocaleString without Intl",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:59:36.927890+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "d8c52d325982350606d303012128f236ead355d7efb9ebbde56c3608b1071d70",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-locale-after",
+    "binary_sha256": "59191d251a29397726bf85cc1e052b4773b4479096896dab337ee1492434ceda",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 22,
+    "statuses": {
+      "pass": 14,
+      "runtime-failure": 8
+    },
+    "positive": {
+      "pass": 14,
+      "runtime-failure": 8
+    },
+    "files_all_variants_pass": 8,
     "introducing_commit": null,
     "source_commit": null
   }
