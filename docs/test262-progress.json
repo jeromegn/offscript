@@ -22277,7 +22277,7 @@
       "runtime-failure": 42
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "5b764bbeaef0eb66d0e41c7c652020616155ee91",
     "source_commit": "0ada75ec9fb4aa5f032b99ed70f928ed8eeabd75"
   },
   {
@@ -22310,7 +22310,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 19,
-    "introducing_commit": null,
+    "introducing_commit": "5b764bbeaef0eb66d0e41c7c652020616155ee91",
     "source_commit": "b00e2ee43fb59245552a6b3c353b850541345dc2"
   },
   {
@@ -22343,7 +22343,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "5b764bbeaef0eb66d0e41c7c652020616155ee91",
     "source_commit": "0ada75ec9fb4aa5f032b99ed70f928ed8eeabd75"
   },
   {
@@ -22376,7 +22376,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "5b764bbeaef0eb66d0e41c7c652020616155ee91",
     "source_commit": "eccd31004681e9764ccdeef5a9d83f876225cc6d"
   },
   {
@@ -22415,7 +22415,69 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 233,
-    "introducing_commit": null,
+    "introducing_commit": "5b764bbeaef0eb66d0e41c7c652020616155ee91",
     "source_commit": "3a7d6198eebe0a14f40d4f9ee00059ea55ef802d"
+  },
+  {
+    "id": "33e7406335e82c28ed24ab84b0ae07aec97134f716bd9fcd4fcd84abc6facc95",
+    "label": "TypedArray every and some baseline",
+    "reference_only": false,
+    "source_revision": "0ada75ec9fb4aa5f032b99ed70f928ed8eeabd75",
+    "recorded_utc": "2026-10-28T20:50:45.510932+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7eaff56d3df479c192b0c0badcb02f4238c75c1804e0fd481baca8928ccede57",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-every-some-baseline-batched",
+    "binary_sha256": "c3286c70c13976485b10d95fcccd915ab72ac710e81282122049524306440700",
+    "result_integrity": "sha256",
+    "files": 88,
+    "variants": 176,
+    "statuses": {
+      "runtime-failure": 152,
+      "pass": 24
+    },
+    "positive": {
+      "pass": 24,
+      "runtime-failure": 152
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": "0ada75ec9fb4aa5f032b99ed70f928ed8eeabd75"
+  },
+  {
+    "id": "9035c19484701f44524d62596ffd8c157706f0ead414f0c82d5fb0bd822cf746",
+    "label": "TypedArray every and some",
+    "reference_only": false,
+    "source_revision": "9d620869dca024ebe6ee1f4a731543e04963af87",
+    "recorded_utc": "2026-10-28T20:50:45.553414+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7eaff56d3df479c192b0c0badcb02f4238c75c1804e0fd481baca8928ccede57",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-every-some-candidate-batched",
+    "binary_sha256": "7c113e695313a9fc7885dd5c0f50827c90b940fa7fc4877d755e436b487a7c21",
+    "result_integrity": "sha256",
+    "files": 88,
+    "variants": 176,
+    "statuses": {
+      "pass": 164,
+      "runtime-failure": 12
+    },
+    "positive": {
+      "pass": 164,
+      "runtime-failure": 12
+    },
+    "files_all_variants_pass": 82,
+    "introducing_commit": null,
+    "source_commit": "9d620869dca024ebe6ee1f4a731543e04963af87"
   }
 ]

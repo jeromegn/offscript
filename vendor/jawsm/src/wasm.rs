@@ -6951,6 +6951,44 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_typedarray_search(this, arguments, 2);
         }
+        fn fs_typedarray_every_some(this: anyref, arguments: JSArgs, every: i32) -> anyref {
+            // ValidateTypedArray and capture the iteration bound before
+            // checking the callback. Each element read remains live across
+            // callbacks, so shrinking or detaching the buffer yields
+            // undefined for later indices while growth does not extend work.
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
+            let callback_this: anyref = null;
+            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            let index: i32 = 0;
+            while index < length {
+                let value: anyref = fs_uint8array_get_index(view, index as f64);
+                let result: anyref = fs_call_explicit(
+                    callback as Function,
+                    callback_this,
+                    // Do not reuse this vector: arguments may escape, and a
+                    // generator callback can consume its call arguments later.
+                    create_arguments_3(value, new_number(index as f64), this),
+                    null,
+                );
+                let truthy: i32 = is_true(ToBoolean(result));
+                if every != 0 && !truthy { return new_boolean(0); }
+                if every == 0 && truthy { return new_boolean(1); }
+                index += 1;
+            }
+            return new_boolean(every);
+        }
+        fn TypedArray_every(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_every_some(this, arguments, 1);
+        }
+        fn TypedArray_some(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_every_some(this, arguments, 0);
+        }
         fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -7196,8 +7234,10 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("includes"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_includes, null), data!("includes"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("indexOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_indexOf, null), data!("indexOf"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("lastIndexOf"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_lastIndexOf, null), data!("lastIndexOf"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("every"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_every, null), data!("every"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("reduce"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reduce, null), data!("reduce"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("reduceRight"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reduceRight, null), data!("reduceRight"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("some"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_some, null), data!("some"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("reverse"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reverse, null), data!("reverse"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("copyWithin"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_copyWithin, null), data!("copyWithin"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
