@@ -214,7 +214,8 @@
         "Symbol.for, Symbol.keyFor and Symbol.prototype description and primitive conversion",
         "String.fromCharCode builtin metadata, constructor rejection and empty result reuse",
         "String.indexOf native UTF-16 search, ordered conversion and builtin metadata",
-        "BigInt abstract equality with exact Number comparisons and non-throwing StringToBigInt conversion"
+        "BigInt abstract equality with exact Number comparisons and non-throwing StringToBigInt conversion",
+        "BigInt/string relational comparison with non-throwing StringToBigInt and unordered invalid strings"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

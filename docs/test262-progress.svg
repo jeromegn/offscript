@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="73670" viewBox="0 0 1100 73670">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="73930" viewBox="0 0 1100 73930">
 <rect width="100%" height="100%" fill="#101827"/>
 <g font-family="sans-serif" fill="#e5e7eb">
 <text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>
@@ -3262,12 +3262,23 @@
 <path d="M 90 73450 V 73595 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="73599.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="73454.0" font-size="12" text-anchor="end">22</text>
-<circle cx="120.0" cy="73595.0" r="5" fill="#34d399"><title>Date.prototype.setTime baseline: 0/22; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="73595.0" r="5" fill="#34d399"><title>Date.prototype.setTime baseline: 0/22; introducing commit 1eab0cdf28; measured checkpoint</title></circle>
 <text x="120.0" y="73583.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="73620" font-size="12" text-anchor="middle">Date.prototype.setTime baseline</text>
-<circle cx="1000.0" cy="73450.0" r="5" fill="#34d399"><title>Date.prototype.setTime: 22/22; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="73450.0" r="5" fill="#34d399"><title>Date.prototype.setTime: 22/22; introducing commit 1eab0cdf28; measured checkpoint</title></circle>
 <text x="1000.0" y="73438.0" font-size="13" text-anchor="middle">22</text>
 <text x="1000.0" y="73620" font-size="12" text-anchor="middle">Date.prototype.setTime</text>
 <polyline points="120.0,73595.0 1000.0,73450.0" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="35" y="73685" font-size="16">16 variants · structured · timeout 20s</text>
+<path d="M 90 73710 V 73855 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="73859.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="73714.0" font-size="12" text-anchor="end">16</text>
+<circle cx="120.0" cy="73818.75" r="5" fill="#34d399"><title>BigInt/string relational baseline: 4/16; introducing commit working tr; measured checkpoint</title></circle>
+<text x="120.0" y="73806.75" font-size="13" text-anchor="middle">4</text>
+<text x="120.0" y="73880" font-size="12" text-anchor="middle">BigInt/string relational baseline</text>
+<circle cx="1000.0" cy="73710.0" r="5" fill="#34d399"><title>BigInt/string relational comparison: 16/16; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="73698.0" font-size="13" text-anchor="middle">16</text>
+<text x="1000.0" y="73880" font-size="12" text-anchor="middle">BigInt/string relational comparison</text>
+<polyline points="120.0,73818.75 1000.0,73710.0" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

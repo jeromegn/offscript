@@ -16519,26 +16519,20 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_string_from_array("IsLessThan string comparison: this point should be unreachable"));
             }
 
-            if ref_test!(px, BigInt) && ref_test!(py, String) {
-                // TODO: this should be StringToBigInt, and it should be able to return undefined
-                // rather than throw
-                bi = ToBigInt(py);
+            if ref_test!(px, BigInt) && is_string(py) {
+                bi = fs_try_string_to_bigint(py);
                 if ref_test!(bi, null) {
-                    return 0;
+                    return -1;
                 }
-
-                throw!(JSException, create_string_from_array("not implemented: BigInt::lessThan"));
+                return fs_bigint_compare_bigint(px as BigInt, bi as BigInt) < 0;
             }
 
-            if ref_test!(px, String) && ref_test!(py, BigInt) {
-                // TODO: this should be StringToBigInt, and it should be able to return undefined
-                // rather than throw
-                bi = ToBigInt(px);
+            if is_string(px) && ref_test!(py, BigInt) {
+                bi = fs_try_string_to_bigint(px);
                 if ref_test!(bi, null) {
-                    return 0;
+                    return -1;
                 }
-
-                throw!(JSException, create_string_from_array("not implemented: BigInt::lessThan"));
+                return fs_bigint_compare_bigint(bi as BigInt, py as BigInt) < 0;
             }
 
             nx = ToNumeric(px);
