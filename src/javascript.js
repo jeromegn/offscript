@@ -134,6 +134,31 @@ var Date = (function () {
   defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
   var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
   var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  var toPrimitiveMethod = ({[symbolToPrimitive](hint) {
+    'use strict';
+    var receiver = this;
+    if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+      throw new TypeErrorIntrinsic('Date toPrimitive called on non-object');
+    }
+    var preferred = hint;
+    if (preferred !== 'string' && preferred !== 'number' && preferred !== 'default') {
+      throw new TypeErrorIntrinsic('Invalid hint');
+    }
+    var first = preferred === 'number' ? 'valueOf' : 'toString';
+    var second = first === 'toString' ? 'valueOf' : 'toString';
+    var method = receiver[first], result;
+    if (typeof method === 'function') {
+      result = callFunction(method, receiver);
+      if (isPrimitive(result)) return result;
+    }
+    method = receiver[second];
+    if (typeof method === 'function') {
+      result = callFunction(method, receiver);
+      if (isPrimitive(result)) return result;
+    }
+    throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
+  }})[symbolToPrimitive];
+  defineProperty(toPrimitiveMethod, 'name', {value: '[Symbol.toPrimitive]', configurable: true});
   var toISOStringMethod = (function () {
     var floor = Math.floor;
     function two(value) { return value < 10 ? '0' + value : '' + value; }
@@ -170,6 +195,7 @@ var Date = (function () {
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, symbolToPrimitive, {value: toPrimitiveMethod, writable: false, configurable: true});
   defineProperty(Date.prototype, 'toUTCString', {value: toUTCStringMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {

@@ -18508,7 +18508,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "dcd6ea983111e50578c746cbee6e779be7047f54",
     "source_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78"
   },
   {
@@ -18539,8 +18539,8 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "dcd6ea983111e50578c746cbee6e779be7047f54",
+    "source_commit": "dcd6ea983111e50578c746cbee6e779be7047f54"
   },
   {
     "id": "98ccacd555ffcd8a365e01502ca01caa85e01f856c61da0a76ce5f301d56ed8f",
@@ -18568,7 +18568,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "dcd6ea983111e50578c746cbee6e779be7047f54",
     "source_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78"
   },
   {
@@ -18597,6 +18597,95 @@
       "pass": 2
     },
     "files_all_variants_pass": 1,
+    "introducing_commit": "dcd6ea983111e50578c746cbee6e779be7047f54",
+    "source_commit": "dcd6ea983111e50578c746cbee6e779be7047f54"
+  },
+  {
+    "id": "f333b03955f0d575b72f2f9db89647d17cff84d97c71cf01c540e3cc61ad4c8b",
+    "label": "ISO formatting after Date construction",
+    "reference_only": false,
+    "source_revision": "dcd6ea983111e50578c746cbee6e779be7047f54",
+    "recorded_utc": "2026-10-28T06:51:40.523758+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b26bc67c6001f597b8b7684052658196f7def26476147f434b94ac5caf14df3c",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-iso-dcd-after",
+    "binary_sha256": "5f32ec175380ba2c0d38ff8cb4c309335b48ded8425c55a7fc4de376d8a1513a",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
+    "introducing_commit": null,
+    "source_commit": "dcd6ea983111e50578c746cbee6e779be7047f54"
+  },
+  {
+    "id": "226e3877d42c5d70dc65f1d36a5f16dcaf91eff921cade028b69a215a5a38ad4",
+    "label": "Date Symbol.toPrimitive baseline",
+    "reference_only": false,
+    "source_revision": "dcd6ea983111e50578c746cbee6e779be7047f54",
+    "recorded_utc": "2026-10-28T06:54:09.861235+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "fb2c7b7a6529e79a256fa2521ce29516b0b394417d46fa912972932e230686f5",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-primitive-dcd-before",
+    "binary_sha256": "5f32ec175380ba2c0d38ff8cb4c309335b48ded8425c55a7fc4de376d8a1513a",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 6,
+      "runtime-failure": 26
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 26
+    },
+    "files_all_variants_pass": 3,
+    "introducing_commit": null,
+    "source_commit": "dcd6ea983111e50578c746cbee6e779be7047f54"
+  },
+  {
+    "id": "4a17540c22ce1e674ad4874760b747bc98a128c4fe1a300caa832c3061b02966",
+    "label": "Date Symbol.toPrimitive conversion",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T06:54:13.325596+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "fb2c7b7a6529e79a256fa2521ce29516b0b394417d46fa912972932e230686f5",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-primitive-dcd-after",
+    "binary_sha256": "930a9666b0bb5bb44573660ef617b50a32416812938fb394bd6cbfb0f427befa",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
     "introducing_commit": null,
     "source_commit": null
   }
