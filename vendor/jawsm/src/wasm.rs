@@ -77,6 +77,20 @@ pub fn generate_module() -> WatModule {
             next_index: mut i32
         }
 
+        // DisposableStack owns a linked LIFO chain. Each registration costs
+        // one resource node; popping releases that node immediately, and move
+        // transfers the head without copying the registered resources.
+        struct DisposableStackRecord {
+            disposed: mut i32,
+            resources: mut anyref,
+        }
+        struct DisposableResource {
+            method: anyref,
+            value: anyref,
+            kind: i32,
+            next: anyref,
+        }
+
         struct InternedString {
             value: String,
             offset: i32,
@@ -553,6 +567,8 @@ pub fn generate_module() -> WatModule {
         static mut global_array_iterator_next: Nullable<Function> = null;
         static mut global_iterator_prototype: Nullable<Object> = null;
         static mut global_string_iterator_prototype: Nullable<Object> = null;
+        static mut global_disposable_stack_prototype: Nullable<Object> = null;
+        static mut fs_disposable_stack_constructor: Nullable<Function> = null;
         static mut global_symbol_prototype: Nullable<Object> = null;
         static mut global_arraybuffer_prototype: Nullable<Object> = null;
         static mut global_dataview_prototype: Nullable<Object> = null;
@@ -600,6 +616,7 @@ pub fn generate_module() -> WatModule {
         static mut symbol_split: Nullable<Symbol> = null;
         static mut symbol_to_string_tag: Nullable<Symbol> = null;
         static mut symbol_unscopables: Nullable<Symbol> = null;
+        static mut symbol_dispose: Nullable<Symbol> = null;
         static mut thenables: Thenables = [null; 5];
 
         // Memory management functions required by the Component Model
@@ -977,6 +994,7 @@ pub fn generate_module() -> WatModule {
             symbol_split = Symbol { identity: 0, description: create_string_from_array("Symbol.split") };
             symbol_to_string_tag = Symbol { identity: 0, description: create_string_from_array("Symbol.toStringTag") };
             symbol_unscopables = Symbol { identity: 0, description: create_string_from_array("Symbol.unscopables") };
+            symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
         }
 
         fn create_symbol_prototype(constructor: Function) -> Object {
@@ -1047,6 +1065,7 @@ pub fn generate_module() -> WatModule {
             set_property(symbol_constructor, data!("split"), create_bare_property(symbol_split));
             set_property(symbol_constructor, data!("toStringTag"), create_bare_property(symbol_to_string_tag));
             set_property(symbol_constructor, data!("unscopables"), create_bare_property(symbol_unscopables));
+            set_property(symbol_constructor, data!("dispose"), create_bare_property(symbol_dispose));
         }
 
         fn setup_object_constructor(constructor: Function) {
@@ -8708,6 +8727,200 @@ pub fn generate_module() -> WatModule {
             return error;
         }
 
+        fn fs_disposable_stack_record(receiver: anyref) -> DisposableStackRecord {
+            if !ref_test!(receiver, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DisposableStack method called on incompatible receiver")));
+            }
+            let value: anyref = (receiver as Object).value;
+            if !ref_test!(value, DisposableStackRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DisposableStack method called on incompatible receiver")));
+            }
+            return value as DisposableStackRecord;
+        }
+
+        fn fs_disposable_stack_push(state: DisposableStackRecord, method: Function, value: anyref, kind: i32) {
+            let previous: anyref = state.resources;
+            state.resources = DisposableResource {
+                method: method,
+                value: value,
+                kind: kind,
+                next: previous,
+            };
+        }
+
+        fn fs_new_disposable_stack(prototype: anyref) -> Object {
+            let stack: Object = create_object();
+            stack.own_prototype = prototype;
+            stack.value = DisposableStackRecord { disposed: 0, resources: null };
+            return stack;
+        }
+
+        fn DisposableStack_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DisposableStack requires new")));
+            }
+            let prototype: anyref = fs_binary_prototype(meta, global_disposable_stack_prototype);
+            return fs_new_disposable_stack(prototype);
+        }
+
+        fn DisposableStack_disposed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            return new_boolean(state.disposed != 0);
+        }
+
+        fn DisposableStack_use(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            if state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("DisposableStack is already disposed")));
+            }
+            let value: anyref = first_argument_or_null(arguments);
+            if is_null_or_undefined(value) { return value; }
+            if !is_object(value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DisposableStack.use requires an object")));
+            }
+            let method: anyref = get_property_value_sym(value, symbol_dispose as Symbol);
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object is not disposable")));
+            }
+            fs_disposable_stack_push(state, method as Function, value, 0);
+            return value;
+        }
+
+        fn DisposableStack_adopt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            if state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("DisposableStack is already disposed")));
+            }
+            let method: anyref = second_argument_or_null(arguments);
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("onDispose must be callable")));
+            }
+            fs_disposable_stack_push(state, method as Function, first_argument_or_null(arguments), 1);
+            return first_argument_or_null(arguments);
+        }
+
+        fn DisposableStack_defer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            if state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("DisposableStack is already disposed")));
+            }
+            let method: anyref = first_argument_or_null(arguments);
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("onDispose must be callable")));
+            }
+            fs_disposable_stack_push(state, method as Function, null, 2);
+            return null;
+        }
+
+        fn DisposableStack_dispose(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            if state.disposed != 0 { return null; }
+            // Mark disposed and detach the chain before invoking user code, so
+            // reentrant calls observe the final state and completed stacks do
+            // not retain callback closures or resources.
+            state.disposed = 1;
+            let mut current: anyref = state.resources;
+            state.resources = null;
+            let mut has_error: i32 = 0;
+            let mut error: anyref = null;
+            while ref_test!(current, DisposableResource) {
+                let resource: DisposableResource = current as DisposableResource;
+                current = resource.next;
+                try {
+                    if resource.kind == 0 {
+                        call_function(resource.method, resource.value, [], null);
+                    } else if resource.kind == 1 {
+                        fs_call_explicit(resource.method as Function, null, create_arguments_1(resource.value), null);
+                    } else {
+                        fs_call_explicit(resource.method as Function, null, [], null);
+                    }
+                }
+                catch(JSException, exception: anyref) {
+                    if has_error == 0 {
+                        error = exception;
+                        has_error = 1;
+                    } else {
+                        error = call_function(
+                            fs_suppressed_error_constructor as Function,
+                            null,
+                            create_arguments_2(exception, error),
+                            null,
+                        );
+                    }
+                }
+            }
+            if has_error != 0 { throw!(JSException, error); }
+            return null;
+        }
+
+        fn DisposableStack_move(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: DisposableStackRecord = fs_disposable_stack_record(this);
+            if state.disposed != 0 {
+                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("DisposableStack is already disposed")));
+            }
+            let moved_resources: anyref = state.resources;
+            let moved: Object = fs_new_disposable_stack(global_disposable_stack_prototype);
+            state.resources = null;
+            state.disposed = 1;
+            let moved_state: DisposableStackRecord = moved.value as DisposableStackRecord;
+            moved_state.resources = moved_resources;
+            return moved;
+        }
+
+        fn setup_disposable_stack() {
+            let constructor: Function = fs_named_builtin(
+                new_function(global_scope as Scope, DisposableStack_constructor, null),
+                data!("DisposableStack"), 0,
+            );
+            constructor.builtin = constructor.builtin & -3;
+            let prototype: Object = create_object();
+            prototype.own_prototype = global_object_prototype as Object;
+            global_disposable_stack_prototype = prototype;
+            fs_disposable_stack_constructor = constructor;
+            set_property(prototype, data!("constructor"), Property {
+                value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("use"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, DisposableStack_use, null), data!("use"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(prototype, data!("adopt"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, DisposableStack_adopt, null), data!("adopt"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(prototype, data!("defer"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, DisposableStack_defer, null), data!("defer"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            let dispose: Function = fs_named_builtin(
+                new_function(global_scope as Scope, DisposableStack_dispose, null), data!("dispose"), 0,
+            );
+            set_property(prototype, data!("dispose"), Property {
+                value: dispose, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(prototype, symbol_dispose as Symbol, Property {
+                value: dispose, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(prototype, data!("move"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, DisposableStack_move, null), data!("move"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            fs_binary_getter(prototype, data!("disposed"), fs_named_builtin(
+                new_function(global_scope as Scope, DisposableStack_disposed, null), data!("get disposed"), 0,
+            ));
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("DisposableStack"), 15), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            declare_variable(global_scope as Scope, data!("DisposableStack"), constructor, VARIABLE_CONST);
+        }
+
         fn Math_fround(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let number: Number = ToNumber(first_argument_or_null(arguments));
@@ -12066,6 +12279,7 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_string_constructor as Function ||
                 constructor == fs_promise_constructor as Function ||
                 fs_is_error_constructor(constructor) ||
+                constructor == fs_disposable_stack_constructor as Function ||
                 constructor == fs_arraybuffer_constructor as Function ||
                 constructor == fs_dataview_constructor as Function ||
                 constructor == fs_typedarray_constructor as Function ||
@@ -12102,6 +12316,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_uri_error_constructor as Function { return fs_uri_error_prototype; }
             if constructor == fs_aggregate_error_constructor as Function { return fs_aggregate_error_prototype; }
             if constructor == fs_suppressed_error_constructor as Function { return fs_suppressed_error_prototype; }
+            if constructor == fs_disposable_stack_constructor as Function { return global_disposable_stack_prototype; }
             if constructor == fs_arraybuffer_constructor as Function { return global_arraybuffer_prototype; }
             if constructor == fs_dataview_constructor as Function { return global_dataview_prototype; }
             if constructor == fs_typedarray_constructor as Function { return global_typedarray_prototype; }
@@ -18713,6 +18928,7 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("NaN"), create_bare_property(new_number(f64::NAN)));
 
             setup_object_constructor(object_constructor);
+            setup_disposable_stack();
             fs_setup_binary_globals();
 
             global_this = create_global_this();
