@@ -5700,6 +5700,21 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_uint8array_iterator(this, 2);
         }
+        fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            // ValidateTypedArray and capture length before coercing index;
+            // valueOf may resize the viewed ArrayBuffer.
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let relative_index: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let index: f64 = relative_index.value;
+            if index < 0.0 { index = index + length as f64; }
+            if index < 0.0 || index >= length as f64 { return null; }
+            // Integer-indexed Get is live: coercion may resize the buffer,
+            // making an originally in-range element unavailable.
+            return fs_uint8array_get_index(view, index);
+        }
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
@@ -5874,6 +5889,7 @@ pub fn generate_module() -> WatModule {
             set_property_sym(typedarray_prototype, symbol_iterator as Symbol, Property { value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("keys"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_keys, null), data!("keys"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("at"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_at, null), data!("at"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);

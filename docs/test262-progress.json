@@ -14971,7 +14971,7 @@
       "pass": 8
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "2c98f7e3b496918a57d383235fe1241d15bfad75",
     "source_commit": "180f19a93a10eb0b8724d9304041b1b8340ae8e8"
   },
   {
@@ -15000,6 +15000,66 @@
       "pass": 8
     },
     "files_all_variants_pass": 4,
+    "introducing_commit": "2c98f7e3b496918a57d383235fe1241d15bfad75",
+    "source_commit": "2c98f7e3b496918a57d383235fe1241d15bfad75"
+  },
+  {
+    "id": "67e4af281d5f7a21d1e62fd6a7d36fbc83410449336e88f7c5586c40c346ac2d",
+    "label": "TypedArray.at baseline",
+    "reference_only": false,
+    "source_revision": "2c98f7e3b496918a57d383235fe1241d15bfad75",
+    "recorded_utc": "2026-10-28T00:55:15.091788+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b7d26a834b42d5d3ac1d2a8174ca4f48652cd7dafe8fb6907cb915513b2dbc97",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-at-before",
+    "binary_sha256": "bf240b52f7faf273337fe3fc6beb595d5be8be587de436bf4bdcfd57cc21d4d5",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "runtime-failure": 30
+    },
+    "positive": {
+      "runtime-failure": 30
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "2c98f7e3b496918a57d383235fe1241d15bfad75"
+  },
+  {
+    "id": "3c0beb1b1fb28875eeb3d049919de9b259154b943e686864d5b0649a0024c1d2",
+    "label": "TypedArray.at",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:55:16.707269+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b7d26a834b42d5d3ac1d2a8174ca4f48652cd7dafe8fb6907cb915513b2dbc97",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-at-current-after",
+    "binary_sha256": "96ff61e39317aadfa522ce3b793cfaa15f099d9bc54b995f82ec8297f871c12f",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "pass": 26,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 26,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 13,
     "introducing_commit": null,
     "source_commit": null
   }
