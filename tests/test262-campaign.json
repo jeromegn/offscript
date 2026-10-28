@@ -286,7 +286,8 @@
         "ArrayBuffer detached state and transfer APIs with typed-array/DataView invalidation and Test262 unkeyed detach hook",
         "TypedArray.prototype.subarray with species validation, shared backing storage and resizable-buffer witness semantics",
         "TypedArray.prototype.slice with species construction, ordered coercion, resize revalidation and element copying",
-        "TypedArray includes, indexOf, and lastIndexOf with resize-aware live reads and numeric fast paths"
+        "TypedArray includes, indexOf, and lastIndexOf with resize-aware live reads and numeric fast paths",
+        "TypedArray reduce and reduceRight with captured iteration length and live callback reads"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, detached-state edge cases and detach keys",

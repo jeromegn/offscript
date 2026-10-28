@@ -16222,6 +16222,62 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 15
+    },
+    {
+      "id": "a32358d5bf08a5cadd3cf982f06e17f89b8349e0dc3d2a82a63ecc31b4ebd1c8",
+      "label": "TypedArray reduce baseline",
+      "reference_only": false,
+      "source_revision": "9f4a6e1a6c2d35253f58eead7bee42734ed18781",
+      "recorded_utc": "2026-10-28T04:58:17.242662+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6ae9a3b93d0b3fc89d72d8d827353e7bae5f22acc0a4513b587e47b39d7bb471",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-typedarray-reduce-9f-before",
+      "binary_sha256": "5c09b9d4773e151fe821c89825b5d7891678d63cb8adbe5aa80bd7ea12974bea",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "runtime-failure": 30,
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2,
+        "runtime-failure": 30
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "49659c5b8531f3a599dc5951e68da9e3cd9f023c7612e71fc290a00f02c0102f",
+      "label": "TypedArray reduce and reduceRight",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T04:58:19.829808+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "6ae9a3b93d0b3fc89d72d8d827353e7bae5f22acc0a4513b587e47b39d7bb471",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-typedarray-reduce-9f-after",
+      "binary_sha256": "0a1e86bae5197f6199c595abd4fe6495f562ddc52afd7efee3d8a662912e90d1",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 32
+      },
+      "positive": {
+        "pass": 32
+      },
+      "files_all_variants_pass": 16
     }
   ]
 }
