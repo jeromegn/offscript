@@ -20,8 +20,52 @@ var Date = (function () {
     return value;
   }
   var truncate = Math.trunc;
+  var floor = Math.floor;
   var defineProperty = Object.defineProperty;
   var hostNow = JAWSM.hostNow;
+  var weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function twoDigits(value) { return value < 10 ? '0' + value : '' + value; }
+  function yearString(year) {
+    if (year >= 0) {
+      var text = '' + year;
+      while (text.length < 4) text = '0' + text;
+      return text;
+    }
+    var text = '' + -year, padding = '';
+    while (text.length + padding.length < 4) padding += '0';
+    return '-' + padding + text;
+  }
+  function formatDateString(timestamp, utcStyle) {
+    if (timestamp !== timestamp) return 'Invalid Date';
+    var day = floor(timestamp / 86400000), within = timestamp - day * 86400000;
+    var z = day + 719468;
+    var era = floor(z / 146097), doe = z - era * 146097;
+    var yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
+    var year = yoe + era * 400;
+    var doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
+    var mp = floor((5 * doy + 2) / 153);
+    var date = doy - floor((153 * mp + 2) / 5) + 1;
+    var month = mp + (mp < 10 ? 3 : -9);
+    year += month <= 2 ? 1 : 0;
+    var weekday = (day + 4) % 7;
+    if (weekday < 0) weekday += 7;
+    var hour = floor(within / 3600000); within -= hour * 3600000;
+    var minute = floor(within / 60000); within -= minute * 60000;
+    var second = floor(within / 1000);
+    var datePart = twoDigits(date) + ' ' + monthNames[month - 1] + ' ' + yearString(year);
+    var timePart = twoDigits(hour) + ':' + twoDigits(minute) + ':' + twoDigits(second);
+    if (utcStyle) return weekdayNames[weekday] + ', ' + datePart + ' ' + timePart + ' GMT';
+    return weekdayNames[weekday] + ' ' + monthNames[month - 1] + ' ' + twoDigits(date) + ' ' + yearString(year) + ' ' + timePart + ' GMT+0000 (UTC)';
+  }
+  function currentDateString() {
+    var timestamp = hostNow();
+    if (timestamp !== timestamp || timestamp === Infinity || timestamp === -Infinity ||
+        timestamp < -8640000000000000 || timestamp > 8640000000000000) return 'Invalid Date';
+    timestamp = truncate(timestamp);
+    if (timestamp === 0) timestamp = 0;
+    return formatDateString(timestamp, false);
+  }
   function isPrimitive(value) {
     return value === null || (typeof value !== 'object' && typeof value !== 'function');
   }
@@ -47,9 +91,7 @@ var Date = (function () {
     throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
   }
   function Date(value) {
-    // The callable Date() form, which returns a formatted date string, is not
-    // implemented yet; only construction is supported by this runtime shim.
-    if (!new.target) throw new TypeErrorIntrinsic('Date constructor requires new');
+    if (!new.target) return currentDateString();
     var timestamp;
     if (arguments.length === 0) timestamp = hostNow();
     else if (arguments.length > 1) {
@@ -123,9 +165,13 @@ var Date = (function () {
       return yearString(year) + '-' + two(month) + '-' + two(date) + 'T' + two(hour) + ':' + two(minute) + ':' + two(second) + '.' + three(milli) + 'Z';
     }}).toISOString;
   })();
+  var toUTCStringMethod = ({toUTCString() { return formatDateString(thisTimeValue(this), true); }}).toUTCString;
+  var toStringMethod = ({toString() { return formatDateString(thisTimeValue(this), false); }}).toString;
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toUTCString', {value: toUTCStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {
     var time = thisTimeValue(this);
     // This runtime interprets Date calendar operations in UTC, so the local
@@ -209,6 +255,61 @@ var Date = (function () {
     }
     return value;
   }
+  function monthNumber(text, start) {
+    var month = 0;
+    while (month < 12) {
+      var word = monthNames[month];
+      if (stringCodeAt(text, start) === stringCodeAt(word, 0) &&
+          stringCodeAt(text, start + 1) === stringCodeAt(word, 1) &&
+          stringCodeAt(text, start + 2) === stringCodeAt(word, 2)) return month + 1;
+      month++;
+    }
+    return 0;
+  }
+  function parseLegacyDateString(text, length) {
+    var utcStyle = stringCodeAt(text, 3) === 44;
+    if (length < 24 || (utcStyle && (stringCodeAt(text, 4) !== 32 || stringCodeAt(text, 7) !== 32)) ||
+        (!utcStyle && stringCodeAt(text, 3) !== 32)) return NaN;
+    var day = digits(text, utcStyle ? 5 : 8, 2);
+    var month = monthNumber(text, utcStyle ? 8 : 4);
+    var yearStart = utcStyle ? 12 : 11, yearEnd = yearStart;
+    while (yearEnd < length && stringCodeAt(text, yearEnd) !== 32) yearEnd++;
+    if (yearEnd === length || !month || day !== day || day < 1 || day > 31) return NaN;
+    var yearLength = yearEnd - yearStart, year, yearSign = 1, yearDigits = yearStart;
+    if (stringCodeAt(text, yearStart) === 45) {
+      yearSign = -1;
+      yearDigits++;
+      yearLength--;
+      if (yearLength < 4 || yearLength > 6) return NaN;
+    } else if (yearLength < 4 || yearLength > 6) return NaN;
+    year = digits(text, yearDigits, yearLength) * yearSign;
+    if (year === 0 && yearSign < 0) return NaN;
+    if (year !== year) return NaN;
+    var timeStart = yearEnd + 1;
+    if (stringCodeAt(text, timeStart + 2) !== 58 || stringCodeAt(text, timeStart + 5) !== 58) return NaN;
+    var hour = digits(text, timeStart, 2), minute = digits(text, timeStart + 3, 2), second = digits(text, timeStart + 6, 2);
+    var suffixStart = timeStart + 8;
+    if (hour !== hour || minute !== minute || second !== second || hour > 23 || minute > 59 || second > 59) return NaN;
+    if (utcStyle) {
+      if (length !== suffixStart + 4 || stringCodeAt(text, suffixStart) !== 32 ||
+          stringCodeAt(text, suffixStart + 1) !== 71 || stringCodeAt(text, suffixStart + 2) !== 77 || stringCodeAt(text, suffixStart + 3) !== 84) return NaN;
+    } else {
+      if (length !== suffixStart + 15 || stringCodeAt(text, suffixStart) !== 32 ||
+          stringCodeAt(text, suffixStart + 1) !== 71 || stringCodeAt(text, suffixStart + 2) !== 77 || stringCodeAt(text, suffixStart + 3) !== 84 ||
+          stringCodeAt(text, suffixStart + 4) !== 43 || digits(text, suffixStart + 5, 4) !== 0 ||
+          stringCodeAt(text, suffixStart + 9) !== 32 || stringCodeAt(text, suffixStart + 10) !== 40 ||
+          stringCodeAt(text, suffixStart + 11) !== 85 || stringCodeAt(text, suffixStart + 12) !== 84 ||
+          stringCodeAt(text, suffixStart + 13) !== 67 || stringCodeAt(text, suffixStart + 14) !== 41) return NaN;
+    }
+    var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    var monthOffset = month === 1 ? 0 : month === 2 ? 31 : month === 3 ? 59 : month === 4 ? 90 :
+      month === 5 ? 120 : month === 6 ? 151 : month === 7 ? 181 : month === 8 ? 212 :
+      month === 9 ? 243 : month === 10 ? 273 : month === 11 ? 304 : 334;
+    if (leap && month > 2) monthOffset++;
+    var result = (dayFromYear(year) + monthOffset + day - 1) * 86400000 +
+      ((hour * 3600000 + minute * 60000) + second * 1000);
+    return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
+  }
   function dayFromYear(year) {
     var days = 365 * (year - 1970);
     days = days + floor((year - 1969) / 4);
@@ -217,6 +318,9 @@ var Date = (function () {
   }
   function parseDateString(value) {
     var text = toString(value), length = text.length, pos = 0, year, month = 1, day = 1;
+    if (length >= 24 && stringCodeAt(text, 3) === 44) return parseLegacyDateString(text, length);
+    if (length >= 30 && stringCodeAt(text, 3) === 32 && stringCodeAt(text, 7) === 32 &&
+        stringCodeAt(text, 10) === 32) return parseLegacyDateString(text, length);
     var first = stringCodeAt(text, 0), signed = first === 43 || first === 45;
     if (signed) {
       var sign = first === 45 ? -1 : 1;

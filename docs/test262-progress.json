@@ -18444,7 +18444,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78",
     "source_commit": "951341d74ebc28b2177afc9d4b03be78fddf86a8"
   },
   {
@@ -18477,6 +18477,126 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 14,
+    "introducing_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78",
+    "source_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78"
+  },
+  {
+    "id": "2b76c9882d42bbbd164c6ef40d580e2f0858fbc46adacc371de3afddbd251977",
+    "label": "Date string formatting baseline",
+    "reference_only": false,
+    "source_revision": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78",
+    "recorded_utc": "2026-10-28T06:48:32.590956+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8b36d58a70a985c5aa5237cd72d26f97fcb50415ef60b070c1a865dbd7dd238c",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-string-a9a-before",
+    "binary_sha256": "81caa11e1ed9c608f6e0f38a209a9356f53a2a4401a0675be4fc14fae61c7d6f",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "runtime-failure": 16,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "runtime-failure": 16,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78"
+  },
+  {
+    "id": "809569a75daef351109d69491424274741b7510c0e3860f626fa5e4892c0c556",
+    "label": "Date UTC string formatting",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T06:48:36.116034+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8b36d58a70a985c5aa5237cd72d26f97fcb50415ef60b070c1a865dbd7dd238c",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-string-a9a-final-after",
+    "binary_sha256": "5f32ec175380ba2c0d38ff8cb4c309335b48ded8425c55a7fc4de376d8a1513a",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "pass": 16,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 16,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "98ccacd555ffcd8a365e01502ca01caa85e01f856c61da0a76ce5f301d56ed8f",
+    "label": "Date string roundtrip baseline",
+    "reference_only": false,
+    "source_revision": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78",
+    "recorded_utc": "2026-10-28T06:48:42.964820+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "dbacba9fc537c4151272a3038b3aa36290c0bc3876c3b2426710bf0c2654fc2a",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-roundtrip-a9a-before",
+    "binary_sha256": "81caa11e1ed9c608f6e0f38a209a9356f53a2a4401a0675be4fc14fae61c7d6f",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "runtime-failure": 2
+    },
+    "positive": {
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "a9a22dadd768b63c7a9ae1e426cd5e6a3163df78"
+  },
+  {
+    "id": "629ec74f568699c53a6ff0c41358319ec2d2b801f18aa22d8833a6b8d5c2ed6e",
+    "label": "Date string roundtrips",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T06:48:46.886218+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "dbacba9fc537c4151272a3038b3aa36290c0bc3876c3b2426710bf0c2654fc2a",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-roundtrip-a9a-final-after",
+    "binary_sha256": "5f32ec175380ba2c0d38ff8cb4c309335b48ded8425c55a7fc4de376d8a1513a",
+    "result_integrity": "sha256",
+    "files": 1,
+    "variants": 2,
+    "statuses": {
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
     "introducing_commit": null,
     "source_commit": null
   }
