@@ -332,6 +332,7 @@
         "Object.groupBy with iterator closing and ordered string or symbol groups",
         "Reflect.ownKeys for supported ordinary and exotic objects, with ordered symbols",
         "Object and Reflect.setPrototypeOf for supported extensible objects, with cycle checks",
+        "Reflect.getPrototypeOf validates object targets and returns supported ordinary or exotic prototypes",
         "Object and Reflect extensibility controls for supported ordinary and exotic objects; Proxy remains unsupported",
         "Object.isFrozen checks supported own descriptors and nonextensibility without invoking getters",
         "Object.freeze hardens supported descriptors and dense arrays; typed-array partial failures preserve ordering",

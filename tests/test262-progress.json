@@ -14834,6 +14834,64 @@
         "pass": 54
       },
       "files_all_variants_pass": 27
+    },
+    {
+      "id": "fde947b71f2666dea0fa39ba5516ba3997d39c4e907e21df2359f72434089a5d",
+      "label": "Reflect.getPrototypeOf baseline",
+      "reference_only": false,
+      "source_revision": "bfa742add9b4fbd2bc6b6eea25b3577124d97d55",
+      "recorded_utc": "2026-10-28T02:09:17.397277+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "82460bd7ec87df9a07d1e2d1d57ca1c07d61f01aa65c271b7109cf1960bf907b",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-reflect-getproto-before",
+      "binary_sha256": "3bae631e096f4f213601829bea9815e4cc11c627d54eb841050ff1db4cc68fc5",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "runtime-failure": 16,
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 16
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "a6f47aba211f33e8833424acd508030d0f9338ab0a9d723678d6a929f700959f",
+      "label": "Reflect.getPrototypeOf implemented",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T02:09:19.237171+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "82460bd7ec87df9a07d1e2d1d57ca1c07d61f01aa65c271b7109cf1960bf907b",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-reflect-getproto-after",
+      "binary_sha256": "c869c592dfe1e42f08be9033e061b90b7fae90c2684484a19cb139b1612b1f25",
+      "result_integrity": "sha256",
+      "files": 10,
+      "variants": 20,
+      "statuses": {
+        "pass": 18,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 18,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 9
     }
   ]
 }

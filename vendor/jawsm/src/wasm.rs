@@ -1420,6 +1420,19 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_is_extensible(target));
         }
 
+        fn Reflect_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.getPrototypeOf requires an object")));
+            }
+            let prototype: anyref = get_own_prototype(target);
+            // Internal null references represent the end of the prototype
+            // chain; Reflect exposes the JavaScript null primitive instead.
+            if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
+            return prototype;
+        }
+
         fn Object_setPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
@@ -16443,6 +16456,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("get"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(reflect, data!("getPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getPrototypeOf, null), data!("getPrototypeOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
