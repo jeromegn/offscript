@@ -6,6 +6,10 @@ var __fsFromAsyncLengthOfArrayLike = JAWSM.LengthOfArrayLike;
 var __fsFromAsyncPromise = Promise;
 var __fsFromAsyncIntrinsicArray = Array;
 var __fsFromAsyncToObject = JAWSM.ToObject;
+// Well-known symbols are intrinsics; later replacement of the global Symbol
+// binding must not redirect iterator lookup to user-provided keys.
+var __fsFromAsyncIteratorSymbol = Symbol.iterator;
+var __fsFromAsyncAsyncIteratorSymbol = Symbol.asyncIterator;
 
 function __fsFromAsyncAwait(value, fulfilled, rejected) {
   try { __fsAsyncAwait(value, fulfilled, rejected); }
@@ -198,10 +202,10 @@ function __fsArrayFromAsync(items, mapper, thisArg) {
   return new __fsFromAsyncPromise(function (resolve, reject) {
     try {
       if (mapper !== undefined && typeof mapper !== 'function') throw new TypeError('Mapper is not callable');
-      var asyncMethod = __fsFromAsyncGetMethod(items, Symbol.asyncIterator);
+      var asyncMethod = __fsFromAsyncGetMethod(items, __fsFromAsyncAsyncIteratorSymbol);
       var method = asyncMethod;
       var asyncIterator = asyncMethod !== undefined;
-      if (!asyncIterator) method = __fsFromAsyncGetMethod(items, Symbol.iterator);
+      if (!asyncIterator) method = __fsFromAsyncGetMethod(items, __fsFromAsyncIteratorSymbol);
       if (method !== undefined) {
         var iterator = __es.call0(method, items);
         if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {

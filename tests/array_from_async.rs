@@ -260,3 +260,34 @@ fn array_from_async_observes_iterator_order_awaits_and_close() {
         "Array.fromAsync ok\n"
     );
 }
+
+#[test]
+fn array_from_async_uses_intrinsic_iterator_symbols() {
+    let source = r#"
+      var original = Symbol, iterator = Symbol.iterator, asyncIterator = Symbol.asyncIterator;
+      var fakeSync = Symbol('fake sync'), fakeAsync = Symbol('fake async');
+      var input = {length: 2, 0:'a', 1:'b'};
+      input[fakeSync] = function() { throw new Error('fake sync symbol'); };
+      input[fakeAsync] = function() { throw new Error('fake async symbol'); };
+      Symbol = {iterator:fakeSync, asyncIterator:fakeAsync};
+      Array.fromAsync(input).then(function(values) {
+        if (values.length !== 2 || values[0] !== 'a' || values[1] !== 'b') throw new Error('array-like fallback');
+        var iterable = {}, index = 0;
+        iterable[iterator] = function() { return {next:function() { return index++ ? {done:true} : {value:7,done:false}; }}; };
+        iterable[fakeSync] = function() { throw new Error('fake sync symbol'); };
+        return Array.fromAsync(iterable);
+      }).then(function(values) {
+        if (values.length !== 1 || values[0] !== 7) throw new Error('intrinsic sync iterator');
+        var iterable = {}, index = 0;
+        iterable[asyncIterator] = function() { return {next:function() { return Promise.resolve(index++ ? {done:true} : {value:9,done:false}); }}; };
+        iterable[fakeAsync] = function() { throw new Error('fake async symbol'); };
+        return Array.fromAsync(iterable);
+      }).then(function(values) {
+        Symbol = original;
+        if (values.length !== 1 || values[0] !== 9) throw new Error('intrinsic async iterator');
+        print('fromAsync intrinsic symbols ok');
+      }, function(error) { Symbol = original; print('fromAsync symbols rejected: ' + error); });
+    "#;
+    assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+               "fromAsync intrinsic symbols ok\n");
+}

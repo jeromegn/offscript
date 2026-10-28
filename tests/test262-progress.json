@@ -15362,6 +15362,60 @@
         "unsupported-compiler": 4
       },
       "files_all_variants_pass": 13
+    },
+    {
+      "id": "366c31ecab0bc48bd20cbffe83c5c59c457630ce746fa2e944e6cd91f5441bfb",
+      "label": "Array.fromAsync intrinsic-symbol baseline",
+      "reference_only": false,
+      "source_revision": "61bdecd72e5094184274848f1c5a2a2bb95c2810",
+      "recorded_utc": "2026-10-28T03:30:59.997418+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a038ebf1d17d028bfdd05601d47b01965abbf9bfbdcff9842c76848c0a83dda9",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-fromasync-symbols-before",
+      "binary_sha256": "329f6591546b6e10e4cbbe9590e56940eb6b093c60d5197f28792d5ac7fa0314",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "fail-async": 2
+      },
+      "positive": {
+        "fail-async": 2
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "1a411ee8f997aa7c9f2365c6de2f97d39ec15fbfb840ecd4f4f7bb5129c4f3de",
+      "label": "Array.fromAsync intrinsic symbols",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T03:31:09.988118+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "a038ebf1d17d028bfdd05601d47b01965abbf9bfbdcff9842c76848c0a83dda9",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-fromasync-symbols-after",
+      "binary_sha256": "d31b8d3fdbee0ce2af5ce8e9d60e83f0c422bfd06607474724aa3099650d0889",
+      "result_integrity": "sha256",
+      "files": 1,
+      "variants": 2,
+      "statuses": {
+        "pass": 2
+      },
+      "positive": {
+        "pass": 2
+      },
+      "files_all_variants_pass": 1
     }
   ]
 }
