@@ -5703,6 +5703,32 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_uint8array_iterator(this, 2);
         }
+        fn TypedArray_reverse(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            // Reverse the raw element representations in place. This avoids
+            // allocating boxed Numbers/BigInts and preserves float NaN bits.
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
+            let element_size: i32 = fs_uint8array_element_size(view);
+            let lower: i32 = 0;
+            let upper: i32 = length - 1;
+            while lower < upper {
+                let lower_offset: i32 = view.byte_offset + lower * element_size;
+                let upper_offset: i32 = view.byte_offset + upper * element_size;
+                let byte_index: i32 = 0;
+                while byte_index < element_size {
+                    let saved: i32 = bytes[lower_offset + byte_index] as i32;
+                    bytes[lower_offset + byte_index] = bytes[upper_offset + byte_index] as i32;
+                    bytes[upper_offset + byte_index] = saved;
+                    byte_index += 1;
+                }
+                lower += 1;
+                upper -= 1;
+            }
+            return this;
+        }
         fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -5893,6 +5919,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("keys"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_keys, null), data!("keys"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("at"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_at, null), data!("at"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("reverse"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reverse, null), data!("reverse"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
