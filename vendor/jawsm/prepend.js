@@ -15,6 +15,9 @@
   const $Object = Object;
   const $Array = Array;
   const $defineProperty = Object.defineProperty;
+  const $defineArrayDataProperty = typeof __es === 'object'
+    ? __es.define_array_data_property
+    : undefined;
   // TODO: in core-js they split string, but I'm not sure why would that be needed
   const IndexedObject = function(arg) { return arg; };
   const lengthOfArrayLike = JAWSM.LengthOfArrayLike;
@@ -52,6 +55,14 @@
   const createProperty = function(object, key, value) {
     object[key] = value;
   };
+  const createDataProperty = function(object, key, value) {
+    $defineProperty(object, key, {
+      value: value,
+      writable: true,
+      enumerable: true,
+      configurable: true
+    });
+  };
   const toAbsoluteIndex = JAWSM.ToAbsoluteIndex;
   const deletePropertyOrThrow = function(O, P) {
     if (!delete O[P]) throw new TypeError('Cannot delete property');
@@ -77,7 +88,21 @@
   const isNullOrUndefined = function(it) { return it === null || it === undefined; };
   const toIndexedObject = function(it) { return IndexedObject(requireObjectCoercible(it)); };
   const toString = JAWSM.ToString;
-  const arraySlice = function(arr, start, end) { arr.slice(start, end); };
+  const createSortedArrayDataProperty = function(array, index, value) {
+    if ($defineArrayDataProperty !== undefined && index >= 0 && index < 2147483647) {
+      $defineArrayDataProperty(array, index, value);
+    } else {
+      createDataProperty(array, index, value);
+    }
+  };
+  const arraySlice = function(arr, start, end) {
+    var length = (end === undefined ? arr.length : end) - start;
+    var result = new $Array(length);
+    for (var index = 0; index < length; index++) {
+      createSortedArrayDataProperty(result, index, arr[start + index]);
+    }
+    return result;
+  };
   const toIntegerOrInfinity = function (argument) {
     var number = +argument;
     return number !== number || number === 0 ? 0 : trunc(number);
@@ -86,7 +111,7 @@
     var index = 0;
     var length = arguments.length > 2 ? $length : lengthOfArrayLike(list);
     var result = new Constructor(length);
-    while (length > index) result[index] = list[index++];
+    while (length > index) createSortedArrayDataProperty(result, index, list[index++]);
     return result;
   };
 
@@ -662,10 +687,13 @@
 
   var getSortCompare = function (comparefn) {
     return function (x, y) {
+      if (x === undefined && y === undefined) return 0;
       if (y === undefined) return -1;
       if (x === undefined) return 1;
       if (comparefn !== undefined) return +comparefn(x, y) || 0;
-      return toString(x) > toString(y) ? 1 : -1;
+      var xString = toString(x);
+      var yString = toString(y);
+      return xString > yString ? 1 : xString < yString ? -1 : 0;
     };
   };
 
@@ -757,12 +785,13 @@
   // https://tc39.es/ecma262/#sec-array.prototype.toSorted
   Object.defineProperty(Array.prototype, "toSorted", {
     writable: true, configurable: true,
-    value: function toSorted(compareFn) {
+    value: ({ toSorted(compareFn) {
+      var O = toObject(this);
+      var length = lengthOfArrayLike(O);
       if (compareFn !== undefined) aCallable(compareFn);
-      var O = toIndexedObject(this);
-      var A = arrayFromConstructorAndList(Array, O);
+      var A = arrayFromConstructorAndList($Array, O, length);
       return sort(A, getSortCompare(compareFn));
-    }
+    } }).toSorted
   });
 
   // `Array.prototype.toSpliced` method

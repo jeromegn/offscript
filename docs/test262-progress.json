@@ -17733,7 +17733,7 @@
       "runtime-failure": 32
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa",
     "source_commit": "653c85a96bdeee5d4352bda316ac381a3905de0f"
   },
   {
@@ -17762,6 +17762,136 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
+    "introducing_commit": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa",
+    "source_commit": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa"
+  },
+  {
+    "id": "b14e800c7fa691186c2f92d7542a9437a2d2a64c7185c6e7bd462c9ff6a7fbd1",
+    "label": "Array.prototype.toSorted baseline",
+    "reference_only": false,
+    "source_revision": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa",
+    "recorded_utc": "2026-10-28T05:45:38.049238+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2bb08c2188f3d7104bfd3baffa043a935a1e963c1c812e61c92137ea7132bdfa",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-sorted-535-before",
+    "binary_sha256": "b1149f668b29cd8557d3a2f6f802d885a9386fc44e1720fe049f8b64fd7d81cb",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 24,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 24,
+      "runtime-failure": 6,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 12,
+    "introducing_commit": null,
+    "source_commit": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa"
+  },
+  {
+    "id": "2774bb0455963a4df54ef9cef83669e1e1443b63dcd8c09554f982ec79a6b18f",
+    "label": "Array.prototype.toSorted stable copying",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:45:40.098320+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2bb08c2188f3d7104bfd3baffa043a935a1e963c1c812e61c92137ea7132bdfa",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-sorted-535-after",
+    "binary_sha256": "a50a3cc5628106512536f83a547da44702c16a6b2055ab96e585832137e9f10f",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 30,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 30,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 15,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "dd86af899f40fe526d5b223925983c8e6f13bd470f186aa5e0637ee9114e7364",
+    "label": "Array.prototype.sort baseline",
+    "reference_only": false,
+    "source_revision": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa",
+    "recorded_utc": "2026-10-28T05:46:07.549434+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "97231694822ee624296e75993ae3b9094a5b6cd6bb88ee4464415f6b978764cb",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-sort-shared-535-before",
+    "binary_sha256": "b1149f668b29cd8557d3a2f6f802d885a9386fc44e1720fe049f8b64fd7d81cb",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "runtime-failure": 10,
+      "pass": 4,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 10,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "5353954375bd43a42fadf7e5d259e8f9cee9b3fa"
+  },
+  {
+    "id": "d7a56b0c22c678b58da46c28dcb6da02d4a41334382f328ec00285aafb728afa",
+    "label": "Array.prototype.sort shared merge fix",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:46:09.279190+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "97231694822ee624296e75993ae3b9094a5b6cd6bb88ee4464415f6b978764cb",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-sort-shared-535-after",
+    "binary_sha256": "a50a3cc5628106512536f83a547da44702c16a6b2055ab96e585832137e9f10f",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 10,
+      "runtime-failure": 4,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 4,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 5,
     "introducing_commit": null,
     "source_commit": null
   }
