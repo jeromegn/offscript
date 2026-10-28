@@ -16547,6 +16547,9 @@ pub fn generate_module() -> WatModule {
             if ref_test!(nx, Number) && ref_test!(ny, Number) {
                 return Number_lessThan(nx as Number, ny as Number);
             }
+            if ref_test!(nx, BigInt) && ref_test!(ny, BigInt) {
+                return fs_bigint_compare_bigint(nx as BigInt, ny as BigInt) < 0;
+            }
 
             if ref_test!(nx, BigInt) && ref_test!(ny, Number) {
                 let order: i32 = fs_bigint_compare_number(nx as BigInt, ny as Number);
@@ -16560,6 +16563,38 @@ pub fn generate_module() -> WatModule {
             }
 
             throw!(JSException, create_string_from_array("not implemented: comparing bigints and numbers"));
+        }
+
+        // Compare canonical immutable little-endian base-2^24 magnitudes
+        // directly. The helper allocates nothing and never narrows either
+        // operand through Number.
+        fn fs_bigint_compare_bigint(left: BigInt, right: BigInt) -> i32 {
+            let left_digits: I32Array = left.digits;
+            let right_digits: I32Array = right.digits;
+            let left_length: i32 = len!(left_digits);
+            let right_length: i32 = len!(right_digits);
+            let left_negative: i32 = left.negative != 0 && left_length != 0;
+            let right_negative: i32 = right.negative != 0 && right_length != 0;
+            if left_negative != right_negative {
+                if left_negative { return -1; }
+                return 1;
+            }
+
+            let magnitude_order: i32 = 0;
+            if left_length < right_length { magnitude_order = -1; }
+            else if left_length > right_length { magnitude_order = 1; }
+            else {
+                let index: i32 = left_length;
+                while index > 0 {
+                    index -= 1;
+                    let left_limb: i32 = left_digits[index];
+                    let right_limb: i32 = right_digits[index];
+                    if left_limb < right_limb { magnitude_order = -1; break; }
+                    if left_limb > right_limb { magnitude_order = 1; break; }
+                }
+            }
+            if left_negative { return -magnitude_order; }
+            return magnitude_order;
         }
 
         // Compare the mathematical values, without rounding the BigInt to f64.

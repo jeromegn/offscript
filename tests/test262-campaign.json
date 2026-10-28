@@ -167,6 +167,7 @@
         "static UTF-16 strings compare by length and code units, including distinct linear-memory offsets",
         "String trim, trimStart and trimEnd with Annex B aliases and ECMAScript whitespace",
         "BigInt strict equality compares normalized sign and limbs as primitive values",
+        "BigInt relational comparison with exact arbitrary-precision sign and limb ordering",
         "exact mixed BigInt/Number relational comparison, including NaN and infinity",
         "BigInt wrapper objects, prototype value methods and radix 2\u201336 formatting with shared immutable limbs",
         "BigInt addition and prefix/postfix numeric updates with ordered coercion",
