@@ -341,6 +341,7 @@ var Date = (function () {
   var getUTCSecondsMethod = ({getUTCSeconds() { return dateField(this, 6); }}).getUTCSeconds;
   var getUTCMillisecondsMethod = ({getUTCMilliseconds() { return dateField(this, 7); }}).getUTCMilliseconds;
   var getFullYearMethod = ({getFullYear() { return dateField(this, 0); }}).getFullYear;
+  var getYearMethod = ({getYear() { return dateField(this, 0) - 1900; }}).getYear;
   var getMonthMethod = ({getMonth() { return dateField(this, 1); }}).getMonth;
   var getDateMethod = ({getDate() { return dateField(this, 2); }}).getDate;
   var getDayMethod = ({getDay() { return dateField(this, 3); }}).getDay;
@@ -430,6 +431,7 @@ var Date = (function () {
   defineProperty(Date.prototype, 'getUTCSeconds', {value: getUTCSecondsMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMilliseconds', {value: getUTCMillisecondsMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getFullYear', {value: getFullYearMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'getYear', {value: getYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getMonth', {value: getMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getDate', {value: getDateMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getDay', {value: getDayMethod, writable: true, configurable: true});
