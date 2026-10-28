@@ -5760,6 +5760,64 @@ pub fn generate_module() -> WatModule {
             }
             return this;
         }
+        fn TypedArray_copyWithin(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            // Validate and capture length before any argument coercion. The
+            // coercions below are observable and may resize the backing buffer.
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let target_value: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let start_value: Number = ToIntegerOrInfinity(second_argument_or_null(arguments));
+            let end: i32 = length;
+            // JS undefined is Wasm null. JS null is a distinct i31 value and
+            // must still go through ToIntegerOrInfinity (which yields 0).
+            if len!(arguments) > 2 {
+                if !ref_test!(arguments[2], null) {
+                    let end_value: Number = ToIntegerOrInfinity(arguments[2]);
+                    end = fs_typedarray_clamp_relative_index(end_value, length);
+                }
+            }
+            let target: i32 = fs_typedarray_clamp_relative_index(target_value, length);
+            let start: i32 = fs_typedarray_clamp_relative_index(start_value, length);
+            let count: i32 = end - start;
+            if count > length - target { count = length - target; }
+            if count <= 0 { return this; }
+            // Copy bytes in memmove order so overlapping ranges need no
+            // temporary buffer and preserve exact float/BigInt representations.
+            let size: i32 = fs_uint8array_element_size(view);
+            let source: i32 = view.byte_offset + start * size;
+            let destination: i32 = view.byte_offset + target * size;
+            let byte_count: i32 = count * size;
+            let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            if fs_uint8array_length_for(view, current_buffer.bytes) < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
+            }
+            let bytes: ArrayBufferBytes = current_buffer.bytes;
+            let buffer_byte_limit: i32 = len!(bytes);
+            if destination > source && destination < source + byte_count {
+                let i: i32 = byte_count - 1;
+                while i >= 0 {
+                    if source + i >= buffer_byte_limit || destination + i >= buffer_byte_limit { break; }
+                    bytes[destination + i] = bytes[source + i]; i -= 1;
+                }
+            } else {
+                let i: i32 = 0;
+                while i < byte_count {
+                    if source + i >= buffer_byte_limit || destination + i >= buffer_byte_limit { break; }
+                    bytes[destination + i] = bytes[source + i]; i += 1;
+                }
+            }
+            return this;
+        }
+        fn fs_typedarray_clamp_relative_index(index: Number, length: i32) -> i32 {
+            if index.value == -1.0 / 0.0 { return 0; }
+            if index.value == 1.0 / 0.0 { return length; }
+            let integer: f64 = index.value;
+            if integer < 0.0 { integer = length as f64 + integer; if integer < 0.0 { integer = 0.0; } }
+            else if integer > length as f64 { integer = length as f64; }
+            return integer as i32;
+        }
         fn TypedArray_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -5951,6 +6009,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("entries"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_entries, null), data!("entries"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("at"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_at, null), data!("at"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("reverse"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reverse, null), data!("reverse"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("copyWithin"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_copyWithin, null), data!("copyWithin"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
