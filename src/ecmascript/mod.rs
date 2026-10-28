@@ -43,12 +43,12 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
         ),
-        // Bit 1 denies construction, bit 2 marks the resolving-function
-        // metadata for lazy materialization on reflection.
+        // The helper clears inferred names, denies construction, and records
+        // lazy resolving-function metadata without a prototype property.
         (
             "promise_resolver",
             vec![T::Anyref],
-            "local.get $a0 ref.cast (ref $Function) local.get $a0 ref.cast (ref $Function) struct.get $Function $builtin i32.const 6 i32.or struct.set $Function $builtin ref.null any",
+            "local.get $a0 ref.cast (ref $Function) call $fs_promise_resolver ref.null any",
         ),
         (
             "promise_finally_zero_callback",

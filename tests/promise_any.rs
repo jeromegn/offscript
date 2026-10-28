@@ -15,6 +15,19 @@ fn any_resolves_first_fulfillment_and_aggregates_rejections_in_input_order() {
       check(methodLength.value === 1 && !methodLength.writable && !methodLength.enumerable && methodLength.configurable &&
             methodName.value === 'any' && !methodName.writable && !methodName.enumerable && methodName.configurable,
             'builtin method property attributes');
+      // Resolver metadata must erase a source-inferred name even when a
+      // function's metadata map was materialized first.
+      var reflectedResolver = function inferredResolver(reason) {};
+      var originalName = Object.getOwnPropertyDescriptor(reflectedResolver, 'name');
+      __es.promise_resolver(reflectedResolver);
+      var reflectedName = Object.getOwnPropertyDescriptor(reflectedResolver, 'name');
+      var reflectedLength = Object.getOwnPropertyDescriptor(reflectedResolver, 'length');
+      check(reflectedName.value === '' && reflectedName.writable === originalName.writable &&
+            reflectedName.enumerable === originalName.enumerable && reflectedName.configurable === originalName.configurable &&
+            reflectedLength.value === 1 && !reflectedLength.writable && !reflectedLength.enumerable && reflectedLength.configurable &&
+            Object.getOwnPropertyNames(reflectedResolver).join(',') === 'length,name' &&
+            !Object.prototype.hasOwnProperty.call(reflectedResolver, 'prototype'),
+            'resolver clears inferred name while preserving metadata descriptors');
       var methodConstructed = false;
       try { new method([]); } catch (error) { methodConstructed = error instanceof TypeError; }
       check(methodConstructed, 'static method is not a constructor');

@@ -399,6 +399,9 @@ pub fn generate_module() -> WatModule {
         static fs_empty_string_array: StringArray = [];
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
+        // Promise resolving callbacks often remain lazy; share the immutable
+        // empty function name for the rare already-materialized case.
+        static mut fs_empty_function_name: Nullable<StaticString> = null;
         // JS Array wrappers remain distinct; fixed-length empty storage has no
         // writable cells and can be shared until the first insertion.
         static fs_empty_array_elements: AnyrefArray = [];
@@ -10600,6 +10603,35 @@ pub fn generate_module() -> WatModule {
             return function.properties as PropertyMap;
         }
 
+        fn fs_promise_resolver(function: Function) {
+            let properties: anyref = function.properties;
+            if ref_test!(properties, PropertyMap) {
+                // Metadata may have been reflected before the internal marker
+                // is applied. Update the existing name value in place so its
+                // descriptor and map identity remain intact.
+                let map: PropertyMap = properties as PropertyMap;
+                let name: Nullable<Property> = propertymap_get(map, data!("name"));
+                let empty_name: StaticString;
+                if ref_test!(fs_empty_function_name, null) {
+                    fs_empty_function_name = new_static_string(data!(""), 0);
+                }
+                empty_name = fs_empty_function_name as StaticString;
+                if ref_test!(name, null) {
+                    propertymap_set(map, data!("name"), Property { value: empty_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
+                } else {
+                    (name as Property).value = empty_name;
+                }
+                // A reflected ordinary function may already have gained a
+                // prototype map entry before this internal marker is applied.
+                propertymap_delete(map, data!("prototype"));
+            } else {
+                // The non-map representation is either null or the inferred
+                // name itself. Null tells lazy materialization to use "".
+                function.properties = null;
+            }
+            function.builtin = function.builtin | 14;
+        }
+
         // NamedEvaluation for anonymous definitions in identifier assignments.
         // The caller has already evaluated the reference and RHS; this updates
         // the created function's configurable, non-writable name property.
@@ -12712,9 +12744,9 @@ pub fn generate_module() -> WatModule {
             if !fs_reflect_set(target, key, value, target) { fs_assignment_rejected(); }
         }
 
-        // CreateDataProperty on Promise.allSettled's private fresh result
-        // array. Direct dense storage is safe here because callers retain the
-        // array until all entries settle; no inherited setter can intercept it.
+        // CreateDataProperty on private fresh Promise result arrays. Direct
+        // dense storage is safe because these callers own the arrays and no
+        // inherited setter can intercept an indexed write.
         fn fs_create_array_data_property(array: Array, index: i32, value: anyref) {
             if index < 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid array index"))); }
             if index >= array.length { array_set_length(array, index + 1); }

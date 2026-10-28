@@ -283,11 +283,11 @@ Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
       var resolve = __fsPromiseResolveMethod(C), result = [], remaining = 1, index = 0;
       function watch(value) {
         var i = index++, called = false;
-        result[i] = undefined; remaining++;
+        __es.define_array_data_property(result, i, undefined); remaining++;
         var next = __es.call1(resolve, C, value);
         next.then(function (v) {
           if (called) return;
-          called = true; result[i] = v;
+          called = true; __es.define_array_data_property(result, i, v);
           if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
         }, capability.reject);
       }
@@ -367,14 +367,16 @@ Object.defineProperty(Promise, 'race', {writable: true, configurable: true,
     return capability.promise;
   }
 });
-__es.builtin(Promise.all);
+// Promise combinators are static builtins: they expose function metadata but
+// must not acquire an ordinary function's [[Construct]] behavior.
+__es.promise_static_builtin(Promise.all);
 __es.promise_static_builtin(Promise.allSettled);
 Object.defineProperty(Promise.allSettled, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.allSettled, 'name', {value: 'allSettled', configurable: true});
 __es.promise_static_builtin(Promise.any);
 Object.defineProperty(Promise.any, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.any, 'name', {value: 'any', configurable: true});
-__es.builtin(Promise.race);
+__es.promise_static_builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
 
 // Compiler continuations use the same guest microtask queue as explicit chains.
