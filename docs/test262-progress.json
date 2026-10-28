@@ -16829,7 +16829,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "1913cbe17c5578b86235d989e155aaec8ab93a09",
     "source_commit": "5c7e2a720ca92b2a876be1194da387686e07a83c"
   },
   {
@@ -16862,6 +16862,66 @@
       "runtime-failure": 6
     },
     "files_all_variants_pass": 12,
+    "introducing_commit": "1913cbe17c5578b86235d989e155aaec8ab93a09",
+    "source_commit": "1913cbe17c5578b86235d989e155aaec8ab93a09"
+  },
+  {
+    "id": "10ca245340340760215de2dd5e4d7f8f4ae07f462dfe3b4adcc3ce7cd5429cf4",
+    "label": "Map.groupBy baseline",
+    "reference_only": false,
+    "source_revision": "1913cbe17c5578b86235d989e155aaec8ab93a09",
+    "recorded_utc": "2026-10-28T04:09:49.233456+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "44abab92b3be1f66ed7fd52f79410f6de5b9672ceb4ab519c1456614b022e810",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-map-groupby-head-before",
+    "binary_sha256": "47f804c2f7a5d43c76444484362cd711ced2cb2789df6df2a7b76f81739fc40e",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "runtime-failure": 24,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 24
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "1913cbe17c5578b86235d989e155aaec8ab93a09"
+  },
+  {
+    "id": "3ee5c786df34678bd978a55f676009fa118ade7371e5042dc127884f243ca7fe",
+    "label": "Map.groupBy iterable grouping",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T04:09:51.476549+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "44abab92b3be1f66ed7fd52f79410f6de5b9672ceb4ab519c1456614b022e810",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-map-groupby-optimized-after",
+    "binary_sha256": "cde9188054e55d521d5fa1bbe5f86300d9682bdee0eb1d30eeba83dfda69464c",
+    "result_integrity": "sha256",
+    "files": 14,
+    "variants": 28,
+    "statuses": {
+      "pass": 28
+    },
+    "positive": {
+      "pass": 28
+    },
+    "files_all_variants_pass": 14,
     "introducing_commit": null,
     "source_commit": null
   }

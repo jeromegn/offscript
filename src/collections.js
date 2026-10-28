@@ -403,3 +403,139 @@ function __fsCollectionMethods(constructor, names) {
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
 __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);
+
+// Map.groupBy builds groups using the runtime's MapData helpers directly, so
+// later changes to Map.prototype.set do not affect the static algorithm.
+(function () {
+  var mapConstructor = Map;
+  var iteratorSymbol = Symbol.iterator;
+  var call0 = __es.call0, call2 = __es.call2;
+  var hash = __fsCollectionHash, equal = __fsCollectionEqual;
+  var bindState = __fsCollectionBind;
+  var defineProperty = Object.defineProperty, createDictionary = Object.create;
+  var TypeErrorConstructor = TypeError, RangeErrorConstructor = RangeError;
+
+  function findGroup(state, key, keyHash) {
+    var node = state.buckets[keyHash & state.mask];
+    while (node) {
+      if (node.hash === keyHash && equal(node.key, key)) return node;
+      node = node.next;
+    }
+    return undefined;
+  }
+  function rehashGroups(state, capacity, slotDescriptor) {
+    var buckets = createDictionary(null);
+    var entries = [];
+    var mask = capacity - 1;
+    for (var i = 0; i < state.entries.length; i++) {
+      var node = state.entries[i];
+      node.next = buckets[node.hash & mask];
+      slotDescriptor.value = node;
+      defineProperty(buckets, node.hash & mask, slotDescriptor);
+      defineProperty(entries, i, slotDescriptor);
+    }
+    state.entries = entries;
+    state.buckets = buckets;
+    state.mask = mask;
+  }
+  function insertGroup(state, key, keyHash, group, slotDescriptor) {
+    if (key === 0) key = 0;
+    if ((state.size + 1) * 4 > (state.mask + 1) * 3) {
+      rehashGroups(state, (state.mask + 1) * 2, slotDescriptor);
+    }
+    if (state.sequence >= 9007199254740991) throw new RangeErrorConstructor('Map.groupBy sequence exceeds the safe integer limit');
+    var slot = keyHash & state.mask;
+    var node = {key:key, value:group, hash:keyHash, sequence:state.sequence + 1, alive:true, next:state.buckets[slot]};
+    slotDescriptor.value = node;
+    defineProperty(state.buckets, slot, slotDescriptor);
+    defineProperty(state.entries, state.entries.length, slotDescriptor);
+    state.sequence++;
+    state.size++;
+    return node;
+  }
+
+  var groupBy = ({ groupBy(items, callback) {
+    'use strict';
+    if (items === null || items === undefined) throw new TypeErrorConstructor('Map.groupBy items must not be null or undefined');
+    if (typeof callback !== 'function') throw new TypeErrorConstructor('Map.groupBy callback must be callable');
+
+    var method = items[iteratorSymbol];
+    if (method === null || method === undefined || typeof method !== 'function') {
+      throw new TypeErrorConstructor('Map.groupBy items must be iterable');
+    }
+    var iterator = call0(method, items);
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+      throw new TypeErrorConstructor('Map.groupBy iterator must be an object');
+    }
+    var next = iterator.next;
+    if (typeof next !== 'function') throw new TypeErrorConstructor('Map.groupBy iterator next must be callable');
+
+    // Group by keys in an internal temporary state. Construct the public Map
+    // only after all callbacks and iterator steps have completed, as required.
+    var state = {kind:0, buckets:createDictionary(null), mask:15, entries:[], size:0, sequence:0};
+    var index = 0;
+    var descriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
+    var slotDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
+    while (true) {
+      if (index >= 9007199254740991) {
+        try { throw new TypeErrorConstructor('Map.groupBy index exceeds the safe integer limit'); }
+        catch (error) {
+          try {
+            var close = iterator.return;
+            if (close !== undefined && close !== null) {
+              if (typeof close !== 'function') throw new TypeErrorConstructor('Iterator return must be callable');
+              var closeResult = call0(close, iterator);
+              if (closeResult === null || (typeof closeResult !== 'object' && typeof closeResult !== 'function')) {
+                throw new TypeErrorConstructor('Iterator return result must be an object');
+              }
+            }
+          } catch (ignored) {}
+          throw error;
+        }
+      }
+      var step = call0(next, iterator);
+      if (step === null || (typeof step !== 'object' && typeof step !== 'function')) {
+        throw new TypeErrorConstructor('Map.groupBy iterator result must be an object');
+      }
+      if (step.done) {
+        var result = new mapConstructor();
+        bindState(result, state);
+        return result;
+      }
+      var value = step.value;
+      try {
+        var key = call2(callback, undefined, value, index);
+        if (key === 0) key = 0;
+        var keyHash = hash(key);
+        var node = findGroup(state, key, keyHash);
+        var group;
+        if (node) {
+          group = node.value;
+        } else {
+          group = [];
+          insertGroup(state, key, keyHash, group, slotDescriptor);
+        }
+        var groupIndex = group.length;
+        descriptor.value = value;
+        defineProperty(group, groupIndex, descriptor);
+        index++;
+      } catch (error) {
+        try {
+          var close = iterator.return;
+          if (close !== undefined && close !== null) {
+            if (typeof close !== 'function') throw new TypeErrorConstructor('Iterator return must be callable');
+            var closeResult = call0(close, iterator);
+            if (closeResult === null || (typeof closeResult !== 'object' && typeof closeResult !== 'function')) {
+              throw new TypeErrorConstructor('Iterator return result must be an object');
+            }
+          }
+        } catch (ignored) {}
+        throw error;
+      }
+    }
+  }}).groupBy;
+
+  defineProperty(mapConstructor, 'groupBy', {
+    value: groupBy, writable: true, enumerable: false, configurable: true
+  });
+})();
