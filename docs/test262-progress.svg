@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="69510" viewBox="0 0 1100 69510">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="69770" viewBox="0 0 1100 69770">
 <rect width="100%" height="100%" fill="#101827"/>
 <g font-family="sans-serif" fill="#e5e7eb">
 <text x="35" y="32" font-size="22">Ferroscript Test262 progress</text>
@@ -3075,7 +3075,7 @@
 <circle cx="560.0" cy="69039.0625" r="5" fill="#34d399"><title>Array.prototype.toSorted stable copying: 30/32; introducing commit 0c068d74c7; measured checkpoint</title></circle>
 <text x="560.0" y="69027.0625" font-size="13" text-anchor="middle">30</text>
 <text x="560.0" y="69200" font-size="12" text-anchor="middle">Array.prototype.toSorted stable copying</text>
-<circle cx="1000.0" cy="69039.0625" r="5" fill="#34d399"><title>toSorted comparator order correction: 30/32; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="69039.0625" r="5" fill="#34d399"><title>toSorted comparator order correction: 30/32; introducing commit 1674151455; measured checkpoint</title></circle>
 <text x="1000.0" y="69027.0625" font-size="13" text-anchor="middle">30</text>
 <text x="1000.0" y="69200" font-size="12" text-anchor="middle">toSorted comparator order correction</text>
 <polyline points="120.0,69066.25 560.0,69039.0625 1000.0,69039.0625" fill="none" stroke="#34d399" stroke-width="2"/>
@@ -3090,5 +3090,16 @@
 <text x="1000.0" y="69332.375" font-size="13" text-anchor="middle">10</text>
 <text x="1000.0" y="69460" font-size="12" text-anchor="middle">Array.prototype.sort shared merge fix</text>
 <polyline points="120.0,69398.75 1000.0,69344.375" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="35" y="69525" font-size="16">16 variants · structured · timeout 20s</text>
+<path d="M 90 69550 V 69695 H 1040" fill="none" stroke="#64748b"/>
+<text x="80" y="69699.0" font-size="12" text-anchor="end">0</text>
+<text x="80" y="69554.0" font-size="12" text-anchor="end">16</text>
+<circle cx="120.0" cy="69695.0" r="5" fill="#34d399"><title>Date.parse baseline: 0/16; introducing commit working tr; measured checkpoint</title></circle>
+<text x="120.0" y="69683.0" font-size="13" text-anchor="middle">0</text>
+<text x="120.0" y="69720" font-size="12" text-anchor="middle">Date.parse baseline</text>
+<circle cx="1000.0" cy="69604.375" r="5" fill="#34d399"><title>Date.parse standardized date-time strings: 10/16; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="69592.375" font-size="13" text-anchor="middle">10</text>
+<text x="1000.0" y="69720" font-size="12" text-anchor="middle">Date.parse standardized date-time strings</text>
+<polyline points="120.0,69695.0 1000.0,69604.375" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

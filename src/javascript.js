@@ -68,6 +68,106 @@ Date.prototype.getTime = Date.prototype.valueOf;
   Object.defineProperty(dateUTC, 'length', {value: 7, configurable: true});
   Object.defineProperty(Date, 'UTC', {value: dateUTC, writable: true, configurable: true});
 })();
+// Parse the standardized Date Time String Format without using a mutable
+// Date.UTC or String method. Date-time strings without an explicit offset use
+// UTC in this runtime, which has no local-time-zone model.
+(function () {
+  var floor = Math.floor;
+  var toString = JAWSM.ToString;
+  var stringCodeAt = Function.prototype.call.bind(String.prototype.charCodeAt);
+  function digits(text, start, count) {
+    var value = 0, i = 0;
+    while (i < count) {
+      var code = stringCodeAt(text, start + i);
+      if (code < 48 || code > 57) return NaN;
+      value = value * 10 + code - 48;
+      i++;
+    }
+    return value;
+  }
+  function dayFromYear(year) {
+    var days = 365 * (year - 1970);
+    days = days + floor((year - 1969) / 4);
+    days = days - floor((year - 1901) / 100);
+    return days + floor((year - 1601) / 400);
+  }
+  function parseDateString(value) {
+    var text = toString(value), length = text.length, pos = 0, year, month = 1, day = 1;
+    var first = stringCodeAt(text, 0), signed = first === 43 || first === 45;
+    if (signed) {
+      var sign = first === 45 ? -1 : 1;
+      year = digits(text, 1, 6);
+      if (year !== year || (sign < 0 && year === 0)) return NaN;
+      year *= sign;
+      pos = 7;
+    } else {
+      year = digits(text, 0, 4);
+      if (year !== year) return NaN;
+      pos = 4;
+    }
+    if (pos < length && stringCodeAt(text, pos) === 45) {
+      pos++;
+      month = digits(text, pos, 2); pos += 2;
+      if (month !== month || month < 1 || month > 12) return NaN;
+      if (pos < length && stringCodeAt(text, pos) === 45) {
+        pos++;
+        day = digits(text, pos, 2); pos += 2;
+        if (day !== day) return NaN;
+      }
+    }
+    if (day < 1 || day > 31) return NaN;
+    var leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    if (pos === length) {
+      var offset = month === 1 ? 0 : month === 2 ? 31 : month === 3 ? 59 : month === 4 ? 90 :
+        month === 5 ? 120 : month === 6 ? 151 : month === 7 ? 181 : month === 8 ? 212 :
+        month === 9 ? 243 : month === 10 ? 273 : month === 11 ? 304 : 334;
+      if (leap && month > 2) offset++;
+      var dateOnly = (dayFromYear(year) + offset + day - 1) * 86400000;
+      return dateOnly >= -8640000000000000 && dateOnly <= 8640000000000000 ? dateOnly : NaN;
+    }
+    if (stringCodeAt(text, pos++) !== 84 || pos + 5 > length) return NaN;
+    var hour = digits(text, pos, 2); pos += 2;
+    if (stringCodeAt(text, pos++) !== 58) return NaN;
+    var minute = digits(text, pos, 2); pos += 2;
+    var second = 0, millisecond = 0;
+    if (stringCodeAt(text, pos) === 58) {
+      pos++;
+      second = digits(text, pos, 2); pos += 2;
+      if (stringCodeAt(text, pos) === 46) {
+        pos++;
+        var fractionStart = pos;
+        while (pos < length && stringCodeAt(text, pos) >= 48 && stringCodeAt(text, pos) <= 57) pos++;
+        var fractionLength = pos - fractionStart;
+        if (fractionLength < 1 || fractionLength > 3) return NaN;
+        millisecond = digits(text, fractionStart, fractionLength) * (fractionLength === 1 ? 100 : fractionLength === 2 ? 10 : 1);
+      }
+    }
+    if (hour !== hour || minute !== minute || second !== second || hour > 24 || minute > 59 || second > 59) return NaN;
+    if (hour === 24 && (minute !== 0 || second !== 0 || millisecond !== 0)) return NaN;
+    var offsetMinutes = 0;
+    if (pos < length && stringCodeAt(text, pos) === 90) pos++;
+    else if (pos < length && (stringCodeAt(text, pos) === 43 || stringCodeAt(text, pos) === 45)) {
+      var offsetSign = stringCodeAt(text, pos++) === 43 ? 1 : -1;
+      var offsetHour = digits(text, pos, 2); pos += 2;
+      if (stringCodeAt(text, pos++) !== 58) return NaN;
+      var offsetMinute = digits(text, pos, 2); pos += 2;
+      if (offsetHour !== offsetHour || offsetMinute !== offsetMinute || offsetHour > 23 || offsetMinute > 59) return NaN;
+      offsetMinutes = offsetSign * (offsetHour * 60 + offsetMinute);
+    }
+    if (pos !== length) return NaN;
+    var monthOffset = month === 1 ? 0 : month === 2 ? 31 : month === 3 ? 59 : month === 4 ? 90 :
+      month === 5 ? 120 : month === 6 ? 151 : month === 7 ? 181 : month === 8 ? 212 :
+      month === 9 ? 243 : month === 10 ? 273 : month === 11 ? 304 : 334;
+    if (leap && month > 2) monthOffset++;
+    var dayNumber = dayFromYear(year) + monthOffset + day - 1;
+    var time = ((hour * 3600000 + (minute - offsetMinutes) * 60000) + second * 1000) + millisecond;
+    var result = dayNumber * 86400000 + time;
+    return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
+  }
+  var parse = (value) => parseDateString(value);
+  Object.defineProperty(parse, 'name', {value: 'parse', configurable: true});
+  Object.defineProperty(Date, 'parse', {value: parse, writable: true, configurable: true});
+})();
 Number.prototype.toFixed = function (digits) {
   digits = digits === undefined ? 0 : Math.trunc(+digits);
   if (digits < 0 || digits > 100) throw new RangeError("Invalid fraction digits");

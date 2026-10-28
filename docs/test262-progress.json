@@ -17923,6 +17923,66 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 15,
+    "introducing_commit": "16741514550e8516aeaf4d68fd18c784c0d37b48",
+    "source_commit": "16741514550e8516aeaf4d68fd18c784c0d37b48"
+  },
+  {
+    "id": "130a4ed8c9c588ffaa778436d9667483a73cb46047c7b36d27173656dc0d1acb",
+    "label": "Date.parse baseline",
+    "reference_only": false,
+    "source_revision": "16741514550e8516aeaf4d68fd18c784c0d37b48",
+    "recorded_utc": "2026-10-28T05:55:19.035639+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7a122d4ca7c5f270295c3ff082d9c72d652451b0dc12d3f9ed8d5485c2d0b741",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-parse-167-before",
+    "binary_sha256": "ec5869a0c2bd68d7c7554c49edd97abc780258b457caf38569a23606da217b67",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "runtime-failure": 16
+    },
+    "positive": {
+      "runtime-failure": 16
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "16741514550e8516aeaf4d68fd18c784c0d37b48"
+  },
+  {
+    "id": "b799d9d1cb36105995a66fda3438872db04a21b17d0d35a917a33f4c59f8c802",
+    "label": "Date.parse standardized date-time strings",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:55:21.390088+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7a122d4ca7c5f270295c3ff082d9c72d652451b0dc12d3f9ed8d5485c2d0b741",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-parse-167-after",
+    "binary_sha256": "65504d0aa4caa1abc8fc7139cdaf663aa4eba6fde9f8108035161f9e2daab313",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 16,
+    "statuses": {
+      "pass": 10,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 5,
     "introducing_commit": null,
     "source_commit": null
   }
