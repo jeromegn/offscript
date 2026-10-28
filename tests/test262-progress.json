@@ -19028,6 +19028,124 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 222
+    },
+    {
+      "id": "eb51d12da7caa5162760007a35a67b28184266e0157def82a0e2fa5bfb3fd9f4",
+      "label": "Arguments iterator before",
+      "reference_only": false,
+      "source_revision": "adda69d4e46a5d82c42186cda94d792081c62d5b",
+      "recorded_utc": "2026-10-28T15:47:32.790718+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b3f1ca8ad6a4463b7f8376a051a192e66efe2be24963ccd5d022c51bab6c7fb7",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 30.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arguments-iterator-before",
+      "binary_sha256": "e6e11d21c24a208d13bdb5ea7947f9a604175f31d5af533bd456fbcc9182e74a",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 8,
+      "statuses": {
+        "runtime-failure": 8
+      },
+      "positive": {
+        "runtime-failure": 8
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "7a137795156e1a44076e1521379d2c0b463d8ee8b66cea4c3bef6ced835a07c5",
+      "label": "Arguments iterator isolated",
+      "reference_only": false,
+      "source_revision": "a60985a56b566900e0e647cbe7a8f6d543ff20a7",
+      "recorded_utc": "2026-10-28T15:47:32.828515+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b3f1ca8ad6a4463b7f8376a051a192e66efe2be24963ccd5d022c51bab6c7fb7",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 30.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arguments-iterator-after-rebuilt",
+      "binary_sha256": "0e199de493009d2417dee7bb32822ccf62e51c6c7361b6349906585ebb939ca1",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "1e7a0dd7e0be7ae6dc26c3c5f0f90fa7f79777bf94f953ce0a9f15ba0f4482a2",
+      "label": "Arguments iterator combined",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T15:49:36.213510+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "b3f1ca8ad6a4463b7f8376a051a192e66efe2be24963ccd5d022c51bab6c7fb7",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arguments-integrated-focused",
+      "binary_sha256": "fa2a95e3a374f6023418ee769c4177b787c08fa40e76242265043d0c2ca4e4d5",
+      "result_integrity": "sha256",
+      "files": 8,
+      "variants": 8,
+      "statuses": {
+        "pass": 8
+      },
+      "positive": {
+        "pass": 8
+      },
+      "files_all_variants_pass": 8
+    },
+    {
+      "id": "0f6bfaa345be2c228c07f56f43fd10785f402f1e9ada9a2cf0666832fc812b9c",
+      "label": "Arguments iterator fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T15:49:36.254147+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-arguments-integrated-sample-559",
+      "binary_sha256": "fa2a95e3a374f6023418ee769c4177b787c08fa40e76242265043d0c2ca4e4d5",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 421,
+        "runtime-failure": 59,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 260,
+        "runtime-crash": 2,
+        "runtime-failure": 59,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 222
     }
   ]
 }

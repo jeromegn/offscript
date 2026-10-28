@@ -3680,7 +3680,15 @@ pub fn generate_module() -> WatModule {
             // Symbol enumeration only needs an already-created own-property
             // map. In particular, inspecting a function's symbols must not
             // materialize its lazy name/length/prototype properties.
-            let properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            // Arguments objects are the exception: their own @@iterator is
+            // specified at creation, while their compact indexed properties
+            // stay virtual until reflection first needs an ordinary map.
+            let properties: Nullable<PropertyMap> = null;
+            if ref_test!(target, ArgumentsObject) {
+                properties = fs_arguments_properties(target as ArgumentsObject);
+            } else {
+                properties = fs_existing_propertymap(target);
+            }
             if ref_test!(properties, null) { return create_array(0); }
             let map: PropertyMap = properties as PropertyMap;
             if ref_test!(map.interner, null) { return create_array(0); }
@@ -12184,6 +12192,16 @@ pub fn generate_module() -> WatModule {
             }
             propertymap_set(map, data!("length"), Property {
                 value: new_number(length as f64),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            // Arguments objects own the intrinsic Array iterator even though
+            // their prototype is Object.prototype. Keep it in the lazily
+            // materialized map so ordinary argument reads retain the compact
+            // snapshot representation until reflection or another property
+            // operation needs descriptors.
+            propertymap_set_sym(map, symbol_iterator as Symbol, Property {
+                value: global_array_values as Function,
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0,
             });
