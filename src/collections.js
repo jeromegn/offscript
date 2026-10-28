@@ -112,9 +112,7 @@ function __fsCollectionIteratorNext(receiver, expectedKind) {
 }
 var __fsMapCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,0); }}).next;
 var __fsSetCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,1); }}).next;
-var __fsCollectionIteratorPrototype = Object.getPrototypeOf(
-  Object.getPrototypeOf([][Symbol.iterator]())
-);
+var __fsCollectionIteratorPrototype = __fsIteratorPrototype;
 var __fsMapCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
 var __fsSetCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
 __fsCollectionDefineProperty(__fsMapCollectionIteratorPrototype,'next',{

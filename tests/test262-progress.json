@@ -20535,6 +20535,157 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 230
+    },
+    {
+      "id": "0679df0a38acb20ef83f559510a049dad53284a50650aad6759d84cdca813040",
+      "label": "Iterator.every baseline",
+      "reference_only": false,
+      "source_revision": "9ccd75c55fd3e9abdff3a033caf8875730a8bdb4",
+      "recorded_utc": "2026-10-28T19:41:11.668450+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b1724bb37eb96660cfccbe945e297b56189c67438e1a8e5174b668c7140c922",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-test262-iterator-every-baseline",
+      "binary_sha256": "1d55fa7b81e2961e60677901c09ba89f2a2309f607cc1782bbe66056c1944610",
+      "result_integrity": "sha256",
+      "files": 40,
+      "variants": 80,
+      "statuses": {
+        "runtime-failure": 74,
+        "pass": 2,
+        "compiler-failure": 4
+      },
+      "positive": {
+        "compiler-failure": 4,
+        "pass": 2,
+        "runtime-failure": 74
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "834a783a037542fe07de5d64f889a2dc1fd8d84efc8579a2968942bb95a82812",
+      "label": "Iterator.every and shared intrinsic",
+      "reference_only": false,
+      "source_revision": "e486ff9b6ee1518c28a9d7c8e80b20b8f20bb45b",
+      "recorded_utc": "2026-10-28T19:41:14.249379+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8b1724bb37eb96660cfccbe945e297b56189c67438e1a8e5174b668c7140c922",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-test262-iterator-every-candidate",
+      "binary_sha256": "b7f49f6de6e90da009ea334f81d3efeb07f8347c954e01742cec392b51eca3dd",
+      "result_integrity": "sha256",
+      "files": 40,
+      "variants": 80,
+      "statuses": {
+        "pass": 76,
+        "compiler-failure": 4
+      },
+      "positive": {
+        "compiler-failure": 4,
+        "pass": 76
+      },
+      "files_all_variants_pass": 38
+    },
+    {
+      "id": "6724da7b6c9a7dff673ba2e3f6dcc7b75f8bce2bdd8cbf61289d24dadc04a276",
+      "label": "Iterator.every predicate loop baseline",
+      "reference_only": false,
+      "source_revision": "9ccd75c55fd3e9abdff3a033caf8875730a8bdb4",
+      "recorded_utc": "2026-10-28T20:01:55.416365+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "833760a693180e93bdc1d28a52f20380027ff63463d8f2a5e2be7ee6a2c29a7c",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-every-baseline-compiler-cases",
+      "binary_sha256": "1d55fa7b81e2961e60677901c09ba89f2a2309f607cc1782bbe66056c1944610",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "compiler-failure": 4
+      },
+      "positive": {
+        "compiler-failure": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "f04b643259daaa7d7b4b235076d20b87aee54a7416fe6144270465f93b8e7578",
+      "label": "Iterator.every predicate loops on yield-star compiler",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T20:01:58.432007+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "833760a693180e93bdc1d28a52f20380027ff63463d8f2a5e2be7ee6a2c29a7c",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-every-combined-compiler-cases",
+      "binary_sha256": "681ce46600425fa45e60581592b4fe400f051ede06c6324bb9997980102e8c7c",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "349c078b697fae5b89aa899524d49cf4e644448b36dfd44d2290f14adad7003c",
+      "label": "Iterator.every fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T20:05:38.357505+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-every-integrated-sample-559",
+      "binary_sha256": "681ce46600425fa45e60581592b4fe400f051ede06c6324bb9997980102e8c7c",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 439,
+        "runtime-failure": 41,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 278,
+        "runtime-crash": 2,
+        "runtime-failure": 41,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 231
     }
   ]
 }

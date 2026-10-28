@@ -1,5 +1,6 @@
 // Shared iterator consumption. Abrupt callbacks close the source iterator.
 function __fsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
+var __fsIteratorPrototype;
 function __fsEach(iterable, callback, method) {
   if (iterable === null || iterable === undefined) throw new TypeError('Expected an iterable');
   if (arguments.length < 3) method = iterable[Symbol.iterator];
@@ -27,6 +28,129 @@ function __fsIterator(next) {
   iterator[Symbol.iterator] = function () { return this; };
   return iterator;
 }
+
+// Iterator.prototype is shared with the engine's Array, String, typed-array,
+// collection, and generator iterators. Add methods to that existing intrinsic
+// so built-in iterators retain their standard prototype identity.
+(function () {
+  var objectGetPrototypeOf = Object.getPrototypeOf;
+  var objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+  var defineProperty = Object.defineProperty;
+  var call0 = __es.call0;
+  var TypeErrorConstructor = TypeError;
+  var iteratorPrototype = objectGetPrototypeOf(
+    objectGetPrototypeOf([][Symbol.iterator]())
+  );
+  __fsIteratorPrototype = iteratorPrototype;
+
+  function close(iterator, throwing) {
+    if (throwing) {
+      try { close(iterator, false); } catch (ignored) {}
+      return;
+    }
+    var method = iterator.return;
+    if (method === undefined || method === null) return;
+    if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator return is not callable');
+    var result = call0(method, iterator);
+    if (result === null || (typeof result !== 'object' && typeof result !== 'function')) {
+      throw new TypeErrorConstructor('Iterator return result is not an object');
+    }
+  }
+
+  var every = ({ every(predicate) {
+    'use strict';
+    var iterator = this;
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+      throw new TypeErrorConstructor('Iterator.prototype.every called on a non-object');
+    }
+
+    if (typeof predicate !== 'function') {
+      try { throw new TypeErrorConstructor('Iterator predicate is not callable'); }
+      catch (error) { close(iterator, true); throw error; }
+    }
+
+    // GetIteratorDirect reads next once, after validating the predicate.
+    // Errors from this getter or from IteratorStepValue propagate without
+    // closing the iterator.
+    var next = iterator.next;
+
+    var index = 0;
+    while (true) {
+      var step = call0(next, iterator);
+      if (step === null || (typeof step !== 'object' && typeof step !== 'function')) {
+        throw new TypeErrorConstructor('Iterator result is not an object');
+      }
+      if (step.done) return true;
+      var value = step.value;
+      var selected;
+      // This strict method's bare call supplies undefined as this, while the
+      // normal call lowering keeps the two arguments in scalar Wasm locals.
+      try { selected = predicate(value, index); }
+      catch (error) { close(iterator, true); throw error; }
+      index++;
+      if (!selected) { close(iterator, false); return false; }
+    }
+  }}).every;
+
+  defineProperty(iteratorPrototype, 'every', {
+    value: every, writable: true, enumerable: false, configurable: true
+  });
+
+  // Iterator is an abstract base constructor: `super()` succeeds for a
+  // derived class, while direct calls and direct construction throw.
+  function Iterator() {
+    if (new.target !== undefined && new.target !== Iterator) return;
+    throw new TypeErrorConstructor('Iterator is an abstract class');
+  }
+  defineProperty(Iterator, 'prototype', {
+    value: iteratorPrototype, writable: false, enumerable: false, configurable: false
+  });
+  var constructorAccessors = {
+    get constructor() { return Iterator; },
+    set constructor(value) {
+      'use strict';
+      var receiver = this;
+      if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+        throw new TypeErrorConstructor('Iterator.prototype.constructor setter called on a non-object');
+      }
+      if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype.constructor');
+      var own = objectGetOwnPropertyDescriptor(receiver, 'constructor');
+      if (own === undefined) {
+        defineProperty(receiver, 'constructor', {value:value, writable:true, enumerable:true, configurable:true});
+      } else {
+        receiver.constructor = value;
+      }
+    }
+  };
+  var constructorDescriptor = objectGetOwnPropertyDescriptor(constructorAccessors, 'constructor');
+  constructorDescriptor.enumerable = false;
+  constructorDescriptor.configurable = true;
+  defineProperty(iteratorPrototype, 'constructor', constructorDescriptor);
+  var tagAccessors = {
+    get [Symbol.toStringTag]() { return 'Iterator'; },
+    set [Symbol.toStringTag](value) {
+      'use strict';
+      var receiver = this;
+      if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+        throw new TypeErrorConstructor('Iterator.prototype tag setter called on a non-object');
+      }
+      if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype[Symbol.toStringTag]');
+      var own = objectGetOwnPropertyDescriptor(receiver, Symbol.toStringTag);
+      if (own === undefined) {
+        defineProperty(receiver, Symbol.toStringTag, {value:value, writable:true, enumerable:true, configurable:true});
+      } else {
+        receiver[Symbol.toStringTag] = value;
+      }
+    }
+  };
+  var tagDescriptor = objectGetOwnPropertyDescriptor(tagAccessors, Symbol.toStringTag);
+  tagDescriptor.enumerable = false;
+  tagDescriptor.configurable = true;
+  defineProperty(iteratorPrototype, Symbol.toStringTag, tagDescriptor);
+  defineProperty(globalThis, 'Iterator', {
+    value: Iterator, writable: true, enumerable: false, configurable: true
+  });
+})();
 
 // Array.prototype.flat. Keep the recursive walk in the guest runtime so each
 // indexed HasProperty/Get and each possible species result retains normal JS
