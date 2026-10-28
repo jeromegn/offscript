@@ -259,3 +259,41 @@ The exact reports are `/data/ferro-t262-key-559`,
 `/data/ferro-t262-cache-large-559-0de`. A full-suite result and repeated
 large-sample timings are still needed before projecting the gain to the entire
 Test262 corpus.
+
+## Generated-code batch feasibility probe
+
+The test-only `src/test262_batch_probe.rs` compiles the real Ferro runtime plus
+two small, synthetic harness/test pairs into **one** generated Wasm module. It
+exports one function per pair, compiles the module with Wasmtime once, and runs
+each function in a fresh `Store` and instance. Both pairs declare the same
+global variable and function names with different values; the second checks
+that a global written by the first is absent. Three executions passed, as did
+the corresponding two separate-module executions. This confirms the basic
+generated-code mechanism and mutable-state isolation for these cases.
+
+| Three-run median | One shared module | Two separate modules, summed |
+| --- | ---: | ---: |
+| Ferro compilation | 1.750 s | 3.399 s |
+| Wasmtime module compilation | 2.087 s | 3.771 s |
+| Generated Wasm bytes | 1,052,465 | 2,103,238 |
+
+The combined compilation medians are 3.837 and 7.170 seconds, a 46.5%
+reduction for these two cases. The shared module saves one copy of the large
+runtime in this probe.
+This is a fixed-order microexperiment, not a Test262 runner speedup: it uses
+synthetic positive scripts without Test262 instrumentation or fuel metering,
+and measures neither peak memory nor larger batches. A runner needs per-case
+parse and compile failure isolation, precise harness/test exception phases, negative-test
+classification, asynchronous completion, bounded batch sizes, and fallback
+when one case cannot be included. The current one-case subprocess protocol
+still runs the entire 559-variant sample individually; its conformance count
+remains 420/559.
+
+The probe is ignored by default because it compiles three large generated
+modules. Run it explicitly with:
+
+```sh
+scripts/cargo.sh test --profile test262 --lib \
+  conformance::batch_probe::generated_cases_share_compilation_but_not_runtime_state \
+  -- --ignored --exact --nocapture
+```

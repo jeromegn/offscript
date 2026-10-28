@@ -1,5 +1,9 @@
 //! Structured, isolated script execution for conformance accounting.
 //! This path never guesses an exception's type from its text or mutable name.
+#[cfg(test)]
+#[path = "test262_batch_probe.rs"]
+mod batch_probe;
+
 use anyhow::{Context, Result};
 use boa_ast::scope::Scope;
 use boa_interner::Interner;

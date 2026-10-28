@@ -1,0 +1,134 @@
+//! A generated-code feasibility probe for batching Test262 cases in one module.
+//! Each selected case still runs in its own freshly instantiated Store.
+
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+
+fn case_entry(name: &str) -> WatFunction {
+    let mut function = WatFunction::new(name);
+    function.add_local_exact("$scope", T::r#ref("$Scope"));
+    function.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::local_set("$scope"),
+    ]);
+    function
+}
+
+#[test]
+#[ignore = "generated-code compilation probe; run explicitly"]
+fn generated_cases_share_compilation_but_not_runtime_state() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            // Index zero in the hook is JAWSM's prepend.js. Index five is the
+            // first case's harness; index eight is the second one's harness.
+            let sources = [
+                include_str!("javascript.js"),
+                crate::ecmascript::SOURCE,
+                include_str!("iterables.js"),
+                include_str!("collections.js"),
+                "var harnessValue = 1; function selected() { return 1; }",
+                "if (harnessValue !== 1 || selected() !== 1) throw new Error('A'); globalThis.marker = 1; print('A');",
+                "__fsDrain();",
+                "var harnessValue = 2; function selected() { return 2; }",
+                "if (harnessValue !== 2 || selected() !== 2 || 'marker' in globalThis) throw new Error('B'); print('B');",
+                "__fsDrain();",
+            ];
+            let started = std::time::Instant::now();
+            let mut translator = crate::backend::start_scripts_with_hook(
+                &sources,
+                true,
+                true,
+                true,
+                |translator, index| {
+                    if index == 5 {
+                        translator.function_stack.push(case_entry("fs_test_case_0"));
+                    } else if index == 8 {
+                        translator.exit_function();
+                        translator.function_stack.push(case_entry("fs_test_case_1"));
+                    }
+                },
+            )
+            .unwrap();
+            translator.exit_function();
+            crate::javascript::install(&mut translator).unwrap();
+            crate::ecmascript::install(&mut translator, false).unwrap();
+            for index in 0..2 {
+                translator.module.add_export(
+                    format!("ferroscript.test.case.{index}"),
+                    "func",
+                    format!("$fs_test_case_{index}"),
+                );
+            }
+            let artifact = crate::backend::finish_javascript(translator, Default::default()).unwrap();
+            let compiler_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let engine = wasmtime::Engine::new(&crate::runtime_config()).unwrap();
+            let module_started = std::time::Instant::now();
+            let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
+            let module_ms = module_started.elapsed().as_secs_f64() * 1000.0;
+            let wasm_bytes = artifact.wasm.len();
+            drop(artifact);
+            eprintln!("batch_probe compiler_ms={compiler_ms:.1} module_ms={module_ms:.1} wasm_bytes={wasm_bytes}");
+            for (index, expected) in [(0, b"A\n".as_slice()), (1, b"B\n".as_slice())] {
+                let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
+                let instance = crate::host::linker(&engine)
+                    .unwrap()
+                    .instantiate(&mut store, &module)
+                    .unwrap();
+                let run = instance
+                    .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                    .unwrap();
+                assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                let case = instance
+                    .get_typed_func::<(), ()>(&mut store, &format!("ferroscript.test.case.{index}"))
+                    .unwrap();
+                case.call(&mut store, ()).unwrap();
+                assert_eq!(store.data().stdout, expected);
+            }
+            drop(module);
+
+            // Keep the comparison in the probe so its cost uses the same
+            // compiler, Wasmtime configuration, and two source programs.
+            let mut separate_compiler_ms = 0.0;
+            let mut separate_module_ms = 0.0;
+            let mut separate_wasm_bytes = 0;
+            for (harness, source, expected) in [
+                (sources[4], sources[5], b"A\n".as_slice()),
+                (sources[7], sources[8], b"B\n".as_slice()),
+            ] {
+                let started = std::time::Instant::now();
+                let mut translator = crate::backend::start_scripts(
+                    &[sources[0], sources[1], sources[2], sources[3], harness, source, "__fsDrain();"],
+                    true,
+                    true,
+                    true,
+                )
+                .unwrap();
+                crate::javascript::install(&mut translator).unwrap();
+                crate::ecmascript::install(&mut translator, false).unwrap();
+                let artifact = crate::backend::finish_javascript(translator, Default::default()).unwrap();
+                separate_compiler_ms += started.elapsed().as_secs_f64() * 1000.0;
+                separate_wasm_bytes += artifact.wasm.len();
+                let started = std::time::Instant::now();
+                let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
+                separate_module_ms += started.elapsed().as_secs_f64() * 1000.0;
+                drop(artifact);
+                let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
+                let instance = crate::host::linker(&engine)
+                    .unwrap()
+                    .instantiate(&mut store, &module)
+                    .unwrap();
+                let run = instance
+                    .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                    .unwrap();
+                assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+                assert_eq!(store.data().stdout, expected);
+            }
+            eprintln!(
+                "separate_probe compiler_ms={separate_compiler_ms:.1} module_ms={separate_module_ms:.1} wasm_bytes={separate_wasm_bytes}"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
