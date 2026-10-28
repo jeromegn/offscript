@@ -33,9 +33,11 @@ source uses synchronous `using` inside an async function, so they do not
 establish `await using` support.
 
 Only scopes containing `using` create an internal stack object and stack
-record. Each non-nullish resource adds a linked record; each disposer currently
-creates a zero-argument call frame. Records reuse the synchronous
-DisposableStack disposal machinery.
+record. Each non-nullish resource adds a linked record. Disposer calls use an
+empty argument frame: the default JavaScript compilation path shares one
+immutable frame per module, while compilation modes that disable the
+empty-arguments optimization allocate a frame for each call. Records reuse
+the synchronous DisposableStack disposal machinery.
 Runtime RSS, allocation traffic and throughput were not measured. For 18
 comparable individually compiled fixed-sample cases, generated Wasm grew by
 951 bytes; those small programs do not establish application-size changes.
