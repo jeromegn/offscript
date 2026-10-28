@@ -19146,6 +19146,124 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 222
+    },
+    {
+      "id": "8e61dc152e339400fde4b2e6b718aa68219424c2cad0652f7c72be29dd758265",
+      "label": "Promise thenable callbacks before",
+      "reference_only": false,
+      "source_revision": "adda69d4e46a5d82c42186cda94d792081c62d5b",
+      "recorded_utc": "2026-10-28T15:56:23.533248+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "20a5f01722d8a954c280dcaf85d4ecfd63884f46b4bad097100100c2449cff51",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-finally-callbacks-before",
+      "binary_sha256": "78c8087354e8944d229e85c974ba45bdf86824ae36208f7442548a80421d3e99",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "fail-async": 4
+      },
+      "positive": {
+        "fail-async": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "94f303d62f78928cce65fe77a1aaf0d96a1bc6a5052879b9b063226f2c00001f",
+      "label": "Promise thenable callbacks isolated",
+      "reference_only": false,
+      "source_revision": "1802084ff30024fb2f576b24e656d80cd6e9dd18",
+      "recorded_utc": "2026-10-28T15:56:23.573281+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "20a5f01722d8a954c280dcaf85d4ecfd63884f46b4bad097100100c2449cff51",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-finally-callbacks-after-verified",
+      "binary_sha256": "a4cc652d75d94f784c2fe17b69809f827664775085e8ed2cee0491c2dc27e381",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "0391dfffe3b07626b8435c72513a5588d5d483d5a5313b032131a6d752b86af6",
+      "label": "Promise thenable callbacks combined",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T15:58:38.165105+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "20a5f01722d8a954c280dcaf85d4ecfd63884f46b4bad097100100c2449cff51",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-integrated-focused",
+      "binary_sha256": "4b7ddfe97f6d91f8f8227bdd64a6e17fda9c82d8870fbf0ed5d03194a7fa95e3",
+      "result_integrity": "sha256",
+      "files": 2,
+      "variants": 4,
+      "statuses": {
+        "pass": 4
+      },
+      "positive": {
+        "pass": 4
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "c1e1992a96dece6988f529fe61e8b9b2b638481c51d98f6e1382aaf749546e35",
+      "label": "Promise callbacks fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T15:58:38.215461+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-promise-integrated-sample-559",
+      "binary_sha256": "4b7ddfe97f6d91f8f8227bdd64a6e17fda9c82d8870fbf0ed5d03194a7fa95e3",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 421,
+        "runtime-failure": 59,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 260,
+        "runtime-crash": 2,
+        "runtime-failure": 59,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 222
     }
   ]
 }

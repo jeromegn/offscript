@@ -62,8 +62,14 @@ function __fsAdopt(p, value) {
     if (typeof then === 'function') {
       __fsQueue(function () {
         var called = false;
-        try { __es.call2(then, value, function (v) { if (!called) { called = true; __fsAdopt(p, v); } },
-          function (e) { if (!called) { called = true; __fsSettle(p, 2, e); } });
+        var resolveThenable = function (v) { if (!called) { called = true; __fsAdopt(p, v); } };
+        var rejectThenable = function (e) { if (!called) { called = true; __fsSettle(p, 2, e); } };
+        // PromiseResolveThenableJob passes the Promise Resolve Functions to
+        // the thenable. Besides their call-once behavior, these are builtins:
+        // they are anonymous, length 1 and cannot be constructed.
+        __es.promise_resolver(resolveThenable);
+        __es.promise_resolver(rejectThenable);
+        try { __es.call2(then, value, resolveThenable, rejectThenable);
         } catch (e) { if (!called) __fsSettle(p, 2, e); }
       }); return;
     }

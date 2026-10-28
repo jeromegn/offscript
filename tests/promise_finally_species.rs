@@ -206,3 +206,34 @@ fn finally_zero_arity_metadata_does_not_call_object_define_property_per_reaction
         "finally lazy callback metadata ok\n"
     );
 }
+
+#[test]
+fn finally_thenable_assimilation_uses_nonconstructible_resolvers() {
+    let source = r#"
+      function isConstructor(fn) {
+        try { Reflect.construct(function () {}, [], fn); return true; }
+        catch (error) { return false; }
+      }
+      var originalThen = Promise.prototype.then, value = {}, calls = 0;
+      var result = Promise.resolve(value).finally(function () {});
+      result.then(function () {
+        if (calls !== 2) throw new Error('finally then call count: ' + calls);
+        print('finally thenable resolver metadata ok');
+      });
+      Promise.prototype.then = function (resolve) {
+        var expectedLength = calls === 0 ? 0 : 1;
+        if (calls > 1 || isConstructor(resolve) || resolve.length !== expectedLength || resolve.name !== '')
+          throw new Error('finally then resolver metadata at call ' + calls);
+        var constructError;
+        try { new resolve(); } catch (error) { constructError = error; }
+        if (!(constructError instanceof TypeError)) throw new Error('finally then resolver is constructible');
+        if (calls === 0 && resolve() !== value) throw new Error('finally value thunk changed the value');
+        calls++;
+        return originalThen.call(this, resolve);
+      };
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "finally thenable resolver metadata ok\n"
+    );
+}
