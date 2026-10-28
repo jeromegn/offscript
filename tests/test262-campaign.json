@@ -264,7 +264,8 @@
         "TypedArray.prototype.reverse with in-place element-byte swaps and shared-buffer alias preservation",
         "TypedArray.prototype.copyWithin with ordered coercions, resize checks and in-place byte copying",
         "TypedArray.prototype.fill with one-time value coercion, resize revalidation and native element writes",
-        "TypedArray.prototype.with with ordered numeric and BigInt conversions, live index validation, resize-aware copying and captured result length"
+        "TypedArray.prototype.with with ordered numeric and BigInt conversions, live index validation, resize-aware copying and captured result length",
+        "TypedArray.prototype.toReversed with same-type independent storage, live view validation and raw element copying"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",

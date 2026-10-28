@@ -5983,6 +5983,38 @@ pub fn generate_module() -> WatModule {
             }
             return fs_uint8array_wrap(result_buffer, 0, byte_length, source.length_tracking & 1022, fs_typedarray_prototype_for_kind(source.length_tracking & 1022));
         }
+        fn TypedArray_toReversed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let source: Uint8ArrayRecord = fs_uint8array_record(this);
+            // ValidateTypedArray captures the current view length and rejects
+            // detached or out-of-bounds views before allocating the result.
+            let length: i32 = fs_uint8array_length(source);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+
+            let element_size: i32 = fs_uint8array_element_size(source);
+            let byte_length: i32 = fs_typedarray_byte_length(length, element_size);
+            let result_buffer: Object = fs_uint8array_new_buffer(byte_length);
+            let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let source_bytes: ArrayBufferBytes = source_buffer.bytes;
+            let result_bytes: ArrayBufferBytes = fs_arraybuffer_record(result_buffer).bytes;
+
+            // Copy element representations in reverse order. This avoids
+            // boxing every numeric/BigInt value and preserves float NaN bits.
+            let output_index: i32 = 0;
+            while output_index < length {
+                let input_offset: i32 = source.byte_offset + (length - 1 - output_index) * element_size;
+                let output_offset: i32 = output_index * element_size;
+                let byte_index: i32 = 0;
+                while byte_index < element_size {
+                    result_bytes[output_offset + byte_index] = source_bytes[input_offset + byte_index];
+                    byte_index += 1;
+                }
+                output_index += 1;
+            }
+
+            let kind: i32 = source.length_tracking & 1022;
+            return fs_uint8array_wrap(result_buffer, 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
+        }
         fn fs_typedarray_clamp_relative_index(index: Number, length: i32) -> i32 {
             if index.value == -1.0 / 0.0 { return 0; }
             if index.value == 1.0 / 0.0 { return length; }
@@ -6185,6 +6217,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("copyWithin"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_copyWithin, null), data!("copyWithin"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("with"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_with, null), data!("with"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("toReversed"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toReversed, null), data!("toReversed"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
