@@ -680,14 +680,50 @@ var Date = (function () {
 })();
   return Date;
 })();
-Number.prototype.toFixed = function (digits) {
-  digits = digits === undefined ? 0 : Math.trunc(+digits);
-  if (digits < 0 || digits > 100) throw new RangeError("Invalid fraction digits");
-  return JAWSM.hostFormat(+this, digits, 0);
-};
-Number.prototype.toPrecision = function (digits) {
-  if (digits === undefined) return "" + this;
-  digits = Math.trunc(+digits);
-  if (digits < 1 || digits > 100) throw new RangeError("Invalid precision");
-  return JAWSM.hostFormat(+this, digits, 1);
-};
+(function () {
+  // These methods must extract [[NumberData]] before touching their arguments.
+  // Capture the intrinsics because user code can replace the public properties.
+  var numberValueOf = Number.prototype.valueOf;
+  var callNumberValueOf = Function.prototype.call.bind(numberValueOf);
+  var trunc = Math.trunc;
+  var RangeErrorIntrinsic = RangeError;
+  var hostFormat = JAWSM.hostFormat;
+  function thisNumberValue(receiver) {
+    return callNumberValueOf(receiver);
+  }
+  function toIntegerOrInfinity(value) {
+    var number = +value;
+    if (number !== number) return 0;
+    if (number === 0 || number === Infinity || number === -Infinity) return number;
+    return trunc(number);
+  }
+  var methods = {
+    toFixed(digits) {
+      var number = thisNumberValue(this);
+      var fractionDigits = digits === undefined ? 0 : toIntegerOrInfinity(digits);
+      if (fractionDigits < 0 || fractionDigits > 100) throw new RangeErrorIntrinsic("Invalid fraction digits");
+      if (number !== number) return "NaN";
+      if (number >= 1e21 || number <= -1e21) return "" + number;
+      return hostFormat(number, fractionDigits, 0);
+    },
+    toPrecision(digits) {
+      var number = thisNumberValue(this);
+      if (digits === undefined) return "" + number;
+      var precision = toIntegerOrInfinity(digits);
+      if (number !== number) return "NaN";
+      if (number === Infinity || number === -Infinity) return "" + number;
+      if (precision < 1 || precision > 100) throw new RangeErrorIntrinsic("Invalid precision");
+      return hostFormat(number, precision, 1);
+    },
+  };
+  Number.prototype.toFixed = methods.toFixed;
+  Number.prototype.toPrecision = methods.toPrecision;
+})();
+// The runtime's Number prototype may not predeclare these host-backed methods.
+// Assignment creates enumerable properties when that is the case; normalize
+// their standard built-in descriptor while preserving the assigned functions.
+(function () {
+  var defineProperty = Object.defineProperty;
+  defineProperty(Number.prototype, "toFixed", { enumerable: false });
+  defineProperty(Number.prototype, "toPrecision", { enumerable: false });
+})();
