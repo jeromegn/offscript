@@ -68,6 +68,7 @@ trait Tokenizer<R> {
 pub struct Lexer<R> {
     cursor: Cursor<R>,
     goal_symbol: InputElement,
+    seen_token: bool,
 }
 
 impl<R> Lexer<R> {
@@ -109,6 +110,7 @@ impl<R> Lexer<R> {
         Self {
             cursor: Cursor::new(reader),
             goal_symbol: InputElement::default(),
+            seen_token: false,
         }
     }
 
@@ -176,12 +178,12 @@ impl<R> Lexer<R> {
         }
     }
 
-    /// Skips an HTML close comment (`-->`) if the `annex-b` feature is enabled.
+    /// Skips an HTML close comment (`-->`) if the targeted HTML-comments feature is enabled.
     pub(crate) fn skip_html_close(&mut self, interner: &mut Interner) -> Result<(), Error>
     where
         R: ReadChar,
     {
-        if cfg!(not(feature = "annex-b")) || self.module() {
+        if cfg!(not(feature = "annex-b-html-comments")) || self.module() {
             return Ok(());
         }
 
@@ -301,7 +303,7 @@ impl<R> Lexer<R> {
                 )),
                 '#' => PrivateIdentifier::new().lex(&mut self.cursor, start, interner),
                 '/' => self.lex_slash_token(start, interner),
-                #[cfg(feature = "annex-b")]
+                #[cfg(feature = "annex-b-html-comments")]
                 // <!--
                 '<' if !self.module()
                     && self.cursor.peek_n(3)?[..3] == [Some(0x21), Some(0x2D), Some(0x2D)] =>
@@ -336,6 +338,9 @@ impl<R> Lexer<R> {
                 }
             }?;
 
+            if token.kind() != &TokenKind::Comment {
+                self.seen_token = true;
+            }
             Ok(Some(token))
         } else {
             Err(Error::syntax(
@@ -361,6 +366,13 @@ impl<R> Lexer<R> {
         R: ReadChar,
     {
         loop {
+            // HTMLCloseComment is also permitted before the first source token.
+            // Retry after comments so the optional delimited-comment prefix is
+            // recognized, while leaving the established line-terminator path
+            // to BufferedLexer once ordinary input has begun.
+            if !self.seen_token {
+                self.skip_html_close(interner)?;
+            }
             let Some(next) = self.next_no_skip(interner)? else {
                 return Ok(None);
             };

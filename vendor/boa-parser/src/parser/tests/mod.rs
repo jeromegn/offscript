@@ -81,6 +81,25 @@ fn check_construct_call_precedence() {
 }
 
 #[test]
+#[cfg(feature = "annex-b-html-comments")]
+fn html_close_comment_is_not_enabled_for_modules() {
+    let mut parser = Parser::new(Source::from_bytes("--> module code\n;"));
+    assert!(parser
+        .parse_module(&Scope::new_global(), &mut Interner::default())
+        .is_err());
+}
+
+#[test]
+#[cfg(feature = "annex-b-html-comments")]
+fn html_close_comment_keeps_following_source_position() {
+    let source = "/*\n*/--> comment\nlet = ;";
+    let err = Parser::new(Source::from_bytes(source))
+        .parse_script(&Scope::new_global(), &mut Interner::default())
+        .unwrap_err();
+    assert!(err.to_string().contains("line 3"), "{err}");
+}
+
+#[test]
 fn assign_operator_precedence() {
     let interner = &mut Interner::default();
     check_script_parser(

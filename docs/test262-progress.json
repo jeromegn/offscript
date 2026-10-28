@@ -19069,7 +19069,7 @@
     },
     "positive": {},
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "bb93e8d273b9990e5550f3a101402956f8764619",
     "source_commit": "500b33eb162ff5fcca100d771eb33129df67bbc1"
   },
   {
@@ -19096,6 +19096,60 @@
     },
     "positive": {},
     "files_all_variants_pass": 4,
+    "introducing_commit": "bb93e8d273b9990e5550f3a101402956f8764619",
+    "source_commit": "bb93e8d273b9990e5550f3a101402956f8764619"
+  },
+  {
+    "id": "c8c5eb753f9f10a15cc078bd2459ebc3ae105fd684d7caaa0106c3d324d364bd",
+    "label": "Annex B HTML comments baseline",
+    "reference_only": false,
+    "source_revision": "bb93e8d273b9990e5550f3a101402956f8764619",
+    "recorded_utc": "2026-10-28T07:49:47.056626+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "e565a781dc4ac2687379af8a6d7c908df8faaaf4523fe7b84c730ddca9d7f9db",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-html-comments-bb-before",
+    "binary_sha256": "a30e6edc4e2d59a922d044b2bf9fc3271021e26150493f0ea771e0bc6c0b850f",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 13,
+    "statuses": {
+      "syntax-rejected": 13
+    },
+    "positive": {},
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "bb93e8d273b9990e5550f3a101402956f8764619"
+  },
+  {
+    "id": "606ec79ef78d95b7926ce95d28a304a2d13e5e4e87af8d4bdec6a0c8842128da",
+    "label": "Annex B HTML comments",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T07:49:47.097131+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "e565a781dc4ac2687379af8a6d7c908df8faaaf4523fe7b84c730ddca9d7f9db",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-html-comments-bb-after",
+    "binary_sha256": "3c7459948817074bd6820bc6d3f167ab47e5b70dcf75fb55916f0d76674bc2c8",
+    "result_integrity": "sha256",
+    "files": 8,
+    "variants": 13,
+    "statuses": {
+      "pass": 13
+    },
+    "positive": {},
+    "files_all_variants_pass": 8,
     "introducing_commit": null,
     "source_commit": null
   }

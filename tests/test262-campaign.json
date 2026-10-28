@@ -128,7 +128,8 @@
         "ordinary sloppy calls box primitive this values while arrows and strict calls preserve their receivers",
         "object literal spread copies snapshotted enumerable own string and symbol properties, with generator-safe object locals",
         "var declarations with object-spread initializers retain hoisting, including nested and generator initializers",
-        "rest parameters collect remaining arguments into fresh arrays for shared function and method forms"
+        "rest parameters collect remaining arguments into fresh arrays for shared function and method forms",
+        "Annex B HTML open and close comments in Script code, including first-line, line-terminator and ASI handling"
       ],
       "remaining": [
         "optional private, super, eval and async iteration cases",

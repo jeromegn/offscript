@@ -81,7 +81,8 @@ features = ["std"]
 default-features = false
 
 [features]
-annex-b = []
+annex-b = ["annex-b-html-comments"]
+annex-b-html-comments = []
 
 [lints.clippy]
 dbg_macro = "warn"

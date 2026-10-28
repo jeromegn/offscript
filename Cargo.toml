@@ -13,7 +13,7 @@ num-bigint = "0.4.8"
 rand = "0.8.5"
 boa_ast = "0.20"
 boa_interner = "0.20"
-boa_parser = "0.20"
+boa_parser = { version = "0.20", features = ["annex-b-html-comments"] }
 # Upstream provenance; the patch below selects our maintained in-tree fork.
 jawsm = { git = "https://github.com/drogus/jawsm.git", rev = "6b3dd22479e7bb3cec102b42d2c2c44b0a9b8666" }
 tarnik-ast = { git = "https://github.com/drogus/tarnik.git", rev = "303de23d370a06f7a3656af714765df42d1b2893" }
