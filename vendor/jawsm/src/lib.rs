@@ -3368,7 +3368,10 @@ impl WasmTranslator {
         yield_expression: &Yield,
         will_use_return: bool,
     ) -> InstructionsList {
-        // TODO: handle delegating to another generator
+        if yield_expression.delegate() {
+            return self.translate_yield_star_expression(yield_expression, will_use_return);
+        }
+
         let yield_instructions = if let Some(target) = yield_expression.target() {
             self.translate_expression(target, true)
         } else {
@@ -3392,6 +3395,129 @@ impl WasmTranslator {
         };
 
         vec![..yield_instructions, yield_instr]
+    }
+
+    fn translate_yield_star_expression(
+        &mut self,
+        yield_expression: &Yield,
+        will_use_return: bool,
+    ) -> InstructionsList {
+        let Some(target) = yield_expression.target() else {
+            return vec![W::ref_null_any()];
+        };
+
+        let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
+        let next_method = self.current_function().add_local("$yield_star_next", WasmType::Anyref);
+        let step = self.current_function().add_local("$yield_star_step", WasmType::Anyref);
+        let resume_value = self.current_function().add_local("$yield_star_resume", WasmType::Anyref);
+        let mode = self.current_function().add_local("$yield_star_mode", WasmType::I32);
+        let loop_label = format!("$yield_star_loop{iterator}");
+        let break_label = format!("$yield_star_break{iterator}");
+
+        let normal_step = vec![
+            W::local_get(&iterator), W::local_get(&next_method), W::local_get(&resume_value),
+            W::call("$fs_iterator_call_with_value"), W::local_set(&step),
+        ];
+        let throwing_step = vec![
+            W::local_get(&iterator), W::call("$fs_get_iterator_throw_method"), W::local_set(&step),
+            W::local_get(&step), W::call("$is_null_or_undefined"),
+            W::r#if(
+                vec![
+                    W::local_get(&iterator), W::i32_const(0), W::call("$fs_iterator_close"),
+                    W::call("$fs_yield_star_missing_throw"),
+                ],
+                Some(vec![
+                    W::local_get(&iterator), W::local_get(&step), W::local_get(&resume_value),
+                    W::call("$fs_iterator_call_with_value"), W::local_set(&step),
+                ]),
+            ),
+        ];
+        let returning_step = vec![
+            W::local_get(&iterator), W::call("$fs_get_iterator_return_method"), W::local_set(&step),
+            W::local_get(&step), W::call("$is_null_or_undefined"),
+            W::r#if(
+                vec![W::local_get(&resume_value), W::throw("$GeneratorReturn")],
+                Some(vec![
+                    W::local_get(&iterator), W::local_get(&step), W::local_get(&resume_value),
+                    W::call("$fs_iterator_call_with_value"), W::local_set(&step),
+                ]),
+            ),
+        ];
+
+        let current_generator_name = self.current_function().name.clone();
+        let yield_call = if self.async_generator_functions.contains(&current_generator_name) {
+            // Async yield* uses AsyncFromSyncIterator/async-iterator awaits;
+            // its result-object path is lowered separately from sync delegation.
+            "$__async_yield__"
+        } else {
+            "$__yield_delegate__"
+        };
+        let yield_catches = vec![
+            (
+                "$JSException".to_string(),
+                vec![
+                    W::local_set(&resume_value), W::i32_const(1), W::local_set(&mode),
+                ],
+            ),
+            (
+                "$GeneratorReturn".to_string(),
+                vec![
+                    W::local_set(&resume_value), W::i32_const(2), W::local_set(&mode),
+                ],
+            ),
+        ];
+        let yield_site = W::r#try(
+            vec![
+                W::local_get(&step), W::ref_null_any(), W::local_set(&step),
+                W::call(yield_call), W::local_set(&resume_value),
+            ],
+            yield_catches,
+            None,
+        );
+
+        let iteration = vec![
+            W::local_get(&mode), W::i32_eqz(),
+            W::r#if(normal_step, Some(vec![
+                W::local_get(&mode), W::i32_const(1), W::I32Eq,
+                W::r#if(throwing_step, Some(returning_step)),
+            ])),
+            W::local_get(&step), W::call("$is_iterator_done"),
+            W::r#if(
+                vec![
+                    W::local_get(&mode), W::i32_const(2), W::I32Eq,
+                    W::r#if(
+                        vec![
+                            W::local_get(&step), W::call("$get_iterator_result_value"),
+                            W::throw("$GeneratorReturn"),
+                        ],
+                        Some(vec![
+                            W::local_get(&step), W::call("$get_iterator_result_value"),
+                            W::local_set(&step), W::br(&break_label),
+                        ]),
+                    ),
+                ],
+                Some(vec![
+                    W::i32_const(0), W::local_set(&mode),
+                    // GeneratorYield returns the delegate's exact iterator
+                    // result object without reading its `value` property.
+                    yield_site,
+                    W::br(&loop_label),
+                ]),
+            ),
+        ];
+
+        let mut instructions = self.translate_expression(target, true);
+        instructions.extend([
+            W::call("$get_iterator"), W::local_set(&iterator),
+            W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
+            W::ref_null_any(), W::local_set(&resume_value),
+            W::i32_const(0), W::local_set(&mode),
+            W::block(&break_label, Signature::default(), vec![W::r#loop(&loop_label, iteration)]),
+        ]);
+        if will_use_return {
+            instructions.push(W::local_get(&step));
+        }
+        instructions
     }
 
     fn translate_await_expression(

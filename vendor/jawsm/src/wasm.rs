@@ -4571,6 +4571,46 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // Yield* obtains the optional protocol methods only when the
+        // corresponding abrupt completion reaches the delegated suspension.
+        // Return null for a missing method, but validate present methods at
+        // lookup time to preserve GetMethod's observable ordering.
+        fn fs_get_iterator_throw_method(iterator: anyref) -> anyref {
+            let method: anyref = get_property_value(iterator, data!("throw"));
+            if is_null_or_undefined(method) { return null; }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator throw is not callable")));
+            }
+            return method;
+        }
+
+        fn fs_get_iterator_return_method(iterator: anyref) -> anyref {
+            let method: anyref = get_property_value(iterator, data!("return"));
+            if is_null_or_undefined(method) { return null; }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return is not callable")));
+            }
+            return method;
+        }
+
+        // Delegated next/throw/return methods all receive one argument and
+        // the iterator as their receiver. Their result is checked before any
+        // done/value property access takes place.
+        fn fs_iterator_call_with_value(iterator: anyref, method: anyref, value: anyref) -> anyref {
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
+            }
+            let result: anyref = call_function(method, iterator, create_arguments_1(value), null);
+            if !is_object(result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+            }
+            return result;
+        }
+
+        fn fs_yield_star_missing_throw() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator does not provide a throw method")));
+        }
+
         // IteratorClose calls return only on abrupt completion after an item is
         // obtained. On a throw completion, even return lookup/call errors are
         // suppressed in favour of the original exception.
@@ -11020,6 +11060,16 @@ pub fn generate_module() -> WatModule {
             generator.executing = 0;
             let generator_result: GeneratorResult = maybe_generator_result as GeneratorResult;
 
+            // A delegated yield suspends with the inner iterator result
+            // object itself. Returning it directly preserves identity and
+            // avoids invoking its `value` getter just to rebuild the outer
+            // generator result.
+            if generator_result.done == 2 {
+                generator.next_callback = generator_result.next_callback;
+                generator.executing = 0;
+                return generator_result.result;
+            }
+
             let result: Object = create_object();
 
             let done: i31ref;
@@ -11166,6 +11216,16 @@ pub fn generate_module() -> WatModule {
                 next_callback: callback,
                 result: return_value,
                 done: 0,
+            };
+
+            return result;
+        }
+
+        fn return_custom_generator_result(callback: Function, result_object: anyref) -> anyref {
+            let result: GeneratorResult = GeneratorResult {
+                next_callback: callback,
+                result: result_object,
+                done: 2,
             };
 
             return result;

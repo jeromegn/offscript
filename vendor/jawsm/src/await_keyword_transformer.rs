@@ -126,31 +126,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             // another callback when that callback is split at a subsequent
             // yield, making the generated Wasm invalid.
             let instructions = self.cursor.current_instructions_list();
-            let mut instructions = instructions.borrow_mut();
-            let trailing_nulls = instructions
-                .iter()
-                .rev()
-                .take_while(|instruction| {
-                    matches!(instruction, W::RefNull(WasmType::Anyref))
-                })
-                .count();
-            let terminal_before_nulls = instructions
-                .get(instructions.len().saturating_sub(trailing_nulls + 1))
-                .is_some_and(|instruction| {
-                    matches!(instruction, W::Return | W::ReturnCall(_) | W::Throw(_))
-                });
-            if terminal_before_nulls {
-                let terminal_end = instructions.len() - trailing_nulls;
-                instructions.truncate(terminal_end);
-            } else if trailing_nulls == 0 {
-                instructions.push(W::ref_null_any());
-            } else if trailing_nulls > 1 {
-                // Keep one result sentinel at fallthrough. These nulls are a
-                // suffix, so collapsing them cannot consume or reorder any
-                // earlier operand-stack values.
-                let single_result_end = instructions.len() - trailing_nulls + 1;
-                instructions.truncate(single_result_end);
-            }
+            ensure_single_fallthrough_result(&mut instructions.borrow_mut());
         }
 
         if !additional_keys.is_empty() {
@@ -303,7 +279,11 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     let key = self.cursor.module_mut().add_function(function);
                     additional_keys.push(key);
                 }
-                W::Call(name) if name == "$__yield__" || name == "$__yield_drop__" => {
+                W::Call(name)
+                    if name == "$__yield__"
+                        || name == "$__yield_drop__"
+                        || name == "$__yield_delegate__" =>
+                {
                     let function = self.split_at_yield(name);
 
                     let key = self.cursor.module_mut().add_function(function);
@@ -423,13 +403,25 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             .unwrap();
 
         // the end of the block function includes everything that was places after the block
-        block_end_func.set_body(vec![
+        // Expression-statement continuations discard their values, while
+        // return paths terminate. A live fallthrough therefore needs one
+        // callback result sentinel; terminal paths must not retain one.
+        let mut block_end_body = vec![
             ..self.extract_state_instructions(),
             ..rest,
             W::ref_null_any(),
-        ]);
+        ];
+        ensure_single_fallthrough_result(&mut block_end_body);
+        block_end_func.set_body(block_end_body);
 
-        self.cursor.set_position(old_position);
+        // The caller scans with `next()`. Rewind one position so it sees the
+        // first instruction that replaced this block; otherwise that first
+        // nested block/loop is skipped and its labels never get rewritten.
+        if old_position == 0 {
+            self.cursor.reset();
+        } else {
+            self.cursor.set_position(old_position - 1);
+        }
 
         // we will need to transform the newly added function, so pass it to additional_keys
         let key = self.cursor.module_mut().add_function(block_end_func);
@@ -874,7 +866,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         let resume_restore_instructions = stack_extraction_instructions.len();
 
         // replace await
-        let replacement_instructions = if name == "$__yield__" {
+        let replacement_instructions = if name == "$__yield__" || name == "$__yield_delegate__" {
             vec![
                 ..stack_extraction_instructions,
                 W::local_get("$__yield_result__"),
@@ -889,6 +881,12 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         self.replaced_await = true;
 
         let active_try_arm_path = self.cursor.active_try_arm_path();
+
+        let return_generator_callback = if name == "$__yield_delegate__" {
+            "$return_custom_generator_result"
+        } else {
+            "$return_custom_generator_callback"
+        };
 
         // Here, we have to replace the await by creating a thenable. The old code (ie. the code
         // that will be executed after the thenable resolves) goes into the callback function
@@ -916,7 +914,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 W::global_get("$current_home_object"),
                 W::call("$fs_set_function_execution_context"),
                 W::local_get(&yield_arg_local),
-                W::return_call("$return_custom_generator_callback"),
+                W::return_call(return_generator_callback),
             ]);
 
         let params_and_locals_extraction: InstructionsList = self
@@ -1320,6 +1318,30 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
     }
 }
 
+fn ensure_single_fallthrough_result(instructions: &mut InstructionsList) {
+    let trailing_nulls = instructions
+        .iter()
+        .rev()
+        .take_while(|instruction| matches!(instruction, W::RefNull(WasmType::Anyref)))
+        .count();
+    let terminal_before_nulls = instructions
+        .get(instructions.len().saturating_sub(trailing_nulls + 1))
+        .is_some_and(|instruction| {
+            matches!(instruction, W::Return | W::ReturnCall(_) | W::Throw(_))
+        });
+
+    if terminal_before_nulls {
+        // A terminal instruction cannot fall through to a result sentinel.
+        instructions.truncate(instructions.len() - trailing_nulls);
+    } else if trailing_nulls == 0 {
+        instructions.push(W::ref_null_any());
+    } else if trailing_nulls > 1 {
+        // Preserve one fallthrough result; these suffix nulls cannot consume
+        // or reorder any earlier operand-stack values.
+        instructions.truncate(instructions.len() - trailing_nulls + 1);
+    }
+}
+
 fn block_end_name(func_name: &str, block_label: &str) -> String {
     format!(
         "${}-block-{}-end",
@@ -1402,7 +1424,8 @@ fn uses_await_or_yield(cursor: &mut InstructionsCursor, key: Option<FunctionKey>
                 if name == "$__await__"
                     || name == "$__await_drop__"
                     || name == "$__yield__"
-                    || name == "$__yield_drop__" =>
+                    || name == "$__yield_drop__"
+                    || name == "$__yield_delegate__" =>
             {
                 return true;
             }
