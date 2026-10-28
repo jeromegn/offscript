@@ -16709,7 +16709,7 @@
       "runtime-failure": 6
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "4980a009f596f15768c2337a97f28308b74a31a5",
     "source_commit": "cd77069393996f88023d5658f2d2c2a32e4c860d"
   },
   {
@@ -16738,6 +16738,64 @@
       "pass": 10
     },
     "files_all_variants_pass": 5,
+    "introducing_commit": "4980a009f596f15768c2337a97f28308b74a31a5",
+    "source_commit": "4980a009f596f15768c2337a97f28308b74a31a5"
+  },
+  {
+    "id": "2ae86ee62f6f105b3df5928ff6228bc191565301629d439eece76f6e22159b01",
+    "label": "String.substr baseline",
+    "reference_only": false,
+    "source_revision": "4980a009f596f15768c2337a97f28308b74a31a5",
+    "recorded_utc": "2026-10-28T03:58:09.951980+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2d2fe155daf4fdae863ff699451b1c713ec6d91d026cab5cb8cf3b29d0750bbe",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-substr-before",
+    "binary_sha256": "3bd8fc586dcf04c2d97c774f6f93d36cb396c5b773f31025c0ff04139c6b1305",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "runtime-failure": 30
+    },
+    "positive": {
+      "runtime-failure": 30
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "4980a009f596f15768c2337a97f28308b74a31a5"
+  },
+  {
+    "id": "549e4aa55bb870103166cbd11146492a11f384abad666a8990b5c13567f636a4",
+    "label": "Annex B String.substr",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T03:58:11.728819+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2d2fe155daf4fdae863ff699451b1c713ec6d91d026cab5cb8cf3b29d0750bbe",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-substr-after",
+    "binary_sha256": "6c37dbe67054dd5ec2177d56c2cbff9edf39e9b9bf4683004f7edce0fc7602c0",
+    "result_integrity": "sha256",
+    "files": 15,
+    "variants": 30,
+    "statuses": {
+      "pass": 30
+    },
+    "positive": {
+      "pass": 30
+    },
+    "files_all_variants_pass": 15,
     "introducing_commit": null,
     "source_commit": null
   }

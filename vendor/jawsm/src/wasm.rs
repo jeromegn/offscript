@@ -8371,6 +8371,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_substring, null), data!("substring"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("substr"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_substr, null), data!("substr"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("at"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_at, null), data!("at"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -9443,6 +9447,32 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(end_argument, null) { end = fs_indexed_clamp(fs_indexed_integer(end_argument), length); }
             if start > end { let swap: i32 = start; start = end; end = swap; }
             return fs_indexed_slice(text, start, end, length);
+        }
+
+        // Annex B legacy String.prototype.substr(start, length).
+        fn String_substr(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let size: i32 = fs_regex_string_length(text);
+            let relative_start: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let start: i32;
+            if relative_start.value < 0.0 {
+                start = fs_indexed_clamp(relative_start.value + (size as f64), size);
+            } else {
+                start = fs_indexed_clamp(relative_start.value, size);
+            }
+            let remaining: f64 = (size - start) as f64;
+            let relative_length: f64 = remaining;
+            // Undefined means through the end; explicit null converts to zero.
+            if len!(arguments) > 1 {
+                if !ref_test!(arguments[1], null) {
+                    relative_length = ToIntegerOrInfinity(arguments[1]).value;
+                }
+            }
+            if relative_length <= 0.0 { return new_static_string(data!(""), 0); }
+            if relative_length > remaining { relative_length = remaining; }
+            let end: i32 = start + (relative_length as i32);
+            return fs_indexed_slice(text, start, end, size);
         }
 
         fn String_at(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
