@@ -7985,6 +7985,39 @@ pub fn generate_module() -> WatModule {
             return create_object();
         }
 
+        // Error.prototype.toString is generic over objects. Convert name before
+        // reading message, preserving getter and conversion side effects.
+        fn Error_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Error.prototype.toString requires an object")));
+            }
+            let name_value: anyref = get_property_value(this, data!("name"));
+            let name: anyref;
+            if ref_test!(name_value, null) { name = new_static_string(data!("Error"), 5); }
+            else { name = ToString(name_value); }
+            let message_value: anyref = get_property_value(this, data!("message"));
+            let message: anyref;
+            if ref_test!(message_value, null) { message = new_static_string(data!(""), 0); }
+            else { message = ToString(message_value); }
+            let name_length: i32 = fs_regex_string_length(name);
+            let message_length: i32 = fs_regex_string_length(message);
+            if name_length == 0 { return message; }
+            if message_length == 0 { return name; }
+            if name_length > 2147483647 - 2 - message_length {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("String too long")));
+            }
+            let length: i32 = name_length + 2 + message_length;
+            let result: I32Array = [0; length];
+            let i: i32 = 0;
+            while i < name_length { result[i] = fs_regex_string_code(name, i); i += 1; }
+            result[name_length] = 58;
+            result[name_length + 1] = 32;
+            i = 0;
+            while i < message_length { result[name_length + 2 + i] = fs_regex_string_code(message, i); i += 1; }
+            return String { data: result, length: length };
+        }
+
         fn Error_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return fs_native_error(this, arguments, meta, fs_error_prototype as Object);
         }
@@ -17425,6 +17458,7 @@ pub fn generate_module() -> WatModule {
             set_property(error_prototype, data!("constructor"), Property { value: error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(error_prototype, data!("name"), Property { value: new_static_string(data!("Error"), 5), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(error_prototype, data!("toString"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Error_toString, null), data!("toString"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(error_constructor, data!("prototype"), create_bare_property(error_prototype));
 
             let reference_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;

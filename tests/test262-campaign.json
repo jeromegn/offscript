@@ -78,6 +78,7 @@
         "Object.is using SameValue semantics without coercion",
         "EvalError and URIError globals with callable/constructible metadata, NativeError prototype inheritance, message coercion and runtime error identity",
         "Error-family callable and constructible semantics, ordered message coercion and inherited options.cause",
+        "Error.prototype.toString with generic receiver validation and ordered name/message conversion",
         "Object.prototype.toLocaleString invokes the current toString with the original receiver"
       ],
       "remaining": [

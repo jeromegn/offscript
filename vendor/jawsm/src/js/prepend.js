@@ -1,8 +1,3 @@
-// Add toString method
-Error.prototype.toString = function () {
-  return this.name + ": " + this.message;
-};
-
 (function () {
   const floor = Math.floor;
   const trunc = Math.trunc;
