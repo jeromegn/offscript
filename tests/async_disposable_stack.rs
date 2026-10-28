@@ -250,6 +250,8 @@ fn async_disposable_stack_nullish_resources_await_only_when_needed() {
       var trace = [], emptyStack = new AsyncDisposableStack(), nullStack = new AsyncDisposableStack();
       var emptyPromise = emptyStack.disposeAsync().then(function () { trace.push('empty'); });
       nullStack.use(null);
+      nullStack.use(undefined);
+      nullStack.use(null);
       var nullPromise = nullStack.disposeAsync().then(function () { trace.push('null'); });
       Promise.resolve().then(function () { trace.push('micro'); });
       Promise.all([emptyPromise, nullPromise]).then(function () {
@@ -276,5 +278,52 @@ fn async_disposable_stack_nullish_resources_await_only_when_needed() {
     assert_eq!(
         execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
         "async disposable stack nullish await ok\n"
+    );
+}
+
+#[test]
+fn async_disposable_stack_nullish_await_state_moves_and_is_consumed_once() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], sourceStack = new AsyncDisposableStack();
+      sourceStack.use(null);
+      sourceStack.use(undefined);
+      var movedStack = sourceStack.move();
+      var sourceDone = sourceStack.disposeAsync().then(function () { trace.push('source'); });
+      var movedDone = movedStack.disposeAsync().then(function () { trace.push('moved'); });
+      Promise.resolve().then(function () { trace.push('micro'); });
+      Promise.all([sourceDone, movedDone]).then(function () {
+        check(trace.join(',') === 'source,micro,moved', 'move transfers one deferred await bit');
+
+        var repeated = new AsyncDisposableStack(), repeatedTrace = [];
+        repeated.use(null);
+        repeated.use(undefined);
+        var first = repeated.disposeAsync().then(function () { repeatedTrace.push('first'); });
+        var second = repeated.disposeAsync().then(function () { repeatedTrace.push('second'); });
+        Promise.resolve().then(function () { repeatedTrace.push('micro'); });
+        return Promise.all([first, second]).then(function () {
+          check(repeatedTrace.join(',') === 'second,micro,first',
+            'already-disposed reentry does not reuse consumed await bit');
+          var callbackStack = new AsyncDisposableStack(), callbackTrace = [], reentry;
+          callbackStack.use(null);
+          callbackStack.defer(function () {
+            callbackTrace.push('dispose');
+            reentry = callbackStack.disposeAsync();
+          });
+          var callbackDone = callbackStack.disposeAsync().then(function () { callbackTrace.push('first'); });
+          callbackTrace.push('after');
+          var reentryDone = reentry.then(function () { callbackTrace.push('reentry'); });
+          Promise.resolve().then(function () { callbackTrace.push('micro'); });
+          return Promise.all([callbackDone, reentryDone]).then(function () {
+            check(callbackTrace.join(',') === 'dispose,after,reentry,micro,first',
+              'callback reentry observes consumed nullish await bit');
+            print('async disposable stack nullish state move and reentry ok');
+          });
+        });
+      });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "async disposable stack nullish state move and reentry ok\n"
     );
 }

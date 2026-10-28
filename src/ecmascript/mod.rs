@@ -295,6 +295,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 call $fs_async_stack_validate_active ref.null any",
         ),
         (
+            "async_stack_mark_needs_await",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_mark_needs_await ref.null any",
+        ),
+        (
+            "async_stack_take_needs_await",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_stack_take_needs_await call $new_boolean",
+        ),
+        (
             "async_stack_disposed",
             vec![T::Anyref],
             "local.get $a0 call $fs_async_stack_disposed",
@@ -318,11 +328,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "async_resource_is_sync",
             vec![T::Anyref],
             "local.get $a0 call $fs_async_resource_is_sync call $new_boolean",
-        ),
-        (
-            "async_resource_is_marker",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_async_resource_is_marker call $new_boolean",
         ),
         (
             "async_resource_call",

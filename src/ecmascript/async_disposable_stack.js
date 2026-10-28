@@ -18,9 +18,9 @@
     'use strict';
     es.async_stack_validate_active(this);
     if (value === null || value === undefined) {
-      // Async DisposeResources performs one Await for nullish async resources
-      // only when no earlier resource has already been awaited.
-      es.async_stack_push(this, undefined, undefined, 4);
+      // Nullish async resources need only one deferred-await bit per stack.
+      // DisposeAsync consumes it and awaits undefined at the end if needed.
+      es.async_stack_mark_needs_await(this);
       return value;
     }
     if ((typeof value !== 'object' && typeof value !== 'function'))
@@ -66,13 +66,15 @@
       resolve = accept;
       reject = fail;
     });
-    var resource;
-    try { resource = es.async_stack_begin(this); }
+    var resource, needsAwait;
+    try {
+      resource = es.async_stack_begin(this);
+      needsAwait = es.async_stack_take_needs_await(this);
+    }
     catch (brandError) { reject(brandError); return promise; }
     var hasError = false;
     var error;
     var hasAwaited = false;
-    var needsAwait = false;
 
     function recordError(nextError) {
       if (hasError) error = new IntrinsicSuppressedError(nextError, error);
@@ -112,11 +114,6 @@
     function disposeNext(current) {
       while (current !== null && current !== undefined) {
         var next = es.async_resource_next(current);
-        if (es.async_resource_is_marker(current)) {
-          needsAwait = true;
-          current = next;
-          continue;
-        }
         var syncFallback = es.async_resource_is_sync(current);
         var result;
         try {

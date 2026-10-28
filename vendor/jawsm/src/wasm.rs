@@ -88,8 +88,9 @@ pub fn generate_module() -> WatModule {
             disposed: mut i32,
             resources: mut anyref,
             // Keep this branded record layout distinct from DisposableStackRecord:
-            // Wasm GC canonicalizes structurally identical structs.
-            brand: i32,
+            // Wasm GC canonicalizes structurally identical structs. Bit 0 also
+            // records the stack-wide deferred Await required by nullish use().
+            flags: mut i32,
         }
         struct DisposableResource {
             method: anyref,
@@ -8784,7 +8785,7 @@ pub fn generate_module() -> WatModule {
             (receiver as Object).value = AsyncDisposableStackRecord {
                 disposed: 0,
                 resources: null,
-                brand: 0x41534453,
+                flags: 0,
             };
         }
 
@@ -8813,6 +8814,21 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        fn fs_async_stack_mark_needs_await(receiver: anyref) {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            // The guest method performs its active check before reaching here.
+            // Keep this helper harmless if used after disposal nonetheless.
+            if state.disposed != 0 { return; }
+            state.flags = state.flags | 1;
+        }
+
+        fn fs_async_stack_take_needs_await(receiver: anyref) -> i32 {
+            let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
+            let needs_await: i32 = state.flags & 1;
+            state.flags = state.flags & -2;
+            return needs_await;
+        }
+
         fn fs_async_stack_disposed(receiver: anyref) -> anyref {
             let state: AsyncDisposableStackRecord = fs_async_disposable_stack_record(receiver);
             return new_boolean(state.disposed != 0);
@@ -8825,7 +8841,7 @@ pub fn generate_module() -> WatModule {
             // active check. Match AddDisposableResource's observable result:
             // return the resource, but do not retain it on the completed stack.
             if state.disposed != 0 { return; }
-            if ToInt32(kind_value) != 4 && !ref_test!(method, Function) {
+            if !ref_test!(method, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("AsyncDisposableStack disposer must be callable")));
             }
             let previous: anyref = state.resources;
@@ -8859,11 +8875,6 @@ pub fn generate_module() -> WatModule {
             return ((value as AsyncDisposableResource).kind == 3) as i32;
         }
 
-        fn fs_async_resource_is_marker(value: anyref) -> i32 {
-            if !ref_test!(value, AsyncDisposableResource) { return 0; }
-            return ((value as AsyncDisposableResource).kind == 4) as i32;
-        }
-
         fn fs_async_resource_call(value: anyref) -> anyref {
             if !ref_test!(value, AsyncDisposableResource) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack resource")));
@@ -8895,7 +8906,9 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack move target")));
             }
             destination_state.resources = source_state.resources;
+            destination_state.flags = source_state.flags;
             source_state.resources = null;
+            source_state.flags = 0;
             source_state.disposed = 1;
         }
 
