@@ -870,6 +870,11 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("from"),
                 create_property_function(global_scope as Scope, Array_from, null));
 
+            set_property(constructor, data!("of"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_of, null), data!("of"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             set_property(constructor, data!("isArray"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_isArray, null), data!("isArray"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1746,6 +1751,29 @@ pub fn generate_module() -> WatModule {
                 if candidate.builtin & 2 == 0 { constructor = candidate; }
             }
             return array_from(array, constructor, arguments);
+        }
+
+        // Array.of creates one element per argument (unlike Array's
+        // single-number constructor form) and honors a constructor receiver.
+        // Reuse Array.from's existing constructor path and CreateDataProperty
+        // helper so custom constructors, descriptors, and array fast paths
+        // keep the same behavior as the other array creation builtins.
+        fn Array_of(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let constructor: anyref = null;
+            if fs_is_constructor(this) { constructor = this; }
+            let length: i32 = len!(arguments);
+            let result: anyref = fs_array_from_construct(constructor, create_arguments_1(new_number(length as f64)));
+            let index: i32 = 0;
+            while index < length {
+                fs_array_from_create_property(result, index as f64, arguments[index]);
+                index += 1;
+            }
+            // Array.of performs an observable [[Set]] of "length" after all
+            // indexed CreateDataProperty operations, even when Construct
+            // returned a plain object (or an accessor-backed length).
+            fs_array_from_set_length(result, length as f64);
+            return result;
         }
 
         fn array_from(array: anyref, constructor: anyref, arguments: JSArgs) -> anyref {

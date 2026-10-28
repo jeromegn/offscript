@@ -14434,6 +14434,68 @@
         "pass": 4
       },
       "files_all_variants_pass": 3
+    },
+    {
+      "id": "8ee682c9da59da0b3aff4c8eb1f50065bb05ab15a72b0e523155be02ce89c089",
+      "label": "Array.of baseline",
+      "reference_only": false,
+      "source_revision": "07e0b1baf5d62d68fe7e3a89fbda6b64f2da6ab3",
+      "recorded_utc": "2026-10-28T01:27:53.966874+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2d5b42ca4d053c09cda3163ebee2d15de37e37de45567155a1b416c308a014a9",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-of-before",
+      "binary_sha256": "8eee848bc6e240172596fd45f50205c250d51e2b0f469aa8669cbdbb3aaf4384",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "runtime-failure": 28,
+        "harness-blocked": 2,
+        "pass": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 2,
+        "runtime-failure": 28
+      },
+      "files_all_variants_pass": 1
+    },
+    {
+      "id": "d2893b0e5f5996e00e788a1c1725c0bfdb2d55c78309f1f1da878c5b037912f3",
+      "label": "Array.of",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T01:27:56.323029+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2d5b42ca4d053c09cda3163ebee2d15de37e37de45567155a1b416c308a014a9",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-of-after",
+      "binary_sha256": "0d2125a51d8c57bdd9aa9bf622a4757e5588cbd40e0decd41743163a34157f92",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 28,
+        "harness-blocked": 2,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 28,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 14
     }
   ]
 }
