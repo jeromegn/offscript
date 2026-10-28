@@ -16,6 +16,9 @@ Error.prototype.toString = function () {
   };
 
   const toObject = JAWSM.ToObject;
+  const $Object = Object;
+  const $Array = Array;
+  const $defineProperty = Object.defineProperty;
   // TODO: in core-js they split string, but I'm not sure why would that be needed
   const IndexedObject = function(arg) { return arg; };
   const lengthOfArrayLike = JAWSM.LengthOfArrayLike;
@@ -97,6 +100,7 @@ Error.prototype.toString = function () {
   const $ArrayBuffer = ArrayBuffer;
   const $species = Symbol.species;
   const call = Function.prototype.call;
+  const callFunction = bind(call, call);
   const arrayBufferCopyBytes = JAWSM.ArrayBufferCopyBytes;
   const arrayBufferByteLength = bind(
     call,
@@ -711,12 +715,59 @@ Error.prototype.toString = function () {
   // https://tc39.es/ecma262/#sec-array.prototype.toSpliced
   Object.defineProperty(Array.prototype, "toSpliced", {
     value: function toSpliced(start, deleteCount /* , ...items */) {
-      var O = toIndexedObject(this);
-      var A = arrayFromConstructorAndList(Array, O);
-      Array.prototype.splice.apply(A, arguments);
+      'use strict';
+      var O = toObject(this);
+      var len = lengthOfArrayLike(O);
+      var argumentCount = arguments.length;
+      var relativeStart = argumentCount > 0 ? toIntegerOrInfinity(start) : 0;
+      var actualStart = relativeStart === -Infinity ? 0 :
+        relativeStart < 0 ? max(len + relativeStart, 0) : min(relativeStart, len);
+      var actualDeleteCount = argumentCount === 0 ? 0 : argumentCount === 1 ?
+        len - actualStart : min(max(toIntegerOrInfinity(deleteCount), 0), len - actualStart);
+      var insertCount = max(argumentCount - 2, 0);
+      var newLen = len + insertCount - actualDeleteCount;
+      doesNotExceedSafeInteger(newLen);
+      var A = new $Array(newLen);
+      var descriptor = {writable: true, enumerable: true, configurable: true, value: undefined};
+      var k = 0;
+      while (k < actualStart) {
+        descriptor.value = O[k];
+        callFunction($defineProperty, $Object, A, k, descriptor);
+        k++;
+      }
+      var item = 0;
+      while (item < insertCount) {
+        descriptor.value = arguments[item + 2];
+        callFunction($defineProperty, $Object, A, actualStart + item, descriptor);
+        item++;
+      }
+      k = actualStart + actualDeleteCount;
+      while (k < len) {
+        descriptor.value = O[k];
+        callFunction($defineProperty, $Object, A, k - actualDeleteCount + insertCount, descriptor);
+        k++;
+      }
       return A;
     }
   });
+
+  // Populate the standard Array unscopables list. Preserve the intrinsic
+  // object's identity if the host runtime already supplied it.
+  var arrayUnscopables = Array.prototype[Symbol.unscopables];
+  if (arrayUnscopables === undefined) {
+    arrayUnscopables = Object.create(null);
+    Object.defineProperty(Array.prototype, Symbol.unscopables, {
+      configurable: true, value: arrayUnscopables
+    });
+  }
+  var arrayUnscopableNames = ["at", "copyWithin", "entries", "fill", "find", "findIndex",
+    "findLast", "findLastIndex", "flat", "flatMap", "includes", "keys", "toReversed",
+    "toSorted", "toSpliced", "values"];
+  for (var unscopableIndex = 0; unscopableIndex < arrayUnscopableNames.length; unscopableIndex++) {
+    Object.defineProperty(arrayUnscopables, arrayUnscopableNames[unscopableIndex], {
+      configurable: true, enumerable: true, writable: true, value: true
+    });
+  }
 
   // `Array.prototype.with` method
   // https://tc39.es/ecma262/#sec-array.prototype.with
