@@ -14671,7 +14671,7 @@
       "unsupported-compiler": 52
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "16ae1d95640076b4f98e33068f4e5fb7095d18dc",
     "source_commit": "00f602512bcd5d199255808d16333659639d9aed"
   },
   {
@@ -14700,6 +14700,66 @@
       "pass": 52
     },
     "files_all_variants_pass": 26,
+    "introducing_commit": "16ae1d95640076b4f98e33068f4e5fb7095d18dc",
+    "source_commit": "16ae1d95640076b4f98e33068f4e5fb7095d18dc"
+  },
+  {
+    "id": "be24be65f13c8fa1deea75115e60975faf2df38fff1c19c0341a2a6702627c14",
+    "label": "Set.isSupersetOf baseline",
+    "reference_only": false,
+    "source_revision": "16ae1d95640076b4f98e33068f4e5fb7095d18dc",
+    "recorded_utc": "2026-10-28T00:21:53.731389+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7c5ef3dfcc3da0b4be21f9364523ee417af02a891ef04d42f6de202056cd0374",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-superset-baseline",
+    "binary_sha256": "22561a401a2223f369ae2ec6b1775dd7474ae82dac6789e3d6c9b08232487b45",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "runtime-failure": 40,
+      "pass": 10
+    },
+    "positive": {
+      "pass": 10,
+      "runtime-failure": 40
+    },
+    "files_all_variants_pass": 5,
+    "introducing_commit": null,
+    "source_commit": "16ae1d95640076b4f98e33068f4e5fb7095d18dc"
+  },
+  {
+    "id": "4c8e9b800d5b7d6b3009155ebdb8adf4515a9793806b9f98ea8c85dcdc910093",
+    "label": "Set.isSupersetOf",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T00:21:56.572688+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "7c5ef3dfcc3da0b4be21f9364523ee417af02a891ef04d42f6de202056cd0374",
+      "adapter": "1d03bb46179866cb4e6fea71f62d732ba1e09af8bafd89ecfd34c33af0a43af4",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-set-superset-after",
+    "binary_sha256": "85dd1b93d8df3219b1b59cd1bd64e9fccc1b583eb63233c079969fdb609b1c4c",
+    "result_integrity": "sha256",
+    "files": 25,
+    "variants": 50,
+    "statuses": {
+      "pass": 50
+    },
+    "positive": {
+      "pass": 50
+    },
+    "files_all_variants_pass": 25,
     "introducing_commit": null,
     "source_commit": null
   }

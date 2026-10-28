@@ -223,6 +223,40 @@ Set.prototype.isSubsetOf = ({isSubsetOf(other) {
   return true;
 }}).isSubsetOf;
 
+Set.prototype.isSupersetOf = ({isSupersetOf(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.isSupersetOf requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+  if (thisState.size < otherSize) return false;
+
+  var iterator = __es.call0(otherKeys,other);
+  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
+  var next = iterator.next;
+  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
+  while (true) {
+    var step = __es.call0(next,iterator);
+    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
+    if (step.done) return true;
+    var value = step.value;
+    if (__fsCollectionFind(thisState,value,__fsCollectionHash(value)) === undefined) {
+      var close = iterator.return;
+      if (close !== undefined && close !== null) {
+        if (typeof close !== 'function') throw new TypeError('Set-like iterator return must be callable');
+        var closeResult = __es.call0(close,iterator);
+        if (!__fsObject(closeResult)) throw new TypeError('Invalid Set-like iterator return result');
+      }
+      return false;
+    }
+  }
+}}).isSupersetOf;
+
 Set.prototype.isDisjointFrom = ({isDisjointFrom(other) {
   var thisState = __fsCollection(this,1);
   if (!__fsObject(other)) throw new TypeError('Set.prototype.isDisjointFrom requires an object argument');
@@ -272,4 +306,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection','isSubsetOf','isDisjointFrom']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection','isSubsetOf','isSupersetOf','isDisjointFrom']);
