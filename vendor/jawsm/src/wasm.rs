@@ -509,6 +509,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_error_constructor: Nullable<Function> = null;
         static mut fs_aggregate_error_constructor: Nullable<Function> = null;
         static mut fs_error_prototype: Nullable<Object> = null;
+        static mut fs_error_data_marker: Nullable<Object> = null;
         static mut fs_reference_error_prototype: Nullable<Object> = null;
         static mut fs_type_error_prototype: Nullable<Object> = null;
         static mut fs_range_error_prototype: Nullable<Object> = null;
@@ -1719,7 +1720,8 @@ pub fn generate_module() -> WatModule {
             else if is_boolean(this) { builtin = new_static_string(data!("Boolean"), 7); }
             else if ref_test!(this, Object) {
                 let inner: anyref = (this as Object).value;
-                if is_boolean(inner) { builtin = new_static_string(data!("Boolean"), 7); }
+                if fs_is_error(this) { builtin = new_static_string(data!("Error"), 5); }
+                else if is_boolean(inner) { builtin = new_static_string(data!("Boolean"), 7); }
                 else if ref_test!(inner, Number) { builtin = new_static_string(data!("Number"), 6); }
                 else if ref_test!(inner, String) || ref_test!(inner, StaticString) { builtin = new_static_string(data!("String"), 6); }
             }
@@ -3821,6 +3823,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(intrinsic, null) { intrinsic = get_variable(global_scope as Scope, constructor_offset) as Function; }
             let constructor: Function = intrinsic as Function;
             let new_instance: Object = create_object();
+            new_instance.value = fs_error_data_marker as Object;
             call_function(constructor, new_instance, create_arguments_1(message), create_function_metadata(constructor));
 
             if ref_test!(prototype, null) { new_instance.own_prototype = get_property_value(constructor, data!("prototype")); }
@@ -8199,6 +8202,20 @@ pub fn generate_module() -> WatModule {
             return fs_native_error(this, arguments, meta, fs_error_prototype as Object);
         }
 
+        fn fs_is_error(value: anyref) -> i32 {
+            if !ref_test!(value, Object) { return 0; }
+            if ref_test!(fs_error_data_marker, null) { return 0; }
+            let stored: anyref = (value as Object).value;
+            if !ref_test!(stored, Object) { return 0; }
+            return ((stored as Object) == (fs_error_data_marker as Object)) as i32;
+        }
+
+        fn Error_isError(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let value: anyref = first_argument_or_null(arguments);
+            return new_boolean(fs_is_error(value));
+        }
+
         // InstallErrorCause is shared by Error and the NativeError
         // constructors. HasProperty precedes Get, so inherited causes work
         // and an explicitly present `cause: undefined` still creates a slot.
@@ -8245,6 +8262,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = prototype;
                 error = object;
             }
+            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
             if len!(arguments) > 0 {
                 let message: anyref = arguments[0];
                 if !ref_test!(message, null) {
@@ -8279,6 +8297,7 @@ pub fn generate_module() -> WatModule {
                 object.own_prototype = fs_aggregate_error_prototype as Object;
                 error = object;
             }
+            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
 
             if len!(arguments) > 1 {
                 let message: anyref = arguments[1];
@@ -17867,6 +17886,11 @@ pub fn generate_module() -> WatModule {
             fs_uri_error_prototype = uri_error_prototype;
             fs_aggregate_error_prototype = aggregate_error_prototype;
             fs_error_prototype = error_prototype;
+            fs_error_data_marker = create_object();
+            set_property(error_constructor, data!("isError"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Error_isError, null), data!("isError"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             fs_error_constructor = error_constructor;
             fs_aggregate_error_constructor = aggregate_error_constructor;
             fs_object_constructor = object_constructor;

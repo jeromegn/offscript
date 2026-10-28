@@ -21347,7 +21347,7 @@
       "pass": 34
     },
     "files_all_variants_pass": 17,
-    "introducing_commit": null,
+    "introducing_commit": "a6a9c9a7c45d2d30a57375fac9f4b98e4ec09ef9",
     "source_commit": "21c29073be185a2b3d1d17e1fc4dff657f4e1149"
   },
   {
@@ -21386,6 +21386,111 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 225,
+    "introducing_commit": "a6a9c9a7c45d2d30a57375fac9f4b98e4ec09ef9",
+    "source_commit": "a6a9c9a7c45d2d30a57375fac9f4b98e4ec09ef9"
+  },
+  {
+    "id": "f421876130d59202c30571252f723050295e0ea3fed1dd6191e3d18d95df84af",
+    "label": "Error.isError baseline",
+    "reference_only": false,
+    "source_revision": "6d876c2826c35aa74c8dc4430638b1123f91f970",
+    "recorded_utc": "2026-10-28T17:39:16.271625+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "322dfd2b3226334bf3c4fbb6a1458fe89a179a036f40d471ba10d58fed252d96",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 30.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-error-iserror-directory-before-6d",
+    "binary_sha256": "f4c0457b59cdb22aca40984ab470e3ee49d58cc38fb2417b84671d1c1966d453",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "runtime-failure": 18,
+      "harness-blocked": 4,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "harness-blocked": 4,
+      "runtime-failure": 18,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "6d876c2826c35aa74c8dc4430638b1123f91f970"
+  },
+  {
+    "id": "96627fe65ef16fc7d5fd1b12ff68148161926d49629815f115bc0d9237bcee15",
+    "label": "Error.isError brand",
+    "reference_only": false,
+    "source_revision": "72b46b864caff39d51b921992452f626eae93711",
+    "recorded_utc": "2026-10-28T17:39:18.626959+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "322dfd2b3226334bf3c4fbb6a1458fe89a179a036f40d471ba10d58fed252d96",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 30.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-error-iserror-after-final-only",
+    "binary_sha256": "9e3868994eef0a6d930cebcbab3ba82500f38858b29e4624b105f4a3b940365b",
+    "result_integrity": "sha256",
+    "files": 12,
+    "variants": 24,
+    "statuses": {
+      "pass": 18,
+      "harness-blocked": 4,
+      "unsupported-compiler": 2
+    },
+    "positive": {
+      "harness-blocked": 4,
+      "pass": 18,
+      "unsupported-compiler": 2
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": null,
+    "source_commit": "72b46b864caff39d51b921992452f626eae93711"
+  },
+  {
+    "id": "47dafd5c99fb62172f5da93c092c0844df279aead47fc88089ca7adf7c569545",
+    "label": "ErrorData brand fixed sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T17:44:33.362657+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-error-integrated-sample-559",
+    "binary_sha256": "95c92fd0f7c4087a60ec939af4946c534205c7ca8d76b36275cf38e4d0024291",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 429,
+      "runtime-failure": 51,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 268,
+      "runtime-crash": 2,
+      "runtime-failure": 51,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 226,
     "introducing_commit": null,
     "source_commit": null
   }
