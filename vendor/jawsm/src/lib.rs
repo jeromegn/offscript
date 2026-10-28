@@ -867,7 +867,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        self.translate_function_body(name, params, body, true)
+        self.translate_function_body(name, params, body, true, true, false)
     }
 
     fn translate_function_body(
@@ -876,6 +876,8 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
         ordinary: bool,
+        own_arguments: bool,
+        async_boundary: bool,
     ) -> InstructionsList {
         // ExpectedArgumentCount ends before the first default or rest
         // parameter. Destructuring without a default counts as one parameter.
@@ -947,12 +949,19 @@ impl WasmTranslator {
             W::call("$new_scope"),
             W::local_set("$scope"),
         ]);
+        // Arrows receive a JSArgs frame for formal binding but inherit the
+        // `arguments` identifier through their parent scope.
         // An arguments-named parameter suppresses the implicit arguments
         // binding for non-simple parameter lists.
-        if !params.has_arguments() && (has_parameter_environment || !body_shadows_arguments) {
+        if own_arguments && !params.has_arguments() && (has_parameter_environment || !body_shadows_arguments) {
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"), W::local_get("$arguments"), W::call("$declare_arguments"),
             ]);
+        }
+        if async_boundary {
+            // Async lowering starts the Promise callback after any own
+            // arguments object is installed, even when the arrow has none.
+            self.current_function().add_instruction(W::call("$async_function_start"));
         }
         if has_parameter_environment {
             for name in boa_ast::operations::bound_names(params) {
@@ -1887,7 +1896,7 @@ impl WasmTranslator {
             vec![W::global_get("$global_this"), W::call("$bind_this")]
         };
         vec![
-            ..self.translate_async_function(f.name(), f.parameters(), f.body()),
+            ..self.translate_async_function(f.name(), f.parameters(), f.body(), false),
             ..bind_instructions,
             W::call("$fs_nonconstructible_without_prototype"),
         ]
@@ -1955,7 +1964,7 @@ impl WasmTranslator {
                 self.translate_named_function_expression(g.name(), creation)
             }
             Expression::AsyncFunctionExpression(f) => {
-                let creation = self.translate_async_function(f.name(), f.parameters(), f.body());
+                let creation = self.translate_async_function(f.name(), f.parameters(), f.body(), true);
                 self.translate_named_function_expression(f.name(), creation)
             }
             Expression::AsyncGeneratorExpression(g) => {
@@ -2368,6 +2377,7 @@ impl WasmTranslator {
                                 None,
                                 class_method_definition.parameters(),
                                 class_method_definition.body(),
+                                true,
                             ),
                     };
 
@@ -2946,8 +2956,9 @@ impl WasmTranslator {
         name: Option<Identifier>,
         params: &FormalParameterList,
         body: &FunctionBody,
+        own_arguments: bool,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false, own_arguments, true);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
         result.push(W::call("$fs_nonconstructible_without_prototype"));
@@ -3332,6 +3343,7 @@ impl WasmTranslator {
                                             Some(Identifier::new(sym.to_owned())),
                                             method_definition.parameters(),
                                             method_definition.body(),
+                                            true,
                                         ),
                                         W::call("$fs_define_literal_method_named"),
                                     ]
@@ -3345,6 +3357,7 @@ impl WasmTranslator {
                                             None,
                                             method_definition.parameters(),
                                             method_definition.body(),
+                                            true,
                                         ),
                                         W::call("$fs_define_literal_method"),
                                     ]
@@ -3499,6 +3512,8 @@ impl WasmTranslator {
                 function.name(),
                 function.parameters(),
                 function.body(),
+                false,
+                false,
                 false,
             ),
             ..bind_instructions,
@@ -3994,7 +4009,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name);
         result.push(W::call("$fs_nonconstructible"));
@@ -4009,7 +4024,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let mut result = self.translate_function_body(name, params, body, false);
+        let mut result = self.translate_function_body(name, params, body, false, true, false);
         result.push(W::call("$fs_nonconstructible"));
         result
     }
@@ -4058,6 +4073,7 @@ impl WasmTranslator {
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
+                    true,
                 );
                 let offset = self.add_identifier(&decl.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];

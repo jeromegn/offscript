@@ -10859,6 +10859,9 @@ pub fn generate_module() -> WatModule {
         // definitions end
         fn arguments_declared() {}
 
+        // Marker used by async lowering after the optional arguments object is installed.
+        fn async_function_start() {}
+
         // Marker consumed by the hoisting pass for a separate variable
         // environment following a non-simple parameter list.
         fn fs_body_variable_scope() {}

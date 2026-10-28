@@ -99,7 +99,22 @@ fn transform_async_function(
     function.add_local_exact("$resolve", WasmType::r#ref("$Function"));
     function.add_local_exact("$resolve-call-argument", WasmType::Anyref);
 
-    while cursor.next() != Some(W::call("$declare_arguments")) {}
+    // This boundary is unconditional; arrows and functions with an
+    // `arguments` formal may not emit an arguments-object declaration.
+    let found_boundary = loop {
+        match cursor.next() {
+            Some(instruction) if instruction == W::call("$async_function_start") => break true,
+            Some(_) => {}
+            None => break false,
+        }
+    };
+    assert!(
+        found_boundary,
+        "async function start marker missing from function body"
+    );
+    // The marker only separates setup instructions from the async body. Keep
+    // it out of generated runtime code after locating that boundary.
+    cursor.replace_current(vec![W::Nop]);
     let start = cursor.current_position() + 1;
     while cursor.next().is_some() {}
     let end = cursor.current_position();

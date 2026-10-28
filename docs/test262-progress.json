@@ -15345,7 +15345,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "1b48c3f72d7ed9a4b41988d786663fdd1b446e08",
     "source_commit": "d2203517820eaf823e91a52007ca39d6abac8d77"
   },
   {
@@ -15374,6 +15374,66 @@
       "pass": 4
     },
     "files_all_variants_pass": 2,
+    "introducing_commit": "1b48c3f72d7ed9a4b41988d786663fdd1b446e08",
+    "source_commit": "1b48c3f72d7ed9a4b41988d786663fdd1b446e08"
+  },
+  {
+    "id": "53b1f55a1df0d5dabeeba738b513600603cd749cf3c0d15c9a1ea5d624494250",
+    "label": "Arrow lexical arguments baseline",
+    "reference_only": false,
+    "source_revision": "1b48c3f72d7ed9a4b41988d786663fdd1b446e08",
+    "recorded_utc": "2026-10-28T01:22:13.296941+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2fdc1096484f4f8c9e4b50939517fd35da6412c13e3281190304ba0e85b33962",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-arrow-before",
+    "binary_sha256": "b7d23b61756ad80923a7445b6c6f8f3fe6ec511463013352ac5424feb212b15b",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 4,
+    "statuses": {
+      "runtime-failure": 2,
+      "pass": 2
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "1b48c3f72d7ed9a4b41988d786663fdd1b446e08"
+  },
+  {
+    "id": "12e3184e168fbb28d82fe5253c2ee8bf24b0c5b46cf68f1de5a997b94d76d31d",
+    "label": "Arrow lexical arguments",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T01:22:15.910747+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2fdc1096484f4f8c9e4b50939517fd35da6412c13e3281190304ba0e85b33962",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-arrow-final-after",
+    "binary_sha256": "8eee848bc6e240172596fd45f50205c250d51e2b0f469aa8669cbdbb3aaf4384",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 3,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -23,6 +23,7 @@ use tarnik_ast::{
 struct Function {
     eligible: bool,
     ordinary_entry: bool,
+    owns_arguments: bool,
     needs_arguments: bool,
     root_bindings: BTreeSet<i32>,
     shadowed: BTreeSet<i32>,
@@ -166,6 +167,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
                 name.as_str(),
                 "$new_scope" | "$extract_parent_scope" | "$new_function" | "$declare_arguments"
             );
+            // Arrow functions can read the enclosing arguments binding. A
+            // function owns one only when its translated body emits this
+            // declaration; the recursive walk also sees nested setup blocks.
+            if name == "$declare_arguments" {
+                info.owns_arguments = true;
+            }
             if !binding && !scope_operation {
                 return;
             }
@@ -382,8 +389,8 @@ pub(crate) fn optimize(
                 info.opaque = true;
             }
             if let Some(id) = arguments_id {
-                info.needs_arguments =
-                    info.uses.contains(&id) || info.declarations.contains_key(&id);
+                info.needs_arguments = info.owns_arguments
+                    && (info.uses.contains(&id) || info.declarations.contains_key(&id));
                 if info.needs_arguments {
                     *info.declarations.entry(id).or_default() |= 8;
                     info.root_bindings.insert(id);
@@ -419,29 +426,48 @@ pub(crate) fn optimize(
         for (name, info) in &functions {
             let mut free = info.uses.clone();
             let mut opaque = info.opaque;
+            let mut child_needs_arguments = false;
             for child in &info.children {
                 if let Some(child) = functions.get(child) {
                     free.extend(&child.free);
                     opaque |= child.opaque;
+                    if let Some(id) = arguments_id {
+                        child_needs_arguments |= child.free.contains(&id);
+                    }
                 }
             }
             if info.eligible {
                 free.retain(|id| !info.declarations.contains_key(id));
             }
             if let Some(id) = arguments_id {
-                free.remove(&id); // Each translated function has its own arguments binding.
+                if info.owns_arguments {
+                    free.remove(&id);
+                }
             }
-            if free != info.free || opaque != info.opaque {
-                changes.push((name.clone(), free, opaque));
+            let needs_arguments =
+                info.needs_arguments || (info.owns_arguments && child_needs_arguments);
+            if free != info.free || opaque != info.opaque || needs_arguments != info.needs_arguments {
+                changes.push((name.clone(), free, opaque, needs_arguments));
             }
         }
         if changes.is_empty() {
             break;
         }
-        for (name, free, opaque) in changes {
+        for (name, free, opaque, needs_arguments) in changes {
             let info = functions.get_mut(&name).unwrap();
             info.free = free;
             info.opaque = opaque;
+            info.needs_arguments = needs_arguments;
+        }
+    }
+    // A descendant arrow may need its parent's arguments object even when the
+    // parent never reads `arguments` directly.
+    if let Some(id) = arguments_id {
+        for info in functions.values_mut() {
+            if info.owns_arguments && info.needs_arguments {
+                *info.declarations.entry(id).or_default() |= 8;
+                info.root_bindings.insert(id);
+            }
         }
     }
     let captured: Vec<_> = functions

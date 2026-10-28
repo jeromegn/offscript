@@ -172,7 +172,18 @@ impl<'a> Compiler<'a> {
             .collect()
     }
     fn compile(mut self) -> Result<()> {
-        let body = self.original.body.borrow().clone();
+        // `$async_function_start` is a compile-time boundary used by the
+        // legacy async transformer. Ferro's async lowerer consumes the whole
+        // body, so strip the marker before compiling continuations.
+        let async_start_marker = W::call("$async_function_start");
+        let body: Vec<W> = self
+            .original
+            .body
+            .borrow()
+            .iter()
+            .filter(|instruction| **instruction != async_start_marker)
+            .cloned()
+            .collect();
         let first = self.sequence(&body, vec![], None, None, &BTreeMap::new())?;
         self.reachable_reads = self.find_reachable_reads();
         // A temporary assigned before use in exactly one continuation need not

@@ -115,7 +115,7 @@
         "lazy default expressions in array patterns including nested and assignment targets",
         "lazy default expressions in object patterns and assignment targets",
         "object patterns without rest read the live source with correct getter receiver and repeated keys",
-        "arrow functions retain lexical this for explicit and ordinary calls",
+        "arrow functions retain lexical this and arguments for explicit and ordinary calls, including nested and async arrows",
         "array literal, call, constructor and optional-call spread with iterator order and temporary-root cleanup",
         "ordinary sloppy calls box primitive this values while arrows and strict calls preserve their receivers",
         "object literal spread copies snapshotted enumerable own string and symbol properties, with generator-safe object locals",
