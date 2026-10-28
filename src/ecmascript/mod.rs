@@ -15,6 +15,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("promises.js"),
     "\n",
+    include_str!("array_from_async.js"),
+    "\n",
     include_str!("json.js"),
     "\n",
 );

@@ -213,6 +213,7 @@
         "String iterators with code point advancement, receiver branding and a shared base with typed-array iterators",
         "Array values, keys and entries iterators with live indexed access and shared iterator ancestry",
         "Array.from iterator dispatch and mapping; Array.join uses array-like indexed access",
+        "Array.fromAsync with sequential async and sync iterators, array-like inputs, mapping and iterator-close semantics",
         "Array.from constructs custom results with ordered mapping, property creation and iterator closing",
         "Array constructor preserves non-Number single arguments and all multi-argument element lists",
         "Array length conversion, writable descriptor, and partial shrink around indexed descriptors",

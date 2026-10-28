@@ -15300,6 +15300,68 @@
         "pass": 8
       },
       "files_all_variants_pass": 4
+    },
+    {
+      "id": "7fc5cb4469501e2a615f1ac0cb7fcd12c582b28216237ba8a6e07af0b1081858",
+      "label": "Array.fromAsync baseline",
+      "reference_only": false,
+      "source_revision": "9c45b6b3e6c4cacadf1cd51a71918012a44c09c6",
+      "recorded_utc": "2026-10-28T03:24:03.260967+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5f052e25c89685ef0ae8c2b418c81e9236829a99b94a33d2aa28f39d79b2967e",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-fromasync-before-v2",
+      "binary_sha256": "6e6b1cb583a8a6f952c68e7f6735637e26733c78c8c53462693e9aabaab937f0",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 31,
+      "statuses": {
+        "unsupported-compiler": 4,
+        "fail-async": 25,
+        "compiler-failure": 2
+      },
+      "positive": {
+        "compiler-failure": 2,
+        "fail-async": 25,
+        "unsupported-compiler": 4
+      },
+      "files_all_variants_pass": 0
+    },
+    {
+      "id": "c44bc6d13cead4a47ec912d2971d0602b7b27046fc85b3aaf745a5f9c9e514b4",
+      "label": "Array.fromAsync implemented",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T03:24:06.141709+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "5f052e25c89685ef0ae8c2b418c81e9236829a99b94a33d2aa28f39d79b2967e",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-fromasync-v3-after",
+      "binary_sha256": "329f6591546b6e10e4cbbe9590e56940eb6b093c60d5197f28792d5ac7fa0314",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 31,
+      "statuses": {
+        "unsupported-compiler": 4,
+        "pass": 25,
+        "compiler-failure": 2
+      },
+      "positive": {
+        "compiler-failure": 2,
+        "pass": 25,
+        "unsupported-compiler": 4
+      },
+      "files_all_variants_pass": 13
     }
   ]
 }

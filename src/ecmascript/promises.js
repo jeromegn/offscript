@@ -1,4 +1,5 @@
 var __fsOwner = 0, __fsJobs = [], __fsJobIndex = 0;
+var __fsObjectCreate = Object.create;
 // Flat records avoid an Array/property map for each microtask. Reactions use
 // a shared runner instead of allocating a new closure around each record.
 function __fsQueue(fn, value, owner) {
@@ -42,7 +43,7 @@ Object.defineProperty(Promise, Symbol.species, {configurable: true, get: __fsSpe
 // Internal capabilities do not need an executor or two resolver closures.
 // Allocate reaction storage only when a pending promise actually gets a subscriber.
 function __fsNewPromise() {
-  var p = Object.create(__fsIntrinsicPromise.prototype);
+  var p = __fsObjectCreate(__fsIntrinsicPromise.prototype);
   __es.mark_promise_object(p);
   p._state = 0; p._value = undefined; p._reactions = null;
   return p;
