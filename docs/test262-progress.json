@@ -21149,7 +21149,7 @@
       "runtime-failure": 14
     },
     "files_all_variants_pass": 9,
-    "introducing_commit": null,
+    "introducing_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858",
     "source_commit": "c4938294d4ac429e8c2393887c9b2ef2f224e329"
   },
   {
@@ -21180,7 +21180,7 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858",
     "source_commit": "ca1cd664333e784f1ace5f2025fa16d0d5d98259"
   },
   {
@@ -21211,7 +21211,7 @@
       "runtime-failure": 6
     },
     "files_all_variants_pass": 13,
-    "introducing_commit": null,
+    "introducing_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858",
     "source_commit": "c4938294d4ac429e8c2393887c9b2ef2f224e329"
   },
   {
@@ -21240,7 +21240,7 @@
       "pass": 32
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858",
     "source_commit": "ca1cd664333e784f1ace5f2025fa16d0d5d98259"
   },
   {
@@ -21259,6 +21259,45 @@
     },
     "report": "/data/ferro-number-integrated-sample-559",
     "binary_sha256": "889038665d2b8d6fdaf37ae761d4c176879a77fe45e90d7dd242a81305b764db",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 427,
+      "runtime-failure": 53,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 266,
+      "runtime-crash": 2,
+      "runtime-failure": 53,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 225,
+    "introducing_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858",
+    "source_commit": "97faeaac866369de3dcde2060fa6c2deb5e45858"
+  },
+  {
+    "id": "65eac0d94b38de25325c4fe3692f00a7f332d4b3bb3b6488ee28516a9f9790cb",
+    "label": "Binding reference optimization fixed sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T17:12:29.553874+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-binding-integrated-sample-559",
+    "binary_sha256": "cbbb9c8c7fe48ecc5891fcbc27e65a0d07d3bf0a7085811a7d8e480c66764104",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

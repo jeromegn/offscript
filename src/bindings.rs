@@ -30,6 +30,10 @@ struct Function {
     scope_snapshots: BTreeSet<String>,
     declarations: BTreeMap<i32, i32>,
     uses: BTreeSet<i32>,
+    /// Bindings whose address is materialized by `$fs_resolve_binding` must
+    /// keep their Scope storage: compound assignments can read and write the
+    /// resulting reference without passing through the ordinary helpers.
+    resolved_bindings: BTreeSet<i32>,
     children: BTreeSet<String>,
     parents: BTreeSet<String>,
     free: BTreeSet<i32>,
@@ -163,6 +167,7 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
                     | "$get_variable"
                     | "$get_variable_for_typeof"
             );
+            let resolves_binding = name == "$fs_resolve_binding";
             let scope_operation = matches!(
                 name.as_str(),
                 "$new_scope" | "$extract_parent_scope" | "$new_function" | "$declare_arguments"
@@ -173,10 +178,33 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
             if name == "$declare_arguments" {
                 info.owns_arguments = true;
             }
-            if !binding && !scope_operation {
+            if !binding && !scope_operation && !resolves_binding {
                 return;
             }
             let args = cursor.get_call_arguments().unwrap();
+            if resolves_binding {
+                // Binding references escape the ordinary read/write helpers.
+                // Track static IDs and keep those bindings scope backed. A
+                // dynamic ID or unfamiliar scope operand cannot be modeled.
+                if args.len() != 2 || !scope_argument(&args) {
+                    info.eligible = false;
+                    info.opaque = true;
+                    return;
+                }
+                info.known_scope_gets += 1;
+                // The full-function rewrite does not rewrite binding-reference
+                // operations. Route this function through the conservative
+                // fallback so unrelated bindings can still be optimized.
+                info.eligible = false;
+                let Some(id) = identifier(&args) else {
+                    info.eligible = false;
+                    info.opaque = true;
+                    return;
+                };
+                info.resolved_bindings.insert(id);
+                info.uses.insert(id);
+                return;
+            }
             if scope_argument(&args) {
                 info.known_scope_gets += 1;
             } else {
@@ -649,18 +677,27 @@ fn cache_fallback_bindings(
             .root_bindings
             .difference(&info.shadowed)
             .filter(|id| !info.captures.contains_key(id))
+            .filter(|id| !info.resolved_bindings.contains(id))
             .copied()
             .collect();
         let own: BTreeSet<_> = info
             .root_bindings
             .difference(&info.shadowed)
-            .filter(|id| info.uses.contains(id) && !locals.contains(id))
+            .filter(|id| {
+                info.uses.contains(id)
+                    && !locals.contains(id)
+                    && !info.resolved_bindings.contains(id)
+            })
             .copied()
             .collect();
         let outer: BTreeMap<_, _> = info
             .uses
             .iter()
-            .filter(|id| !info.declarations.contains_key(id) && !info.shadowed.contains(id))
+            .filter(|id| {
+                !info.declarations.contains_key(id)
+                    && !info.shadowed.contains(id)
+                    && !info.resolved_bindings.contains(id)
+            })
             .filter_map(|id| outer_slot(name, *id, functions).map(|slot| (*id, slot)))
             .collect();
         let ids: BTreeSet<_> = own.iter().chain(outer.keys()).copied().collect();
