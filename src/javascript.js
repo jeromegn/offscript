@@ -10,6 +10,10 @@ var Date = (function () {
   delete __es.date_record_get;
   var TypeErrorIntrinsic = TypeError;
   var RangeErrorIntrinsic = RangeError;
+  var symbolToPrimitive = Symbol.toPrimitive;
+  var callFunction = Function.prototype.call.bind(Function.prototype.call);
+  var dateUTCForConstruction;
+  var parseDateStringForConstruction;
   function thisTimeValue(receiver) {
     var value = getDateRecord(receiver);
     if (value === undefined) throw new TypeErrorIntrinsic('Date method called on incompatible receiver');
@@ -18,14 +22,56 @@ var Date = (function () {
   var truncate = Math.trunc;
   var defineProperty = Object.defineProperty;
   var hostNow = JAWSM.hostNow;
+  function isPrimitive(value) {
+    return value === null || (typeof value !== 'object' && typeof value !== 'function');
+  }
+  function toPrimitiveDefault(value) {
+    if (isPrimitive(value)) return value;
+    var exotic = value[symbolToPrimitive];
+    if (exotic !== undefined && exotic !== null) {
+      if (typeof exotic !== 'function') throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
+      var result = callFunction(exotic, value, 'default');
+      if (isPrimitive(result)) return result;
+      throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
+    }
+    var method = value.valueOf, primitive;
+    if (typeof method === 'function') {
+      primitive = callFunction(method, value);
+      if (isPrimitive(primitive)) return primitive;
+    }
+    method = value.toString;
+    if (typeof method === 'function') {
+      primitive = callFunction(method, value);
+      if (isPrimitive(primitive)) return primitive;
+    }
+    throw new TypeErrorIntrinsic('Cannot convert object to primitive value');
+  }
   function Date(value) {
     // The callable Date() form, which returns a formatted date string, is not
     // implemented yet; only construction is supported by this runtime shim.
     if (!new.target) throw new TypeErrorIntrinsic('Date constructor requires new');
-    if (arguments.length > 1 || (arguments.length === 1 && typeof value === "string")) {
-      throw new Error("Date calendar construction and parsing are unsupported");
+    var timestamp;
+    if (arguments.length === 0) timestamp = hostNow();
+    else if (arguments.length > 1) {
+      // Call with the actual supplied arity so omitted Date fields receive
+      // their specified defaults while explicit undefined still becomes NaN.
+      switch (arguments.length) {
+        case 2: timestamp = dateUTCForConstruction(arguments[0], arguments[1]); break;
+        case 3: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2]); break;
+        case 4: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3]); break;
+        case 5: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4]); break;
+        case 6: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5]); break;
+        default: timestamp = dateUTCForConstruction(arguments[0], arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6]);
+      }
     }
-    var timestamp = arguments.length === 0 ? hostNow() : +value;
+    else {
+      var dateTime = getDateRecord(value);
+      if (dateTime !== undefined) timestamp = thisTimeValue(value);
+      else {
+        var primitive = toPrimitiveDefault(value);
+        timestamp = typeof primitive === 'string' ? parseDateStringForConstruction(primitive) : +primitive;
+      }
+    }
     if (timestamp !== timestamp || timestamp === Infinity || timestamp === -Infinity ||
         timestamp < -8640000000000000 || timestamp > 8640000000000000) {
       timestamp = NaN;
@@ -141,6 +187,7 @@ var Date = (function () {
     var result = dayNumber * 86400000 + time;
     return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
   };
+  dateUTCForConstruction = dateUTC;
   Object.defineProperty(dateUTC, 'name', {value: 'UTC', configurable: true});
   Object.defineProperty(dateUTC, 'length', {value: 7, configurable: true});
   Object.defineProperty(Date, 'UTC', {value: dateUTC, writable: true, configurable: true});
@@ -242,6 +289,7 @@ var Date = (function () {
     return result >= -8640000000000000 && result <= 8640000000000000 ? result : NaN;
   }
   var parse = (value) => parseDateString(value);
+  parseDateStringForConstruction = parseDateString;
   Object.defineProperty(parse, 'name', {value: 'parse', configurable: true});
   Object.defineProperty(Date, 'parse', {value: parse, writable: true, configurable: true});
 })();

@@ -147,6 +147,7 @@
         "Date instances with private Wasm GC time records, TimeClip, and branded valueOf/getTime methods",
         "Date.prototype.toISOString with branded receivers, expanded years and clipped UTC calendar formatting",
         "Date.prototype.getTimezoneOffset for the runtime's UTC-only timezone, including invalid Date handling",
+        "Date construction from existing Dates, coerced primitives, strings and UTC calendar fields",
         "Date.parse standardized date-time strings, expanded years, ordered ToString and UTC-offset handling",
         "URI encode and decode globals with UTF-8 validation, surrogate rejection and reserved-escape preservation",
         "String.prototype.toUpperCase with Unicode 17 default mappings, expansions and UTF-16 preservation",
