@@ -114,8 +114,12 @@ fn transform_generator_function(
     let new_generator_instructions = vec![
         W::local_get("$scope"),
         W::ref_func(format!("${callback_name}")),
-        // TODO: I'm not sure if this is should be undefined, but for now it seems fine
-        W::ref_null_any(),
+        // The callback is resumed later through call_function with a null
+        // receiver, which selects the function's captured receiver. Preserve
+        // the generator invocation's already-normalized `this` here so that
+        // strict and sloppy generator bodies observe the same receiver after
+        // every suspension.
+        W::local_get("$this"),
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
