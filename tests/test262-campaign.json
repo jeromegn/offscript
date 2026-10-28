@@ -220,6 +220,8 @@
         "synchronous for-of IteratorClose on abrupt completion, with original throw precedence",
         "generator construction locals across yield and completion after a resumed throw",
         "generator next receiver validation and executing-state reentrancy guard",
+        "Generator.prototype Symbol.toStringTag value and descriptor",
+        "generator return and throw completions through catch/finally, including yields inside cleanup",
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",
         "dense Array own-key enumeration and prototype shadowing in for-in; iteration snapshots keys",
         "ordinary object string keys enumerate array indices first in numeric order, then other keys in insertion order",

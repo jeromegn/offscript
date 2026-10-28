@@ -16767,7 +16767,7 @@
       "runtime-failure": 30
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "5c7e2a720ca92b2a876be1194da387686e07a83c",
     "source_commit": "4980a009f596f15768c2337a97f28308b74a31a5"
   },
   {
@@ -16796,6 +16796,72 @@
       "pass": 30
     },
     "files_all_variants_pass": 15,
+    "introducing_commit": "5c7e2a720ca92b2a876be1194da387686e07a83c",
+    "source_commit": "5c7e2a720ca92b2a876be1194da387686e07a83c"
+  },
+  {
+    "id": "cd226f656e9114af7e128e6a2b161c4829b3c60610b40d89b8844aa59d7d4b12",
+    "label": "Generator return and throw baseline",
+    "reference_only": false,
+    "source_revision": "5c7e2a720ca92b2a876be1194da387686e07a83c",
+    "recorded_utc": "2026-10-28T04:04:53.199713+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "378b1ca1392fcef56ca96d0c388341a81ae96614474ce5322396a2616dfc45d7",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-before",
+    "binary_sha256": "6c37dbe67054dd5ec2177d56c2cbff9edf39e9b9bf4683004f7edce0fc7602c0",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 4,
+      "runtime-failure": 12,
+      "compiler-failure": 16
+    },
+    "positive": {
+      "compiler-failure": 16,
+      "pass": 4,
+      "runtime-failure": 12
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "5c7e2a720ca92b2a876be1194da387686e07a83c"
+  },
+  {
+    "id": "9ed40f79c1b4dc1eca683c716fcce33bb309c305901ee05f5cf1f113a3648246",
+    "label": "Generator return and throw completions",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T04:04:56.445982+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "378b1ca1392fcef56ca96d0c388341a81ae96614474ce5322396a2616dfc45d7",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-after",
+    "binary_sha256": "47f804c2f7a5d43c76444484362cd711ced2cb2789df6df2a7b76f81739fc40e",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 24,
+      "runtime-failure": 6,
+      "compiler-failure": 2
+    },
+    "positive": {
+      "compiler-failure": 2,
+      "pass": 24,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 12,
     "introducing_commit": null,
     "source_commit": null
   }

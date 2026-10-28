@@ -22,20 +22,24 @@ pub fn lower_with_completion(
     let done = format!("$finally{}", kind);
     let mut branches = Vec::new();
     let body = rewrite(&body, &kind, &value, &done, &mut Vec::new(), &mut branches);
+    let generator_context = function.local_exists("$__generator_context");
+    let mut catches = vec![(
+        "$JSException".into(),
+        vec![W::local_set(&value), W::i32_const(2), W::local_set(&kind)],
+    )];
+    if generator_context {
+        catches.push((
+            "$GeneratorReturn".into(),
+            vec![W::local_set(&value), W::i32_const(-1), W::local_set(&kind)],
+        ));
+    }
     let mut result = vec![
         W::i32_const(0),
         W::local_set(&kind),
         W::block(
             &done,
             Signature::default(),
-            vec![W::r#try(
-                body,
-                vec![(
-                    "$JSException".into(),
-                    vec![W::local_set(&value), W::i32_const(2), W::local_set(&kind)],
-                )],
-                None,
-            )],
+            vec![W::r#try(body, catches, None)],
         ),
     ];
     result.extend(cleanup(&kind));
@@ -48,6 +52,17 @@ pub fn lower_with_completion(
             W::i32_const(code),
             W::I32Eq,
             W::r#if(action, None),
+        ]);
+    }
+    if generator_context {
+        result.extend([
+            W::local_get(&kind),
+            W::i32_const(-1),
+            W::I32Eq,
+            W::r#if(
+                vec![W::local_get(&value), W::throw("$GeneratorReturn")],
+                None,
+            ),
         ]);
     }
     for (index, label) in branches.iter().enumerate() {

@@ -28,10 +28,12 @@ pub fn generate_module() -> WatModule {
 
         type InternalExceptionType = fn(i32);
         type JSExceptionType = fn(anyref);
+        type GeneratorReturnType = fn(anyref);
         type WriteType = fn(i32, i32, i32, i32) -> i32;
 
         tag!(InternalException, InternalExceptionType);
         tag!(JSException, JSExceptionType);
+        tag!(GeneratorReturn, GeneratorReturnType);
 
         static SAFE_INTEGER: f64 = 0x1FFFFFFFFFFFFF as f64;
 
@@ -348,6 +350,13 @@ pub fn generate_module() -> WatModule {
             // TODO: not sure if this has to be a Function, maybe just a reference would be enough?
             next_callback: mut Function,
             executing: mut i32,
+            started: mut i32,
+            completed: mut i32,
+        }
+
+        struct GeneratorResume {
+            kind: i32,
+            value: anyref,
         }
 
         struct GeneratorResult {
@@ -644,12 +653,28 @@ pub fn generate_module() -> WatModule {
         fn create_generator_prototype() -> Object {
             let object: Object = create_object();
 
+            set_property_sym(object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Generator"), 9),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+
             set_property(object, data!("next"), Property {
                 value: fs_named_builtin(
                     new_function(global_scope as Scope, Generator_next, null),
                     data!("next"),
                     1,
                 ),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(object, data!("return"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Generator_return, null), data!("return"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(object, data!("throw"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Generator_throw, null), data!("throw"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0,
             });
@@ -10341,6 +10366,18 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return Generator_resume(scope, this, arguments, meta, 0);
+        }
+
+        fn Generator_return(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return Generator_resume(scope, this, arguments, meta, 1);
+        }
+
+        fn Generator_throw(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return Generator_resume(scope, this, arguments, meta, 2);
+        }
+
+        fn Generator_resume(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, kind: i32) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Generator) {
                 throw!(JSException, create_error(
@@ -10360,6 +10397,27 @@ pub fn generate_module() -> WatModule {
                     create_string_from_array("Generator is already executing"),
                 ));
             }
+            let value: anyref = first_argument_or_null(arguments);
+            let mut resume_arguments: JSArgs = arguments;
+            if generator.completed != 0 {
+                if kind == 2 { throw!(JSException, value); }
+                if kind == 1 { return fs_generator_result(value, 1); }
+                return fs_generator_result(null, 1);
+            }
+            if generator.started == 0 && kind == 1 {
+                generator.completed = 1;
+                generator.next_callback = new_function(global_scope as Scope, empty_generator_callback, null);
+                return fs_generator_result(value, 1);
+            }
+            if generator.started == 0 && kind == 2 {
+                generator.completed = 1;
+                generator.next_callback = new_function(global_scope as Scope, empty_generator_callback, null);
+                throw!(JSException, value);
+            }
+            if kind != 0 {
+                let packet: GeneratorResume = GeneratorResume { kind: kind, value: value };
+                resume_arguments = create_arguments_1(packet);
+            }
             generator.executing = 1;
 
             let callback: Function = generator.next_callback;
@@ -10369,9 +10427,11 @@ pub fn generate_module() -> WatModule {
             // definite. Keep a nullable temporary and cast after normal exit.
             let mut maybe_generator_result: Nullable<GeneratorResult> = null;
             try {
-                maybe_generator_result = call_function(callback, null, arguments, null) as GeneratorResult;
+                generator.started = 1;
+                maybe_generator_result = call_function(callback, null, resume_arguments, null) as GeneratorResult;
             } catch(JSException, exception: anyref) {
                 generator.executing = 0;
+                generator.completed = 1;
                 // An abrupt completion from the generator body completes the
                 // generator, even though the exception still propagates to
                 // the caller. Preserve the error for this call and route later
@@ -10382,6 +10442,11 @@ pub fn generate_module() -> WatModule {
                     null,
                 );
                 throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                generator.executing = 0;
+                generator.completed = 1;
+                generator.next_callback = new_function(global_scope as Scope, empty_generator_callback, null);
+                return fs_generator_result(return_value, 1);
             }
             generator.executing = 0;
             let generator_result: GeneratorResult = maybe_generator_result as GeneratorResult;
@@ -10399,6 +10464,7 @@ pub fn generate_module() -> WatModule {
             set_property_value(result, data!("value"), generator_result.result);
 
             generator.next_callback = generator_result.next_callback;
+            if generator_result.done { generator.completed = 1; }
 
             return result;
         }
@@ -10536,6 +10602,15 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn fs_generator_result(value: anyref, done: i32) -> anyref {
+            let result: Object = create_object();
+            let done_value: i31ref;
+            if done != 0 { done_value = 1 as i31ref; } else { done_value = 0 as i31ref; }
+            set_property_value(result, data!("value"), value);
+            set_property_value(result, data!("done"), done_value);
+            return result;
+        }
+
         fn return_generator_callback(return_value: anyref) -> anyref {
             let callback: Function = new_function(global_scope as Scope, empty_generator_callback, null);
             let result: GeneratorResult = GeneratorResult {
@@ -10648,6 +10723,8 @@ pub fn generate_module() -> WatModule {
                 own_prototype: generator_prototype,
                 next_callback: callback,
                 executing: 0,
+                started: 0,
+                completed: 0,
             };
             set_property(generator, data!("constructor"), create_bare_property(global_generator_constructor as Function));
             return generator;

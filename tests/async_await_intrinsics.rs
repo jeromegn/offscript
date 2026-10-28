@@ -46,3 +46,49 @@ fn async_await_uses_intrinsic_promise_resolve_and_internal_then() {
         "async await intrinsic hooks ok\n"
     );
 }
+
+#[test]
+fn async_await_in_nested_catch_preserves_try_boundaries() {
+    let source = r#"
+      var log = [];
+      async function work() {
+        try {
+          try { throw 'caught'; }
+          catch (error) {
+            try { await Promise.resolve(1); log.push('inner'); }
+            catch (nested) { log.push('wrong catch'); }
+          }
+        } catch (error) { log.push('outer catch'); }
+        throw 'outside';
+      }
+      work().then(function(){ throw new Error('expected rejection'); }, function(error){
+        if (error !== 'outside' || log.join(',') !== 'inner')
+          throw new Error('async continuation crossed a try boundary');
+        print('async nested catch boundary ok');
+      });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "async nested catch boundary ok\n"
+    );
+}
+
+#[test]
+fn async_await_before_later_try_initializes_saved_scope() {
+    let source = r#"
+      var log = [];
+      async function work() {
+        await Promise.resolve('pause');
+        try { log.push('later try'); }
+        catch (error) { log.push('wrong catch'); }
+      }
+      work().then(function(){
+        if (log.join(',') !== 'later try') throw new Error('later try scope was not restored');
+        print('async later try scope ok');
+      }, function(error){ throw new Error('unexpected rejection: ' + error); });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "async later try scope ok\n"
+    );
+}

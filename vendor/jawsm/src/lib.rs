@@ -1134,7 +1134,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        self.translate_function_body(name, params, body, true, true, false)
+        self.translate_function_body(name, params, body, true, true, false, false)
     }
 
     fn translate_function_body(
@@ -1145,6 +1145,7 @@ impl WasmTranslator {
         ordinary: bool,
         own_arguments: bool,
         async_boundary: bool,
+        generator_boundary: bool,
     ) -> InstructionsList {
         // ExpectedArgumentCount ends before the first default or rest
         // parameter. Destructuring without a default counts as one parameter.
@@ -1161,6 +1162,13 @@ impl WasmTranslator {
         self.translated_functions.push(function_name.clone());
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
+        if generator_boundary {
+            // Marker consumed by completion-aware finally lowering. Keeping it
+            // local prevents nested ordinary functions from intercepting the
+            // generator's abrupt completion.
+            self.current_function()
+                .add_local_exact("$__generator_context", WasmType::I32);
+        }
         self.suspending_function_stack.push(!ordinary);
 
         self.current_function().add_param(
@@ -3342,7 +3350,7 @@ impl WasmTranslator {
         body: &FunctionBody,
         own_arguments: bool,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false, own_arguments, true);
+        let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
         result.push(W::call("$fs_nonconstructible_without_prototype"));
@@ -3909,6 +3917,7 @@ impl WasmTranslator {
                 function.name(),
                 function.parameters(),
                 function.body(),
+                false,
                 false,
                 false,
                 false,
@@ -4484,7 +4493,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false, true, false);
+        let mut result = self.translate_function_body(name, params, body, false, true, false, true);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name);
         result.push(W::call("$fs_nonconstructible"));
@@ -4499,7 +4508,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let mut result = self.translate_function_body(name, params, body, false, true, false);
+        let mut result = self.translate_function_body(name, params, body, false, true, false, false);
         result.push(W::call("$fs_nonconstructible"));
         result
     }

@@ -94,6 +94,15 @@ fn transform_async_function(
     function.add_param("$meta", &WasmType::Anyref);
     function.add_result(WasmType::Anyref);
 
+    // The async callback starts after `$async_function_start`, so locals
+    // initialized in the source function prologue are not part of old_body.
+    // Seed per-try scope slots here because an await before a later try can
+    // snapshot every local in the callback.
+    let try_scope_locals: Vec<String> = locals
+        .keys()
+        .filter(|name| name.starts_with("$try_scope"))
+        .cloned()
+        .collect();
     function.locals = locals;
 
     function.add_local_exact("$resolve", WasmType::r#ref("$Function"));
@@ -154,18 +163,26 @@ fn transform_async_function(
         .unwrap();
 
     function.add_local_exact("$scope", WasmType::r#ref("$Scope"));
-    let callback_body = vec![
+    let mut callback_body = vec![
         W::local_get("$parentScope"),
         // we don't need to create a new scope as we we want this callback to be
         // called as if it was the original function
         W::local_set("$scope"),
+    ];
+    for name in try_scope_locals {
+        callback_body.extend([
+            W::local_get("$scope"),
+            W::local_set(name),
+        ]);
+    }
+    callback_body.extend(vec![
         W::local_get("$arguments"),
         W::I32Const(0),
         W::array_get("$JSArgs"),
         W::RefCast(WasmType::r#ref("$Function")),
         W::local_set("$resolve"),
-        ..old_body,
-    ];
+    ]);
+    callback_body.extend(old_body);
 
     function.set_body(callback_body);
 

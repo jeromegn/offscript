@@ -841,6 +841,9 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
         callback_function.results = vec![WasmType::Anyref];
         callback_function.add_local_exact("$__yield_result__", WasmType::Anyref);
+        callback_function.add_local_exact("$__resume_packet__", WasmType::Anyref);
+
+        let resume_restore_instructions = stack_extraction_instructions.len();
 
         // replace await
         let replacement_instructions = if name == "$__yield__" {
@@ -856,6 +859,8 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         let _ = self.cursor.replace_current(replacement_instructions);
         self.cursor.set_position(old_position);
         self.replaced_await = true;
+
+        let active_try_arm_path = self.cursor.active_try_arm_path();
 
         // Here, we have to replace the await by creating a thenable. The old code (ie. the code
         // that will be executed after the thenable resolves) goes into the callback function
@@ -904,15 +909,52 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             })
             .collect();
 
+        let resume_value = vec![
+            W::local_get("$__resume_packet__"),
+            W::ref_cast(WasmType::r#ref("$GeneratorResume")),
+            W::struct_get("$GeneratorResume", "$value"),
+        ];
+        let resume_kind = vec![
+            W::local_get("$__resume_packet__"),
+            W::ref_cast(WasmType::r#ref("$GeneratorResume")),
+            W::struct_get("$GeneratorResume", "$kind"),
+        ];
+        let mut resume_dispatch = vec![
+            W::local_get("$__resume_packet__"),
+            W::ref_test(WasmType::r#ref("$GeneratorResume")),
+            W::r#if(
+                vec![
+                    ..resume_kind.clone(), W::i32_const(1), W::I32Eq,
+                    W::r#if(vec![..resume_value.clone(), W::throw("$GeneratorReturn")], None),
+                    ..resume_kind, W::i32_const(2), W::I32Eq,
+                    W::r#if(vec![..resume_value.clone(), W::throw("$JSException")], None),
+                    ..resume_value, W::local_set("$__yield_result__"),
+                ],
+                Some(vec![W::local_get("$__resume_packet__"), W::local_set("$__yield_result__")]),
+            ),
+        ];
+        let mut continuation = old_instructions.unwrap_or_default();
+        assert!(Self::prepend_at_active_handler(
+            &mut continuation,
+            &active_try_arm_path,
+            &mut resume_dispatch,
+            resume_restore_instructions,
+        ), "generator continuation did not preserve its active try/catch arm path");
         let body: InstructionsList = vec![
             W::local_get("$arguments"),
             W::call("$first_argument_or_null"),
-            W::local_set("$__yield_result__"),
+            W::local_set("$__resume_packet__"),
             W::local_get("$this"),
             W::ref_cast(WasmType::r#ref(type_name)),
             W::local_set("$state"),
             ..params_and_locals_extraction,
-            ..old_instructions.unwrap_or_default(),
+            // `$stack_state` is a non-null reference local added after the state
+            // type is created, so it is not restored by the generic fields loop.
+            // Initialize it before injected abrupt completions can enter a handler.
+            W::local_get("$state"),
+            W::struct_get(type_name, "$stack"),
+            W::local_set("$stack_state"),
+            ..continuation,
             W::return_call("$empty_generator_callback"),
         ];
 
@@ -920,6 +962,39 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
 
         callback_function.set_body(body);
         callback_function
+    }
+
+    fn prepend_at_active_handler(
+        body: &mut InstructionsList,
+        path: &[tarnik_ast::cursor::BlockArm],
+        prefix: &mut InstructionsList,
+        insertion_index: usize,
+    ) -> bool {
+        use tarnik_ast::cursor::BlockArmType;
+        let Some((arm, remaining)) = path.split_first() else {
+            if insertion_index > body.len() {
+                return false;
+            }
+            body.splice(insertion_index..insertion_index, std::mem::take(prefix));
+            return true;
+        };
+        let Some(W::Try { try_block, catches, catch_all }) = body.first() else {
+            return false;
+        };
+        match &arm.arm_type {
+            BlockArmType::Try => Self::prepend_at_active_handler(&mut try_block.borrow_mut(), remaining, prefix, insertion_index),
+            BlockArmType::Catch(tag) => {
+                if let Some((_, instructions)) = catches.iter().find(|(name, _)| name == tag) {
+                    Self::prepend_at_active_handler(&mut instructions.borrow_mut(), remaining, prefix, insertion_index)
+                } else { false }
+            }
+            BlockArmType::CatchAll => {
+                if let Some(instructions) = catch_all {
+                    Self::prepend_at_active_handler(&mut instructions.borrow_mut(), remaining, prefix, insertion_index)
+                } else { false }
+            }
+            _ => unreachable!("active try path only contains try/catch arms"),
+        }
     }
 
     fn split_at_await(&mut self, name: String) -> WatFunction {

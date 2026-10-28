@@ -6,6 +6,36 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+fn rebuild_try_arm(parent: &WatInstruction, arm: &BlockArmType, body: InstructionsList) -> WatInstruction {
+    let WatInstruction::Try { try_block, catches, catch_all } = parent else {
+        unreachable!("try arm must retain its parent Try instruction")
+    };
+    match arm {
+        BlockArmType::Try => WatInstruction::r#try(
+            body,
+            catches
+                .iter()
+                .map(|(tag, instructions)| (tag.clone(), instructions.borrow().clone()))
+                .collect(),
+            catch_all.as_ref().map(|b| b.borrow().clone()),
+        ),
+        BlockArmType::Catch(tag) => WatInstruction::r#try(
+            try_block.borrow().clone(),
+            catches.iter().map(|(name, instructions)| (
+                name.clone(),
+                if name == tag { body.clone() } else { instructions.borrow().clone() },
+            )).collect(),
+            catch_all.as_ref().map(|b| b.borrow().clone()),
+        ),
+        BlockArmType::CatchAll => WatInstruction::r#try(
+            try_block.borrow().clone(),
+            catches.iter().map(|(name, instructions)| (name.clone(), instructions.borrow().clone())).collect(),
+            Some(body),
+        ),
+        _ => unreachable!("not a try arm"),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct StackElement {
     instructions: InstructionsListWrapped,
@@ -634,6 +664,21 @@ impl<'a> InstructionsCursor<'a> {
         self.stack.len()
     }
 
+    /// Active try/catch arms from outermost to innermost. This is useful when a
+    /// continuation is split out of the cursor and must be re-entered at the same
+    /// lexical handler position.
+    pub fn active_try_arm_path(&self) -> Vec<BlockArm> {
+        self.stack
+            .iter()
+            .filter_map(|element| element.block_arm.as_ref())
+            .filter(|arm| matches!(
+                arm.arm_type,
+                BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll
+            ))
+            .cloned()
+            .collect()
+    }
+
     pub fn exit_block(&mut self) {
         if self.stack.len() == 1 {
             panic!();
@@ -713,10 +758,8 @@ impl<'a> InstructionsCursor<'a> {
             saved_stack.push(self.stack.last().unwrap().clone());
             self.exit_block();
 
-            if !self.last_instruction() {
-                all_removed =
-                    self.fetch_till_the_end_of_the_block_try_catch_aware(None, all_removed)?;
-            }
+            all_removed =
+                self.fetch_till_the_end_of_the_block_try_catch_aware(None, all_removed)?;
         }
 
         // Restore the stack in reverse order
@@ -743,10 +786,8 @@ impl<'a> InstructionsCursor<'a> {
             saved_stack.push(self.stack.last().unwrap().clone());
             self.exit_block();
 
-            if !self.last_instruction() {
-                all_removed =
-                    self.fetch_till_the_end_of_the_block_try_catch_aware(None, all_removed)?;
-            }
+            all_removed =
+                self.fetch_till_the_end_of_the_block_try_catch_aware(None, all_removed)?;
         }
 
         // Restore the stack in reverse order
@@ -834,16 +875,12 @@ impl<'a> InstructionsCursor<'a> {
         if let Some(mut instructions) = fetched_instructions {
             current_instructions.extend(instructions);
 
-            if let Some(stack_element) = self.stack.last() {
-                if let Some(block_arm) = &stack_element.block_arm {
-                    if let BlockArmType::Try = block_arm.arm_type {
-                        match &block_arm.parent_instruction {
-                            Some(WatInstruction::Try { try_block: _, catches, catch_all }) => {
-                                return Some(vec![WatInstruction::Try { try_block: Rc::new(RefCell::new(current_instructions)), catches: catches.clone(), catch_all: catch_all.clone() }]);
-                                },
-                            _ => unreachable!("if BlockArmType is set to Try, the parent instruction should also be a try")
-                        };
-                    }
+        }
+
+        if let Some(arm) = self.stack.last().and_then(|element| element.block_arm.as_ref()) {
+            if let Some(parent) = &arm.parent_instruction {
+                if matches!(arm.arm_type, BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll) {
+                    return Some(vec![rebuild_try_arm(parent, &arm.arm_type, current_instructions)]);
                 }
             }
         }
@@ -870,17 +907,12 @@ impl<'a> InstructionsCursor<'a> {
 
         if let Some(mut removed) = removed_instructions {
             current_instructions.extend(removed);
+        }
 
-            if let Some(stack_element) = self.stack.last() {
-                if let Some(block_arm) = &stack_element.block_arm {
-                    if let BlockArmType::Try = block_arm.arm_type {
-                        match &block_arm.parent_instruction {
-                            Some(WatInstruction::Try { try_block: _, catches, catch_all }) => {
-                                return Some(vec![WatInstruction::Try { try_block: Rc::new(RefCell::new(current_instructions)), catches: catches.clone(), catch_all: catch_all.clone() }]);
-                                },
-                            _ => unreachable!("if BlockArmType is set to Try, the parent instruction should also be a try")
-                        };
-                    }
+        if let Some(arm) = self.stack.last().and_then(|element| element.block_arm.as_ref()) {
+            if let Some(parent) = &arm.parent_instruction {
+                if matches!(arm.arm_type, BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll) {
+                    return Some(vec![rebuild_try_arm(parent, &arm.arm_type, current_instructions)]);
                 }
             }
         }

@@ -91,6 +91,14 @@ fn transform_generator_function(
     function.add_param("$meta", &WasmType::Anyref);
     function.add_result(WasmType::Anyref);
 
+    // The source function's prologue is not part of the generator callback body
+    // copied below. Seed its per-try scope locals in the callback itself, since a
+    // yield before entering a later try snapshots every local.
+    let try_scope_locals: Vec<String> = locals
+        .keys()
+        .filter(|name| name.starts_with("$try_scope"))
+        .cloned()
+        .collect();
     function.locals = locals;
 
     function.add_local_exact("$__yield_result__", WasmType::Anyref);
@@ -119,13 +127,16 @@ fn transform_generator_function(
         .unwrap();
 
     function.add_local_exact("$scope", WasmType::r#ref("$Scope"));
-    let callback_body = vec![
-        W::local_get("$parentScope"),
-        W::local_set("$scope"),
-        ..old_body,
-        // if nothing was returned, return an empty generator result
-        W::return_call("$empty_generator_callback"),
-    ];
+    let mut callback_body = vec![W::local_get("$parentScope"), W::local_set("$scope")];
+    for name in try_scope_locals {
+        callback_body.extend([
+            W::local_get("$scope"),
+            W::local_set(name),
+        ]);
+    }
+    callback_body.extend(old_body);
+    // if nothing was returned, return an empty generator result
+    callback_body.push(W::return_call("$empty_generator_callback"));
 
     function.set_body(callback_body);
 

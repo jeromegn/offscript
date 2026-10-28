@@ -126,6 +126,7 @@ fn transform(lines: &[&str], counter: &mut usize) -> Result<String> {
             let tag = lines[marker].trim().strip_prefix("catch ");
             let payload = match tag {
                 Some("$JSException") => " (result anyref)",
+                Some("$GeneratorReturn") => " (result anyref)",
                 Some("$InternalException") => " (result i32)",
                 None => "",
                 Some(tag) => bail!("unknown exception tag {tag}"),
