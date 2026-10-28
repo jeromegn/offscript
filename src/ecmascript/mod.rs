@@ -109,11 +109,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_index_of",
         ),
         (
-            "string_split",
-            vec![T::Anyref, T::Anyref, T::I32],
-            "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_split",
-        ),
-        (
             "json_quote",
             vec![T::Anyref],
             "local.get $a0 call $fs_http_json_quote",

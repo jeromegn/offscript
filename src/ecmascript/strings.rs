@@ -206,68 +206,6 @@ pub(crate) fn install(module: &mut WatModule) {
         f64.convert_i32_s call $new_number
     "#,
     );
-    // The JS wrapper handles @@split, coercion, undefined, and ToUint32(limit).
-    // Count pieces first so only the result array and final substrings allocate.
-    // Both passes stop at the limit. No overridable Array.push/String.slice call
-    // or per-character string concatenation is needed by the builtin.
-    raw(
-        module,
-        "fs_http_string_split",
-        &[
-            ("$text", T::Anyref),
-            ("$separator", T::Anyref),
-            ("$limit", T::I32),
-        ],
-        Some(T::Anyref),
-        &[
-            ("$length", T::I32),
-            ("$size", T::I32),
-            ("$count", T::I32),
-            ("$start", T::I32),
-            ("$at", T::I32),
-            ("$i", T::I32),
-            ("$result", T::r#ref("$Array")),
-            ("$items", T::r#ref("$AnyrefArray")),
-        ],
-        r#"
-        local.get $limit i32.eqz if i32.const 0 call $create_array return end
-        local.get $text call $fs_http_string_length local.set $length
-        local.get $separator call $fs_http_string_length local.set $size
-        local.get $size i32.eqz
-        if
-            local.get $length local.set $count
-            local.get $count local.get $limit i32.gt_u if local.get $limit local.set $count end
-        else
-            i32.const 1 local.set $count
-            block $counted loop $count_pieces
-                local.get $count local.get $limit i32.ge_u br_if $counted
-                local.get $text local.get $separator local.get $start call $fs_http_string_find local.tee $at
-                i32.const 0 i32.lt_s br_if $counted
-                local.get $count i32.const 1 i32.add local.set $count
-                local.get $at local.get $size i32.add local.set $start
-                br $count_pieces
-            end end
-        end
-        local.get $count call $create_array local.tee $result struct.get $Array $array local.set $items
-        i32.const 0 local.set $start
-        block $done loop $pieces
-            local.get $i local.get $count i32.ge_u br_if $done
-            local.get $size i32.eqz
-            if
-                local.get $start i32.const 1 i32.add local.set $at
-            else
-                local.get $text local.get $separator local.get $start call $fs_http_string_find local.set $at
-                local.get $at i32.const 0 i32.lt_s if local.get $length local.set $at end
-            end
-            local.get $items local.get $i
-            local.get $text local.get $start local.get $at call $fs_http_string_slice
-            array.set $AnyrefArray
-            local.get $at local.get $size i32.add local.set $start
-            local.get $i i32.const 1 i32.add local.set $i br $pieces
-        end end
-        local.get $result
-    "#,
-    );
     raw(
         module,
         "fs_http_header_name",

@@ -15062,6 +15062,76 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 22
+    },
+    {
+      "id": "c7ba1415417b2af06228bd71c51f9c19b116259e349ddded7c616afdd1585ea2",
+      "label": "String.split baseline",
+      "reference_only": false,
+      "source_revision": "00f0abbdafdfb53c681bc9056554d9749c94c5a4",
+      "recorded_utc": "2026-10-28T02:46:17.071358+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "edc51a7178cdf8bd0877f368f6e0b5ecf4c76e801112c05f5758176c8c997919",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-string-split-before",
+      "binary_sha256": "015997a819e5fa76e0b108208029633aea3cd4f682b80e56213f92d9455a57fa",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "unsupported-compiler": 6,
+        "pass": 14,
+        "compiler-crash": 2,
+        "compiler-failure": 2,
+        "runtime-failure": 8
+      },
+      "positive": {
+        "compiler-crash": 2,
+        "compiler-failure": 2,
+        "pass": 14,
+        "runtime-failure": 8,
+        "unsupported-compiler": 6
+      },
+      "files_all_variants_pass": 7
+    },
+    {
+      "id": "1685bbfd3c9b34feec67c4b616b0ea30e3aa45150a76be70facf1a7a12ab6cf8",
+      "label": "String.split intrinsic",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T02:46:22.575838+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "edc51a7178cdf8bd0877f368f6e0b5ecf4c76e801112c05f5758176c8c997919",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-string-split-after",
+      "binary_sha256": "d3d1f4ef0c5c81e38e66e205157ef45e7fcaed1f242c08a203ea32e1964f649c",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "unsupported-compiler": 6,
+        "pass": 18,
+        "compiler-crash": 2,
+        "compiler-failure": 2,
+        "runtime-failure": 4
+      },
+      "positive": {
+        "compiler-crash": 2,
+        "compiler-failure": 2,
+        "pass": 18,
+        "runtime-failure": 4,
+        "unsupported-compiler": 6
+      },
+      "files_all_variants_pass": 9
     }
   ]
 }

@@ -8272,6 +8272,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("split"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_split, null), data!("split"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("anchor"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_anchor, null), data!("anchor"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(object, data!("big"), Property { value: fs_named_builtin(new_function(global_scope as Scope, String_big, null), data!("big"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
@@ -8478,10 +8482,14 @@ pub fn generate_module() -> WatModule {
             let text_length: i32 = fs_regex_string_length(text);
             let search_length: i32 = fs_regex_string_length(search);
             if search_length > text_length - start { return -1; }
+            if search_length == 0 { return start; }
             let index: i32 = start;
             let last: i32 = text_length - search_length;
+            let first: i32 = fs_regex_string_code(search, 0);
             while index <= last {
-                if fs_string_contains_at(text, search, index, search_length, 0) { return index; }
+                if fs_regex_string_code(text, index) == first {
+                    if fs_string_contains_at(text, search, index, search_length, 1) { return index; }
+                }
                 index += 1;
             }
             return -1;
@@ -8877,6 +8885,77 @@ pub fn generate_module() -> WatModule {
         fn String_search(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return fs_string_regex_protocol(this, first_argument_or_null(arguments), symbol_search as Symbol, 0);
+        }
+
+        fn String_split(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid string receiver")));
+            }
+            let separator_arg: anyref = first_argument_or_null(arguments);
+            let limit_arg: anyref = second_argument_or_null(arguments);
+            if is_object(separator_arg) {
+                let splitter: anyref = get_property_value_sym(separator_arg, symbol_split as Symbol);
+                if !is_null_or_undefined(splitter) {
+                    if !ref_test!(splitter, Function) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String split protocol method is not callable")));
+                    }
+                    return call_function(splitter as Function, separator_arg, create_arguments_2(this, limit_arg), null);
+                }
+            }
+            // All observable coercions precede the output allocation, even
+            // when the limit is zero. ToInt32 has ToUint32's same low bits.
+            let input: anyref = this;
+            if !ref_test!(input, String) && !ref_test!(input, StaticString) { input = ToString(input); }
+            let uint32_modulus: i64 = (1 as i64) << (32 as i64);
+            let limit: i64 = uint32_modulus - (1 as i64);
+            if !ref_test!(limit_arg, null) { limit = (ToInt32(limit_arg) as i64) & (uint32_modulus - (1 as i64)); }
+            let separator: anyref = separator_arg;
+            if !ref_test!(separator, String) && !ref_test!(separator, StaticString) { separator = ToString(separator); }
+            if limit == (0 as i64) { return create_array(0); }
+            if ref_test!(separator_arg, null) {
+                let result: Array = create_array(1);
+                let elements: AnyrefArray = result.array;
+                elements[0] = input;
+                return result;
+            }
+            let input_length: i32 = fs_regex_string_length(input);
+            let separator_length: i32 = fs_regex_string_length(separator);
+            if separator_length == 0 {
+                let count: i32 = input_length;
+                if limit < count as i64 { count = limit as i32; }
+                let result: Array = create_array(count);
+                let elements: AnyrefArray = result.array;
+                let index: i32 = 0;
+                while index < count {
+                    elements[index] = fs_indexed_slice(input, index, index + 1, input_length);
+                    index += 1;
+                }
+                return result;
+            }
+            // A fresh dense array has no observable setters. Count first to
+            // allocate once; each emitted substring owns only its own units.
+            let count: i32 = 1;
+            let position: i32 = 0;
+            while (count as i64) < limit {
+                let matched: i32 = fs_string_index_of(input, separator, position);
+                if matched < 0 { break; }
+                if count == 2147483647 { fs_generated_string_limit(); }
+                count += 1;
+                position = matched + separator_length;
+            }
+            let result: Array = create_array(count);
+            let elements: AnyrefArray = result.array;
+            position = 0;
+            let index: i32 = 0;
+            while index < count {
+                let matched: i32 = fs_string_index_of(input, separator, position);
+                if matched < 0 { matched = input_length; }
+                elements[index] = fs_indexed_slice(input, position, matched, input_length);
+                position = matched + separator_length;
+                index += 1;
+            }
+            return result;
         }
 
         fn create_boolean_prototype(constructor: Function) -> Object {

@@ -178,11 +178,6 @@ fn install(translator: &mut WasmTranslator) -> Result<()> {
             "local.get $a0 local.get $a1 local.get $a2 call $fs_http_string_index_of",
         ),
         (
-            "string_split",
-            vec![T::Anyref, T::Anyref, T::I32],
-            "local.get $a0 local.get $a1 local.get $n2 call $fs_http_string_split",
-        ),
-        (
             "header_name",
             vec![T::Anyref],
             "local.get $a0\ncall $fs_http_header_name\n",

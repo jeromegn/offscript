@@ -164,6 +164,7 @@
         "String repeat, padStart and padEnd with UTF-16 bulk copying and conversion order",
         "String.replaceAll literal replacement, substitution tokens and @@replace dispatch",
         "String.replace first-match substitution and @@replace dispatch",
+        "String.split with object-only @@split dispatch, ordered coercions, ToUint32 limits and UTF-16 substring results",
         "Boolean wrapper internal values and prototype receiver validation",
         "Math.abs and Math.sign with numeric coercion and signed zero",
         "Math.f16round with direct binary16 ties-to-even rounding",
