@@ -28,7 +28,7 @@ def entry(**values):
 
 
 class RunnerTests(unittest.TestCase):
-    def test_batch_classifies_each_case_and_isolates_parse_negatives(self):
+    def test_batch_preflight_isolates_parse_and_unsupported_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             suite = Path(tmp)
             path = 'built-ins/Array/example.js'
@@ -38,18 +38,99 @@ class RunnerTests(unittest.TestCase):
             base = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
             negative = dict(base, negative={'phase': 'parse', 'type': 'SyntaxError'})
             tasks = [(base, 'sloppy', 'ferro'), (base, 'strict', 'ferro'), (negative, 'raw', 'ferro')]
-            outcomes = [dict(protocol=1, phase='runtime', status='pass', error_type=None, stdout=''),
-                        dict(protocol=1, phase='runtime', status='throw', error_type='TypeError', stdout='')]
+            preflight = [dict(protocol=1, phase='compile', status='pass', error_type=None, stdout=''),
+                         dict(protocol=1, phase='compile', status='error', error_type=None, stdout='', diagnostic='unsupported JavaScript lowering: eval'),
+                         dict(protocol=1, phase='parse', status='throw', error_type='SyntaxError', stdout='')]
+            def invoke(command, directory, phase, timeout, env, time_tool):
+                self.assertEqual(command[2], 'preflight')
+                return process('compile', stdout=json.dumps(preflight))
             with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
-                 patch.object(r, 'invoke', return_value=process('execute', stdout=json.dumps(outcomes))), \
-                 patch.object(r, 'execute', return_value={'status': 'pass', 'mode': 'raw'}) as single:
+                 patch.object(r, 'invoke', side_effect=invoke), \
+                 patch.object(r, 'execute', return_value={'status': 'pass', 'mode': 'sloppy'}) as single:
                 rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
             self.assertEqual({row['mode']: row['status'] for row in rows},
-                             {'raw': 'pass', 'sloppy': 'pass', 'strict': 'runtime-failure'})
+                             {'raw': 'pass', 'sloppy': 'pass', 'strict': 'unsupported-compiler'})
             self.assertEqual(single.call_count, 1)
-            self.assertEqual(sum(len(row.get('processes', [])) for row in rows), 1)
+            self.assertEqual(sum('preflight_process' in row for row in rows), 1)
 
-    def test_failed_or_timed_out_batch_retries_every_case(self):
+    def test_failed_batch_is_split_and_timeout_falls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp)
+            tasks = []
+            for i in range(8):
+                path = f'built-ins/Array/example-{i}.js'
+                file = suite / 'test' / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text('BAD;' if i == 0 else f'print({i});')
+                e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
+                tasks.append((e, 'sloppy', 'ferro'))
+            def invoke(command, directory, phase, timeout, env, time_tool):
+                inputs = json.loads(Path(command[3]).read_text())
+                if command[2] == 'preflight':
+                    values = [dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='') for _ in inputs]
+                    return process('compile', stdout=json.dumps(values))
+                if any('BAD' in x['source'] for x in inputs):
+                    return process('execute', code=1, stderr='FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
+                values = [dict(protocol=1, phase='runtime', status='pass', error_type=None, stdout='') for _ in inputs]
+                return process('execute', stdout=json.dumps(values))
+            def single(suite, e, mode, *args):
+                return {'status': 'unsupported-compiler' if e['path'].endswith('-0.js') else 'pass', 'path': e['path']}
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', side_effect=invoke), patch.object(r, 'execute', side_effect=single) as fallback:
+                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(fallback.call_count, 2)
+            self.assertEqual(sum('batch_size' in row for row in rows), 6)
+            self.assertEqual(sum(row['status'] == 'unsupported-compiler' for row in rows), 1)
+            self.assertEqual(sum(len(row.get('batch_attempts', [])) for row in rows), 3)
+
+            def timeout_invoke(command, directory, phase, timeout, env, time_tool):
+                inputs = json.loads(Path(command[3]).read_text())
+                if command[2] == 'preflight':
+                    return process('compile', stdout=json.dumps([dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='') for _ in inputs]))
+                return process('execute', timeout=True)
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', side_effect=timeout_invoke) as invoke_mock, patch.object(r, 'execute', side_effect=single) as fallback:
+                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(fallback.call_count, 8)
+            self.assertEqual(invoke_mock.call_count, 2)
+            self.assertEqual(sum(len(row.get('batch_attempts', [])) for row in rows), 1)
+
+            def execution_error(command, directory, phase, timeout, env, time_tool):
+                if command[2] == 'preflight':
+                    return timeout_invoke(command, directory, phase, timeout, env, time_tool)
+                return process('execute', code=1, stderr='error: batch output exceeds limit')
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', side_effect=execution_error) as invoke_mock, patch.object(r, 'execute', side_effect=single) as fallback:
+                r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(fallback.call_count, 8)
+            self.assertEqual(invoke_mock.call_count, 2)
+
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', return_value=process('compile', stdout='not JSON')) as invoke_mock, \
+                 patch.object(r, 'execute', side_effect=single) as fallback:
+                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(fallback.call_count, 8)
+            self.assertEqual(invoke_mock.call_count, 1)
+            self.assertEqual(sum('preflight_process' in row for row in rows), 1)
+
+    def test_parse_negative_that_parses_still_uses_individual_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp)
+            path = 'built-ins/Array/example.js'
+            file = suite / 'test' / path
+            file.parent.mkdir(parents=True)
+            file.write_text('print(1);')
+            e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file),
+                      negative={'phase': 'parse', 'type': 'SyntaxError'})
+            value = dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='')
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', return_value=process('compile', stdout=json.dumps([value]))), \
+                 patch.object(r, 'execute', return_value={'status': 'unsupported-compiler'}) as fallback:
+                rows = r.execute_batch(suite, [(e, 'sloppy', 'ferro')], 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(fallback.call_count, 1)
+            self.assertEqual(rows[0]['status'], 'unsupported-compiler')
+
+    def test_batch_split_retry_budget_is_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
             suite = Path(tmp)
             path = 'built-ins/Array/example.js'
@@ -57,15 +138,19 @@ class RunnerTests(unittest.TestCase):
             file.parent.mkdir(parents=True)
             file.write_text('print(1);')
             e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
-            tasks = [(e, 'sloppy', 'ferro'), (e, 'strict', 'ferro')]
-            for attempt in [process('execute', code=1, stderr='failed'), process('execute', timeout=True)]:
-                with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
-                     patch.object(r, 'invoke', return_value=attempt), \
-                     patch.object(r, 'execute', side_effect=lambda suite, e, mode, *args: {'status': 'pass', 'mode': mode}) as single:
-                    rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
-                self.assertEqual(single.call_count, 2)
-                self.assertTrue(all(row['batch_fallback'] for row in rows))
-                self.assertEqual(sum('batch_attempt' in row for row in rows), 1)
+            tasks = [(e, 'sloppy', 'ferro')] * 32
+            def invoke(command, directory, phase, timeout, env, time_tool):
+                inputs = json.loads(Path(command[3]).read_text())
+                if command[2] == 'preflight':
+                    return process('compile', stdout=json.dumps([dict(protocol=1, phase='compile', status='pass', error_type=None, stdout='') for _ in inputs]))
+                return process('execute', code=1, stderr='FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR\nerror: compile failure')
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', side_effect=invoke) as invocations, \
+                 patch.object(r, 'execute', side_effect=lambda *args: {'status': 'pass'}) as fallback:
+                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual(invocations.call_count, 9)  # one preflight, at most eight attempts
+            self.assertEqual(fallback.call_count, 32)
+            self.assertEqual(sum(len(row.get('batch_attempts', [])) for row in rows), 8)
 
     def test_structured_negatives_require_phase_and_intrinsic_identity(self):
         e = entry(negative={'phase': 'runtime', 'type': 'TypeError'})

@@ -588,8 +588,8 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
 
 
 def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
-    """Attempt bounded shared compilation; retry every case if it fails."""
-    rows, requests, eligible = [], [], []
+    """Preflight cases, then split failed compilations under a bounded budget."""
+    rows, candidates = [], []
     for entry, mode, engine in tasks:
         source_bytes = (suite / 'test' / entry['path']).read_bytes()
         if digest(source_bytes) != entry['sha256']:
@@ -600,7 +600,6 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
         except ValueError:
             harness = None
         if ('metadata_error' in entry or harness is None or
-                (entry.get('negative') or {}).get('phase') == 'parse' or
                 adapter_blocker(entry, source, harness, engine, True)):
             rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
             continue
@@ -613,45 +612,100 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
                'prepared_sha256': digest(assemble(source, harness, mode, ready).encode('utf-8')),
                'request_sha256': digest(json.dumps(request).encode()), 'processes': []}
         row.update(ownership(entry))
-        requests.append(request)
-        eligible.append((entry, mode, engine, row))
-    if not eligible:
+        candidates.append((entry, mode, engine, row, request))
+    if not candidates:
         return rows
-    with tempfile.TemporaryDirectory(prefix='batch-', dir=work) as temporary:
-        directory = Path(temporary)
-        input_path = directory / 'requests.json'
-        input_path.write_text(json.dumps(requests))
-        step = invoke([executable, 'test262', 'batch', input_path], directory, 'execute', timeout, env, time_tool)
-    try:
-        outcomes = json.loads(step['stdout'])
-        valid = (not process_failure(step) and step['exit_code'] == 0 and
-                 isinstance(outcomes, list) and len(outcomes) == len(eligible))
-        if valid:
-            for outcome, (entry, _, _, _) in zip(outcomes, eligible):
-                fake = {'phase': 'execute', 'timeout': False, 'exit_code': 0, 'stderr': '',
+
+    def retry(items):
+        result = []
+        for entry, mode, engine, _, _ in items:
+            row = execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured')
+            row['batch_fallback'] = True
+            result.append(row)
+        return result
+
+    def invoke_requests(operation, items):
+        with tempfile.TemporaryDirectory(prefix='batch-', dir=work) as temporary:
+            directory = Path(temporary)
+            input_path = directory / 'requests.json'
+            input_path.write_text(json.dumps([item[4] for item in items]))
+            return invoke([executable, 'test262', operation, input_path], directory,
+                          'compile' if operation == 'preflight' else 'execute', timeout, env, time_tool)
+
+    def outcomes_for(step, items, phase):
+        try:
+            outcomes = json.loads(step['stdout'])
+            if (process_failure(step) or step['exit_code'] != 0 or
+                    not isinstance(outcomes, list) or len(outcomes) != len(items)):
+                return None
+            for outcome, (entry, _, _, _, _) in zip(outcomes, items):
+                fake = {'phase': phase, 'timeout': False, 'exit_code': 0, 'stderr': '',
                         'stderr_bytes': 0, 'stdout': json.dumps(outcome), 'stdout_bytes': 0}
                 if structured_outcome(fake) is None or classify_structured(fake, entry) == 'adapter-protocol-failure':
-                    valid = False
-                    break
-    except (ValueError, TypeError):
-        valid = False
-    if not valid:
-        retried = [execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured')
-                   for entry, mode, engine, _ in eligible]
-        for row in retried:
-            row['batch_fallback'] = True
-        retried[0]['batch_attempt'] = step
+                    return None
+            return outcomes
+        except (ValueError, TypeError):
+            return None
+
+    preflight = invoke_requests('preflight', candidates)
+    checked = outcomes_for(preflight, candidates, 'compile')
+    if checked is None:
+        retried = retry(candidates)
+        retried[0]['preflight_process'] = preflight
         rows.extend(retried)
         return rows
-    for outcome, (entry, _, _, row) in zip(outcomes, eligible):
-        fake = {'phase': 'execute', 'timeout': False, 'exit_code': 0, 'stderr': '',
+
+    eligible = []
+    for outcome, item in zip(checked, candidates):
+        entry, _, _, row, _ = item
+        fake = {'phase': 'compile', 'timeout': False, 'exit_code': 0, 'stderr': '',
                 'stderr_bytes': 0, 'stdout': json.dumps(outcome), 'stdout_bytes': 0}
-        row['status'] = classify_structured(fake, entry)
-        row['batch_size'] = len(eligible)
-        row['outcome'] = outcome
-        rows.append(row)
-    # Attribute process cost once; the other rows refer to the same batch.
-    rows[-len(eligible)]['processes'].append(step)
+        status = classify_structured(fake, entry)
+        # A parse-negative input which parsed successfully must still pass the
+        # ordinary compiler before it can be classified as an expected failure.
+        if outcome['phase'] == 'compile' and outcome['status'] == 'pass':
+            if (entry.get('negative') or {}).get('phase') == 'parse':
+                rows.extend(retry([item]))
+            else:
+                eligible.append(item)
+        else:
+            row['status'] = status
+            row['preflight_outcome'] = outcome
+            rows.append(row)
+
+    # Limit whole-module retries to prevent pathological groups from causing
+    # unbounded compilation work. Timeout/crash/protocol errors do not split.
+    budget = [8]
+    def run_group(items):
+        if len(items) == 1 or budget[0] == 0:
+            return retry(items)
+        budget[0] -= 1
+        step = invoke_requests('batch', items)
+        outcomes = outcomes_for(step, items, 'execute')
+        if outcomes is not None:
+            result = []
+            for outcome, (entry, _, _, row, _) in zip(outcomes, items):
+                fake = {'phase': 'execute', 'timeout': False, 'exit_code': 0, 'stderr': '',
+                        'stderr_bytes': 0, 'stdout': json.dumps(outcome), 'stdout_bytes': 0}
+                row['status'] = classify_structured(fake, entry)
+                row['batch_size'] = len(items)
+                row['outcome'] = outcome
+                result.append(row)
+            result[0]['processes'].append(step)
+            return result
+        if (not process_failure(step) and step['exit_code'] != 0 and budget[0] > 0 and
+                'FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR' in step['stderr'].splitlines()):
+            mid = len(items) // 2
+            result = run_group(items[:mid]) + run_group(items[mid:])
+        else:
+            result = retry(items)
+        result[0].setdefault('batch_attempts', []).append(step)
+        return result
+
+    if eligible:
+        rows.extend(run_group(eligible))
+    # Attribute each shared process only once in the result stream.
+    rows[-len(candidates)]['preflight_process'] = preflight
     return rows
 
 

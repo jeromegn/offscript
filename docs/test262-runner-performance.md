@@ -302,10 +302,14 @@ scripts/cargo.sh test --profile test262 --lib \
 The structured runner can now pass up to 32 cases to one generated module
 with `--batch-size 4`. It compiles that module once and selects each case in a
 fresh Store and instance, inside the normal structured exception boundary.
-The default remains one case. Parse-negative tests use the individual path;
-if a batch fails to compile, crashes, exceeds the process deadline, produces
-invalid output, or has oversized output, every eligible case is retried
-individually. Batch output retained between cases is bounded; the existing
+The default remains one case. A per-case preflight reports parse failures and
+known unsupported syntax before compiling the shared runtime. A parse-negative
+case that parses successfully still uses the individual compiler, so a later
+compiler failure is not mistaken for a successful parse. Marked Ferro or
+Wasmtime module compilation errors split the group, with at most eight batch
+attempts per original group; remaining cases run individually. A timeout, crash,
+invalid protocol or execution error triggers individual retries without
+splitting. Batch output retained between cases is bounded; the existing
 per-case host output buffer can still grow while that case executes. A batch
 timeout can add up to one timeout before the individual retries.
 
@@ -321,11 +325,12 @@ This is a sample, not a full-suite conformance or speed estimate. The batch runs
 no-swap cgroup; its observed peak was approximately 2.9 GiB, including the
 runner, child processes, and cgroup-accounted file cache.
 
-The report records the shared process once, on one of its case rows; its
-`execute` measurement includes both Ferro and Wasmtime compilation. A failed
-batch attempt is recorded once as `batch_attempt`, and each retry is marked
-`batch_fallback`. The runner's adapter hash includes the batch implementation,
-so historical results from the older adapter are not silently reused.
+The report records each shared process once, on one of its case rows; its
+`execute` measurement includes both Ferro and Wasmtime compilation. The
+preflight is recorded once as `preflight_process`, failed batch attempts as
+`batch_attempts`, and each individual retry as `batch_fallback`. The runner's
+adapter hash includes the batch implementation, so historical results from
+the older adapter are not silently reused.
 
 ```sh
 python3 scripts/test262.py --output /data/test262-batched \
@@ -413,3 +418,39 @@ The matched reports are `/data/ferro-inline-4-559-head`,
 That shared path has since been rebuilt. Instrumented
 allocator traces are `/data/ferro-mem-live-sampled.log` and
 `/data/ferro-mem-live-noinline.log`.
+
+### Per-case preflight and bounded splitting
+
+On the same fixed 559-variant selection, using the Test262 profile, four
+workers, 90-second timeouts and a cold Wasmtime function cache, per-case
+preflight and bounded splitting changed the results as follows:
+
+| Batch limit | Earlier runner | Preflight and splitting |
+| --- | ---: | ---: |
+| 4: elapsed | 114.1 s | 103.2 s |
+| 4: shared / individual retries | 292 / 100 | 314 / 34 |
+| 32: elapsed | 215.5 s | 74.7 s |
+| 32: shared / individual retries | 55 / 337 | 294 / 54 |
+
+In each new run, 192 variants were resolved by preflight and 19 were blocked
+by the existing harness checks. All 559 statuses matched the corresponding
+earlier run, with 420 passes. Where structured outcomes were available in both
+reports, phase, status, error type, and stdout matched for 506 cases in the
+four-case comparison and 486 in the 32-case comparison. The 32-case run recorded
+18 preflight processes and 22 failed batch attempts; a preliminary version took
+74.0 seconds with the same statuses, but did not include the final compiler
+error marker and Wasmtime error discrimination.
+
+The largest measured child-process peak RSS in the 32-case runs was 407.1 MiB
+before and 411.8 MiB after. In the four-case runs it was 576.7 and 637.5 MiB;
+both maxima came from a batch containing the same failing `instanceof` test,
+with different neighboring cases. These are individual process peaks, not
+whole-run memory. The new four-case run's observed cgroup peak was 985 MiB,
+including the runner, workers and file cache. Each configuration was measured
+once, and this selection cannot establish full-suite speed or coverage.
+
+The matched reports are `/data/ferro-noinline-4-559`,
+`/data/ferro-preflight-v2-4-559`, `/data/ferro-noinline-32-559`, and
+`/data/ferro-preflight-v2-32-559`. The candidate binary is retained at
+`/data/ferro-preflight-test262`. The prior report's shared Cargo binary path
+has since been rebuilt; its binary is retained at `/data/ferro-noinline-test262`.

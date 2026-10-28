@@ -305,7 +305,7 @@ pub fn run() -> Result<()> {
         return comparison::run(args);
     }
     if command == "test262" {
-        let operation = args.next().context("expected test262 compile|run|batch")?;
+        let operation = args.next().context("expected test262 compile|run|preflight|batch")?;
         let input = args.next().context("expected test262 input file")?;
         let outcome = match operation.as_str() {
             "compile" => {
@@ -328,13 +328,31 @@ pub fn run() -> Result<()> {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 serde_json::to_value(ferroscript::conformance::execute(&fs::read(input)?)?)?
             }
+            "preflight" => {
+                ensure!(args.next().is_none(), "unexpected test262 argument");
+                let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(
+                    &fs::read(input)?,
+                )?;
+                serde_json::to_value(ferroscript::conformance::preflight_batch(&requests)?)?
+            }
             "batch" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(&fs::read(input)?)?;
-                let artifact = ferroscript::conformance::compile_batch(&requests)?;
-                serde_json::to_value(ferroscript::conformance::execute_batch(&artifact.wasm, requests.len())?)?
+                let wasm = ferroscript::conformance::compile_batch(&requests).map_err(|error| {
+                    eprintln!("FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR");
+                    error
+                })?.wasm;
+                let count = requests.len();
+                drop(requests);
+                let outcomes = ferroscript::conformance::execute_batch(&wasm, count).map_err(|error| {
+                    if ferroscript::conformance::is_batch_module_compilation_error(&error) {
+                        eprintln!("FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR");
+                    }
+                    error
+                })?;
+                serde_json::to_value(outcomes)?
             }
-            _ => bail!("expected test262 compile|run|batch"),
+            _ => bail!("expected test262 compile|run|preflight|batch"),
         };
         println!("{}", serde_json::to_string(&outcome)?);
         return Ok(());

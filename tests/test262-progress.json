@@ -18570,6 +18570,84 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 221
+    },
+    {
+      "id": "28ca3346d85140a7dbc764ebdde05d0c81ca9440bf4e26818b740bf738a6f253",
+      "label": "Preflight and bounded splitting, batch 4",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T14:46:10.487922+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-preflight-v2-4-559",
+      "binary_sha256": "d588c8686175c661a1860ed9a4f0732bc69cef82f9246f081e9b4cc9d8f70f1e",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "unsupported-compiler": 50,
+        "pass": 420,
+        "harness-blocked": 19,
+        "runtime-failure": 59,
+        "syntax-rejected": 8,
+        "compiler-crash": 1,
+        "runtime-crash": 2
+      },
+      "positive": {
+        "compiler-crash": 1,
+        "harness-blocked": 11,
+        "pass": 259,
+        "runtime-crash": 2,
+        "runtime-failure": 59,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 221
+    },
+    {
+      "id": "f9ef90a68a723de41afbf9d91b6b1b1b656c761500c729d7854289fc6f0aa380",
+      "label": "Preflight and bounded splitting, batch 32",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T14:46:13.116099+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-preflight-v2-32-559",
+      "binary_sha256": "d588c8686175c661a1860ed9a4f0732bc69cef82f9246f081e9b4cc9d8f70f1e",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 50,
+        "syntax-rejected": 8,
+        "pass": 420,
+        "runtime-failure": 59,
+        "runtime-crash": 2,
+        "compiler-crash": 1
+      },
+      "positive": {
+        "compiler-crash": 1,
+        "harness-blocked": 11,
+        "pass": 259,
+        "runtime-crash": 2,
+        "runtime-failure": 59,
+        "syntax-rejected": 6,
+        "unsupported-compiler": 49
+      },
+      "files_all_variants_pass": 221
     }
   ]
 }

@@ -17,6 +17,71 @@ fn batch_rejects_empty_or_oversized_requests() {
     assert!(super::compile_batch(&requests).is_err());
     assert!(super::execute_batch(&[], 0).is_err());
     assert!(super::execute_batch(&[], 33).is_err());
+    let invalid_module = super::execute_batch(b"invalid wasm", 1).unwrap_err();
+    assert!(super::is_batch_module_compilation_error(&invalid_module));
+}
+
+#[test]
+fn preflight_matches_single_case_parse_and_unsupported_results() {
+    let mut requests: Vec<_> = [
+        ("", "let = ;"),
+        ("let = ;", "let x = 1;"),
+        ("", "/x/;"),
+        ("", "eval('1');"),
+        ("/x/;", "eval('1');"),
+        ("/x/;", "let = ;"),
+        ("", "let x = 1;"),
+    ]
+    .into_iter()
+    .map(|(harness, source)| super::Request {
+        source: source.into(),
+        harness: harness.into(),
+        strict: false,
+        raw: false,
+    })
+    .collect();
+    for raw in [false, true] {
+        requests.push(super::Request {
+            source: "with ({}) {}".into(),
+            harness: String::new(),
+            strict: true,
+            raw,
+        });
+    }
+    let outcomes = super::preflight_batch(&requests).unwrap();
+    for (index, (request, actual)) in requests.iter().zip(&outcomes).enumerate() {
+        if index == 6 {
+            assert_eq!(
+                (actual.phase.as_str(), actual.status.as_str()),
+                ("compile", "pass")
+            );
+            continue;
+        }
+        let expected = match super::compile(request) {
+            Ok(Err(outcome)) => outcome,
+            Err(error) => {
+                let mut outcome = super::Outcome::new("compile", "error");
+                outcome.diagnostic = Some(format!("{error:#}"));
+                outcome
+            }
+            Ok(Ok(_)) => panic!("case {index} unexpectedly compiled"),
+        };
+        assert_eq!(
+            (
+                &actual.phase,
+                &actual.status,
+                &actual.error_type,
+                &actual.diagnostic
+            ),
+            (
+                &expected.phase,
+                &expected.status,
+                &expected.error_type,
+                &expected.diagnostic
+            ),
+            "case {index}"
+        );
+    }
 }
 
 fn case_entry(name: &str) -> WatFunction {

@@ -45,6 +45,68 @@ impl Outcome {
     }
 }
 
+/// Classify syntax errors and known unsupported lowering without translating
+/// the shared runtime. Cases marked pass still require normal compilation.
+pub fn preflight_batch(requests: &[Request]) -> Result<Vec<Outcome>> {
+    anyhow::ensure!(
+        (1..=32).contains(&requests.len()),
+        "batch must contain 1 to 32 cases"
+    );
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                Ok(requests
+                    .iter()
+                    .map(|request| {
+                        let source = if request.strict && !request.raw {
+                            std::borrow::Cow::Owned(format!("\"use strict\";\n{}", request.source))
+                        } else {
+                            std::borrow::Cow::Borrowed(request.source.as_str())
+                        };
+                        let mut source_interner = Interner::default();
+                        let script = match Parser::new(Source::from_bytes(source.as_bytes()))
+                            .parse_script(&Scope::default(), &mut source_interner)
+                        {
+                            Ok(script) => script,
+                            Err(error) => {
+                                let mut outcome = Outcome::new("parse", "throw");
+                                outcome.error_type = Some("SyntaxError".into());
+                                outcome.diagnostic = Some(error.to_string());
+                                return outcome;
+                            }
+                        };
+                        let mut harness_interner = Interner::default();
+                        let harness =
+                            match Parser::new(Source::from_bytes(request.harness.as_bytes()))
+                                .parse_script(&Scope::default(), &mut harness_interner)
+                            {
+                                Ok(script) => script,
+                                Err(error) => {
+                                    let mut outcome = Outcome::new("harness", "throw");
+                                    outcome.error_type = Some("SyntaxError".into());
+                                    outcome.diagnostic = Some(error.to_string());
+                                    return outcome;
+                                }
+                            };
+                        for (script, interner) in
+                            [(&harness, &harness_interner), (&script, &source_interner)]
+                        {
+                            if let Err(error) = crate::syntax_support::check(script, interner) {
+                                let mut outcome = Outcome::new("compile", "error");
+                                outcome.diagnostic = Some(format!("{error:#}"));
+                                return outcome;
+                            }
+                        }
+                        Outcome::new("compile", "pass")
+                    })
+                    .collect())
+            })?
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
+    })
+}
+
 /// Parse user input separately before compiling any runtime or harness code.
 /// Expected syntax errors cannot be satisfied by failures in those other units.
 pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact, Outcome>> {
@@ -447,6 +509,22 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
     Ok(outcome)
 }
 
+#[derive(Debug)]
+struct BatchModuleCompilation;
+
+impl std::fmt::Display for BatchModuleCompilation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("batch Wasm validation or compilation failed")
+    }
+}
+
+impl std::error::Error for BatchModuleCompilation {}
+
+/// Distinguish Wasm validation/compilation failures from execution failures.
+pub fn is_batch_module_compilation_error(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<BatchModuleCompilation>().is_some()
+}
+
 /// The caller must impose a process deadline and retry cases independently if
 /// the batch fails or times out. Every case gets a fresh store and instance.
 pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
@@ -457,8 +535,9 @@ pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let _cache = crate::test262_cache::configure(&mut config);
     let engine = wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    let module =
-        wasmtime::Module::new(&engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let module = wasmtime::Module::new(&engine, wasm)
+        .map_err(|error| anyhow::anyhow!("{error:#}"))
+        .context(BatchModuleCompilation)?;
     (0..count)
         .map(|case| {
             let outcome = execute_module(&engine, &module, Some(case))?;
