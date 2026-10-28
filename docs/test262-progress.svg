@@ -3392,12 +3392,21 @@
 <circle cx="120.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Bounded batch runner (4 cases): 420/559; introducing commit e0c25c60df; measured checkpoint</title></circle>
 <text x="120.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
 <text x="120.0" y="76480" font-size="12" text-anchor="middle">Bounded batch runner (4 cases)</text>
-<circle cx="560.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Eight-case batching: 420/559; introducing commit working tr; measured checkpoint</title></circle>
-<text x="560.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
-<text x="560.0" y="76480" font-size="12" text-anchor="middle">Eight-case batching</text>
-<circle cx="1000.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Thirty-two-case batching with global receiver: 420/559; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="296.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Eight-case batching: 420/559; introducing commit 161d3c5bc0; measured checkpoint</title></circle>
+<text x="296.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
+<text x="296.0" y="76480" font-size="12" text-anchor="middle">Eight-case batching</text>
+<circle cx="472.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Thirty-two-case batching with global receiver: 420/559; introducing commit 161d3c5bc0; measured checkpoint</title></circle>
+<text x="472.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
+<text x="472.0" y="76480" font-size="12" text-anchor="middle">Thirty-two-case batching with global receiver</text>
+<circle cx="648.0" cy="76346.05545617173" r="5" fill="#34d399"><title>No Wasmtime inlining, batch 32: 420/559; introducing commit working tr; measured checkpoint</title></circle>
+<text x="648.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
+<text x="648.0" y="76480" font-size="12" text-anchor="middle">No Wasmtime inlining, batch 32</text>
+<circle cx="824.0" cy="76346.05545617173" r="5" fill="#34d399"><title>No Wasmtime inlining, batch 4: 420/559; introducing commit working tr; measured checkpoint</title></circle>
+<text x="824.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
+<text x="824.0" y="76480" font-size="12" text-anchor="middle">No Wasmtime inlining, batch 4</text>
+<circle cx="1000.0" cy="76346.05545617173" r="5" fill="#34d399"><title>Wasmtime inlining, batch 4 baseline: 420/559; introducing commit working tr; measured checkpoint</title></circle>
 <text x="1000.0" y="76334.05545617173" font-size="13" text-anchor="middle">420</text>
-<text x="1000.0" y="76480" font-size="12" text-anchor="middle">Thirty-two-case batching with global receiver</text>
-<polyline points="120.0,76346.05545617173 560.0,76346.05545617173 1000.0,76346.05545617173" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="76480" font-size="12" text-anchor="middle">Wasmtime inlining, batch 4 baseline</text>
+<polyline points="120.0,76346.05545617173 296.0,76346.05545617173 472.0,76346.05545617173 648.0,76346.05545617173 824.0,76346.05545617173 1000.0,76346.05545617173" fill="none" stroke="#34d399" stroke-width="2"/>
 </g>
 </svg>

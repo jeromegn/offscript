@@ -359,3 +359,57 @@ receiver so ordinary and lexical `this` can be evaluated in the same context
 as a standalone script. A failed batch still falls back to individual cases;
 separating incompatible cases before shared compilation remains a major
 opportunity.
+
+### Batch compiler memory and Wasmtime inlining
+
+An instrumented build ran the same 32 previously batchable positive variants
+with one Wasmtime compilation thread and no function cache. With Ferroscript's
+normal Wasmtime inlining configuration, Ferro had about 205 MiB RSS after
+producing a 1,837,217-byte Wasm module. Wasmtime's `Module::new` raised peak
+RSS to about 1,475 MiB. Jemalloc reported only about 40 MiB of live allocations
+after compilation; after three seconds of idle background decay, process RSS
+fell to about 91 MiB. Allocator live bytes do not include every process mapping,
+and the high transient RSS still counts against a memory limit until released.
+
+Wasmtime's inlining path compiles the module's functions, keeps their
+intermediate representations, constructs a call graph and then processes its
+layers. In a single same-input comparison, disabling inlining reduced peak RSS
+to 219 MiB and elapsed time from 8.53 to 6.14 seconds. All 32 structured
+outcomes matched. The instrumented jemalloc build included stats support; the
+elapsed times include compilation, instantiation and execution, not build time.
+In separate runs, sampling jemalloc every 100 ms during `Module::new` observed
+peak live allocations of 1,787,808,544 bytes with inlining and 121,255,224
+bytes without it. Allocated bytes include pages that may not be resident and
+cannot be added to RSS. The trace shows substantial live temporary compiler
+allocations during the inlining run, followed by freed pages retained until
+background decay; the high-water mark is not explained by retention alone.
+
+The Test262 executor now disables Wasmtime inlining for both individual and
+batched cases. Normal application execution keeps the standard runtime config.
+This trades away inlining for the suite's short scripts; some unusually
+execution-heavy tests could run slower and need measurement separately.
+
+On the fixed 559-variant sample, with four workers, 32-case batches and a cold
+function cache, the inline and no-inline runs took 249.4 and 215.5 seconds.
+All statuses and all 55 shared cases' structured phase, outcome, error type
+and output matched; 420 passed. Median per-process execution peak RSS fell
+from 324 MiB to 102 MiB, and median process elapsed time from 1.016 to 0.715
+seconds. These medians combine individual executors and the few successful
+batch executors; batch process time includes Ferro compilation. The medians
+exclude file cache and failed batch attempts, which are recorded separately.
+
+With four-case batches, a separate matched baseline using the same source
+revision as the candidate took 135.9 seconds with inlining and 114.1 seconds
+without it. All 559 statuses and all 292 shared-case outcomes matched. Median
+execution-process peak RSS fell from 502 MiB to 162 MiB. This is one run per
+configuration with four workers and a fresh cache; some execution-heavy cases
+outside the selection may have a different time tradeoff.
+
+The matched reports are `/data/ferro-inline-4-559-head`,
+`/data/ferro-noinline-4-559`, `/data/ferro-batch-32-fixed-559`, and
+`/data/ferro-noinline-32-559`. The four-case binaries are retained at
+`/data/ferro-inline-test262` and `/data/ferro-noinline-test262`; the earlier
+32-case inline binary is no longer at its recorded shared Cargo target path.
+That shared path has since been rebuilt. Instrumented
+allocator traces are `/data/ferro-mem-live-sampled.log` and
+`/data/ferro-mem-live-noinline.log`.

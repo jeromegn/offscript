@@ -411,6 +411,9 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
     use wasmtime::{Engine, Module};
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
+    // Test262 executes short, independent scripts. Module-wide inlining retains
+    // compiler IR for every function and can greatly increase peak memory.
+    config.compiler_inlining(wasmtime::Inlining::No);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let cache = crate::test262_cache::configure(&mut config);
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
@@ -450,6 +453,7 @@ pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
     anyhow::ensure!((1..=32).contains(&count), "batch must contain 1 to 32 cases");
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
+    config.compiler_inlining(wasmtime::Inlining::No);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let _cache = crate::test262_cache::configure(&mut config);
     let engine = wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
