@@ -13991,6 +13991,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_or_array_value(target: anyref, prop_name: anyref) -> anyref {
+            // The key expression has already run, but its ToPropertyKey
+            // conversion must follow the null/undefined receiver check.
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
+            }
             if ref_test!(target, ArgumentsObject) && ref_test!(prop_name, Number) {
                 let args_index: f64 = (prop_name as Number).value;
                 let args: ArgumentsObject = target as ArgumentsObject;
@@ -14063,16 +14068,14 @@ pub fn generate_module() -> WatModule {
                 return get_property_value_str(target, key as String);
             }
 
-            if is_object(target) || is_boolean(target) {
-                let converted_prop_name: anyref = ToPropertyKey(prop_name);
-
-                if ref_test!(converted_prop_name, Symbol) {
-                    return get_property_value_sym(target, converted_prop_name as Symbol);
-                } else {
-                    return get_property_value_str(target, converted_prop_name as String);
-                }
+            // All remaining primitive receivers use their intrinsic
+            // prototypes, just as named property access does.
+            let converted_prop_name: anyref = ToPropertyKey(prop_name);
+            if ref_test!(converted_prop_name, Symbol) {
+                return get_property_value_sym(target, converted_prop_name as Symbol);
+            } else {
+                return get_property_value_str(target, converted_prop_name as String);
             }
-
             return null;
         }
 
