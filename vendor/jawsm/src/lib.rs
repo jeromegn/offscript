@@ -965,11 +965,19 @@ impl WasmTranslator {
 
         // set parameters on the scope
         for (i, param) in params.as_ref().iter().enumerate() {
-            let var_instructions = vec![
-                W::local_get("$arguments"),
-                W::i32_const(i as i32),
-                W::call("$get_arguments_element"),
-            ];
+            let var_instructions = if param.is_rest_param() {
+                vec![
+                    W::local_get("$arguments"),
+                    W::i32_const(i as i32),
+                    W::call("$get_arguments_rest"),
+                ]
+            } else {
+                vec![
+                    W::local_get("$arguments"),
+                    W::i32_const(i as i32),
+                    W::call("$get_arguments_element"),
+                ]
+            };
             let instructions = self.translate_binding(
                 var_instructions,
                 param.variable().binding(),

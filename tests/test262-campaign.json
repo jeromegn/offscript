@@ -119,7 +119,8 @@
         "array literal, call, constructor and optional-call spread with iterator order and temporary-root cleanup",
         "ordinary sloppy calls box primitive this values while arrows and strict calls preserve their receivers",
         "object literal spread copies snapshotted enumerable own string and symbol properties, with generator-safe object locals",
-        "var declarations with object-spread initializers retain hoisting, including nested and generator initializers"
+        "var declarations with object-spread initializers retain hoisting, including nested and generator initializers",
+        "rest parameters collect remaining arguments into fresh arrays for shared function and method forms"
       ],
       "remaining": [
         "optional private, super, eval and async iteration cases",

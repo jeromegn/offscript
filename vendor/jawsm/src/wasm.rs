@@ -12552,6 +12552,19 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // A rest parameter gets a fresh Array containing the unconsumed actual
+        // arguments. The no-rest path stays allocation-free; here we allocate
+        // only the observable result Array and its dense backing storage.
+        fn get_arguments_rest(arguments: JSArgs, start: i32) -> Array {
+            let count: i32 = len!(arguments) - start;
+            if count < 0 { count = 0; }
+            let result: Array = create_array(count);
+            if count != 0 {
+                array_copy(AnyrefArray, JSArgs, result.array, 0, arguments, start, count);
+            }
+            return result;
+        }
+
         // The compiler proves the key is a JS Number before selecting these
         // entry points. Dense accesses avoid allocating a temporary key box;
         // all other cases retain the generic runtime's behavior below.
