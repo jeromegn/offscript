@@ -248,6 +248,7 @@
         "Array.prototype.toLocaleString for non-Intl runtimes with ordered element calls and bounded chunking",
         "Array.prototype.toSpliced with ordered coercion, dense own properties and Array unscopables",
         "Array.prototype.toReversed with descending live reads, dense own properties and builtin metadata",
+        "Array.prototype.with with ordered coercions, skipped replacement reads and dense own properties",
         "Array.prototype.flat with sparse recursive flattening, species construction and own-property writes",
         "Array.prototype.flatMap with species, sparse mapping, one-level flattening and fresh-array writes",
         "Array.prototype.copyWithin with overlap, sparse deletion, generic receivers and builtin metadata",

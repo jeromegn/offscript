@@ -17615,7 +17615,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 11,
-    "introducing_commit": null,
+    "introducing_commit": "2aa848f1466e2729d56b7bc88bc7102076832fa5",
     "source_commit": "ead35fead027de0c5fafe99a701d8cf53c1665c1"
   },
   {
@@ -17634,6 +17634,66 @@
     },
     "report": "/data/ferro-array-toreversed-ead-after",
     "binary_sha256": "be3b206a54537a940de61c02679f8a26d00339fd2983c327b8c2fef5bef907d1",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
+    "introducing_commit": "2aa848f1466e2729d56b7bc88bc7102076832fa5",
+    "source_commit": "2aa848f1466e2729d56b7bc88bc7102076832fa5"
+  },
+  {
+    "id": "942120f672f01dd5cd5010f795045bf39483d2b62a09ec445c5d8542e563f76e",
+    "label": "Array.prototype.with baseline",
+    "reference_only": false,
+    "source_revision": "2aa848f1466e2729d56b7bc88bc7102076832fa5",
+    "recorded_utc": "2026-10-28T05:34:21.867613+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9f12a2b0e28ac7365767e2c899a74b4c3d0906833e6ef919d3aa3b308f4a74bf",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-with-2aa-before",
+    "binary_sha256": "be3b206a54537a940de61c02679f8a26d00339fd2983c327b8c2fef5bef907d1",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 22,
+      "runtime-failure": 10
+    },
+    "positive": {
+      "pass": 22,
+      "runtime-failure": 10
+    },
+    "files_all_variants_pass": 11,
+    "introducing_commit": null,
+    "source_commit": "2aa848f1466e2729d56b7bc88bc7102076832fa5"
+  },
+  {
+    "id": "236481926c0ff71b14a647c0886df0441d1fa16aad8ad27d9cc6504573a2dac6",
+    "label": "Array.prototype.with generic copying",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:34:27.901890+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9f12a2b0e28ac7365767e2c899a74b4c3d0906833e6ef919d3aa3b308f4a74bf",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-with-2aa-after",
+    "binary_sha256": "61ed69f3f93c73b9c3694cc8e083829d36f4cb64fa93ca8e5ace5db0a57ef5ea",
     "result_integrity": "sha256",
     "files": 16,
     "variants": 32,
