@@ -272,7 +272,8 @@
         "TypedArray.prototype.with with ordered numeric and BigInt conversions, live index validation, resize-aware copying and captured result length",
         "TypedArray.prototype.toReversed with same-type independent storage, live view validation and raw element copying",
         "ArrayBuffer detached state and transfer APIs with typed-array/DataView invalidation and Test262 unkeyed detach hook",
-        "TypedArray.prototype.subarray with species validation, shared backing storage and resizable-buffer witness semantics"
+        "TypedArray.prototype.subarray with species validation, shared backing storage and resizable-buffer witness semantics",
+        "TypedArray.prototype.slice with species construction, ordered coercion, resize revalidation and element copying"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, detached-state edge cases and detach keys",

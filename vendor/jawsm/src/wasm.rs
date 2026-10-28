@@ -6166,6 +6166,105 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = source.length_tracking & 1022;
             return fs_uint8array_wrap(result_buffer, 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
         }
+        fn TypedArray_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let source: Uint8ArrayRecord = fs_uint8array_record(this);
+            // ValidateTypedArray before observable index conversions and keep
+            // the resulting length witness for both relative endpoints.
+            let source_length: i32 = fs_uint8array_length(source);
+            if source_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let begin: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let begin_index: i32 = fs_typedarray_clamp_relative_index(begin, source_length);
+            let end_index: i32 = source_length;
+            if len!(arguments) > 1 {
+                if !ref_test!(arguments[1], null) {
+                    let end: Number = ToIntegerOrInfinity(arguments[1]);
+                    end_index = fs_typedarray_clamp_relative_index(end, source_length);
+                }
+            }
+            let count: i32 = end_index - begin_index;
+            if count < 0 { count = 0; }
+
+            // SpeciesConstructor defaults to this TypedArray's concrete
+            // element type. SpeciesCreate requires a constructor result with
+            // sufficient length and matching Number/BigInt content type.
+            let source_kind: i32 = source.length_tracking & 1022;
+            let constructor: anyref = get_property_value(this, data!("constructor"));
+            let species: anyref = null;
+            if ref_test!(constructor, null) {
+                species = fs_typedarray_constructor_for_kind(source_kind);
+            } else {
+                if !is_object(constructor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray constructor must be an object"))); }
+                species = get_property_value_sym(constructor, symbol_species as Symbol);
+                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source_kind); }
+            }
+            if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
+            let result: anyref = fs_array_from_construct(species, create_arguments_1(new_number(count as f64)));
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            let target_length: i32 = fs_uint8array_length(target);
+            if target_length < 0 || target_length < count {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is too small or out of bounds")));
+            }
+            if (target.length_tracking & 768 != 0) != (source.length_tracking & 768 != 0) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species has incompatible content type")));
+            }
+
+            if count == 0 { return result; }
+            let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+            let source_bytes: ArrayBufferBytes = source_buffer.bytes;
+            let target_bytes: ArrayBufferBytes = target_buffer.bytes;
+            let source_size: i32 = fs_uint8array_element_size(source);
+            let target_size: i32 = fs_uint8array_element_size(target);
+            let source_start: i32 = source.byte_offset + begin_index * source_size;
+            let target_start: i32 = target.byte_offset;
+            let source_current_length: i32 = fs_uint8array_length_for(source, source_buffer, source_bytes);
+            // A non-empty slice revalidates its source after species code has
+            // run. Length-tracking views may have shrunk while remaining valid;
+            // copy only through the new live end and leave the target's
+            // constructor-initialized tail unchanged.
+            if source_current_length < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray source is detached or out of bounds")));
+            }
+            let live_end: i32 = end_index;
+            if live_end > source_current_length { live_end = source_current_length; }
+            count = live_end - begin_index;
+            if count < 0 { count = 0; }
+            if count == 0 { return result; }
+            let shares_buffer: i32 = source.buffer == target.buffer;
+            let overlaps: i32 = 0;
+            if shares_buffer {
+                overlaps = source_start < target_start + count * target_size &&
+                    target_start < source_start + count * source_size;
+            }
+            let target_ahead: i32 = overlaps && target_start > source_start;
+
+            // The ordinary path copies packed bytes directly. A same-type
+            // overlapping species view that starts ahead copies bytes in
+            // ascending order, so writes may affect later source bytes.
+            if source_kind == (target.length_tracking & 1022) &&
+                source_current_length >= begin_index + count {
+                if target_ahead != 0 {
+                    let byte_index: i32 = 0;
+                    let byte_count: i32 = count * source_size;
+                    while byte_index < byte_count {
+                        target_bytes[target_start + byte_index] = source_bytes[source_start + byte_index];
+                        byte_index += 1;
+                    }
+                } else {
+                    array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target_start, source_bytes, source_start, count * source_size);
+                }
+            } else {
+                let i: i32 = 0;
+                while i < count {
+                    let value: anyref = fs_uint8array_get_index(source, (begin_index + i) as f64);
+                    let live_target_bytes: ArrayBufferBytes = target_buffer.bytes;
+                    fs_typedarray_write_value(live_target_bytes, target_start + i * target_size, target.length_tracking & 1022, value);
+                    i += 1;
+                }
+            }
+            return result;
+        }
         fn TypedArray_subarray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -6433,6 +6532,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("with"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_with, null), data!("with"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("toReversed"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toReversed, null), data!("toReversed"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("slice"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_slice, null), data!("slice"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("subarray"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_subarray, null), data!("subarray"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 

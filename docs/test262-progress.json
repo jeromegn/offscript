@@ -16455,7 +16455,7 @@
       "fail-async": 2
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "e9a150f822d58b41c5aee44dc4bbdf158632e676",
     "source_commit": "61bdecd72e5094184274848f1c5a2a2bb95c2810"
   },
   {
@@ -16484,6 +16484,68 @@
       "pass": 2
     },
     "files_all_variants_pass": 1,
+    "introducing_commit": "e9a150f822d58b41c5aee44dc4bbdf158632e676",
+    "source_commit": "e9a150f822d58b41c5aee44dc4bbdf158632e676"
+  },
+  {
+    "id": "67d8b3b0ee7bef565a532ced9675501c93b10399a5784f5f0d9807ddf4c3dd70",
+    "label": "TypedArray.slice baseline",
+    "reference_only": false,
+    "source_revision": "e9a150f822d58b41c5aee44dc4bbdf158632e676",
+    "recorded_utc": "2026-10-28T03:38:34.615767+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8366c6597f12a3776e42add09f5e2c606c541e29cbb64918928eb36363710b37",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-slice-before",
+    "binary_sha256": "d31b8d3fdbee0ce2af5ce8e9d60e83f0c422bfd06607474724aa3099650d0889",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 20,
+      "pass": 12
+    },
+    "positive": {
+      "pass": 12,
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 6,
+    "introducing_commit": null,
+    "source_commit": "e9a150f822d58b41c5aee44dc4bbdf158632e676"
+  },
+  {
+    "id": "9e69ec6300d1ab05eace2e2c26e63d9e84347484c1bf1bbcf388154e117cfe88",
+    "label": "TypedArray.slice species and resize semantics",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T03:38:39.071742+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "8366c6597f12a3776e42add09f5e2c606c541e29cbb64918928eb36363710b37",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-typedarray-slice-after",
+    "binary_sha256": "5ad9f6abcad02587f330c981b0968a449e5f95d00444e051dc378001c48c43d2",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 26,
+      "runtime-failure": 6
+    },
+    "positive": {
+      "pass": 26,
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 13,
     "introducing_commit": null,
     "source_commit": null
   }
