@@ -5304,6 +5304,10 @@ pub fn generate_module() -> WatModule {
             let converted: i32 = fs_bytearray_convert(value, kind);
             fs_typedarray_store_integer(bytes, offset, kind, converted as i64);
         }
+        fn fs_typedarray_write_bigint_bits(bytes: ArrayBufferBytes, offset: i32, bigint_bits: i64) {
+            let bigint_byte: i32 = 0;
+            while bigint_byte < 8 { bytes[offset + bigint_byte] = ((bigint_bits >> ((bigint_byte * 8) as i64)) & (255 as i64)) as i32; bigint_byte += 1; }
+        }
         fn fs_typedarray_convert_integer(value: i64, kind: i32) -> i64 {
             if kind & 4 != 0 {
                 if value <= (0 as i64) { return 0 as i64; }
@@ -5893,6 +5897,79 @@ pub fn generate_module() -> WatModule {
             }
             return this;
         }
+        fn fs_typedarray_prototype_for_kind(kind: i32) -> anyref {
+            if kind & 768 != 0 { if kind & 2 != 0 { return global_bigint64array_prototype; } return global_biguint64array_prototype; }
+            if kind & 128 != 0 { return global_float64array_prototype; }
+            if kind & 64 != 0 { return global_float32array_prototype; }
+            if kind & 32 != 0 { if kind & 2 != 0 { return global_int32array_prototype; } return global_uint32array_prototype; }
+            if kind & 16 != 0 { if kind & 2 != 0 { return global_int16array_prototype; } return global_uint16array_prototype; }
+            if kind & 4 != 0 { return global_uint8clampedarray_prototype; }
+            if kind & 2 != 0 { return global_int8array_prototype; }
+            return global_uint8array_prototype;
+        }
+        fn TypedArray_with(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let source: Uint8ArrayRecord = fs_uint8array_record(this);
+            // Validate and capture length before either observable conversion.
+            let length: i32 = fs_uint8array_length(source);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let relative_index: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let actual_index: f64 = relative_index.value;
+            if actual_index < 0.0 { actual_index += length as f64; }
+            // The spec converts the replacement before checking the integer
+            // index, so conversion side effects happen even for invalid indexes.
+            let replacement: anyref = null;
+            let replacement_bigint_bits: i64 = 0 as i64;
+            if source.length_tracking & 768 != 0 {
+                // IntegerIndexedElementSet's BigInt conversion accepts
+                // booleans and performs ToPrimitive(number) before parsing;
+                // this helper implements that conversion and returns the
+                // modulo-2^64 representation needed by the destination.
+                replacement_bigint_bits = fs_dataview_bigint_bits(second_argument_or_null(arguments));
+            } else {
+                let converted: Number = ToNumber(second_argument_or_null(arguments));
+                // ToNumber already returns the boxed Number value. Keep that
+                // result rather than allocating a second Number wrapper.
+                replacement = converted;
+            }
+            let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let current_length: i32 = fs_uint8array_length_for(source, current_buffer.bytes);
+            if actual_index < 0.0 || current_length < 0 || actual_index >= current_length as f64 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid typed array index")));
+            }
+            let size: i32 = fs_uint8array_element_size(source);
+            let byte_length: i32 = fs_typedarray_byte_length(length, size);
+            let result_buffer: Object = fs_uint8array_new_buffer(byte_length);
+            let result_bytes: ArrayBufferBytes = fs_arraybuffer_record(result_buffer).bytes;
+            // Copy the captured source span in one bulk operation. Conversion
+            // has already run, so read current bytes; normal typed-array slots
+            // cannot invoke user code, and the copied encoding preserves NaNs.
+            // Reads after coercion observe the current view. Index validity
+            // was checked against that view; result length remains captured.
+            let available: i32 = current_length;
+            if available > length { available = length; }
+            let copied_bytes: i32 = available * size;
+            if copied_bytes > 0 { array_copy(ArrayBufferBytes, ArrayBufferBytes, result_bytes, 0, current_buffer.bytes, source.byte_offset, copied_bytes); }
+            if available < length {
+                // Missing reads produce undefined. Numeric typed arrays store
+                // NaN for that value; BigInt typed arrays throw on conversion.
+                let i: i32 = available;
+                while i < length {
+                    if source.length_tracking & 768 != 0 {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert undefined to a BigInt")));
+                    }
+                    fs_typedarray_write_value(result_bytes, i * size, source.length_tracking, null);
+                    i += 1;
+                }
+            }
+            // The captured index and result length remain fixed if a growable
+            // source changes length during coercion.
+            if actual_index < length as f64 {
+                if source.length_tracking & 768 != 0 { fs_typedarray_write_bigint_bits(result_bytes, (actual_index as i32) * size, replacement_bigint_bits); }
+                else { fs_typedarray_write_value(result_bytes, (actual_index as i32) * size, source.length_tracking, replacement); }
+            }
+            return fs_uint8array_wrap(result_buffer, 0, byte_length, source.length_tracking & 1022, fs_typedarray_prototype_for_kind(source.length_tracking & 1022));
+        }
         fn fs_typedarray_clamp_relative_index(index: Number, length: i32) -> i32 {
             if index.value == -1.0 / 0.0 { return 0; }
             if index.value == 1.0 / 0.0 { return length; }
@@ -6094,6 +6171,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("reverse"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_reverse, null), data!("reverse"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("copyWithin"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_copyWithin, null), data!("copyWithin"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("with"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_with, null), data!("with"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
