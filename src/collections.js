@@ -8,8 +8,11 @@ function __fsCollection(self, kind) {
   if (!state || state.kind !== kind) throw new TypeError('Incompatible collection receiver');
   return state;
 }
+function __fsCollectionFreshState(kind) {
+  return {kind:kind, buckets:new Array(16), mask:15, entries:[], size:0, sequence:0};
+}
 function __fsCollectionNew(self, kind) {
-  return __fsCollectionBind(self, {kind:kind, buckets:new Array(16), mask:15, entries:[], size:0, sequence:0});
+  return __fsCollectionBind(self, __fsCollectionFreshState(kind));
 }
 function __fsCollectionFind(state, key, hash) {
   var node = state.buckets[hash & state.mask];
@@ -122,6 +125,50 @@ Set.prototype.forEach = function (callback,thisArg) {
   var sequence=0,node;while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.key,node.key,this);}
 };
 var __fsSetPrototype = Set.prototype;
+Set.prototype.union = ({union(other) {
+  var thisState = __fsCollection(this,1);
+  if (!__fsObject(other)) throw new TypeError('Set.prototype.union requires an object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
+  var otherSize = __fsCollectionTrunc(rawSize);
+  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
+  var otherHas = other.has;
+  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
+  var otherKeys = other.keys;
+  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+
+  // GetIteratorFromMethod precedes the receiver snapshot. The keys method may
+  // mutate this Set, and that mutation is therefore part of the copied SetData.
+  var iterator = __es.call0(otherKeys,other);
+  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
+  var next = iterator.next;
+  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
+
+  var resultState = __fsCollectionFreshState(1);
+  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
+  for (var i=0;i<sourceLength;i++) {
+    var node = sourceEntries[i];
+    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
+  }
+
+  // IteratorStepValue abrupt completions propagate directly for Set-like
+  // operations; union never exits early, so IteratorClose is not applicable.
+  while (true) {
+    var step = __es.call0(next,iterator);
+    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
+    if (step.done) {
+      var result = __fsCollectionObjectCreate(__fsSetPrototype);
+      __fsCollectionBind(result,resultState);
+      return result;
+    }
+    var value = step.value;
+    if (value === 0) value = 0;
+    // Put preserves an existing key's position, and the canonicalized value
+    // is unchanged for duplicates. Avoid hashing and traversing the bucket twice.
+    __fsCollectionPut(resultState,value,value);
+  }
+}}).union;
+
 Set.prototype.difference = ({difference(other) {
   var thisState = __fsCollection(this,1);
   if (!__fsObject(other)) throw new TypeError('Set.prototype.difference requires an object argument');
@@ -306,4 +353,4 @@ function __fsCollectionMethods(constructor, names) {
   Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
 }
 __fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','difference','intersection','isSubsetOf','isSupersetOf','isDisjointFrom']);
+__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','isSubsetOf','isSupersetOf','isDisjointFrom']);
