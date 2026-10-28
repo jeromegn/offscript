@@ -1092,11 +1092,50 @@ pub fn generate_module() -> WatModule {
             return target;
         }
 
-        // CopyDataProperties for an object literal. Snapshot all own keys
-        // before invoking any getter; check each current descriptor again as
-        // earlier getters can remove or make later properties non-enumerable.
+        // Object spread accepts nullish sources, unlike object binding
+        // patterns. Both share the same own-key snapshot and descriptor checks.
         fn fs_copy_literal_spread(target: Object, source_value: anyref) {
             if is_null_or_undefined(source_value) { return; }
+            fs_copy_data_properties(target, source_value, fs_empty_array_elements);
+        }
+
+        fn fs_object_pattern_require(value: anyref) {
+            if is_null_or_undefined(value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot destructure null or undefined")));
+            }
+        }
+
+        fn fs_object_rest_excluded(keys: AnyrefArray, key: anyref) -> i32 {
+            let index: i32 = 0;
+            while index < len!(keys) {
+                if is_true(strict_equal(keys[index], key)) { return 1; }
+                index += 1;
+            }
+            return 0;
+        }
+
+        fn fs_copy_object_rest(source: anyref, excluded: AnyrefArray) -> Object {
+            let target: Object = create_object();
+            fs_copy_data_properties(target, source, excluded);
+            return target;
+        }
+
+        fn fs_copy_object_rest_empty(source: anyref) -> Object {
+            let target: Object = create_object();
+            fs_copy_data_properties(target, source, fs_empty_array_elements);
+            return target;
+        }
+
+        // Object binding keys are converted once, before Get, and retained as
+        // property keys (including Symbols) for the later rest exclusion.
+        fn fs_destructure_get_property(source: anyref, key: anyref, excluded: AnyrefArray, index: i32) -> anyref {
+            excluded[index] = key;
+            return get_property_or_array_value(source, key);
+        }
+
+        // CopyDataProperties snapshots all own keys before invoking getters,
+        // then checks the current descriptor for each non-excluded key.
+        fn fs_copy_data_properties(target: Object, source_value: anyref, excluded: AnyrefArray) {
             let source: anyref = ToObject(source_value);
             let string_keys: StringArray = get_own_property_names(source);
             let symbol_keys: AnyrefArray = fs_empty_array_elements;
@@ -1121,20 +1160,37 @@ pub fn generate_module() -> WatModule {
             let index: i32 = 0;
             while index < len!(string_keys) {
                 let string_key: String = string_keys[index] as String;
-                if fs_is_own_enumerable_string(source, string_key) {
-                    let value: anyref = get_property_or_array_value(source, string_key);
-                    fs_define_literal_property(target, string_key, value);
+                if len!(excluded) == 0 {
+                    if fs_is_own_enumerable_string(source, string_key) {
+                        let value: anyref = get_property_or_array_value(source, string_key);
+                        fs_define_literal_property(target, string_key, value);
+                    }
+                } else if !fs_object_rest_excluded(excluded, string_key) {
+                    if fs_is_own_enumerable_string(source, string_key) {
+                        let value: anyref = get_property_or_array_value(source, string_key);
+                        fs_define_literal_property(target, string_key, value);
+                    }
                 }
                 index += 1;
             }
             index = 0;
             while index < symbol_count {
                 let symbol_key: Symbol = symbol_keys[index] as Symbol;
-                let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
-                if !ref_test!(descriptor, null) {
-                    if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
-                        let value: anyref = get_property_value_sym(source, symbol_key);
-                        fs_define_literal_property(target, symbol_key, value);
+                if len!(excluded) == 0 {
+                    let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
+                    if !ref_test!(descriptor, null) {
+                        if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                            let value: anyref = get_property_value_sym(source, symbol_key);
+                            fs_define_literal_property(target, symbol_key, value);
+                        }
+                    }
+                } else if !fs_object_rest_excluded(excluded, symbol_key) {
+                    let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
+                    if !ref_test!(descriptor, null) {
+                        if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                            let value: anyref = get_property_value_sym(source, symbol_key);
+                            fs_define_literal_property(target, symbol_key, value);
+                        }
                     }
                 }
                 index += 1;
@@ -12752,19 +12808,6 @@ pub fn generate_module() -> WatModule {
             return arg2;
         }
 
-        // Pattern lowering clones its source before removing selected keys.
-        // Binary internal slots must not escape into the ordinary rest object.
-        fn fs_finalize_object_rest(value: anyref) -> anyref {
-            if ref_test!(value, Object) {
-                let object: Object = value as Object;
-                if ref_test!(object.value, ArrayBufferRecord) || ref_test!(object.value, DataViewRecord) || ref_test!(object.value, Uint8ArrayRecord) {
-                    object.value = null;
-                    object.own_prototype = global_object_prototype;
-                }
-            }
-            return value;
-        }
-
         fn get_array_rest(obj: anyref, i: i32) -> anyref {
             let mut j: i32 = i;
             let length: i32;
@@ -13104,48 +13147,6 @@ pub fn generate_module() -> WatModule {
             data[index] = first;
             data[index + 1] = second;
             data[index + 2] = third;
-        }
-
-        // The existing rest-pattern representation is a clone. Remove the
-        // selected key there before evaluating an optional initializer.
-        fn fs_destructure_take_property(target: anyref, property_name: i32) -> anyref {
-            let value: anyref = get_property_value(target, property_name);
-            delete_property(target, property_name);
-            return value;
-        }
-
-        fn fs_destructure_take_property_str(target: anyref, property_name: String) -> anyref {
-            let value: anyref = get_property_value_str(target, property_name);
-            delete_property_str(target, property_name);
-            return value;
-        }
-
-        fn destructure_property_single_name(target: anyref, property_name: i32, var_name: i32, scope: Scope, init: anyref, var_type_index: i32) {
-            let value: anyref = get_property_value(target, property_name);
-            delete_property(target, property_name);
-
-            if ref_test!(value, null) {
-                value = init;
-            }
-            if var_type_index == -1 {
-                assign_variable(scope, var_name, value);
-            } else {
-                declare_variable(scope, var_name, value, var_type_index);
-            }
-        }
-
-        fn destructure_property_single_name_str(target: anyref, property_name: String, var_name: i32, scope: Scope, init: anyref, var_type_index: i32) {
-            let value: anyref = get_property_value_str(target, property_name);
-            delete_property_str(target, property_name);
-
-            if ref_test!(value, null) {
-                value = init;
-            }
-            if var_type_index == -1 {
-                assign_variable(scope, var_name, value);
-            } else {
-                declare_variable(scope, var_name, value, var_type_index);
-            }
         }
 
         fn fs_delete_result(success: i32) -> i31ref {

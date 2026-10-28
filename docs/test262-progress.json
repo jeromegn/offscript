@@ -15955,7 +15955,7 @@
       "runtime-failure": 16
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "3f5c339c1f046b946f06bb335bc2c854c5f1fdfe",
     "source_commit": "83c099e552f4fbcb86187d7afbbb113022d74949"
   },
   {
@@ -15986,6 +15986,66 @@
       "pass": 16
     },
     "files_all_variants_pass": 8,
+    "introducing_commit": "3f5c339c1f046b946f06bb335bc2c854c5f1fdfe",
+    "source_commit": "3f5c339c1f046b946f06bb335bc2c854c5f1fdfe"
+  },
+  {
+    "id": "79555204052e3ab4b92cc202572d20e89575f0a9f727603875ebf93f6212c10c",
+    "label": "Object destructuring rest baseline",
+    "reference_only": false,
+    "source_revision": "1e0493eb3bc7bfe6ffb547dc4dd7d1b40a7b5010",
+    "recorded_utc": "2026-10-28T02:21:35.118705+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "911602a8e8014f1d12dc9cdd6fcb7a12cfbdb29858d051585f14a11038047306",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-rest-before",
+    "binary_sha256": "49f99f36482f0244f1cce8d7f7b16c9356115658906b4f800b2fc3462c5bef4f",
+    "result_integrity": "sha256",
+    "files": 6,
+    "variants": 12,
+    "statuses": {
+      "runtime-failure": 8,
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 8
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "1e0493eb3bc7bfe6ffb547dc4dd7d1b40a7b5010"
+  },
+  {
+    "id": "0a37e6aca134e0000ffbce4d98065f0294882af33c7f7fd05f02041776fc3e4f",
+    "label": "Object destructuring rest implemented",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T02:21:37.398461+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "911602a8e8014f1d12dc9cdd6fcb7a12cfbdb29858d051585f14a11038047306",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-object-rest-v3-after",
+    "binary_sha256": "83290e028936070c0c9071a661c32abb4b2c197120d3beaf7a99f6dace96cfdf",
+    "result_integrity": "sha256",
+    "files": 6,
+    "variants": 12,
+    "statuses": {
+      "pass": 12
+    },
+    "positive": {
+      "pass": 12
+    },
+    "files_all_variants_pass": 6,
     "introducing_commit": null,
     "source_commit": null
   }

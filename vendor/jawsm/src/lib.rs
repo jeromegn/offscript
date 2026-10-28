@@ -114,6 +114,23 @@ fn expression_contains_spread(expression: &Expression) -> bool {
     matches!(expression.visit_with(&mut FindSpread), ControlFlow::Break(()))
 }
 
+fn expression_contains_suspension(expression: &Expression) -> bool {
+    struct FindSuspension;
+    impl<'ast> Visitor<'ast> for FindSuspension {
+        type BreakTy = ();
+
+        fn visit_expression(&mut self, expression: &'ast Expression) -> ControlFlow<()> {
+            if matches!(expression, Expression::Await(_) | Expression::Yield(_)) {
+                ControlFlow::Break(())
+            } else {
+                expression.visit_with(self)
+            }
+        }
+    }
+
+    matches!(expression.visit_with(&mut FindSuspension), ControlFlow::Break(()))
+}
+
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
@@ -687,6 +704,8 @@ impl WasmTranslator {
                 | boa_ast::pattern::ObjectPatternElement::AssignmentRestPropertyAccess { .. })),
             _ => false,
         };
+        let object_has_rest = matches!(pattern, Pattern::Object(_)) && !object_without_rest;
+        let object_assignment_pattern = matches!(pattern, Pattern::Object(_)) && var_type.is_none();
         let current_argument = self
             .current_function()
             .add_local("$current_argument", WasmType::Anyref);
@@ -697,15 +716,105 @@ impl WasmTranslator {
                 W::r#if(vec![..assign, W::local_set(&current_argument)], None),
             ]);
         }
-        if !object_without_rest && !matches!(pattern, Pattern::Array(_)) {
-            result.extend([
-                W::local_get(&current_argument), W::call("$clone"), W::local_set(&current_argument),
-            ]);
+        if matches!(pattern, Pattern::Object(_)) {
+            result.extend([W::local_get(&current_argument), W::call("$fs_object_pattern_require")]);
         }
+        let object_exclusions = if object_has_rest {
+            let count = match pattern {
+                Pattern::Object(object) => object.bindings().iter().filter(|element| !matches!(element,
+                    boa_ast::pattern::ObjectPatternElement::RestProperty { .. }
+                    | boa_ast::pattern::ObjectPatternElement::AssignmentRestPropertyAccess { .. })).count(),
+                _ => 0,
+            };
+            if count == 0 {
+                None
+            } else {
+                let excluded = self.current_function().add_local("$pattern_excluded", WasmType::Anyref);
+                result.extend([W::ref_null_any(), W::i32_const(count as i32), W::array_new("$AnyrefArray"), W::local_set(&excluded)]);
+                Some(excluded)
+            }
+        } else { None };
+        let object_selected_value = object_exclusions.as_ref().map(|_| self.current_function().add_local("$pattern_selected_value", WasmType::Anyref));
+        let object_pattern_key = (object_exclusions.is_some() || (var_type.is_none() && matches!(pattern, Pattern::Object(_))))
+            .then(|| self.current_function().add_local("$pattern_property_key", WasmType::Anyref));
+        let mut object_temporary_roots: Vec<(String, bool)> = Vec::new();
         match pattern {
             Pattern::Object(object_pattern) => {
                 use boa_ast::pattern::ObjectPatternElement;
+                let mut exclusion_index = 0i32;
                 for element in object_pattern.bindings() {
+                    match element {
+                        ObjectPatternElement::RestProperty { ident } => {
+                            let offset = self.add_identifier(ident);
+                            if let Some(var_type) = &var_type {
+                                result.extend([W::local_get("$scope"), W::I32Const(offset), W::local_get(&current_argument)]);
+                                if let Some(excluded) = &object_exclusions {
+                                    result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::call("$fs_copy_object_rest")]);
+                                } else {
+                                    result.push(W::call("$fs_copy_object_rest_empty"));
+                                }
+                                result.extend([W::I32Const(var_type.to_i32()), W::call("$declare_variable")]);
+                            } else {
+                                let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
+                                object_temporary_roots.push((reference.clone(), true));
+                                result.extend([W::local_get("$scope"), W::I32Const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference), W::local_get(&current_argument)]);
+                                if let Some(excluded) = &object_exclusions {
+                                    result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::call("$fs_copy_object_rest")]);
+                                } else {
+                                    result.push(W::call("$fs_copy_object_rest_empty"));
+                                }
+                                let value = self.current_function().add_local("$pattern_rest_value", WasmType::Anyref);
+                                object_temporary_roots.push((value.clone(), false));
+                                result.extend([W::local_set(&value), W::local_get(&reference), W::I32Const(offset), W::local_get(&value), W::call("$fs_put_binding_reference"), W::ref_null_any(), W::local_set(&value), W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference)]);
+                            }
+                            continue;
+                        }
+                        ObjectPatternElement::AssignmentRestPropertyAccess { access } => {
+                            let mut assign = vec![W::local_get(&current_argument)];
+                            if let Some(excluded) = &object_exclusions {
+                                assign.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::call("$fs_copy_object_rest")]);
+                            } else {
+                                assign.push(W::call("$fs_copy_object_rest_empty"));
+                            }
+                            let mut target_roots = Vec::new();
+                            result.append(&mut self.translate_pattern_property_target(access, assign, &mut target_roots));
+                            object_temporary_roots.extend(target_roots.into_iter().map(|root| (root, false)));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let slot = exclusion_index;
+                    exclusion_index += 1;
+                    let rest_source = object_exclusions.as_ref();
+                    let make_value = |compiler: &mut Self, name: &PropertyName| -> InstructionsList {
+                        if let Some(excluded) = rest_source {
+                            let key = object_pattern_key.as_ref().unwrap();
+                            let key_expr = match name {
+                                PropertyName::Literal(sym) => {
+                                    let offset = compiler.add_symbol(sym.to_owned());
+                                    vec![W::i32_const(offset), W::call("$offset_to_string")]
+                                }
+                                PropertyName::Computed(expression) => {
+                                    let mut instructions = compiler.translate_expression(expression, true);
+                                    instructions.push(W::call("$ToPropertyKey"));
+                                    instructions
+                                }
+                            };
+                            let mut instructions = vec![..key_expr, W::local_set(key), W::local_get(&current_argument), W::local_get(key), W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::i32_const(slot), W::call("$fs_destructure_get_property")];
+                            // The computed key temporary is immediately cleared after Get.
+                            let selected_value = object_selected_value.as_ref().unwrap();
+                            instructions.extend([W::local_set(selected_value), W::ref_null_any(), W::local_set(key), W::local_get(selected_value)]);
+                            instructions
+                        } else {
+                            match name {
+                                PropertyName::Literal(sym) => {
+                                    let offset = compiler.add_symbol(sym.to_owned());
+                                    vec![W::local_get(&current_argument), W::I32Const(offset), W::call("$get_property_value")]
+                                }
+                                PropertyName::Computed(expression) => vec![W::local_get(&current_argument), ..compiler.translate_expression(expression, true), W::call("$ToPropertyKey"), W::call("$get_property_or_array_value")],
+                            }
+                        }
+                    };
                     match element {
                         ObjectPatternElement::SingleName {
                             name,
@@ -713,6 +822,37 @@ impl WasmTranslator {
                             default_init,
                         } => {
                             let var_name_offset = self.add_identifier(ident);
+                            if var_type.is_none() {
+                                let key = object_pattern_key.as_ref().unwrap();
+                                let key_expr = match name {
+                                    PropertyName::Literal(sym) => {
+                                        let offset = self.add_symbol(sym.to_owned());
+                                        vec![W::i32_const(offset), W::call("$offset_to_string")]
+                                    }
+                                    PropertyName::Computed(expression) => {
+                                        let mut instructions = self.translate_expression(expression, true);
+                                        instructions.push(W::call("$ToPropertyKey"));
+                                        instructions
+                                    }
+                                };
+                                let reference = self.current_function().add_local("$pattern_reference", WasmType::ref_null("$Scope"));
+                                let value = self.current_function().add_local("$pattern_assigned_value", WasmType::Anyref);
+                                object_temporary_roots.push((reference.clone(), true));
+                                object_temporary_roots.push((value.clone(), false));
+                                result.extend(vec![..key_expr, W::local_set(key), W::local_get("$scope"), W::I32Const(var_name_offset),
+                                    W::call("$fs_resolve_binding"), W::local_set(&reference), W::local_get(&current_argument), W::local_get(key)]);
+                                if let Some(excluded) = &object_exclusions {
+                                    result.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::I32Const(slot), W::call("$fs_destructure_get_property")]);
+                                } else {
+                                    result.push(W::call("$get_property_or_array_value"));
+                                }
+                                result.push(W::local_set(&value));
+                                let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
+                                let selected = self.translate_pattern_default(vec![W::local_get(&value)], default_init.as_ref(), Some(&inferred_name));
+                                result.extend(vec![..selected, W::local_set(&value), W::local_get(&reference), W::I32Const(var_name_offset), W::local_get(&value), W::call("$fs_put_binding_reference"),
+                                    W::ref_null_any(), W::local_set(&value), W::ref_null_any(), W::local_set(key), W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference)]);
+                                continue;
+                            }
                             if object_without_rest {
                                 let value = match name {
                                     PropertyName::Literal(sym) => {
@@ -722,8 +862,8 @@ impl WasmTranslator {
                                     }
                                     PropertyName::Computed(expression) => vec![
                                         W::local_get(&current_argument),
-                                        ..self.translate_expression(expression, true), W::call("$to_string"),
-                                        W::call("$get_property_value_str"),
+                                        ..self.translate_expression(expression, true), W::call("$ToPropertyKey"),
+                                        W::call("$get_property_or_array_value"),
                                     ],
                                 };
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
@@ -738,18 +878,7 @@ impl WasmTranslator {
                                 continue;
                             }
                             if let Some(init) = default_init {
-                                let value = match name {
-                                    PropertyName::Literal(sym) => {
-                                        let offset = self.add_symbol(sym.to_owned());
-                                        vec![W::local_get(&current_argument), W::I32Const(offset),
-                                            W::call("$fs_destructure_take_property")]
-                                    }
-                                    PropertyName::Computed(expression) => vec![
-                                        W::local_get(&current_argument),
-                                        ..self.translate_expression(expression, true), W::call("$to_string"),
-                                        W::call("$fs_destructure_take_property_str"),
-                                    ],
-                                };
+                                let value = make_value(self, name);
                                 let inferred_name = self.interner.resolve_expect(ident.sym()).to_string();
                                 let value = self.translate_pattern_default(value, Some(init), Some(&inferred_name));
                                 result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
@@ -761,90 +890,60 @@ impl WasmTranslator {
                                 }
                             } else {
                                 let var_type_index = var_type.as_ref().map_or(-1, |kind| kind.to_i32());
-                                match name {
-                                    PropertyName::Literal(sym) => {
-                                        let offset = self.add_symbol(sym.to_owned());
-                                        result.extend([
-                                            W::local_get(&current_argument), W::I32Const(offset),
-                                            W::I32Const(var_name_offset), W::local_get("$scope"),
-                                            W::ref_null_any(), W::I32Const(var_type_index),
-                                            W::call("$destructure_property_single_name"),
-                                        ]);
-                                    }
-                                    PropertyName::Computed(expression) => {
-                                        result.extend(vec![
-                                            W::local_get(&current_argument),
-                                            ..self.translate_expression(expression, true), W::call("$to_string"),
-                                            W::I32Const(var_name_offset), W::local_get("$scope"),
-                                            W::ref_null_any(), W::I32Const(var_type_index),
-                                            W::call("$destructure_property_single_name_str"),
-                                        ]);
-                                    }
+                                let value = make_value(self, name);
+                                result.extend([W::local_get("$scope"), W::I32Const(var_name_offset)]);
+                                result.extend(value);
+                                if var_type_index == -1 {
+                                    result.push(W::call("$assign_variable"));
+                                } else {
+                                    result.extend([W::I32Const(var_type_index), W::call("$declare_variable")]);
                                 }
                             }
+                            if let Some(selected_value) = &object_selected_value { result.extend([W::ref_null_any(), W::local_set(selected_value)]); }
                         }
                         ObjectPatternElement::RestProperty { ident } => {
-                            let offset = self.add_identifier(ident);
-                            result.append(&mut vec![
-                                W::local_get("$scope"),
-                                W::I32Const(offset),
-                                W::local_get(&current_argument),
-                                W::call("$fs_finalize_object_rest"),
-                                W::I32Const(var_type.clone().unwrap().to_i32()),
-                                W::call("$declare_variable"),
-                            ]);
+                            unreachable!("handled before explicit object properties")
                         }
                         ObjectPatternElement::AssignmentPropertyAccess {
                             name,
                             access,
                             default_init,
                         } => {
-                            let value = match name {
+                            let key = object_pattern_key.as_ref().unwrap();
+                            let key_expr = match name {
                                 PropertyName::Literal(sym) => {
                                     let offset = self.add_symbol(sym.to_owned());
-                                    vec![W::local_get(&current_argument), W::I32Const(offset),
-                                        W::call("$get_property_value")]
+                                    vec![W::i32_const(offset), W::call("$offset_to_string")]
                                 }
-                                PropertyName::Computed(expression) => vec![
-                                    W::local_get(&current_argument),
-                                    ..self.translate_expression(expression, true), W::call("$to_string"),
-                                    W::call("$get_property_value_str"),
-                                ],
+                                PropertyName::Computed(expression) => {
+                                    let mut instructions = self.translate_expression(expression, true);
+                                    instructions.push(W::call("$ToPropertyKey"));
+                                    instructions
+                                }
                             };
+                            result.extend(vec![..key_expr, W::local_set(key)]);
+                            let mut value = vec![W::local_get(&current_argument), W::local_get(key)];
+                            if let Some(excluded) = &object_exclusions {
+                                value.extend([W::local_get(excluded), W::ref_cast(WasmType::r#ref("$AnyrefArray")), W::I32Const(slot), W::call("$fs_destructure_get_property")]);
+                            } else {
+                                value.push(W::call("$get_property_or_array_value"));
+                            }
                             let assign = self.translate_pattern_default(value, default_init.as_ref(), None);
-                            result.append(&mut self.translate_property_access(access, Some(assign)));
+                            let mut target_roots = Vec::new();
+                            result.append(&mut self.translate_pattern_property_target(access, assign, &mut target_roots));
+                            object_temporary_roots.extend(target_roots.into_iter().map(|root| (root, false)));
+                            result.extend([W::ref_null_any(), W::local_set(key)]);
+                            if let Some(selected_value) = &object_selected_value { result.extend([W::ref_null_any(), W::local_set(selected_value)]); }
                         }
                         ObjectPatternElement::AssignmentRestPropertyAccess { access } => {
-                            let assign_instructions = vec![W::local_get(&current_argument), W::call("$fs_finalize_object_rest")];
-
-                            result.append(
-                                &mut self
-                                    .translate_property_access(access, Some(assign_instructions)),
-                            );
+                            unreachable!("handled before explicit object properties")
                         }
                         ObjectPatternElement::Pattern {
                             name,
                             pattern,
                             default_init,
                         } => {
-                            let var_instructions = match name {
-                                PropertyName::Literal(sym) => {
-                                    let offset = self.add_symbol(sym.to_owned());
-                                    vec![
-                                        W::local_get(&current_argument),
-                                        W::I32Const(offset),
-                                        W::call("$get_property_value"),
-                                    ]
-                                }
-                                PropertyName::Computed(expression) => {
-                                    vec![
-                                        W::local_get(&current_argument),
-                                        ..self.translate_expression(expression, true),
-                                        W::call("$to_string"),
-                                        W::call("$get_property_value_str"),
-                                    ]
-                                }
-                            };
+                            let var_instructions = make_value(self, name);
                             let assign = if let Some(init) = default_init {
                                 self.translate_expression(init, true)
                             } else {
@@ -856,6 +955,7 @@ impl WasmTranslator {
                                 pattern,
                                 var_type.clone(),
                             ));
+                            if let Some(selected_value) = &object_selected_value { result.extend([W::ref_null_any(), W::local_set(selected_value)]); }
                         }
                     }
                 }
@@ -1006,11 +1106,26 @@ impl WasmTranslator {
                 ]));
             }
         }
-        if object_without_rest {
+        if matches!(pattern, Pattern::Object(_)) && !object_has_rest {
             result.extend([W::ref_null_any(), W::local_set(&current_argument)]);
         }
 
-        result
+        if object_has_rest || object_assignment_pattern {
+            let mut cleanup = vec![W::ref_null_any(), W::local_set(&current_argument)];
+            if let Some(excluded) = &object_exclusions { cleanup.extend([W::ref_null_any(), W::local_set(excluded)]); }
+            if let Some(key) = &object_pattern_key { cleanup.extend([W::ref_null_any(), W::local_set(key)]); }
+            if let Some(value) = &object_selected_value { cleanup.extend([W::ref_null_any(), W::local_set(value)]); }
+            cleanup.extend(object_temporary_roots.iter().flat_map(|(root, is_scope)| {
+                if *is_scope {
+                    [W::ref_null(WasmType::ref_null("$Scope")), W::local_set(root)]
+                } else {
+                    [W::ref_null_any(), W::local_set(root)]
+                }
+            }));
+            finally::lower(self.current_function(), result, cleanup)
+        } else {
+            result
+        }
     }
 
     fn translate_function_generic(
@@ -1783,15 +1898,52 @@ impl WasmTranslator {
                     ArithmeticOp::Exp => "$exp",
                     ArithmeticOp::Mod => "$mod_op",
                 };
-                // TODO: this will probably need translating to
-                // multiple lines and saving to local vars
-                let mut result = vec![];
-                let mut lhs = self.translate_expression(binary.lhs(), true);
-                let mut rhs = self.translate_expression(binary.rhs(), true);
-                result.append(&mut lhs);
-                result.append(&mut rhs);
-                result.push(W::call(func.to_string()));
-                result
+                let spills_lhs = self.suspending_function_stack.last().copied().unwrap_or(false)
+                    && expression_contains_suspension(binary.rhs());
+                if spills_lhs {
+                    // A yield/await on the right splits this function into
+                    // callbacks, so keep the left operand in a resumable local.
+                    let lhs = self.current_function().add_local("$arithmetic_lhs", WasmType::Anyref);
+                    let rhs = self.current_function().add_local("$arithmetic_rhs", WasmType::Anyref);
+                    let output = self.current_function().add_local("$arithmetic_output", WasmType::Anyref);
+                    let thrown = self.current_function().add_local("$arithmetic_thrown", WasmType::Anyref);
+                    let body = vec![
+                        ..self.translate_expression(binary.lhs(), true),
+                        W::local_set(&lhs),
+                        ..self.translate_expression(binary.rhs(), true),
+                        W::local_set(&rhs),
+                        W::local_get(&lhs),
+                        W::local_get(&rhs),
+                        W::call(func.to_string()),
+                        W::local_set(&output),
+                    ];
+                    let catch = vec![
+                        W::local_set(&thrown),
+                        W::ref_null_any(), W::local_set(&lhs),
+                        W::ref_null_any(), W::local_set(&rhs),
+                        W::ref_null_any(), W::local_set(&output),
+                        W::local_get(&thrown),
+                        W::ref_null_any(), W::local_set(&thrown),
+                        W::throw("$JSException"),
+                    ];
+                    vec![
+                        // Clear stale values before entering the catch region;
+                        // both normal and abrupt paths release these roots.
+                        W::ref_null_any(), W::local_set(&lhs),
+                        W::ref_null_any(), W::local_set(&rhs),
+                        W::ref_null_any(), W::local_set(&output),
+                        W::r#try(body, vec![("$JSException".into(), catch)], None),
+                        W::ref_null_any(), W::local_set(&lhs),
+                        W::ref_null_any(), W::local_set(&rhs),
+                        W::local_get(&output),
+                        W::ref_null_any(), W::local_set(&output),
+                    ]
+                } else {
+                    let mut result = self.translate_expression(binary.lhs(), true);
+                    result.extend(self.translate_expression(binary.rhs(), true));
+                    result.push(W::call(func.to_string()));
+                    result
+                }
             }
             BinaryOp::Bitwise(bitwise_op) => {
                 use boa_ast::expression::operator::binary::BitwiseOp;
