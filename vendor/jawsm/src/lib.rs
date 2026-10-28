@@ -4430,6 +4430,12 @@ impl WasmTranslator {
             }
             if let Expression::Optional(optional) = target {
                 self.translate_optional(optional, None, true)
+            } else if let Expression::Identifier(identifier) = target {
+                // Resolve the reference without reading its value: an
+                // unresolvable name deletes successfully and declarative
+                // bindings cannot be deleted.
+                let offset = self.add_identifier(identifier);
+                vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_delete_identifier")]
             } else if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = target {
                 // Delete the reference without reading it or invoking getters.
                 let mut instructions = self.translate_expression(access.target(), true);

@@ -12093,6 +12093,46 @@ pub fn generate_module() -> WatModule {
             variablemap_delete(scope, name);
         }
 
+        // Identifier names are already interned; use the global object's own
+        // descriptor directly rather than allocating and coercing a string.
+        fn fs_delete_global_binding(name: i32) -> i31ref {
+            let property: Nullable<Property> = get_own_property(global_this, name);
+            if !ref_test!(property, null) {
+                if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
+                delete_property(global_this, name);
+            }
+            return 1 as i31ref;
+        }
+
+        // Delete an identifier reference without reading its value. Local and
+        // global lexical bindings are not deletable; object-backed global
+        // bindings follow their property's configurable attribute.
+        fn fs_delete_identifier(scope: Scope, name: i32) -> i31ref {
+            let current: Nullable<Scope> = scope;
+            while !ref_test!(current, null) {
+                let owner: Scope = current as Scope;
+                let slot: i32 = variablemap_get(owner, name);
+                if slot >= 0 {
+                    if fs_binding_present(owner, slot, name) {
+                        let flags: i32 = fs_scope_flags(owner, slot);
+                        if owner == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 {
+                            let result: i31ref = fs_delete_global_binding(name);
+                            if (result as i32) != 0 { variablemap_delete(owner, name); }
+                            return result;
+                        }
+                        return 0 as i31ref;
+                    }
+                }
+                current = owner.parent;
+            }
+            if !ref_test!(global_this, null) {
+                if !ref_test!(get_property(global_this, name), null) {
+                    return fs_delete_global_binding(name);
+                }
+            }
+            return 1 as i31ref;
+        }
+
         // this is a dummy function that I will use to figure out where does the arguments
         // definitions end
         fn arguments_declared() {}
@@ -17806,6 +17846,15 @@ pub fn generate_module() -> WatModule {
                 entries[i * 2 + 1] = null;
                 i += 1;
             }
+            // Date and JSON are initialized by the guest runtime scripts.
+            // Preinstall their standard global descriptors so those scripts'
+            // `var` declarations preserve the configurable built-in properties.
+            propertymap_set(object.properties, data!("Date"), Property {
+                value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            propertymap_set(object.properties, data!("JSON"), Property {
+                value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
 
         #[export("wasi:cli/run@0.2.1#run")]
