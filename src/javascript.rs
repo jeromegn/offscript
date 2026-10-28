@@ -760,6 +760,11 @@ fn ecmascript_atan2(y: f64, x: f64) -> f64 {
 // Exact binary64 -> decimal rounding. ECMAScript breaks ties toward the larger
 // magnitude here; Rust's default formatting uses ties to even.
 fn rounded_decimal(value: f64, scale: i32) -> String {
+    let (numerator, denominator) = binary_ratio(value);
+    rounded_decimal_ratio(numerator, denominator, scale)
+}
+
+fn binary_ratio(value: f64) -> (BigUint, BigUint) {
     let bits = value.abs().to_bits();
     let exponent = ((bits >> 52) & 2047) as i32;
     let mantissa = (bits & ((1_u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1_u64 << 52 };
@@ -775,6 +780,10 @@ fn rounded_decimal(value: f64, scale: i32) -> String {
     } else {
         denominator <<= (-shift) as usize;
     }
+    (numerator, denominator)
+}
+
+fn rounded_decimal_ratio(mut numerator: BigUint, mut denominator: BigUint, scale: i32) -> String {
     let factor = BigUint::from(10_u8).pow(scale.unsigned_abs());
     if scale >= 0 {
         numerator *= factor;
@@ -782,6 +791,16 @@ fn rounded_decimal(value: f64, scale: i32) -> String {
         denominator *= factor;
     }
     ((&numerator * 2_u8 + &denominator) / (denominator * 2_u8)).to_string()
+}
+
+fn compare_with_power_of_ten(value: f64, power: i32) -> std::cmp::Ordering {
+    let (numerator, denominator) = binary_ratio(value);
+    let ten = BigUint::from(10_u8).pow(power.unsigned_abs());
+    if power >= 0 {
+        numerator.cmp(&(denominator * ten))
+    } else {
+        (numerator * ten).cmp(&denominator)
+    }
 }
 
 fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
@@ -808,8 +827,29 @@ fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
             value.abs().log10().floor() as i32
         };
         let mut rounded = rounded_decimal(value, digits - 1 - exponent);
-        if rounded.len() > digits as usize {
-            exponent += 1;
+        let mut exponent_rounded_up = false;
+        while value != 0.0 {
+            if rounded.len() > digits as usize {
+                exponent += 1;
+                exponent_rounded_up = true;
+            } else if rounded.len() < digits as usize {
+                exponent -= 1;
+            } else {
+                // A rounded significand exactly equal to 1 followed by zeros
+                // is ambiguous: the input may lie just below the estimated
+                // power of ten. Resolve only this boundary with exact binary
+                // arithmetic; all other cases are determined by the rounded
+                // integer's digit count.
+                let is_power_boundary = rounded.as_bytes().first() == Some(&b'1')
+                    && rounded.as_bytes()[1..].iter().all(|digit| *digit == b'0');
+                if exponent_rounded_up
+                    || !is_power_boundary
+                    || compare_with_power_of_ten(value, exponent) != std::cmp::Ordering::Less
+                {
+                    break;
+                }
+                exponent -= 1;
+            }
             rounded = rounded_decimal(value, digits - 1 - exponent);
         }
         while rounded.len() < digits as usize {
