@@ -16211,7 +16211,7 @@
       "runtime-failure": 26
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "e0e38cd79413e1063aa06ad44bf42edefdeebb25",
     "source_commit": "af0a99a4517ea167dd59ddbd2ed3951f4175b412"
   },
   {
@@ -16242,6 +16242,66 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 15,
+    "introducing_commit": "e0e38cd79413e1063aa06ad44bf42edefdeebb25",
+    "source_commit": "e0e38cd79413e1063aa06ad44bf42edefdeebb25"
+  },
+  {
+    "id": "33faa8410be981a001a3de06db528023a97fcfdbd0925707451381e63e2ed84d",
+    "label": "Await intrinsic baseline",
+    "reference_only": false,
+    "source_revision": "e0e38cd79413e1063aa06ad44bf42edefdeebb25",
+    "recorded_utc": "2026-10-28T02:59:34.780217+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "94729c0564bc9ad9900bd10d1c8b96cf85477a06aa53c470b6b1df34b45a9139",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-await-intrinsic-before",
+    "binary_sha256": "99886d62b28de91fcbf737c5c030b16d325b14e294abd833d28a6b76f6a9c1ca",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "fail-async": 2,
+      "pass": 4
+    },
+    "positive": {
+      "fail-async": 2,
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
+    "introducing_commit": null,
+    "source_commit": "e0e38cd79413e1063aa06ad44bf42edefdeebb25"
+  },
+  {
+    "id": "f4a8e1f81e131d0b6a4a19810174df783b5f68ca18bd989cca92b22ac448a695",
+    "label": "Await intrinsic reactions",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T02:59:37.024475+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "94729c0564bc9ad9900bd10d1c8b96cf85477a06aa53c470b6b1df34b45a9139",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-await-intrinsic-after",
+    "binary_sha256": "a13d48194098d265aaa24a6bd8903086230af35d04dbc45cb4d3cab6e0b2bdb0",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "pass": 6
+    },
+    "positive": {
+      "pass": 6
+    },
+    "files_all_variants_pass": 3,
     "introducing_commit": null,
     "source_commit": null
   }

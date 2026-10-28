@@ -284,6 +284,7 @@
       "variants": 7146,
       "status": "partial",
       "implemented": [
+        "async await uses intrinsic PromiseResolve and internal reactions without consulting mutable Promise.resolve, then or species",
         "iterable Promise.all and Promise.race with generic constructor, resolve lookup and static builtin metadata; all creates own result properties",
         "Promise.allSettled with generic constructors, guarded element callbacks and iterator closing",
         "Promise.any with generic constructors, ordered AggregateError reasons, iterator closing and anonymous element callback metadata",

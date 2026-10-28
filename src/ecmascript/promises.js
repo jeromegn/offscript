@@ -76,6 +76,14 @@ function __fsReaction(p, r) {
 }
 function __fsRunReaction(r) {
   var p = r[4], child = r[2], fn = p._state === 1 ? r[0] : r[1];
+  // Await uses PerformPromiseThen with no result capability. Its continuation
+  // callback must not create a child promise or consult the promise species.
+  if (r.length > 5 && r[5] === 1) {
+    if (typeof fn === 'function') {
+      try { __es.call1(fn, undefined, p._value); } catch (e) {}
+    }
+    return;
+  }
   var custom = r.length > 5, resolve = custom ? r[5] : null, reject = custom ? r[6] : null;
   if (typeof fn !== 'function') {
     if (resolve === null) {
@@ -392,6 +400,18 @@ function __fsAsyncSettle(p, fulfilled, value) {
   if (fulfilled) __fsAdopt(p, value); else __fsSettle(p, 2, value);
 }
 function __fsAsyncAwait(value, fulfilled, rejected) {
-  Promise.resolve(value).then(fulfilled, rejected);
+  // Await is specified in terms of PromiseResolve(%Promise%, value) and an
+  // internal PerformPromiseThen, not the mutable global Promise.resolve or
+  // the receiver's public .then method. Register a no-result reaction directly
+  // so awaiting also avoids Promise species construction.
+  var promise = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, value);
+  // Slot 5 is normally the captured resolve function for a custom species
+  // capability. The numeric marker is private to this internal record shape.
+  var reaction = [fulfilled, rejected, null, __fsOwner, null, 1];
+  if (promise._state) __fsReaction(promise, reaction);
+  else {
+    if (!promise._reactions) promise._reactions = [];
+    __es.define_array_data_property(promise._reactions, promise._reactions.length, reaction);
+  }
 }
 
