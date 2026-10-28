@@ -1019,8 +1019,11 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("defineProperties"),
                 create_property_function(global_scope as Scope, Object_defineProperties, null));
 
-            set_property(constructor, data!("getOwnPropertyNames"),
-                create_property_function(global_scope as Scope, Object_getOwnPropertyNames, null));
+            set_property(constructor, data!("getOwnPropertyNames"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyNames, null), data!("getOwnPropertyNames"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
 
             set_property(constructor, data!("getOwnPropertySymbols"),
                 Property {
@@ -3655,8 +3658,10 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_getOwnPropertyNames(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // right now it's the same as Object.keys(), but it should differ for arrays
-            let strings: StringArray = get_own_property_names(first_argument_or_null(arguments));
+            fs_require_call(meta);
+            // Unlike Object.keys, this includes non-enumerable own string keys.
+            let target: anyref = ToObject(first_argument_or_null(arguments));
+            let strings: StringArray = get_own_property_names(target);
             let result: Array = create_array(len!(strings));
             let result_array: AnyrefArray = result.array;
             let length: i32 = len!(strings);
