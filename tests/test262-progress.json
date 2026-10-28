@@ -14724,6 +14724,60 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 15
+    },
+    {
+      "id": "c6b9160c03e3ea7101b4e1bc9d6721eaf351955e4a0ead21276e62c36f5afd1c",
+      "label": "Array.of intrinsic length baseline",
+      "reference_only": false,
+      "source_revision": "ed1830e4ee70fbf0fce759fb8fe5ecbb160682f7",
+      "recorded_utc": "2026-10-28T01:58:16.191497+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "f2764f2256ac49b0df91ecbf702da47d3547f165d2f20543364ac837421fe462",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-of-fast-before",
+      "binary_sha256": "0c34f635ea47ad1860615db25faed98e404423c94104c800bb9e836c4d72283e",
+      "result_integrity": "sha256",
+      "files": 6,
+      "variants": 12,
+      "statuses": {
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12
+      },
+      "files_all_variants_pass": 6
+    },
+    {
+      "id": "a0781011a0ca89a63c887d5097290552161ea89277051c59d8e25cdc26b5a7e1",
+      "label": "Array.of intrinsic length fast path",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T01:58:19.107981+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "f2764f2256ac49b0df91ecbf702da47d3547f165d2f20543364ac837421fe462",
+        "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-of-fast-after",
+      "binary_sha256": "3bae631e096f4f213601829bea9815e4cc11c627d54eb841050ff1db4cc68fc5",
+      "result_integrity": "sha256",
+      "files": 6,
+      "variants": 12,
+      "statuses": {
+        "pass": 12
+      },
+      "positive": {
+        "pass": 12
+      },
+      "files_all_variants_pass": 6
     }
   ]
 }

@@ -1772,7 +1772,38 @@ pub fn generate_module() -> WatModule {
             // Array.of performs an observable [[Set]] of "length" after all
             // indexed CreateDataProperty operations, even when Construct
             // returned a plain object (or an accessor-backed length).
-            fs_array_from_set_length(result, length as f64);
+            // A fresh result from the exact intrinsic Array constructor is
+            // already created with this length, and the element writes above
+            // cannot run user code on that ordinary array. The final Set is
+            // therefore a no-op there; retain the generic operation for every
+            // custom/bound constructor and every non-fresh or unusual result.
+            let skip_length_set: i32 = 0;
+            let intrinsic_array_constructor: i32 = 0;
+            if ref_test!(constructor, null) {
+                intrinsic_array_constructor = 1;
+            } else if ref_test!(constructor, Function) {
+                let selected_constructor: Function = constructor as Function;
+                if selected_constructor == fs_array_constructor as Function {
+                    intrinsic_array_constructor = 1;
+                }
+            }
+            if ref_test!(result, Array) && intrinsic_array_constructor != 0 {
+                let array: Array = result as Array;
+                let intrinsic_prototype_matches: i32 = 0;
+                if !ref_test!(global_array_prototype, null) {
+                    if ref_test!(array.own_prototype, Object) {
+                        let intrinsic_prototype: Object = global_array_prototype as Object;
+                        let result_prototype: Object = array.own_prototype as Object;
+                        if result_prototype == intrinsic_prototype { intrinsic_prototype_matches = 1; }
+                    }
+                }
+                if ref_test!(array.properties, null) &&
+                    intrinsic_prototype_matches != 0 &&
+                    array.length_writable == 1 && array.length == length {
+                    skip_length_set = 1;
+                }
+            }
+            if !skip_length_set { fs_array_from_set_length(result, length as f64); }
             return result;
         }
 
