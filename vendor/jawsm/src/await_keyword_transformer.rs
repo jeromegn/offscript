@@ -106,6 +106,13 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
     fn transform(&mut self, key: FunctionKey) {
         self.cursor.set_current_function_by_key(key).unwrap();
 
+        // Block-scope locals restore `$scope` when leaving lexical blocks.
+        // They are assigned at block entry, but the first loop split can
+        // capture them before that block has run. Seed these bookkeeping
+        // locals from the established parent scope on initial function entry.
+        // Resumed callbacks restore their saved locals and do not run here.
+        self.initialize_block_scope_locals();
+
         let additional_keys = self.split_blocks(vec![]);
 
         // reset the cursor
@@ -135,6 +142,47 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 self.transform(key);
             }
         }
+    }
+
+    fn initialize_block_scope_locals(&mut self) {
+        let (has_parent_scope, block_scope_locals) = {
+            let func = self.cursor.current_function();
+            let has_parent_scope = func
+                .params
+                .iter()
+                .any(|(name, _)| name.as_deref() == Some("$parentScope"));
+            let block_scope_locals = func
+                .locals
+                .keys()
+                .filter(|name| name.starts_with("$block_scope-"))
+                .cloned()
+                .collect::<Vec<_>>();
+            (has_parent_scope, block_scope_locals)
+        };
+        if !has_parent_scope || block_scope_locals.is_empty() {
+            return;
+        }
+
+        let body = self.cursor.current_instructions_list();
+        let mut body = body.borrow_mut();
+        let Some(scope_init) = body
+            .windows(2)
+            .position(|pair| {
+                matches!(&pair[0], W::LocalGet(name) if name == "$parentScope")
+                    && matches!(&pair[1], W::LocalSet(name) if name == "$scope")
+            })
+        else {
+            // Generated resume callbacks also carry `$parentScope`, but load
+            // `$scope` from their saved state instead. Their block-scope
+            // locals must remain the restored values.
+            return;
+        };
+        let mut initializers = Vec::with_capacity(block_scope_locals.len() * 2);
+        for name in block_scope_locals {
+            initializers.push(W::local_get("$scope"));
+            initializers.push(W::local_set(name));
+        }
+        body.splice(scope_init + 2..scope_init + 2, initializers);
     }
 
     // TODO: do we even need this? it looks like brs are transformed in split_blocks already
