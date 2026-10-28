@@ -587,6 +587,74 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
     return result
 
 
+def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
+    """Attempt bounded shared compilation; retry every case if it fails."""
+    rows, requests, eligible = [], [], []
+    for entry, mode, engine in tasks:
+        source_bytes = (suite / 'test' / entry['path']).read_bytes()
+        if digest(source_bytes) != entry['sha256']:
+            raise ValueError('suite changed during run: ' + entry['path'])
+        source = source_bytes.decode('utf-8')
+        try:
+            harness = harness_source(suite, entry)
+        except ValueError:
+            harness = None
+        if ('metadata_error' in entry or harness is None or
+                (entry.get('negative') or {}).get('phase') == 'parse' or
+                adapter_blocker(entry, source, harness, engine, True)):
+            rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
+            continue
+        ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
+        request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
+        row = {'path': entry['path'], 'mode': mode, 'engine': engine,
+               'category': entry['category'], 'scope': entry['scope'],
+               'features': entry.get('features', []), 'flags': entry.get('flags', []),
+               'negative': entry.get('negative'), 'source_sha256': entry['sha256'],
+               'prepared_sha256': digest(assemble(source, harness, mode, ready).encode('utf-8')),
+               'request_sha256': digest(json.dumps(request).encode()), 'processes': []}
+        row.update(ownership(entry))
+        requests.append(request)
+        eligible.append((entry, mode, engine, row))
+    if not eligible:
+        return rows
+    with tempfile.TemporaryDirectory(prefix='batch-', dir=work) as temporary:
+        directory = Path(temporary)
+        input_path = directory / 'requests.json'
+        input_path.write_text(json.dumps(requests))
+        step = invoke([executable, 'test262', 'batch', input_path], directory, 'execute', timeout, env, time_tool)
+    try:
+        outcomes = json.loads(step['stdout'])
+        valid = (not process_failure(step) and step['exit_code'] == 0 and
+                 isinstance(outcomes, list) and len(outcomes) == len(eligible))
+        if valid:
+            for outcome, (entry, _, _, _) in zip(outcomes, eligible):
+                fake = {'phase': 'execute', 'timeout': False, 'exit_code': 0, 'stderr': '',
+                        'stderr_bytes': 0, 'stdout': json.dumps(outcome), 'stdout_bytes': 0}
+                if structured_outcome(fake) is None or classify_structured(fake, entry) == 'adapter-protocol-failure':
+                    valid = False
+                    break
+    except (ValueError, TypeError):
+        valid = False
+    if not valid:
+        retried = [execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured')
+                   for entry, mode, engine, _ in eligible]
+        for row in retried:
+            row['batch_fallback'] = True
+        retried[0]['batch_attempt'] = step
+        rows.extend(retried)
+        return rows
+    for outcome, (entry, _, _, row) in zip(outcomes, eligible):
+        fake = {'phase': 'execute', 'timeout': False, 'exit_code': 0, 'stderr': '',
+                'stderr_bytes': 0, 'stdout': json.dumps(outcome), 'stdout_bytes': 0}
+        row['status'] = classify_structured(fake, entry)
+        row['batch_size'] = len(eligible)
+        row['outcome'] = outcome
+        rows.append(row)
+    # Attribute process cost once; the other rows refer to the same batch.
+    rows[-len(eligible)]['processes'].append(step)
+    return rows
+
+
 class SummaryAccumulator:
     """Keep status counts and one pass bit per file, not every process trace."""
     def __init__(self):
@@ -636,7 +704,7 @@ def adapter_hash(source, bootstrap=None):
     """Allow scheduling/reporting edits without reusing results from changed semantics."""
     functions = {'digest', 'file_hash', 'harness_source', 'adapter_blocker', 'assemble',
                  'invoke', 'process_failure', 'classify_compile', 'classify_runtime',
-                 'structured_outcome', 'classify_structured', 'execute'}
+                 'structured_outcome', 'classify_structured', 'execute', 'execute_batch'}
     constants = {'BOOTSTRAP', 'PINNED_DETACH_ARRAY_BUFFER_HELPER', 'ASYNC_PASS', 'ASYNC_FAIL'}
     nodes = []
     for node in ast.parse(source).body:
@@ -880,6 +948,7 @@ def main():
     p.add_argument('--seed', default='ferroscript-test262-v1')
     p.add_argument('--path', action='append', default=[], help='exact test path or directory under test/; repeatable')
     p.add_argument('--jobs', type=int, default=4)
+    p.add_argument('--batch-size', type=int, default=1, help='experimental structured Ferro batch size (1 to 8)')
     p.add_argument('--timeout', type=float, default=20)
     p.add_argument('--wasmtime-cache', action='store_true',
                    help='enable the Linux Test262-only ephemeral per-run Wasmtime cache')
@@ -892,6 +961,8 @@ def main():
         p.error('shard count must be positive and index in [0, count)')
     if args.wasmtime_cache and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
         p.error('--wasmtime-cache requires a structured Ferro execution run')
+    if not 1 <= args.batch_size <= 8 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured')):
+        p.error('--batch-size must be 1 to 8 and batching requires a structured Ferro execution run')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():
@@ -1026,10 +1097,14 @@ def main():
                 results_bytes += len(encoded)
             reused_log.close()
             with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-                def run(task):
-                    e, mode, engine = task
-                    return execute(suite, e, mode, engine, binaries[engine], args.timeout, work, process_env, time_tool, args.adapter)
-                for row in bounded_results(pool, pending_tasks, run, args.jobs * 2):
+                groups = (pending_tasks[i:i + args.batch_size] for i in range(0, len(pending_tasks), args.batch_size))
+                def run(group):
+                    if args.batch_size > 1:
+                        return execute_batch(suite, group, binaries['ferro'], args.timeout, work, process_env, time_tool)
+                    e, mode, engine = group[0]
+                    return [execute(suite, e, mode, engine, binaries[engine], args.timeout, work, process_env, time_tool, args.adapter)]
+                batches = bounded_results(pool, groups, run, args.jobs * 2)
+                for row in (row for batch in batches for row in batch):
                     summary.add(row)
                     completed += 1
                     line = json.dumps(row) + '\n'

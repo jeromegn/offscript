@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('runner', Path(__file__).with_name('test262.py'))
 r = importlib.util.module_from_spec(spec)
@@ -27,6 +28,45 @@ def entry(**values):
 
 
 class RunnerTests(unittest.TestCase):
+    def test_batch_classifies_each_case_and_isolates_parse_negatives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp)
+            path = 'built-ins/Array/example.js'
+            file = suite / 'test' / path
+            file.parent.mkdir(parents=True)
+            file.write_text('print(1);')
+            base = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
+            negative = dict(base, negative={'phase': 'parse', 'type': 'SyntaxError'})
+            tasks = [(base, 'sloppy', 'ferro'), (base, 'strict', 'ferro'), (negative, 'raw', 'ferro')]
+            outcomes = [dict(protocol=1, phase='runtime', status='pass', error_type=None, stdout=''),
+                        dict(protocol=1, phase='runtime', status='throw', error_type='TypeError', stdout='')]
+            with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                 patch.object(r, 'invoke', return_value=process('execute', stdout=json.dumps(outcomes))), \
+                 patch.object(r, 'execute', return_value={'status': 'pass', 'mode': 'raw'}) as single:
+                rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+            self.assertEqual({row['mode']: row['status'] for row in rows},
+                             {'raw': 'pass', 'sloppy': 'pass', 'strict': 'runtime-failure'})
+            self.assertEqual(single.call_count, 1)
+            self.assertEqual(sum(len(row.get('processes', [])) for row in rows), 1)
+
+    def test_failed_or_timed_out_batch_retries_every_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suite = Path(tmp)
+            path = 'built-ins/Array/example.js'
+            file = suite / 'test' / path
+            file.parent.mkdir(parents=True)
+            file.write_text('print(1);')
+            e = entry(path=path, category='built-ins', scope='core', features=[], sha256=r.file_hash(file))
+            tasks = [(e, 'sloppy', 'ferro'), (e, 'strict', 'ferro')]
+            for attempt in [process('execute', code=1, stderr='failed'), process('execute', timeout=True)]:
+                with patch.object(r, 'harness_source', return_value=''), patch.object(r, 'adapter_blocker', return_value=None), \
+                     patch.object(r, 'invoke', return_value=attempt), \
+                     patch.object(r, 'execute', side_effect=lambda suite, e, mode, *args: {'status': 'pass', 'mode': mode}) as single:
+                    rows = r.execute_batch(suite, tasks, 'ferro', 10, tmp, {}, 'time')
+                self.assertEqual(single.call_count, 2)
+                self.assertTrue(all(row['batch_fallback'] for row in rows))
+                self.assertEqual(sum('batch_attempt' in row for row in rows), 1)
+
     def test_structured_negatives_require_phase_and_intrinsic_identity(self):
         e = entry(negative={'phase': 'runtime', 'type': 'TypeError'})
         def result(phase='runtime', kind='TypeError', status='throw'):
@@ -174,7 +214,8 @@ class RunnerTests(unittest.TestCase):
             e = entry(); e['flags'] = flags
             self.assertIsNotNone(r.adapter_blocker(e, source, '', 'ferro'))
         self.assertIsNone(r.adapter_blocker(entry(), '$262.global;', '', 'ferro'))
-        self.assertIsNotNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x)', 'ferro'))
+        self.assertIsNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x)', 'ferro'))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x, key)', 'ferro'))
 
     def test_negative_runtime_not_guessed_from_error_message(self):
         e = entry(); e['negative'] = {'phase': 'runtime', 'type': 'TypeError'}
@@ -225,6 +266,8 @@ class RunnerTests(unittest.TestCase):
     def _reuse_fixture(self, root, flags=None, includes=None):
         old = root / 'old'; old.mkdir()
         snapshot = old / 'runner.py'; snapshot.write_bytes(Path(r.__file__).read_bytes())
+        bootstrap = old / 'test262-bootstrap.js'
+        bootstrap.write_bytes(Path(r.__file__).with_name('test262-bootstrap.js').read_bytes())
         executable = root / 'ferro'; executable.write_bytes(b'fake executable')
         selected = [{'path': 'language/identifier-resolution/example.js', 'sha256': 'test-hash',
                      'variants': ['sloppy'], 'scope': 'core', 'features': [],
@@ -236,7 +279,9 @@ class RunnerTests(unittest.TestCase):
                    'doneprintHandle.js': 'done-hash', 'nested/helper.js': 'nested-hash'}
         report = {'complete': True, 'pin': r.PIN, 'settings': {'timeout': 60, 'adapter': 'structured',
                   'ferro': str(executable)}, 'hashes': {str(snapshot): r.file_hash(snapshot),
-                  str(executable): r.file_hash(executable)}, 'harness_hashes': helpers,
+                  str(bootstrap): r.file_hash(bootstrap), str(executable): r.file_hash(executable)},
+                  'adapter_sha256': r.adapter_hash(snapshot.read_text(), bootstrap.read_bytes()),
+                  'adapter_bootstrap_sha256': r.file_hash(bootstrap), 'harness_hashes': helpers,
                   'results_sha256': r.file_hash(result_path)}
         (old / 'report.json').write_text(json.dumps(report))
         return old, executable, selected, helpers, report
@@ -313,6 +358,8 @@ class RunnerTests(unittest.TestCase):
             report['settings']['output'] = 'reports/old'
             digest = report['hashes'].pop(str(old / 'runner.py'))
             report['hashes']['/original/reports/old/runner.py'] = digest
+            bootstrap_digest = report['hashes'].pop(str(old / 'test262-bootstrap.js'))
+            report['hashes']['/original/reports/old/test262-bootstrap.js'] = bootstrap_digest
             (old / 'report.json').write_text(json.dumps(report))
             self.assertEqual(len(r.reuse_results(old, selected, ['ferro'], {'ferro': executable},
                                                 60, {}, 'structured', helpers)), 1)

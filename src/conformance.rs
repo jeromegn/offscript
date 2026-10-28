@@ -140,6 +140,156 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
     })
 }
 
+/// Compile a small group of independent scripts into one module. A failure
+/// applies to the batch only; callers must retry its cases individually.
+pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
+    anyhow::ensure!(
+        !requests.is_empty() && requests.len() <= 8,
+        "batch must contain 1 to 8 cases"
+    );
+    let sources: Vec<String> = requests
+        .iter()
+        .map(|request| {
+            if request.strict && !request.raw {
+                format!("\"use strict\";\n{}", request.source)
+            } else {
+                request.source.clone()
+            }
+        })
+        .collect();
+    // A syntax error cannot prevent the rest of the group being measured:
+    // the caller falls back to the existing single-case protocol.
+    for (request, source) in requests.iter().zip(&sources) {
+        for text in [source.as_str(), request.harness.as_str()] {
+            Parser::new(Source::from_bytes(text))
+                .parse_script(&Scope::default(), &mut Interner::default())
+                .map_err(|error| anyhow::anyhow!("batch parse: {error}"))?;
+        }
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut scripts = vec![
+                    include_str!("javascript.js"),
+                    crate::ecmascript::SOURCE,
+                    include_str!("iterables.js"),
+                    include_str!("collections.js"),
+                ];
+                for (request, source) in requests.iter().zip(&sources) {
+                    scripts.extend([request.harness.as_str(), source.as_str(), "__fsDrain();"]);
+                }
+                let mut translator = crate::backend::start_scripts_with_hook(
+                    &scripts,
+                    true,
+                    true,
+                    true,
+                    |translator, index| {
+                        if index >= 5 && (index - 5) % 3 == 0 {
+                            let case = (index - 5) / 3;
+                            if case != 0 {
+                                translator.exit_function();
+                            }
+                            let mut entry =
+                                tarnik_ast::WatFunction::new(&format!("fs_test_case_{case}"));
+                            entry.add_local_exact("$scope", T::r#ref("$Scope"));
+                            entry.add_instructions(vec![
+                                W::global_get("$global_scope"),
+                                W::ref_cast(T::r#ref("$Scope")),
+                                W::local_set("$scope"),
+                            ]);
+                            translator.function_stack.push(entry);
+                        }
+                        let phase = if index < 5 {
+                            0
+                        } else if (index - 5) % 3 == 0 {
+                            1
+                        } else {
+                            2
+                        };
+                        translator
+                            .function_stack
+                            .last_mut()
+                            .unwrap()
+                            .add_instructions(vec![
+                                W::i32_const(phase),
+                                W::global_set("$fs_test_phase"),
+                            ]);
+                        if index >= 5 && (index - 5) % 3 == 1 {
+                            let (name, _) = translator.module.add_data(
+                                "Test262Error"
+                                    .encode_utf16()
+                                    .flat_map(u16::to_le_bytes)
+                                    .collect(),
+                            );
+                            let (prototype, _) = translator.module.add_data(
+                                "prototype"
+                                    .encode_utf16()
+                                    .flat_map(u16::to_le_bytes)
+                                    .collect(),
+                            );
+                            let scope_type = T::r#ref("$Scope");
+                            translator
+                                .function_stack
+                                .last_mut()
+                                .unwrap()
+                                .add_instructions(vec![
+                                    W::global_get("$global_scope"),
+                                    W::ref_cast(scope_type.clone()),
+                                    W::i32_const(name as i32),
+                                    W::call("$get_variable_for_typeof"),
+                                    W::ref_test(T::r#ref("$Function")),
+                                    W::r#if(
+                                        vec![
+                                            W::global_get("$global_scope"),
+                                            W::ref_cast(scope_type),
+                                            W::i32_const(name as i32),
+                                            W::call("$get_variable_for_typeof"),
+                                            W::i32_const(prototype as i32),
+                                            W::call("$get_property_value"),
+                                            W::global_set("$fs_test_test262_error_prototype"),
+                                        ],
+                                        Some(vec![
+                                            W::ref_null_any(),
+                                            W::global_set("$fs_test_test262_error_prototype"),
+                                        ]),
+                                    ),
+                                ]);
+                        }
+                    },
+                )?;
+                translator.exit_function();
+                let init = translator.function_stack.last_mut().unwrap();
+                for case in 0..requests.len() {
+                    init.add_instructions(vec![
+                        W::global_get("$fs_test_case"),
+                        W::i32_const(case as i32),
+                        W::I32Eq,
+                        W::r#if(vec![W::call(format!("$fs_test_case_{case}"))], None),
+                    ]);
+                }
+                translator.module.globals.insert(
+                    "$fs_test_case".into(),
+                    Global {
+                        name: "$fs_test_case".into(),
+                        ty: T::I32,
+                        mutable: true,
+                        init: vec![W::i32_const(0)],
+                    },
+                );
+                translator
+                    .module
+                    .add_export("ferroscript.test.case", "global", "$fs_test_case");
+                crate::javascript::install(&mut translator)?;
+                crate::ecmascript::install(&mut translator, false)?;
+                instrument(&mut translator.module)?;
+                crate::backend::finish_javascript(translator, Default::default())
+            })?
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
+    })
+}
+
 fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     for name in ["fs_test_phase", "fs_test_exception"] {
         module.globals.insert(
@@ -251,7 +401,7 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
 }
 
 pub fn execute(wasm: &[u8]) -> Result<Outcome> {
-    use wasmtime::{Engine, Module, Store};
+    use wasmtime::{Engine, Module};
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
@@ -270,11 +420,64 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
             return Ok(outcome);
         }
     };
-    let mut store = Store::new(&engine, crate::host::Host::default());
+    let outcome = execute_module(&engine, &module, None)?;
+    #[cfg(all(feature = "test262-cache", target_os = "linux"))]
+    if let Some(cache) = cache {
+        eprintln!(
+            "test262-cache hits={} misses={} inserts={} collisions={} oversize={} corrupt={} bytes={}",
+            cache.hits(),
+            cache.misses(),
+            cache.inserts(),
+            cache.collisions(),
+            cache.oversize(),
+            cache.corrupt(),
+            cache.bytes_written()
+        );
+    }
+    Ok(outcome)
+}
+
+/// The caller must impose a process deadline and retry cases independently if
+/// the batch fails or times out. Every case gets a fresh store and instance.
+pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
+    anyhow::ensure!((1..=8).contains(&count), "batch must contain 1 to 8 cases");
+    let mut config = crate::runtime_config();
+    config.gc_heap_initial_size(2 * 1024 * 1024);
+    #[cfg(all(feature = "test262-cache", target_os = "linux"))]
+    let _cache = crate::test262_cache::configure(&mut config);
+    let engine = wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let module =
+        wasmtime::Module::new(&engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    (0..count)
+        .map(|case| {
+            let outcome = execute_module(&engine, &module, Some(case))?;
+            // Do not retain arbitrarily large output from multiple stores.
+            // The runner retries independently to apply its normal limit.
+            anyhow::ensure!(outcome.stdout.len() <= 128 * 1024, "batch output exceeds limit");
+            Ok(outcome)
+        })
+        .collect()
+}
+
+fn execute_module(
+    engine: &wasmtime::Engine,
+    module: &wasmtime::Module,
+    case: Option<usize>,
+) -> Result<Outcome> {
+    use wasmtime::Store;
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let mut store = Store::new(engine, crate::host::Host::default());
     let instance = crate::host::linker(&engine)
         .map_err(convert)?
-        .instantiate(&mut store, &module)
+        .instantiate(&mut store, module)
         .map_err(convert)?;
+    if let Some(case) = case {
+        instance
+            .get_global(&mut store, "ferroscript.test.case")
+            .context("batch selector required")?
+            .set(&mut store, wasmtime::Val::I32(case.try_into()?))
+            .map_err(convert)?;
+    }
     let run = instance
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(convert)?;
@@ -303,19 +506,6 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
             "pass"
         },
     );
-    #[cfg(all(feature = "test262-cache", target_os = "linux"))]
-    if let Some(cache) = cache {
-        eprintln!(
-            "test262-cache hits={} misses={} inserts={} collisions={} oversize={} corrupt={} bytes={}",
-            cache.hits(),
-            cache.misses(),
-            cache.inserts(),
-            cache.collisions(),
-            cache.oversize(),
-            cache.corrupt(),
-            cache.bytes_written()
-        );
-    }
     if kind > 0 {
         outcome.error_type = Some(
             [

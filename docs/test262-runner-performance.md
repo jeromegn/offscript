@@ -285,9 +285,8 @@ synthetic positive scripts without Test262 instrumentation or fuel metering,
 and measures neither peak memory nor larger batches. A runner needs per-case
 parse and compile failure isolation, precise harness/test exception phases, negative-test
 classification, asynchronous completion, bounded batch sizes, and fallback
-when one case cannot be included. The current one-case subprocess protocol
-still runs the entire 559-variant sample individually; its conformance count
-remains 420/559.
+when one case cannot be included. At the time of this probe, the runner used
+the one-case subprocess protocol; its sample conformance count was 420/559.
 
 The probe is ignored by default because it compiles three large generated
 modules. Run it explicitly with:
@@ -296,4 +295,40 @@ modules. Run it explicitly with:
 scripts/cargo.sh test --profile test262 --lib \
   conformance::batch_probe::generated_cases_share_compilation_but_not_runtime_state \
   -- --ignored --exact --nocapture
+```
+
+## Experimental bounded Test262 batches
+
+The structured runner can now pass up to eight cases to one generated module
+with `--batch-size 4`. It compiles that module once and selects each case in a
+fresh Store and instance, inside the normal structured exception boundary.
+The default remains one case. Parse-negative tests use the individual path;
+if a batch fails to compile, crashes, exceeds the process deadline, produces
+invalid output, or has oversized output, every eligible case is retried
+individually. Batch output retained between cases is bounded; the existing
+per-case host output buffer can still grow while that case executes. A batch
+timeout can add up to one timeout before the individual retries.
+
+In three local runs of the fixed 559-variant sample, four workers, a 90-second
+timeout and an initially empty function cache, batches of up to four took
+158.1, 159.2, and 158.7 seconds. The last run included the output retention
+limit. The earlier individual run took 283.4 seconds. All
+559 statuses matched, including 420 passes. For the 263 variants that completed
+in shared modules, phase, outcome status, error type, and stdout also matched
+their individual-run outcomes. In the final run 129 variants were retried
+after 44 failed batch attempts; the others took the individual path directly.
+This is a sample, not a full-suite conformance or speed estimate. The batch runs used an 8 GiB
+no-swap cgroup; its observed peak was approximately 2.9 GiB, including the
+runner, child processes, and cgroup-accounted file cache.
+
+The report records the shared process once, on one of its case rows; its
+`execute` measurement includes both Ferro and Wasmtime compilation. A failed
+batch attempt is recorded once as `batch_attempt`, and each retry is marked
+`batch_fallback`. The runner's adapter hash includes the batch implementation,
+so historical results from the older adapter are not silently reused.
+
+```sh
+python3 scripts/test262.py --output /data/test262-batched \
+  --ferro /path/to/ferroscript --sample-per-group 1 --jobs 4 --timeout 90 \
+  --wasmtime-cache --batch-size 4
 ```

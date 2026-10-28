@@ -132,3 +132,69 @@ fn generated_cases_share_compilation_but_not_runtime_state() {
         .join()
         .unwrap();
 }
+
+#[test]
+#[ignore = "generated-code compilation probe; run explicitly"]
+fn structured_batch_matches_individual_outcomes() {
+    let requests: Vec<super::Request> = [
+        ("", "globalThis.marker = 1; print('first');"),
+        (
+            "",
+            "if ('marker' in globalThis) throw new Error('leak'); print('second');",
+        ),
+        ("throw new TypeError('harness');", "print('unreachable');"),
+        ("", "throw new RangeError('runtime');"),
+        ("function Test262Error() {}", "throw new Test262Error();"),
+    ]
+    .into_iter()
+    .map(|(harness, source)| super::Request {
+        source: source.into(),
+        harness: harness.into(),
+        strict: false,
+        raw: false,
+    })
+    .collect();
+    let artifact = super::compile_batch(&requests).unwrap();
+    let outcomes = super::execute_batch(&artifact.wasm, requests.len()).unwrap();
+    for (index, (request, actual)) in requests.iter().zip(outcomes.iter()).enumerate() {
+        let single = super::compile(request).unwrap().unwrap();
+        let expected = super::execute(&single.wasm).unwrap();
+        assert_eq!(
+            (
+                &actual.phase,
+                &actual.status,
+                &actual.error_type,
+                &actual.stdout
+            ),
+            (
+                &expected.phase,
+                &expected.status,
+                &expected.error_type,
+                &expected.stdout
+            ),
+            "case {index}"
+        );
+    }
+    assert!(
+        super::compile_batch(&[super::Request {
+            source: "let = ;".into(),
+            harness: "".into(),
+            strict: false,
+            raw: false
+        }])
+        .is_err()
+    );
+    let large = super::Request {
+        source: format!("for (var i = 0; i < 1400; i++) print('{}');", "x".repeat(100)),
+        harness: String::new(),
+        strict: false,
+        raw: false,
+    };
+    let artifact = super::compile_batch(&[large]).unwrap();
+    assert!(
+        super::execute_batch(&artifact.wasm, 1)
+            .unwrap_err()
+            .to_string()
+            .contains("batch output exceeds limit")
+    );
+}

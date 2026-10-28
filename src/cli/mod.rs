@@ -305,7 +305,7 @@ pub fn run() -> Result<()> {
         return comparison::run(args);
     }
     if command == "test262" {
-        let operation = args.next().context("expected test262 compile|run")?;
+        let operation = args.next().context("expected test262 compile|run|batch")?;
         let input = args.next().context("expected test262 input file")?;
         let outcome = match operation.as_str() {
             "compile" => {
@@ -328,7 +328,13 @@ pub fn run() -> Result<()> {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 serde_json::to_value(ferroscript::conformance::execute(&fs::read(input)?)?)?
             }
-            _ => bail!("expected test262 compile|run"),
+            "batch" => {
+                ensure!(args.next().is_none(), "unexpected test262 argument");
+                let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(&fs::read(input)?)?;
+                let artifact = ferroscript::conformance::compile_batch(&requests)?;
+                serde_json::to_value(ferroscript::conformance::execute_batch(&artifact.wasm, requests.len())?)?
+            }
+            _ => bail!("expected test262 compile|run|batch"),
         };
         println!("{}", serde_json::to_string(&outcome)?);
         return Ok(());
