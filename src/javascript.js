@@ -9,6 +9,7 @@ var Date = (function () {
   delete __es.date_record_set;
   delete __es.date_record_get;
   var TypeErrorIntrinsic = TypeError;
+  var RangeErrorIntrinsic = RangeError;
   function thisTimeValue(receiver) {
     var value = getDateRecord(receiver);
     if (value === undefined) throw new TypeErrorIntrinsic('Date method called on incompatible receiver');
@@ -45,8 +46,40 @@ var Date = (function () {
   defineProperty(Date, 'now', {value: nowMethod, writable: true, configurable: true});
   var valueOfMethod = ({valueOf() { return thisTimeValue(this); }}).valueOf;
   var getTimeMethod = ({getTime() { return thisTimeValue(this); }}).getTime;
+  var toISOStringMethod = (function () {
+    var floor = Math.floor;
+    function two(value) { return value < 10 ? '0' + value : '' + value; }
+    function three(value) { return value < 10 ? '00' + value : value < 100 ? '0' + value : '' + value; }
+    function four(value) { return value < 10 ? '000' + value : value < 100 ? '00' + value : value < 1000 ? '0' + value : '' + value; }
+    function yearString(year) {
+      if (year >= 0 && year <= 9999) return four(year);
+      var magnitude = year < 0 ? -year : year, digits = '' + magnitude, padding = '';
+      while (digits.length + padding.length < 6) padding += '0';
+      return (year < 0 ? '-' : '+') + padding + digits;
+    }
+    return ({toISOString() {
+      var time = thisTimeValue(this);
+      if (time !== time) throw new RangeErrorIntrinsic('Invalid time value');
+      var day = floor(time / 86400000), within = time - day * 86400000;
+      // Convert an epoch day to a proleptic Gregorian civil date.
+      var z = day + 719468;
+      var era = floor(z / 146097), doe = z - era * 146097;
+      var yoe = floor((doe - floor(doe / 1460) + floor(doe / 36524) - floor(doe / 146096)) / 365);
+      var year = yoe + era * 400;
+      var doy = doe - (365 * yoe + floor(yoe / 4) - floor(yoe / 100));
+      var mp = floor((5 * doy + 2) / 153);
+      var date = doy - floor((153 * mp + 2) / 5) + 1;
+      var month = mp + (mp < 10 ? 3 : -9);
+      year += month <= 2 ? 1 : 0;
+      var hour = floor(within / 3600000); within -= hour * 3600000;
+      var minute = floor(within / 60000); within -= minute * 60000;
+      var second = floor(within / 1000); var milli = within - second * 1000;
+      return yearString(year) + '-' + two(month) + '-' + two(date) + 'T' + two(hour) + ':' + two(minute) + ':' + two(second) + '.' + three(milli) + 'Z';
+    }}).toISOString;
+  })();
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
 // Date time range. Keep the calendar arithmetic in JS so this helper does not
 // add a host crossing for each argument or date field.
