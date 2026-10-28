@@ -17497,7 +17497,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "6279e2ca7dd9ddd45344c561fab347299067df14",
     "source_commit": "2afa23d1c19c9d75800f68ebcbd78bae04a9f95d"
   },
   {
@@ -17526,6 +17526,64 @@
       "pass": 10
     },
     "files_all_variants_pass": 5,
+    "introducing_commit": "6279e2ca7dd9ddd45344c561fab347299067df14",
+    "source_commit": "6279e2ca7dd9ddd45344c561fab347299067df14"
+  },
+  {
+    "id": "304b1d665b0191142f0c486ed54760d826c7f7d65f18216228254f7d21b2d79e",
+    "label": "Annex B escape and unescape baseline",
+    "reference_only": false,
+    "source_revision": "6279e2ca7dd9ddd45344c561fab347299067df14",
+    "recorded_utc": "2026-10-28T05:24:57.237947+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "870e28a1caebe8f3f9770c900d2ffd4eb91616816b02743d0be1225ce70c2eb1",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-annex-escape-627-before",
+    "binary_sha256": "eb3400ea0dc9fd13646a00862adaf826839a469f1a249c6ea99f60cde6769266",
+    "result_integrity": "sha256",
+    "files": 32,
+    "variants": 64,
+    "statuses": {
+      "runtime-failure": 64
+    },
+    "positive": {
+      "runtime-failure": 64
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "6279e2ca7dd9ddd45344c561fab347299067df14"
+  },
+  {
+    "id": "999bc913e05f413b075ed9492d1443dc390f44e903ef074a419c19e75da503e5",
+    "label": "Annex B escape and unescape",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:25:00.778224+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "870e28a1caebe8f3f9770c900d2ffd4eb91616816b02743d0be1225ce70c2eb1",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-annex-native-627-after",
+    "binary_sha256": "eb911930a370365f2eb9a73a809e56637cadd14cb58d0d2c4c691a7594d005cf",
+    "result_integrity": "sha256",
+    "files": 32,
+    "variants": 64,
+    "statuses": {
+      "pass": 64
+    },
+    "positive": {
+      "pass": 64
+    },
+    "files_all_variants_pass": 32,
     "introducing_commit": null,
     "source_commit": null
   }

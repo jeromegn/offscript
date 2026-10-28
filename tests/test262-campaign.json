@@ -391,7 +391,8 @@
       "implemented": [
         "String HTML methods with ordered coercion, quote escaping, UTF-16 preservation, and builtin metadata",
         "Object.prototype legacy getter/setter definition and lookup for supported objects",
-        "String.prototype.substr with Annex B coercion and UTF-16 code-unit slicing"
+        "String.prototype.substr with Annex B coercion and UTF-16 code-unit slicing",
+        "Annex B escape and unescape globals with UTF-16 code-unit encoding"
       ],
       "remaining": [
         "legacy grammar, dynamic evaluation, and remaining Annex B builtins"

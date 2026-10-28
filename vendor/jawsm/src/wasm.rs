@@ -2775,6 +2775,133 @@ pub fn generate_module() -> WatModule {
             return 36;
         }
 
+        fn fs_annex_b_escape_safe(code: i32) -> i32 {
+            return ((code >= 48) && (code <= 57)) || ((code >= 65) && (code <= 90)) ||
+                ((code >= 97) && (code <= 122)) || code == 64 || code == 42 || code == 43 ||
+                code == 45 || code == 46 || code == 47 || code == 95;
+        }
+
+        fn fs_annex_b_hex_digit(code: i32) -> i32 {
+            if (code >= 48) && (code <= 57) { return code - 48; }
+            if (code >= 65) && (code <= 70) { return code - 65 + 10; }
+            if (code >= 97) && (code <= 102) { return code - 97 + 10; }
+            return -1;
+        }
+
+        // Return zero for no escape. Otherwise pack the consumed code-unit
+        // count (including `%`) in the high 16 bits and the decoded unit low.
+        fn fs_annex_b_unescape_match(data: I32Array, length: i32, index: i32) -> i32 {
+            if data[index] != 37 { return 0; }
+            if length - index > 5 {
+                if data[index + 1] == 117 {
+                    let code: i32 = 0;
+                    let digit: i32;
+                    let i: i32 = 0;
+                    while i < 4 {
+                        digit = fs_annex_b_hex_digit(data[index + 2 + i]);
+                        if digit < 0 { return 0; }
+                        code = code * 16 + digit;
+                        i += 1;
+                    }
+                    return (5 << 16) | code;
+                }
+            }
+            if length - index > 2 {
+                let high: i32 = fs_annex_b_hex_digit(data[index + 1]);
+                let low: i32 = fs_annex_b_hex_digit(data[index + 2]);
+                if high >= 0 && low >= 0 { return (2 << 16) | (high * 16 + low); }
+            }
+            return 0;
+        }
+
+        fn Global_escape(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let string: String = ToString(first_argument_or_null(arguments));
+            let data: I32Array = string.data;
+            let length: i32 = string.length;
+            let output_length: i32 = 0;
+            let changed: i32 = 0;
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = data[i];
+                let width: i32 = 1;
+                if !fs_annex_b_escape_safe(code) {
+                    changed = 1;
+                    if code < 256 { width = 3; } else { width = 6; }
+                }
+                if output_length > 2147483647 - width { fs_generated_string_limit(); }
+                output_length += width;
+                i += 1;
+            }
+            if changed == 0 { return string; }
+            let output: I32Array = [0; output_length];
+            let offset: i32 = 0;
+            i = 0;
+            while i < length {
+                let code: i32 = data[i];
+                if fs_annex_b_escape_safe(code) {
+                    output[offset] = code;
+                    offset += 1;
+                } else if code < 256 {
+                    output[offset] = 37;
+                    output[offset + 1] = 48 + ((code >> 4) & 15);
+                    if ((code >> 4) & 15) >= 10 { output[offset + 1] = 55 + ((code >> 4) & 15); }
+                    output[offset + 2] = 48 + (code & 15);
+                    if (code & 15) >= 10 { output[offset + 2] = 55 + (code & 15); }
+                    offset += 3;
+                } else {
+                    output[offset] = 37;
+                    output[offset + 1] = 117;
+                    output[offset + 2] = 48 + ((code >> 12) & 15);
+                    if ((code >> 12) & 15) >= 10 { output[offset + 2] = 55 + ((code >> 12) & 15); }
+                    output[offset + 3] = 48 + ((code >> 8) & 15);
+                    if ((code >> 8) & 15) >= 10 { output[offset + 3] = 55 + ((code >> 8) & 15); }
+                    output[offset + 4] = 48 + ((code >> 4) & 15);
+                    if ((code >> 4) & 15) >= 10 { output[offset + 4] = 55 + ((code >> 4) & 15); }
+                    output[offset + 5] = 48 + (code & 15);
+                    if (code & 15) >= 10 { output[offset + 5] = 55 + (code & 15); }
+                    offset += 6;
+                }
+                i += 1;
+            }
+            return create_string_from_array(output);
+        }
+
+        fn Global_unescape(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let string: String = ToString(first_argument_or_null(arguments));
+            let data: I32Array = string.data;
+            let length: i32 = string.length;
+            let output_length: i32 = length;
+            let changed: i32 = 0;
+            let i: i32 = 0;
+            while i < length {
+                let matched: i32 = fs_annex_b_unescape_match(data, length, i);
+                if matched != 0 {
+                    changed = 1;
+                    output_length -= (matched >> 16);
+                    i += (matched >> 16) + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            if changed == 0 { return string; }
+            let output: I32Array = [0; output_length];
+            let offset: i32 = 0;
+            i = 0;
+            while i < length {
+                let matched: i32 = fs_annex_b_unescape_match(data, length, i);
+                if matched != 0 {
+                    output[offset] = matched & 65535;
+                    offset += 1;
+                    i += (matched >> 16) + 1;
+                } else {
+                    output[offset] = data[i];
+                    offset += 1;
+                    i += 1;
+                }
+            }
+            return create_string_from_array(output);
+        }
+
         fn Global_parseInt(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // ToString precedes radix coercion, including observable hooks.
             let text: String = ToString(first_argument_or_null(arguments));
@@ -17547,6 +17674,10 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("EvalError"), eval_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("URIError"), uri_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("AggregateError"), aggregate_error_constructor, VARIABLE_CONST);
+            let escape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_escape, null), data!("escape"), 1);
+            declare_variable(global_scope as Scope, data!("escape"), escape_function, VARIABLE_VAR);
+            let unescape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_unescape, null), data!("unescape"), 1);
+            declare_variable(global_scope as Scope, data!("unescape"), unescape_function, VARIABLE_VAR);
             let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
             parse_int.builtin = 2;
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
