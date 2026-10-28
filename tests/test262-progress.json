@@ -15598,6 +15598,62 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 14
+    },
+    {
+      "id": "eeb31e7990f9c2833fe00473dd5fdf934074ea9825eb9b6ab8316ceaf77e99b7",
+      "label": "Array method metadata baseline",
+      "reference_only": false,
+      "source_revision": "cd77069393996f88023d5658f2d2c2a32e4c860d",
+      "recorded_utc": "2026-10-28T03:53:07.119857+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2b662f235f8926042abb5ffbc448eea9a1a9d23ddcceb8217c0fdc8bdfd58311",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-method-before",
+      "binary_sha256": "79b3d704dbe0f7ff5723eea901080022bdde25979b392f6374316fefda9c3f6c",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 4,
+        "runtime-failure": 6
+      },
+      "positive": {
+        "pass": 4,
+        "runtime-failure": 6
+      },
+      "files_all_variants_pass": 2
+    },
+    {
+      "id": "f8838c67e39d5d3af85a3abde7a3edff4d57e30147e7d130f00d96bd29c4c78f",
+      "label": "Array copyWithin and builtin metadata",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T03:53:09.391396+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "2b662f235f8926042abb5ffbc448eea9a1a9d23ddcceb8217c0fdc8bdfd58311",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-array-method-after",
+      "binary_sha256": "3bd8fc586dcf04c2d97c774f6f93d36cb396c5b773f31025c0ff04139c6b1305",
+      "result_integrity": "sha256",
+      "files": 5,
+      "variants": 10,
+      "statuses": {
+        "pass": 10
+      },
+      "positive": {
+        "pass": 10
+      },
+      "files_all_variants_pass": 5
     }
   ]
 }

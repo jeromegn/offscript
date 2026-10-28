@@ -7,6 +7,8 @@ fn array_flat_preserves_sparse_generic_species_and_property_semantics() {
       var flat = Array.prototype.flat;
       function throwsTypeError(callback) { try { callback(); } catch (error) { return error instanceof TypeError; } return false; }
       check(flat.length === 0 && flat.name === 'flat', 'builtin metadata');
+      check(!Object.prototype.hasOwnProperty.call(flat, 'prototype'), 'nonconstructible builtin has no prototype');
+      check(throwsTypeError(function () { new flat(); }), 'constructor call rejected');
       check(throwsTypeError(function () { flat.call(null); }) &&
         throwsTypeError(function () { flat.call(undefined); }), 'nullish receivers throw');
       var nested = [1, , [2, , [3]], 4];

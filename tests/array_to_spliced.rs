@@ -37,6 +37,9 @@ fn array_to_spliced_uses_spec_argument_and_copy_order() {
       var nullReceiverThrew = false;
       try { method.call(null); } catch (error) { nullReceiverThrew = error instanceof TypeError; }
       check(nullReceiverThrew, 'null receiver throws TypeError');
+      nullReceiverThrew = false;
+      try { method.call(undefined); } catch (error) { nullReceiverThrew = error instanceof TypeError; }
+      check(nullReceiverThrew, 'undefined receiver throws TypeError');
       var savedObject = Object;
       try {
         Object = function() { throw new Error('mutable Object was consulted'); };

@@ -84,7 +84,7 @@ function __fsFlattenIntoArray(target, source, sourceLength, targetIndex, depth) 
   }
   return targetIndex;
 }
-function __fsArrayFlat(depth) {
+var __fsArrayFlat = ({ flat(depth) {
   'use strict';
   if (this === null || this === undefined) throw new __fsFlatTypeError('Array.prototype.flat called on null or undefined');
   var source = __fsFlatObject(this);
@@ -93,8 +93,7 @@ function __fsArrayFlat(depth) {
   var target = __fsFlatSpeciesCreate(source);
   __fsFlattenIntoArray(target, source, sourceLength, 0, depthNum);
   return target;
-}
-__es.builtin(__fsArrayFlat);
+}}).flat;
 __fsFlatDefineProperty(__fsArrayFlat, 'name', { value: 'flat', configurable: true });
 __fsFlatDefineProperty(__fsArrayFlat, 'length', { value: 0, configurable: true });
 __fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: __fsArrayFlat, writable: true, enumerable: false, configurable: true });

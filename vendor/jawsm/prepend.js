@@ -489,12 +489,12 @@ Error.prototype.toString = function () {
 
   Object.defineProperty(Array.prototype, "copyWithin", {
     writable: true, configurable: true,
-    value: function(target /* = 0 */, start /* = 0, end = @length */) {
-      "use strict";
+    value: ({ copyWithin(target, start) {
+      'use strict';
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
-      var to = toAbsoluteIndex(target, len);
-      var from = toAbsoluteIndex(start, len);
+      var to = toAbsoluteIndex(arguments.length > 0 ? target : undefined, len);
+      var from = toAbsoluteIndex(arguments.length > 1 ? start : undefined, len);
       var end = arguments.length > 2 ? arguments[2] : undefined;
       var count = min((end === undefined ? len : toAbsoluteIndex(end, len)) - from, len - to);
       var inc = 1;
@@ -510,7 +510,7 @@ Error.prototype.toString = function () {
         from += inc;
       }
       return O;
-    }
+    } }).copyWithin
   });
 
   Object.defineProperty(Array.prototype, "fill", {
@@ -793,7 +793,7 @@ Error.prototype.toString = function () {
   // https://tc39.es/ecma262/#sec-array.prototype.toSpliced
   Object.defineProperty(Array.prototype, "toSpliced", {
     writable: true, configurable: true,
-    value: function toSpliced(start, deleteCount /* , ...items */) {
+    value: ({ toSpliced(start, deleteCount) {
       'use strict';
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -827,8 +827,9 @@ Error.prototype.toString = function () {
         k++;
       }
       return A;
-    }
+    } }).toSpliced
   });
+
 
   // Populate the standard Array unscopables list. Preserve the intrinsic
   // object's identity if the host runtime already supplied it.
