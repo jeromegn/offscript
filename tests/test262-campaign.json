@@ -219,7 +219,7 @@
         "ordinary object string keys enumerate array indices first in numeric order, then other keys in insertion order",
         "cache synchronous iterator next method once per for-of iterator",
         "iterator done conversion through shared JavaScript truthiness including NaN and BigInt zero",
-        "Array.isArray builtin metadata and intrinsic Array.prototype identity",
+        "Array.isArray builtin metadata and intrinsic Array.prototype and constructor identity",
         "Set.difference with Set-like protocol, receiver snapshots and size-based paths",
         "Array.indexOf and lastIndexOf with dense fast paths, generic inherited properties and ordered conversions",
         "Set.intersection with set-like protocol, smaller-side iteration and direct iterators",

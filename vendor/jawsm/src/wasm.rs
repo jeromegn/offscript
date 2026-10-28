@@ -816,9 +816,6 @@ pub fn generate_module() -> WatModule {
                 value: values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(object, data!("constructor"),
-                fs_constructible_property(create_property_function(global_scope as Scope, Array_constructor, null)));
-
             // let length_getter: Function = new_function(global_scope as Scope, Array_length, null);
             // let length_setter: Function = new_function(global_scope as Scope, Array_set_length, null);
             // set_property(object, data!("length"),
@@ -863,6 +860,12 @@ pub fn generate_module() -> WatModule {
 
         fn setup_array_constructor(constructor: Function) {
             set_property(constructor, data!("prototype"), create_bare_property(global_array_prototype));
+            // Arrays inherit their constructor from Array.prototype. Install
+            // the actual global constructor so array literals, rest arrays,
+            // and Array() results all expose the same function identity.
+            set_property(global_array_prototype as Object, data!("constructor"), Property {
+                value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("from"),
                 create_property_function(global_scope as Scope, Array_from, null));

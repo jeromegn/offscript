@@ -15283,7 +15283,7 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 4,
-    "introducing_commit": null,
+    "introducing_commit": "d2203517820eaf823e91a52007ca39d6abac8d77",
     "source_commit": "03f378bc1f80b6603caf2fe86c6c6d847cf3911b"
   },
   {
@@ -15316,6 +15316,64 @@
       "unsupported-compiler": 2
     },
     "files_all_variants_pass": 10,
+    "introducing_commit": "d2203517820eaf823e91a52007ca39d6abac8d77",
+    "source_commit": "d2203517820eaf823e91a52007ca39d6abac8d77"
+  },
+  {
+    "id": "c246662f6239b7726a5ac79958431f948139444bb43a34ce4dba5998c45ccb6a",
+    "label": "Array constructor identity baseline",
+    "reference_only": false,
+    "source_revision": "d2203517820eaf823e91a52007ca39d6abac8d77",
+    "recorded_utc": "2026-10-28T01:08:34.248164+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "feff19cdd56eab88d7b79036a26be5387d6c3b49f765f52c1a5252f9e5ec316f",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-identity-before",
+    "binary_sha256": "b6964b66c88f6450756d642c6efa5d4bb73b7d8b573da4d84b95335adec38d10",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "runtime-failure": 4
+    },
+    "positive": {
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "d2203517820eaf823e91a52007ca39d6abac8d77"
+  },
+  {
+    "id": "ba29220207065397707adcf228296926bee30533dc8323a1fba4e5d9beac9f53",
+    "label": "Array constructor identity",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T01:08:36.255149+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "feff19cdd56eab88d7b79036a26be5387d6c3b49f765f52c1a5252f9e5ec316f",
+      "adapter": "a798defc36ae316503be88ed779e4656e960895389c0c7f3e54a66ac22175714",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-identity-after",
+    "binary_sha256": "b7d23b61756ad80923a7445b6c6f8f3fe6ec511463013352ac5424feb212b15b",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
     "introducing_commit": null,
     "source_commit": null
   }
