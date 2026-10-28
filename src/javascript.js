@@ -33,8 +33,7 @@ var Date = (function () {
     // TimeClip returns mathematical zero as +0, including negative fractions.
     return timestamp === 0 ? 0 : timestamp;
   }
-  function dateField(receiver, field) {
-    var time = thisTimeValue(receiver);
+  function timeField(time, field) {
     if (time !== time) return NaN;
     var day = floor(time / 86400000), within = time - day * 86400000;
     if (field === 4) return floor(within / 3600000);
@@ -58,6 +57,35 @@ var Date = (function () {
     if (field === 0) return year;
     if (field === 1) return month - 1;
     return date;
+  }
+  function dateField(receiver, field) {
+    return timeField(thisTimeValue(receiver), field);
+  }
+  function toIntegerOrInfinity(number) {
+    if (number !== number || number === Infinity || number === -Infinity || number === 0) return number;
+    return number < 0 ? -floor(-number) : floor(number);
+  }
+  function makeDateFromParts(year, month, date, timeWithinDay) {
+    var y = toIntegerOrInfinity(year), m = toIntegerOrInfinity(month), dt = toIntegerOrInfinity(date);
+    if (y !== y || m !== m || dt !== dt || y === Infinity || y === -Infinity ||
+        m === Infinity || m === -Infinity || dt === Infinity || dt === -Infinity) return NaN;
+    var monthCarry = floor(m / 12);
+    y += monthCarry;
+    m = m % 12;
+    if (m < 0) m += 12;
+    var days = 365 * (y - 1970);
+    days = days + floor((y - 1969) / 4);
+    days = days - floor((y - 1901) / 100);
+    days = days + floor((y - 1601) / 400);
+    var leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    var monthOffset = m === 0 ? 0 : m === 1 ? 31 : m === 2 ? 59 : m === 3 ? 90 :
+      m === 4 ? 120 : m === 5 ? 151 : m === 6 ? 181 : m === 7 ? 212 :
+      m === 8 ? 243 : m === 9 ? 273 : m === 10 ? 304 : 334;
+    if (leap && m > 1) monthOffset++;
+    var dayNumber = days + monthOffset;
+    dayNumber = dayNumber + dt;
+    dayNumber = dayNumber - 1;
+    return timeClip(dayNumber * 86400000 + timeWithinDay);
   }
   var weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   var monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -172,6 +200,26 @@ var Date = (function () {
     updateDateRecord(receiver, timestamp);
     return timestamp;
   }}).setTime;
+  function setFullYearValue(receiver, yearArg, monthArg, dateArg, argumentCount) {
+    var time = thisTimeValue(receiver);
+    // Full-year setters recover invalid Dates from the epoch-time defaults.
+    var base = time !== time ? 0 : time;
+    var year = +yearArg;
+    var month = argumentCount < 2 ? timeField(base, 1) : +monthArg;
+    var date = argumentCount < 3 ? timeField(base, 2) : +dateArg;
+    var timeWithinDay = base - floor(base / 86400000) * 86400000;
+    var clipped = makeDateFromParts(year, month, date, timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }
+  var setFullYearMethod = ({setFullYear(year, month, date) {
+    'use strict';
+    return setFullYearValue(this, year, month, date, arguments.length);
+  }}).setFullYear;
+  var setUTCFullYearMethod = ({setUTCFullYear(year, month, date) {
+    'use strict';
+    return setFullYearValue(this, year, month, date, arguments.length);
+  }}).setUTCFullYear;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -249,6 +297,8 @@ var Date = (function () {
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setTime', {value: setTimeMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setFullYear', {value: setFullYearMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setUTCFullYear', {value: setUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});

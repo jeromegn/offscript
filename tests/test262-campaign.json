@@ -215,7 +215,8 @@
         "String.fromCharCode builtin metadata, constructor rejection and empty result reuse",
         "String.indexOf native UTF-16 search, ordered conversion and builtin metadata",
         "BigInt abstract equality with exact Number comparisons and non-throwing StringToBigInt conversion",
-        "BigInt/string relational comparison with non-throwing StringToBigInt and unordered invalid strings"
+        "BigInt/string relational comparison with non-throwing StringToBigInt and unordered invalid strings",
+        "Date.prototype setFullYear and setUTCFullYear with ordered optional coercion, invalid-date recovery and calendar normalization"
       ],
       "remaining": [
         "ordinary property descriptor correctness for builtin metadata",

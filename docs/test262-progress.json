@@ -18953,7 +18953,7 @@
       "runtime-failure": 12
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "9b10a59174b5e101835c3f91f132d95729ed25d8",
     "source_commit": "1eab0cdf289d06a9e3458e0d265378de078310fa"
   },
   {
@@ -18982,6 +18982,66 @@
       "pass": 16
     },
     "files_all_variants_pass": 8,
+    "introducing_commit": "9b10a59174b5e101835c3f91f132d95729ed25d8",
+    "source_commit": "9b10a59174b5e101835c3f91f132d95729ed25d8"
+  },
+  {
+    "id": "1bba83c63ecaf372dce78ddc68b34984b4ca0c5608358c7af3d810aa96796775",
+    "label": "Date full-year setters baseline",
+    "reference_only": false,
+    "source_revision": "9b10a59174b5e101835c3f91f132d95729ed25d8",
+    "recorded_utc": "2026-10-28T07:38:31.380287+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f02075135607b6070a1dbd5d6183d093d8b518f4a3deb513123ead8f0d4d22c5",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-full-year-9b-before",
+    "binary_sha256": "8edcd5a9f5906211c780b5a09e0663abb3a7ec2063f0f7e3d4fdb55546cf0ff5",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 52,
+    "statuses": {
+      "pass": 2,
+      "runtime-failure": 50
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 50
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "9b10a59174b5e101835c3f91f132d95729ed25d8"
+  },
+  {
+    "id": "eaf0be05538e0cc076d4e0f4633a0886c63005c5833ab5219d667c0ce74bd4b1",
+    "label": "Date full-year setters",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T07:38:31.418817+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f02075135607b6070a1dbd5d6183d093d8b518f4a3deb513123ead8f0d4d22c5",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-full-year-9b-after",
+    "binary_sha256": "c3d5853792715aa7c951fbca0e62cc57bd595268c0a3058fa63f10e15f62277e",
+    "result_integrity": "sha256",
+    "files": 26,
+    "variants": 52,
+    "statuses": {
+      "pass": 52
+    },
+    "positive": {
+      "pass": 52
+    },
+    "files_all_variants_pass": 26,
     "introducing_commit": null,
     "source_commit": null
   }
