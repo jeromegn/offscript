@@ -17217,6 +17217,68 @@
         "pass": 2
       },
       "files_all_variants_pass": 1
+    },
+    {
+      "id": "7ed17268badd943fb9c852cb6eef7c8308a1b2428fd916957ca602f85610560c",
+      "label": "String.prototype.toLowerCase baseline",
+      "reference_only": false,
+      "source_revision": "951341d74ebc28b2177afc9d4b03be78fddf86a8",
+      "recorded_utc": "2026-10-28T06:42:08.190538+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "26e4446870ade8747e316c6f0b64ad1517dae14da1806d28a4c8e8074847c948",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-lowercase-951-before",
+      "binary_sha256": "817be118f933e3a6e584b1c08e92c1e3d3bfe1b3868072949d142665076c36c1",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "runtime-failure": 24,
+        "unsupported-compiler": 2,
+        "pass": 6
+      },
+      "positive": {
+        "pass": 6,
+        "runtime-failure": 24,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 3
+    },
+    {
+      "id": "3c28041cc0064fff0c5b26b8a61c122047fdbab4ffb452d7de01cac584549b38",
+      "label": "Unicode default lowercase and Final_Sigma",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-28T06:42:11.016799+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "26e4446870ade8747e316c6f0b64ad1517dae14da1806d28a4c8e8074847c948",
+        "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-lowercase-951-final-after",
+      "binary_sha256": "81caa11e1ed9c608f6e0f38a209a9356f53a2a4401a0675be4fc14fae61c7d6f",
+      "result_integrity": "sha256",
+      "files": 16,
+      "variants": 32,
+      "statuses": {
+        "pass": 28,
+        "runtime-failure": 2,
+        "unsupported-compiler": 2
+      },
+      "positive": {
+        "pass": 28,
+        "runtime-failure": 2,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 14
     }
   ]
 }

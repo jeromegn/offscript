@@ -87,6 +87,31 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.get $a1 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_uppercase_expansion_value f64.convert_i32_s call $new_number",
         ),
         (
+            "lowercase_scalar",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_lowercase_scalar f64.convert_i32_s call $new_number",
+        ),
+        (
+            "lowercase_expansion_length",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s call $fs_unicode_lowercase_expansion_length f64.convert_i32_s call $new_number",
+        ),
+        (
+            "lowercase_expansion_value",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.get $a1 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_lowercase_expansion_value f64.convert_i32_s call $new_number",
+        ),
+        (
+            "unicode_is_cased",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_is_cased call $new_boolean",
+        ),
+        (
+            "unicode_is_case_ignorable",
+            vec![T::Anyref],
+            "local.get $a0 call $ToNumber struct.get $Number $value i32.trunc_sat_f64_u call $fs_unicode_is_case_ignorable call $new_boolean",
+        ),
+        (
             "date_record_set",
             vec![T::Anyref, T::Anyref],
             "local.get $a0 ref.cast (ref $Object) local.get $a1 ref.cast (ref $Number) i32.const 1146243405 ref.null $Function struct.new $DateRecord struct.set $Object $value ref.null any",
