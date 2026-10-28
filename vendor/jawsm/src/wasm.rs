@@ -7937,56 +7937,41 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Error_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // TODO: here we should also handle a case when Error constructor is called without new
-            let message: anyref = null;
-            if len!(arguments) > 0 {
-                message = arguments[0];
-            }
-            // let new_instance: Object = create_object();
-            set_property_value(this, data!("message"), message);
-            set_property_value(this, data!("name"), new_static_string(data!("Error"), 5));
+            return fs_native_error(this, arguments, meta, fs_error_prototype as Object);
+        }
 
-            return this;
+        // InstallErrorCause is shared by Error and the NativeError
+        // constructors. HasProperty precedes Get, so inherited causes work
+        // and an explicitly present `cause: undefined` still creates a slot.
+        fn fs_install_error_cause(error: anyref, arguments: JSArgs, options_index: i32) {
+            if len!(arguments) <= options_index { return; }
+            let options: anyref = arguments[options_index];
+            if is_object(options) {
+                if fs_has_property_key(options, fs_error_cause_key as String) {
+                    let cause: anyref = get_property_value(options, data!("cause"));
+                    set_property(error, data!("cause"), Property {
+                        value: cause,
+                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                        key: 0
+                    });
+                }
+            }
         }
 
         fn ReferenceError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let message: anyref = null;
-            if len!(arguments) > 0 {
-                Error_constructor(scope, this, arguments, null);
-            }
-            set_property_value(this, data!("name"), new_static_string(data!("ReferenceError"), 14));
-
-            return this;
+            return fs_native_error(this, arguments, meta, fs_reference_error_prototype as Object);
         }
 
         fn TypeError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let message: anyref = null;
-            if len!(arguments) > 0 {
-                Error_constructor(scope, this, arguments, null);
-            }
-            set_property_value(this, data!("name"), new_static_string(data!("TypeError"), 9));
-
-            return this;
+            return fs_native_error(this, arguments, meta, fs_type_error_prototype as Object);
         }
 
         fn RangeError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let message: anyref = null;
-            if len!(arguments) > 0 {
-                Error_constructor(scope, this, arguments, null);
-            }
-            set_property_value(this, data!("name"), new_static_string(data!("RangeError"), 10));
-
-            return this;
+            return fs_native_error(this, arguments, meta, fs_range_error_prototype as Object);
         }
 
         fn SyntaxError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let message: anyref = null;
-            if len!(arguments) > 0 {
-                Error_constructor(scope, this, arguments, null);
-            }
-            set_property_value(this, data!("name"), new_static_string(data!("SyntaxError"), 11));
-
-            return this;
+            return fs_native_error(this, arguments, meta, fs_syntax_error_prototype as Object);
         }
 
         // NativeError constructors return a fresh intrinsic error object when
@@ -8011,6 +7996,7 @@ pub fn generate_module() -> WatModule {
                     });
                 }
             }
+            fs_install_error_cause(error, arguments, 1);
             return error;
         }
 
@@ -8046,19 +8032,8 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            // InstallErrorCause runs before GetIterator, and uses HasProperty so
-            // an explicitly present `cause: undefined` still creates the property.
-            if len!(arguments) > 2 {
-                let options: anyref = arguments[2];
-                if is_object(options) && fs_has_property_key(options, fs_error_cause_key as String) {
-                    let cause: anyref = get_property_value(options, data!("cause"));
-                    set_property(error, data!("cause"), Property {
-                        value: cause,
-                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
-                        key: 0
-                    });
-                }
-            }
+            // InstallErrorCause runs before GetIterator.
+            fs_install_error_cause(error, arguments, 2);
 
             let errors: anyref = first_argument_or_null(arguments);
             let iterator: anyref = get_iterator(errors);
@@ -17241,11 +17216,16 @@ pub fn generate_module() -> WatModule {
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
             let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
             boolean_constructor.builtin = 1;
-            let error_constructor: Function = new_function(global_scope as Scope, Error_constructor, null);
-            let reference_error_constructor: Function = new_function(global_scope as Scope, ReferenceError_constructor, null);
-            let type_error_constructor: Function = new_function(global_scope as Scope, TypeError_constructor, null);
-            let range_error_constructor: Function = new_function(global_scope as Scope, RangeError_constructor, null);
-            let syntax_error_constructor: Function = new_function(global_scope as Scope, SyntaxError_constructor, null);
+            let error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Error_constructor, null), data!("Error"), 1);
+            error_constructor.builtin = error_constructor.builtin & -3;
+            let reference_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, ReferenceError_constructor, null), data!("ReferenceError"), 1);
+            reference_error_constructor.builtin = reference_error_constructor.builtin & -3;
+            let type_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, TypeError_constructor, null), data!("TypeError"), 1);
+            type_error_constructor.builtin = type_error_constructor.builtin & -3;
+            let range_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, RangeError_constructor, null), data!("RangeError"), 1);
+            range_error_constructor.builtin = range_error_constructor.builtin & -3;
+            let syntax_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SyntaxError_constructor, null), data!("SyntaxError"), 1);
+            syntax_error_constructor.builtin = syntax_error_constructor.builtin & -3;
             let eval_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, EvalError_constructor, null), data!("EvalError"), 1);
             let uri_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, URIError_constructor, null), data!("URIError"), 1);
             let aggregate_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, AggregateError_constructor, null), data!("AggregateError"), 2);

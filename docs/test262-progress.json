@@ -17191,7 +17191,7 @@
       "runtime-failure": 28
     },
     "files_all_variants_pass": 2,
-    "introducing_commit": null,
+    "introducing_commit": "522f44e5eae0535c721cf01edf75a8b9bb138d9d",
     "source_commit": "7a4acd6e3e921e18550281b47f5c87e6a83a84ea"
   },
   {
@@ -17222,6 +17222,68 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 15,
+    "introducing_commit": "522f44e5eae0535c721cf01edf75a8b9bb138d9d",
+    "source_commit": "522f44e5eae0535c721cf01edf75a8b9bb138d9d"
+  },
+  {
+    "id": "851d7a26f7ea7dc35a4cfdd115bca5c209d5ee55a825b7458cb2315fe5ff8db0",
+    "label": "Error cause baseline",
+    "reference_only": false,
+    "source_revision": "522f44e5eae0535c721cf01edf75a8b9bb138d9d",
+    "recorded_utc": "2026-10-28T04:51:56.751647+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "57cbe523622c1f189c10ec4fd2d429cf066474d9d7089ec9804a73bf1d766881",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-error-cause-522-before",
+    "binary_sha256": "fa0b25ca6492fd73870abace635c6f4ce8b76fbe864c80532caf43b81b5529db",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "pass": 2,
+      "runtime-failure": 4
+    },
+    "positive": {
+      "pass": 2,
+      "runtime-failure": 4
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "522f44e5eae0535c721cf01edf75a8b9bb138d9d"
+  },
+  {
+    "id": "29699289b55a0f17bab537e872b477c99b2f2d3705a61035eb253fe8194142f6",
+    "label": "Error family cause and construction",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T04:51:59.348194+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "57cbe523622c1f189c10ec4fd2d429cf066474d9d7089ec9804a73bf1d766881",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-error-cause-522-final-after",
+    "binary_sha256": "6707a8be798268a1db71a712eb466c28275dbc7704cacb29d482dd64cd27d2a6",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "pass": 4,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 4,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 2,
     "introducing_commit": null,
     "source_commit": null
   }
