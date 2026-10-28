@@ -561,6 +561,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_uri_error_constructor: Nullable<Function> = null;
         static mut fs_error_constructor: Nullable<Function> = null;
         static mut fs_aggregate_error_constructor: Nullable<Function> = null;
+        static mut fs_suppressed_error_constructor: Nullable<Function> = null;
         static mut fs_error_prototype: Nullable<Object> = null;
         static mut fs_error_data_marker: Nullable<Object> = null;
         static mut fs_reference_error_prototype: Nullable<Object> = null;
@@ -570,6 +571,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_eval_error_prototype: Nullable<Object> = null;
         static mut fs_uri_error_prototype: Nullable<Object> = null;
         static mut fs_aggregate_error_prototype: Nullable<Object> = null;
+        static mut fs_suppressed_error_prototype: Nullable<Object> = null;
         // Reused by AggregateError's per-instance InstallErrorCause check.
         static mut fs_error_cause_key: Nullable<String> = null;
         static mut pollables: PollablesArray = [null; 2];
@@ -8608,6 +8610,45 @@ pub fn generate_module() -> WatModule {
             return error;
         }
 
+        // SuppressedError follows Error's callable and constructable behavior,
+        // while its receiver has the default prototype specific to this
+        // constructor. The construct path's receiver was created from
+        // newTarget.prototype exactly once by Reflect.construct / [[Construct]].
+        fn SuppressedError_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let error: anyref;
+            if is_new_target(meta) {
+                error = this;
+            } else {
+                let object: Object = create_object();
+                object.own_prototype = fs_suppressed_error_prototype as Object;
+                error = object;
+            }
+            if ref_test!(error, Object) { (error as Object).value = fs_error_data_marker as Object; }
+
+            if len!(arguments) > 2 {
+                let message: anyref = arguments[2];
+                if !ref_test!(message, null) {
+                    set_property(error, data!("message"), Property {
+                        value: ToString(message),
+                        flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                        key: 0
+                    });
+                }
+            }
+
+            set_property(error, data!("error"), Property {
+                value: first_argument_or_null(arguments),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            set_property(error, data!("suppressed"), Property {
+                value: second_argument_or_null(arguments),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            return error;
+        }
+
         fn Math_fround(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let number: Number = ToNumber(first_argument_or_null(arguments));
@@ -11931,7 +11972,8 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_syntax_error_constructor as Function ||
                 constructor == fs_eval_error_constructor as Function ||
                 constructor == fs_uri_error_constructor as Function ||
-                constructor == fs_aggregate_error_constructor as Function;
+                constructor == fs_aggregate_error_constructor as Function ||
+                constructor == fs_suppressed_error_constructor as Function;
         }
 
         fn fs_is_intrinsic_constructor(constructor: Function) -> i32 {
@@ -11978,6 +12020,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_eval_error_constructor as Function { return fs_eval_error_prototype; }
             if constructor == fs_uri_error_constructor as Function { return fs_uri_error_prototype; }
             if constructor == fs_aggregate_error_constructor as Function { return fs_aggregate_error_prototype; }
+            if constructor == fs_suppressed_error_constructor as Function { return fs_suppressed_error_prototype; }
             if constructor == fs_arraybuffer_constructor as Function { return global_arraybuffer_prototype; }
             if constructor == fs_dataview_constructor as Function { return global_dataview_prototype; }
             if constructor == fs_typedarray_constructor as Function { return global_typedarray_prototype; }
@@ -18254,12 +18297,15 @@ pub fn generate_module() -> WatModule {
             let eval_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, EvalError_constructor, null), data!("EvalError"), 1);
             let uri_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, URIError_constructor, null), data!("URIError"), 1);
             let aggregate_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, AggregateError_constructor, null), data!("AggregateError"), 2);
+            let suppressed_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SuppressedError_constructor, null), data!("SuppressedError"), 3);
             eval_error_constructor.builtin = eval_error_constructor.builtin & -3;
             uri_error_constructor.builtin = uri_error_constructor.builtin & -3;
             aggregate_error_constructor.builtin = aggregate_error_constructor.builtin & -3;
+            suppressed_error_constructor.builtin = suppressed_error_constructor.builtin & -3;
             eval_error_constructor.own_prototype = error_constructor;
             uri_error_constructor.own_prototype = error_constructor;
             aggregate_error_constructor.own_prototype = error_constructor;
+            suppressed_error_constructor.own_prototype = error_constructor;
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
@@ -18441,6 +18487,11 @@ pub fn generate_module() -> WatModule {
             set_property(aggregate_error_prototype, data!("name"), Property { value: new_static_string(data!("AggregateError"), 14), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(aggregate_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(aggregate_error_constructor, data!("prototype"), create_bare_property(aggregate_error_prototype));
+            let suppressed_error_prototype: Object = Object_create(global_scope as Scope, null, create_arguments_1(error_prototype), null) as Object;
+            set_property(suppressed_error_prototype, data!("constructor"), Property { value: suppressed_error_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(suppressed_error_prototype, data!("name"), Property { value: new_static_string(data!("SuppressedError"), 15), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(suppressed_error_prototype, data!("message"), Property { value: create_empty_string(), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(suppressed_error_constructor, data!("prototype"), create_bare_property(suppressed_error_prototype));
             fs_reference_error_constructor = reference_error_constructor;
             fs_type_error_constructor = type_error_constructor;
             fs_range_error_constructor = range_error_constructor;
@@ -18454,6 +18505,7 @@ pub fn generate_module() -> WatModule {
             fs_eval_error_prototype = eval_error_prototype;
             fs_uri_error_prototype = uri_error_prototype;
             fs_aggregate_error_prototype = aggregate_error_prototype;
+            fs_suppressed_error_prototype = suppressed_error_prototype;
             fs_error_prototype = error_prototype;
             fs_error_data_marker = create_object();
             set_property(error_constructor, data!("isError"), Property {
@@ -18462,6 +18514,7 @@ pub fn generate_module() -> WatModule {
             });
             fs_error_constructor = error_constructor;
             fs_aggregate_error_constructor = aggregate_error_constructor;
+            fs_suppressed_error_constructor = suppressed_error_constructor;
             fs_object_constructor = object_constructor;
             fs_array_constructor = array_constructor;
             fs_number_constructor = number_constructor;
@@ -18487,6 +18540,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("EvalError"), eval_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("URIError"), uri_error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("AggregateError"), aggregate_error_constructor, VARIABLE_CONST);
+            declare_variable(global_scope as Scope, data!("SuppressedError"), suppressed_error_constructor, VARIABLE_CONST);
             let escape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_escape, null), data!("escape"), 1);
             declare_variable(global_scope as Scope, data!("escape"), escape_function, VARIABLE_VAR);
             let unescape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_unescape, null), data!("unescape"), 1);

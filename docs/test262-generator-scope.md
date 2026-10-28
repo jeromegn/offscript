@@ -17,6 +17,11 @@ The fixed 559-variant Test262 sample at source revision
 `0ada75e`. All 559 individual statuses matched, so the sample does not measure
 the specific newly fixed loop case.
 
+An additional matched selection of five iterator and generator Test262 files
+(10 variants) had four passes, two runtime failures and four compiler-unsupported
+variants on both revisions, with no per-case changes. Those selected files also
+had identical Wasm sizes in the two runs.
+
 For each generated block-scope local, initial entry adds a local read and
 write. This is linear in the number of generated block scopes and adds no
 runtime allocation or host crossing. For local indices under 128, the two
