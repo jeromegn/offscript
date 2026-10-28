@@ -17675,7 +17675,7 @@
       "runtime-failure": 10
     },
     "files_all_variants_pass": 11,
-    "introducing_commit": null,
+    "introducing_commit": "653c85a96bdeee5d4352bda316ac381a3905de0f",
     "source_commit": "2aa848f1466e2729d56b7bc88bc7102076832fa5"
   },
   {
@@ -17694,6 +17694,64 @@
     },
     "report": "/data/ferro-array-with-2aa-after",
     "binary_sha256": "61ed69f3f93c73b9c3694cc8e083829d36f4cb64fa93ca8e5ace5db0a57ef5ea",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "pass": 32
+    },
+    "positive": {
+      "pass": 32
+    },
+    "files_all_variants_pass": 16,
+    "introducing_commit": "653c85a96bdeee5d4352bda316ac381a3905de0f",
+    "source_commit": "653c85a96bdeee5d4352bda316ac381a3905de0f"
+  },
+  {
+    "id": "502de6b8f63f6368cdb47f9cd3e631df24a0e4ba62bd0b805b3e308f890f4bad",
+    "label": "Date.UTC baseline",
+    "reference_only": false,
+    "source_revision": "653c85a96bdeee5d4352bda316ac381a3905de0f",
+    "recorded_utc": "2026-10-28T05:42:23.643616+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2f76c39d6966e7f85eddae0e60e42082027f7cc705121321ccf00a2112c6a439",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-utc-653-before",
+    "binary_sha256": "61ed69f3f93c73b9c3694cc8e083829d36f4cb64fa93ca8e5ace5db0a57ef5ea",
+    "result_integrity": "sha256",
+    "files": 16,
+    "variants": 32,
+    "statuses": {
+      "runtime-failure": 32
+    },
+    "positive": {
+      "runtime-failure": 32
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "653c85a96bdeee5d4352bda316ac381a3905de0f"
+  },
+  {
+    "id": "74556975ff25f33d7cfb28fda15fb1315f5d40a29b6866c7e82a7f63b16547a7",
+    "label": "Date.UTC calendar implementation",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T05:42:25.492559+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2f76c39d6966e7f85eddae0e60e42082027f7cc705121321ccf00a2112c6a439",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-utc-653-fixed-after",
+    "binary_sha256": "b1149f668b29cd8557d3a2f6f802d885a9386fc44e1720fe049f8b64fd7d81cb",
     "result_integrity": "sha256",
     "files": 16,
     "variants": 32,
