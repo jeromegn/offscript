@@ -948,7 +948,7 @@ def main():
     p.add_argument('--seed', default='ferroscript-test262-v1')
     p.add_argument('--path', action='append', default=[], help='exact test path or directory under test/; repeatable')
     p.add_argument('--jobs', type=int, default=4)
-    p.add_argument('--batch-size', type=int, default=1, help='experimental structured Ferro batch size (1 to 8)')
+    p.add_argument('--batch-size', type=int, default=1, help='experimental structured Ferro batch size (1 to 32)')
     p.add_argument('--timeout', type=float, default=20)
     p.add_argument('--wasmtime-cache', action='store_true',
                    help='enable the Linux Test262-only ephemeral per-run Wasmtime cache')
@@ -961,8 +961,8 @@ def main():
         p.error('shard count must be positive and index in [0, count)')
     if args.wasmtime_cache and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
         p.error('--wasmtime-cache requires a structured Ferro execution run')
-    if not 1 <= args.batch_size <= 8 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured')):
-        p.error('--batch-size must be 1 to 8 and batching requires a structured Ferro execution run')
+    if not 1 <= args.batch_size <= 32 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured')):
+        p.error('--batch-size must be 1 to 32 and batching requires a structured Ferro execution run')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():

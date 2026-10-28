@@ -299,7 +299,7 @@ scripts/cargo.sh test --profile test262 --lib \
 
 ## Experimental bounded Test262 batches
 
-The structured runner can now pass up to eight cases to one generated module
+The structured runner can now pass up to 32 cases to one generated module
 with `--batch-size 4`. It compiles that module once and selects each case in a
 fresh Store and instance, inside the normal structured exception boundary.
 The default remains one case. Parse-negative tests use the individual path;
@@ -332,3 +332,30 @@ python3 scripts/test262.py --output /data/test262-batched \
   --ferro /path/to/ferroscript --sample-per-group 1 --jobs 4 --timeout 90 \
   --wasmtime-cache --batch-size 4
 ```
+
+### Larger bundles
+
+Increasing the batch limit alone did not improve the mixed 559-variant sample.
+With four workers and an empty function cache, the existing four-case limit
+took 158.7 seconds and shared 263 cases. A limit of eight took 166.5 seconds,
+shared 191 cases, and retried 201. An experimental limit of 32 before the
+top-level `this` fix took 276.2 seconds, shared 23 cases, and retried 369.
+After that fix, the 32-case run took 249.4 seconds, shared 55 cases, and
+retried 337. Every variant had the same status as the individual baseline,
+and the 55 shared cases also matched in phase, error type and output. These
+runs used an 8 GiB no-swap cgroup; timings are single runs under each configuration.
+
+For a separate, deliberately selected set of 32 previously batchable positive
+variants, a single 32-case module took 8.24 seconds and peaked at 1,506,736
+KiB RSS in its compiler/executor process. Four separate groups of eight took
+about 20.4 seconds summed; the first group peaked at 933,028 KiB. Each case's
+phase, status, error type, and output matched its earlier result. These runs
+used one Wasmtime compilation thread and no incremental cache. They are a
+feasibility measurement on a favorable subset, not a suite-wide forecast.
+
+The experiment also found that a script-level `this` reference in a batch
+entry could fail Wasm compilation. The batch entry now receives the global
+receiver so ordinary and lexical `this` can be evaluated in the same context
+as a standalone script. A failed batch still falls back to individual cases;
+separating incompatible cases before shared compilation remains a major
+opportunity.

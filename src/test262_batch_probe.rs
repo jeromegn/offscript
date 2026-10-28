@@ -3,6 +3,22 @@
 
 use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
 
+#[test]
+fn batch_rejects_empty_or_oversized_requests() {
+    let requests: Vec<_> = (0..33)
+        .map(|_| super::Request {
+            source: String::new(),
+            harness: String::new(),
+            strict: false,
+            raw: false,
+        })
+        .collect();
+    assert!(super::compile_batch(&[]).is_err());
+    assert!(super::compile_batch(&requests).is_err());
+    assert!(super::execute_batch(&[], 0).is_err());
+    assert!(super::execute_batch(&[], 33).is_err());
+}
+
 fn case_entry(name: &str) -> WatFunction {
     let mut function = WatFunction::new(name);
     function.add_local_exact("$scope", T::r#ref("$Scope"));
@@ -136,7 +152,7 @@ fn generated_cases_share_compilation_but_not_runtime_state() {
 #[test]
 #[ignore = "generated-code compilation probe; run explicitly"]
 fn structured_batch_matches_individual_outcomes() {
-    let requests: Vec<super::Request> = [
+    let mut requests: Vec<super::Request> = [
         ("", "globalThis.marker = 1; print('first');"),
         (
             "",
@@ -145,6 +161,9 @@ fn structured_batch_matches_individual_outcomes() {
         ("throw new TypeError('harness');", "print('unreachable');"),
         ("", "throw new RangeError('runtime');"),
         ("function Test262Error() {}", "throw new Test262Error();"),
+        ("", "if (this !== globalThis) throw new Error('top-level this');"),
+        ("", "if ((() => this)() !== globalThis) throw new Error('arrow this');"),
+        ("", "class C { static f = () => this; } if (C.f() !== C) throw new Error('static arrow this');"),
     ]
     .into_iter()
     .map(|(harness, source)| super::Request {
@@ -154,11 +173,19 @@ fn structured_batch_matches_individual_outcomes() {
         raw: false,
     })
     .collect();
+    requests[5].strict = true;
+    requests[6].strict = true;
     let artifact = super::compile_batch(&requests).unwrap();
     let outcomes = super::execute_batch(&artifact.wasm, requests.len()).unwrap();
     for (index, (request, actual)) in requests.iter().zip(outcomes.iter()).enumerate() {
         let single = super::compile(request).unwrap().unwrap();
         let expected = super::execute(&single.wasm).unwrap();
+        if index >= 5 {
+            assert_eq!(
+                expected.status, "pass",
+                "individual case {index}: {expected:?}"
+            );
+        }
         assert_eq!(
             (
                 &actual.phase,
@@ -185,7 +212,10 @@ fn structured_batch_matches_individual_outcomes() {
         .is_err()
     );
     let large = super::Request {
-        source: format!("for (var i = 0; i < 1400; i++) print('{}');", "x".repeat(100)),
+        source: format!(
+            "for (var i = 0; i < 1400; i++) print('{}');",
+            "x".repeat(100)
+        ),
         harness: String::new(),
         strict: false,
         raw: false,

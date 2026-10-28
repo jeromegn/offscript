@@ -144,8 +144,8 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
 /// applies to the batch only; callers must retry its cases individually.
 pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
     anyhow::ensure!(
-        !requests.is_empty() && requests.len() <= 8,
-        "batch must contain 1 to 8 cases"
+        !requests.is_empty() && requests.len() <= 32,
+        "batch must contain 1 to 32 cases"
     );
     let sources: Vec<String> = requests
         .iter()
@@ -192,6 +192,7 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
                             }
                             let mut entry =
                                 tarnik_ast::WatFunction::new(&format!("fs_test_case_{case}"));
+                            entry.add_param("$this", &T::Anyref);
                             entry.add_local_exact("$scope", T::r#ref("$Scope"));
                             entry.add_instructions(vec![
                                 W::global_get("$global_scope"),
@@ -265,7 +266,13 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
                         W::global_get("$fs_test_case"),
                         W::i32_const(case as i32),
                         W::I32Eq,
-                        W::r#if(vec![W::call(format!("$fs_test_case_{case}"))], None),
+                        W::r#if(
+                            vec![
+                                W::global_get("$global_this"),
+                                W::call(format!("$fs_test_case_{case}")),
+                            ],
+                            None,
+                        ),
                     ]);
                 }
                 translator.module.globals.insert(
@@ -440,7 +447,7 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
 /// The caller must impose a process deadline and retry cases independently if
 /// the batch fails or times out. Every case gets a fresh store and instance.
 pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
-    anyhow::ensure!((1..=8).contains(&count), "batch must contain 1 to 8 cases");
+    anyhow::ensure!((1..=32).contains(&count), "batch must contain 1 to 32 cases");
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
