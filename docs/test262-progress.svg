@@ -3069,21 +3069,24 @@
 <path d="M 90 69030 V 69175 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="69179.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="69034.0" font-size="12" text-anchor="end">32</text>
-<circle cx="120.0" cy="69066.25" r="5" fill="#34d399"><title>Array.prototype.toSorted baseline: 24/32; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="69066.25" r="5" fill="#34d399"><title>Array.prototype.toSorted baseline: 24/32; introducing commit 0c068d74c7; measured checkpoint</title></circle>
 <text x="120.0" y="69054.25" font-size="13" text-anchor="middle">24</text>
 <text x="120.0" y="69200" font-size="12" text-anchor="middle">Array.prototype.toSorted baseline</text>
-<circle cx="1000.0" cy="69039.0625" r="5" fill="#34d399"><title>Array.prototype.toSorted stable copying: 30/32; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="560.0" cy="69039.0625" r="5" fill="#34d399"><title>Array.prototype.toSorted stable copying: 30/32; introducing commit 0c068d74c7; measured checkpoint</title></circle>
+<text x="560.0" y="69027.0625" font-size="13" text-anchor="middle">30</text>
+<text x="560.0" y="69200" font-size="12" text-anchor="middle">Array.prototype.toSorted stable copying</text>
+<circle cx="1000.0" cy="69039.0625" r="5" fill="#34d399"><title>toSorted comparator order correction: 30/32; introducing commit working tr; measured checkpoint</title></circle>
 <text x="1000.0" y="69027.0625" font-size="13" text-anchor="middle">30</text>
-<text x="1000.0" y="69200" font-size="12" text-anchor="middle">Array.prototype.toSorted stable copying</text>
-<polyline points="120.0,69066.25 1000.0,69039.0625" fill="none" stroke="#34d399" stroke-width="2"/>
+<text x="1000.0" y="69200" font-size="12" text-anchor="middle">toSorted comparator order correction</text>
+<polyline points="120.0,69066.25 560.0,69039.0625 1000.0,69039.0625" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="69265" font-size="16">16 variants · structured · timeout 20s</text>
 <path d="M 90 69290 V 69435 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="69439.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="69294.0" font-size="12" text-anchor="end">16</text>
-<circle cx="120.0" cy="69398.75" r="5" fill="#34d399"><title>Array.prototype.sort baseline: 4/16; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="69398.75" r="5" fill="#34d399"><title>Array.prototype.sort baseline: 4/16; introducing commit 0c068d74c7; measured checkpoint</title></circle>
 <text x="120.0" y="69386.75" font-size="13" text-anchor="middle">4</text>
 <text x="120.0" y="69460" font-size="12" text-anchor="middle">Array.prototype.sort baseline</text>
-<circle cx="1000.0" cy="69344.375" r="5" fill="#34d399"><title>Array.prototype.sort shared merge fix: 10/16; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="69344.375" r="5" fill="#34d399"><title>Array.prototype.sort shared merge fix: 10/16; introducing commit 0c068d74c7; measured checkpoint</title></circle>
 <text x="1000.0" y="69332.375" font-size="13" text-anchor="middle">10</text>
 <text x="1000.0" y="69460" font-size="12" text-anchor="middle">Array.prototype.sort shared merge fix</text>
 <polyline points="120.0,69398.75 1000.0,69344.375" fill="none" stroke="#34d399" stroke-width="2"/>

@@ -13,6 +13,18 @@ fn to_sorted_uses_stable_merge_sort_for_larger_inputs() {
       check(descriptor.writable && !descriptor.enumerable && descriptor.configurable, 'method descriptor');
       check(throwsTypeError(function () { new method(); }), 'constructor rejection');
 
+      // IsCallable(compareFn) is checked before ToObject and LengthOfArrayLike.
+      var lengthReadsBeforeInvalidComparator = 0;
+      var lengthMustNotBeRead = {get length() {
+        lengthReadsBeforeInvalidComparator++;
+        throw new Error('length read before comparator validation');
+      }};
+      check(throwsTypeError(function () { method.call(lengthMustNotBeRead, {}); }) &&
+        lengthReadsBeforeInvalidComparator === 0,
+        'non-callable comparator rejected before reading receiver length');
+      check(throwsTypeError(function () { method.call(null, {}); }),
+        'non-callable comparator on null receiver throws TypeError');
+
       // Exercise the merge-sort path, which starts at eight elements. Equal
       // comparator keys must retain their source order.
       var sourceValues = [
@@ -98,8 +110,8 @@ fn to_sorted_uses_stable_merge_sort_for_larger_inputs() {
         get length() { order += 'l'; return 1; },
         get 0() { order += 'g'; return 10; }
       };
-      check(throwsTypeError(function () { method.call(orderedReceiver, {}); }) && order === 'l',
-        'length read precedes comparator validation, which precedes indexed reads');
+      check(throwsTypeError(function () { method.call(orderedReceiver, {}); }) && order === '',
+        'comparator validation precedes length and indexed reads');
 
       // Sorting must not consult a mutable Array.prototype.slice after the
       // comparator starts running.

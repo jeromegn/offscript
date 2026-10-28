@@ -786,9 +786,9 @@
   Object.defineProperty(Array.prototype, "toSorted", {
     writable: true, configurable: true,
     value: ({ toSorted(compareFn) {
+      if (compareFn !== undefined) aCallable(compareFn);
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
-      if (compareFn !== undefined) aCallable(compareFn);
       var A = arrayFromConstructorAndList($Array, O, length);
       return sort(A, getSortCompare(compareFn));
     } }).toSorted
