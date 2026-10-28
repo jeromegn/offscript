@@ -11923,6 +11923,20 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        fn fs_define_class_field(target: anyref, name: anyref, value: anyref) {
+            if !fs_apply_property_descriptor(
+                target, name,
+                1, 1,
+                1, 1,
+                1, value,
+                1, 1,
+                0, null,
+                0, null,
+            ) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define class field")));
+            }
+        }
+
         fn fs_define_class_method_named(target: anyref, name: i32, callable: Function) {
             fs_define_class_method(target, offset_to_string(name), callable);
         }

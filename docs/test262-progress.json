@@ -19295,7 +19295,7 @@
       "runtime-failure": 44
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "79add6048a3507ce04cd3c8180c205b59b32f093",
     "source_commit": "cf6955df952bcb86c4d5264d25980a7a283a056c"
   },
   {
@@ -19324,6 +19324,68 @@
       "pass": 44
     },
     "files_all_variants_pass": 22,
+    "introducing_commit": "79add6048a3507ce04cd3c8180c205b59b32f093",
+    "source_commit": "79add6048a3507ce04cd3c8180c205b59b32f093"
+  },
+  {
+    "id": "60c4251ceac0f5ed6aebc01756f80b894db23d6bfb98d5178d1744386718daad",
+    "label": "Computed instance field names baseline",
+    "reference_only": false,
+    "source_revision": "79add6048a3507ce04cd3c8180c205b59b32f093",
+    "recorded_utc": "2026-10-28T08:13:23.301716+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2f126f8be9c9e8c5db81b297f1838c14276c1c90f9d0aa83f22b66d92d467d68",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-class-field-79-before",
+    "binary_sha256": "a76f0979ff22ba529b2d509bff4d740c91e7ac6b77b58e39bd044011c58c0e54",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "compiler-failure": 6,
+      "pass": 2
+    },
+    "positive": {
+      "compiler-failure": 6,
+      "pass": 2
+    },
+    "files_all_variants_pass": 1,
+    "introducing_commit": null,
+    "source_commit": "79add6048a3507ce04cd3c8180c205b59b32f093"
+  },
+  {
+    "id": "8bd9ddc0fa1f42808774b2a95ff7c2b09f976da2a4aa0a00815fdb52ae89fe2f",
+    "label": "Computed instance field names",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T08:13:23.337817+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "2f126f8be9c9e8c5db81b297f1838c14276c1c90f9d0aa83f22b66d92d467d68",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-class-field-79-after",
+    "binary_sha256": "0826b11343d742c820acd989b3b56e8606a851f5653b5a6c1fd24e1d13662eb4",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 6,
+      "runtime-failure": 2
+    },
+    "positive": {
+      "pass": 6,
+      "runtime-failure": 2
+    },
+    "files_all_variants_pass": 3,
     "introducing_commit": null,
     "source_commit": null
   }

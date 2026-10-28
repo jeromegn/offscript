@@ -379,6 +379,26 @@ impl WasmTranslator {
         self.function_stack.last_mut().unwrap()
     }
 
+    fn translate_expression_in_function(
+        &mut self,
+        function_name: &str,
+        expression: &Expression,
+    ) -> InstructionsList {
+        let function = self
+            .module
+            .get_function(function_name)
+            .expect("target function exists while translating its body")
+            .clone();
+        self.enter_function(function);
+        let instructions = self.translate_expression(expression, true);
+        let function = self.function_stack.pop().unwrap();
+        self.module
+            .get_function_mut(function_name)
+            .expect("target function still exists after translating its body")
+            .replace(function);
+        instructions
+    }
+
     fn enter_function(&mut self, function: WatFunction) {
         self.function_stack.push(function);
     }
@@ -2521,11 +2541,20 @@ impl WasmTranslator {
         // code regardless of the surrounding script's strictness.
         let enclosing_strict = self.strict;
         self.strict = true;
+        let has_computed_instance_field = elements.iter().any(|element| matches!(
+            element,
+            boa_ast::function::ClassElement::FieldDefinition(field)
+                if matches!(field.name(), PropertyName::Computed(_))
+        ));
+        let class_field_scope = has_computed_instance_field.then(|| self.current_function().add_local(
+            "$class-field-scope",
+            WasmType::Ref("$Scope".into(), Nullable::False),
+        ));
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
         let (mut constructor_instructions, constructor_function_name) = if let Some(constructor) =
             constructor
         {
-            let function_instructions =
+            let mut function_instructions =
                 self.translate_function_generic(name, constructor.parameters(), constructor.body());
 
             // At the moment `translate_function_generic` doesn't allow to easily get the last
@@ -2534,28 +2563,43 @@ impl WasmTranslator {
             // TODO: fix it, cause it will break when how functions are persisted changes
             //
             // TODO: implement error when using constructor without new()
-            (
-                function_instructions,
-                self.module.functions().last().unwrap().name.clone(),
-            )
+            let function_name = self.module.functions().last().unwrap().name.clone();
+            if let Some(scope) = &class_field_scope {
+                function_instructions[0] = W::local_get(scope);
+            }
+            (function_instructions, function_name)
         } else {
-            let function_instructions = self.translate_function_generic(
+            let mut function_instructions = self.translate_function_generic(
                 name,
                 &FormalParameterList::default(),
                 &FunctionBody::default(),
             );
-
+            let function_name = self
+                .module
+                .functions()
+                .iter()
+                .last()
+                .unwrap()
+                .name
+                .clone();
+            if let Some(scope) = &class_field_scope {
+                function_instructions[0] = W::local_get(scope);
+            }
             (
                 function_instructions,
-                self.module
-                    .functions()
-                    .iter_mut()
-                    .last()
-                    .unwrap()
-                    .name
-                    .clone(),
+                function_name,
             )
         };
+
+        if let Some(scope) = &class_field_scope {
+            let mut setup = vec![
+                W::local_get("$scope"),
+                W::call("$new_scope"),
+                W::local_set(scope),
+            ];
+            setup.append(&mut constructor_instructions);
+            constructor_instructions = setup;
+        }
 
         use boa_ast::function::ClassElement;
 
@@ -2702,7 +2746,7 @@ impl WasmTranslator {
             ]);
         }
 
-        for element in elements {
+        for (element_index, element) in elements.iter().enumerate() {
             match element {
                 ClassElement::MethodDefinition(class_method_definition) => {
                     let target_instruction = if class_method_definition.is_static() {
@@ -2814,7 +2858,7 @@ impl WasmTranslator {
                 }
                 ClassElement::FieldDefinition(class_field_definition) => {
                     let assign = if let Some(expr) = class_field_definition.field() {
-                        self.translate_expression(expr, true)
+                        self.translate_expression_in_function(&constructor_function_name, expr)
                     } else {
                         vec![W::ref_null_any()]
                     };
@@ -2832,21 +2876,41 @@ impl WasmTranslator {
                             additional_constructor_instructions.append(&mut instructions);
                         }
                         PropertyName::Computed(expr) => {
+                            let scope = class_field_scope
+                                .as_ref()
+                                .expect("computed instance field has a field scope");
+                            let hidden_name = format!(
+                                "$__fs_class_field_{}_{}",
+                                constructor_function_name, element_index
+                            );
+                            let (name_offset, _) = self.insert_data_string(&hidden_name);
+                            // Computed field names run once during class
+                            // definition. Store the ToPropertyKey result in a
+                            // per-class scope captured by the constructor.
+                            constructor_instructions.extend(vec![
+                                W::local_get(scope),
+                                W::i32_const(name_offset),
+                                ..self.translate_expression(expr, true),
+                                W::call("$ToPropertyKey"),
+                                W::i32_const(VarType::Const.to_i32()),
+                                W::call("$declare_variable"),
+                            ]);
+
                             let mut instructions = vec![
                                 W::local_get("$this"),
-                                ..self.translate_expression(expr, true),
-                                W::call("$to_string"),
+                                W::local_get("$parentScope"),
+                                W::i32_const(name_offset),
+                                W::call("$get_variable"),
                                 ..assign,
-                                W::call("$set_property_value_str"),
+                                W::call("$fs_define_class_field"),
                             ];
-
                             additional_constructor_instructions.append(&mut instructions);
                         }
                     }
                 }
                 ClassElement::PrivateFieldDefinition(private_field_definition) => {
                     let assign = if let Some(expr) = private_field_definition.field() {
-                        self.translate_expression(expr, true)
+                        self.translate_expression_in_function(&constructor_function_name, expr)
                     } else {
                         vec![W::ref_null_any()]
                     };
@@ -3026,18 +3090,22 @@ impl WasmTranslator {
             }
         }
 
-        let constructor_function = self
-            .module
-            .get_function_mut(&constructor_function_name)
-            .unwrap();
-        if constructor.is_none() && super_ref.is_some() {
-            additional_constructor_instructions.extend([
-                W::local_get("$this"),
-                W::Return,
-            ]);
-            // The forwarding call and instance fields need the constructor's
-            // initialized scope and new.target local. Insert after the common
-            // function prologue and before statements/returns.
+        {
+            let constructor_function = self
+                .module
+                .get_function_mut(&constructor_function_name)
+                .unwrap();
+            if constructor.is_none() && super_ref.is_some() {
+                additional_constructor_instructions.extend([
+                    W::local_get("$this"),
+                    W::Return,
+                ]);
+            }
+            // Field initializers can read lexical variables, so every class's
+            // instance initializers run after the constructor has established
+            // its local scope. Base-class fields precede the constructor body;
+            // default derived constructors first forward through super(), then
+            // initialize their own fields before returning.
             let mut body = constructor_function.body.borrow_mut();
             let prologue_end = body
                 .iter()
@@ -3050,8 +3118,6 @@ impl WasmTranslator {
                 prologue_end..prologue_end,
                 additional_constructor_instructions,
             );
-        } else {
-            constructor_function.prepend_instructions(additional_constructor_instructions);
         }
 
         if let Some(name_offset) = class_name_binding {
