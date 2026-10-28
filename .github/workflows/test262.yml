@@ -148,6 +148,7 @@ jobs:
             target/test262-shard-${{ matrix.shard }}/results.jsonl
             target/test262-shard-${{ matrix.shard }}/selection.json
             target/test262-shard-${{ matrix.shard }}/runner.py
+            target/test262-shard-${{ matrix.shard }}/test262-bootstrap.js
             target/test262-shard-${{ matrix.shard }}/pin.json
             target/test262-shard-${{ matrix.shard }}/test262_groups.py
           if-no-files-found: warn

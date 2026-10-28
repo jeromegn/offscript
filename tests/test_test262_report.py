@@ -18,10 +18,102 @@ sys.path.insert(0, str(RUNNER_SCRIPT.parent))
 RUNNER_SPEC = importlib.util.spec_from_file_location('test262_runner', RUNNER_SCRIPT)
 test262_runner = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(test262_runner)
+PROGRESS_SCRIPT = SCRIPT.with_name('test262-progress.py')
+PROGRESS_SPEC = importlib.util.spec_from_file_location('test262_progress', PROGRESS_SCRIPT)
+test262_progress = importlib.util.module_from_spec(PROGRESS_SPEC)
+PROGRESS_SPEC.loader.exec_module(test262_progress)
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+class DetachHookAdapterTests(unittest.TestCase):
+    def test_actual_pinned_detach_helper_is_allowed_without_relaxing_test_source(self):
+        helper_path = Path(test262_runner.SUITE) / 'harness' / 'detachArrayBuffer.js'
+        if not helper_path.is_file():
+            self.skipTest('pinned Test262 suite is not extracted')
+        entry = {'flags': [], 'negative': None, 'includes': ['detachArrayBuffer.js']}
+        helper = helper_path.read_text()
+        self.assertIsNone(test262_runner.adapter_blocker(entry, '', helper, 'ferro', structured=True))
+        self.assertIn('aliases', test262_runner.adapter_blocker(
+            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', helper, 'ferro', structured=True))
+        self.assertIn('detach-key', test262_runner.adapter_blocker(
+            entry, '$262.detachArrayBuffer(buffer, key);', helper, 'ferro', structured=True))
+
+    def test_helper_is_detected_in_assembled_harness_before_later_includes(self):
+        helper_path = Path(test262_runner.SUITE) / 'harness' / 'detachArrayBuffer.js'
+        if not helper_path.is_file():
+            self.skipTest('pinned Test262 suite is not extracted')
+        with tempfile.TemporaryDirectory() as temporary:
+            harness_dir = Path(temporary) / 'harness'
+            harness_dir.mkdir()
+            (harness_dir / 'assert.js').write_text('/* assert */')
+            (harness_dir / 'sta.js').write_text('/* sta */')
+            (harness_dir / 'detachArrayBuffer.js').write_bytes(helper_path.read_bytes())
+            (harness_dir / 'later.js').write_text('/* later helper */')
+            entry = {'flags': [], 'negative': None,
+                     'includes': ['detachArrayBuffer.js', 'later.js']}
+            assembled = test262_runner.harness_source(Path(temporary), entry)
+            self.assertIn('/* later helper */', assembled)
+            self.assertIsNone(test262_runner.adapter_blocker(
+                entry, '', assembled, 'ferro', structured=True))
+
+    def test_pinned_helper_text_participates_in_adapter_hash(self):
+        source = RUNNER_SCRIPT.read_text()
+        changed = source.replace(
+            'No method available to detach an ArrayBuffer',
+            'No detach operation is available', 1)
+        self.assertNotEqual(test262_runner.adapter_hash(source),
+                            test262_runner.adapter_hash(changed))
+
+
+class ProgressBootstrapProvenanceTests(unittest.TestCase):
+    def test_corrupt_bootstrap_snapshot_is_rejected_but_legacy_report_is_allowed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            bootstrap = directory / 'test262-bootstrap.js'
+            bootstrap.write_bytes(b'corrupted bootstrap')
+            report = {
+                'settings': {'output': '/old/run'},
+                'hashes': {'/old/run/test262-bootstrap.js': digest(b'expected bootstrap')},
+                'adapter_bootstrap_sha256': digest(b'expected bootstrap'),
+            }
+            with self.assertRaisesRegex(ValueError, 'changed report input'):
+                test262_progress.verify_adapter_bootstrap(report, directory)
+            test262_progress.verify_adapter_bootstrap({'hashes': {}}, directory)
+
+    def test_only_unkeyed_detachment_hook_is_supported(self):
+        entry = {'flags': [], 'negative': None}
+        self.assertIsNone(test262_runner.adapter_blocker(
+            entry, '$262.detachArrayBuffer(buffer);', '', 'ferro', structured=True))
+        self.assertIn('detach-key', test262_runner.adapter_blocker(
+            entry, '$262.detachArrayBuffer(buffer, key);', '', 'ferro', structured=True))
+        self.assertIn('aliases', test262_runner.adapter_blocker(
+            entry, 'let detach = $262.detachArrayBuffer; detach(buffer, key);', '', 'ferro', structured=True))
+        self.assertIn('complex', test262_runner.adapter_blocker(
+            entry, '$262.detachArrayBuffer(getBuffer());', '', 'ferro', structured=True))
+
+    def test_reuse_rejects_an_old_bootstrap_even_when_its_snapshot_hash_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            previous = Path(temporary)
+            runner = RUNNER_SCRIPT.read_bytes()
+            old_bootstrap = RUNNER_SCRIPT.with_name('test262-bootstrap.js').read_bytes() + b'\n// old semantics\n'
+            (previous / 'runner.py').write_bytes(runner)
+            (previous / 'test262-bootstrap.js').write_bytes(old_bootstrap)
+            settings = {'output': str(previous), 'timeout': 90, 'adapter': 'structured'}
+            report = {
+                'settings': settings,
+                'hashes': {
+                    str(previous / 'runner.py'): digest(runner),
+                    str(previous / 'test262-bootstrap.js'): digest(old_bootstrap),
+                },
+                'adapter_sha256': test262_runner.adapter_hash(runner.decode(), old_bootstrap),
+            }
+            (previous / 'report.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'different adapter implementation'):
+                list(test262_runner.iter_reuse_results(
+                    previous, [], [], {}, 90, {}, adapter='structured', current_harness={}))
 
 
 class ReportFixture:
@@ -101,6 +193,7 @@ class ReportFixture:
         hashes = {}
         for name, content in [
             ('runner.py', b'runner-v1'),
+            ('test262-bootstrap.js', b'bootstrap-v1'),
             ('pin.json', json.dumps(self.pin, sort_keys=True).encode() + b'\n'),
             ('test262_groups.py', b'groups-v1'),
             ('inventory.jsonl', b'{"path":"sample"}\n'),
@@ -114,6 +207,7 @@ class ReportFixture:
             'settings': settings,
             'hashes': hashes,
             'adapter_sha256': self.adapter,
+            'adapter_bootstrap_sha256': digest(b'bootstrap-v1'),
             'harness_hashes': self.harness,
             'selected_files': len(self.entries),
             'selected_variants_per_engine': len(self.entries),
@@ -141,6 +235,7 @@ class ReportFixture:
         hashes = {}
         for name, content in [
             ('runner.py', b'runner-v1'),
+            ('test262-bootstrap.js', b'bootstrap-v1'),
             ('pin.json', json.dumps(self.pin, sort_keys=True).encode() + b'\n'),
             ('test262_groups.py', b'groups-v1'),
             ('selection.json', json.dumps(selection, sort_keys=True).encode() + b'\n'),
@@ -170,6 +265,7 @@ class ReportFixture:
             },
             'hashes': hashes,
             'adapter_sha256': self.adapter,
+            'adapter_bootstrap_sha256': digest(b'bootstrap-v1'),
             'harness_hashes': self.harness,
             'selected_files': len(selection),
             'selected_variants_per_engine': len(rows),
@@ -241,6 +337,7 @@ class PreparedManifestTests(unittest.TestCase):
         groups_path = RUNNER_SCRIPT.with_name('test262_groups.py')
         snapshots = {
             'runner.py': RUNNER_SCRIPT.read_bytes(),
+            'test262-bootstrap.js': RUNNER_SCRIPT.with_name('test262-bootstrap.js').read_bytes(),
             'pin.json': test262_runner.PIN_PATH.read_bytes(),
             'test262_groups.py': groups_path.read_bytes(),
             'inventory.jsonl': b'{"path":"language/example.js"}\n',
@@ -265,7 +362,9 @@ class PreparedManifestTests(unittest.TestCase):
         }
         report = {
             'complete': True, 'pin': test262_runner.PIN, 'settings': settings,
-            'hashes': hashes, 'adapter_sha256': test262_runner.adapter_hash(RUNNER_SCRIPT.read_text()),
+            'hashes': hashes, 'adapter_sha256': test262_runner.adapter_hash(
+                RUNNER_SCRIPT.read_text(), snapshots['test262-bootstrap.js']),
+            'adapter_bootstrap_sha256': digest(snapshots['test262-bootstrap.js']),
             'inventory_files': 1, 'inventory_scopes': {'core': 1},
             'inventory_metadata_errors': [], 'selected_files': 1,
             'selected_variants_per_engine': 1,
@@ -287,6 +386,14 @@ class PreparedManifestTests(unittest.TestCase):
             args = type('Args', (), settings)()
             (Path(temporary) / 'inventory.jsonl').write_text('corrupt')
             with self.assertRaisesRegex(ValueError, 'inventory.jsonl checksum mismatch'):
+                test262_runner.load_prepared_manifest(temporary, args)
+
+    def test_prepared_manifest_rejects_changed_bootstrap_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            settings = self.make_manifest(temporary)
+            (Path(temporary) / 'test262-bootstrap.js').write_bytes(b'old bootstrap')
+            args = type('Args', (), settings)()
+            with self.assertRaisesRegex(ValueError, 'test262-bootstrap.js checksum mismatch'):
                 test262_runner.load_prepared_manifest(temporary, args)
         with tempfile.TemporaryDirectory() as temporary:
             settings = self.make_manifest(temporary)
@@ -317,6 +424,15 @@ class PreparedManifestTests(unittest.TestCase):
 
 
 class Test262ReportIntegrityTests(unittest.TestCase):
+    def test_changed_shard_bootstrap_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = ReportFixture(temporary)
+            (fixture.shard_dirs[0] / 'test262-bootstrap.js').write_bytes(b'changed bootstrap')
+            report, _ = fixture.aggregate()
+            self.assertFalse(report['complete'])
+            self.assertEqual(report['missing_shards'], [0])
+            self.assertTrue(any('test262-bootstrap.js checksum mismatch' in error for error in report['errors']))
+
     def test_corrupt_completed_results_are_rejected_as_a_missing_shard(self):
         with tempfile.TemporaryDirectory() as temporary:
             fixture = ReportFixture(temporary)
@@ -345,6 +461,7 @@ class Test262ReportIntegrityTests(unittest.TestCase):
         baseline = dict(base)
         self.assertTrue(test262_report.compare_reports(base, baseline)['comparable'])
         for field, changed in [('archive_sha256', 'archive-b'),
+                               ('adapter_bootstrap_sha256', 'bootstrap-b'),
                                ('harness_hashes', {'assert.js': 'harness-b'})]:
             current = dict(base)
             current[field] = changed

@@ -238,6 +238,7 @@ pub fn generate_module() -> WatModule {
             bytes: mut ArrayBufferBytes,
             max_byte_length: i32,
             resizable: i32,
+            detached: mut i32,
         }
         // Wasm GC canonicalizes structurally identical types. Bit 3 of the
         // shared flags field distinguishes DataView from byte-array records
@@ -4749,6 +4750,11 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer receiver required")));
         }
 
+        fn fs_arraybuffer_detach(record: ArrayBufferRecord) {
+            record.bytes = fs_empty_binary_bytes;
+            record.detached = 1;
+        }
+
         fn fs_arraybuffer_copy_index(value: anyref) -> i32 {
             if !ref_test!(value, Number) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer copy index must be a Number")));
@@ -4769,8 +4775,10 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer copy arguments required")));
             }
             let source: ArrayBufferRecord = fs_arraybuffer_record(arguments[0]);
+            if source.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let source_start: i32 = fs_arraybuffer_copy_index(arguments[1]);
             let target: ArrayBufferRecord = fs_arraybuffer_record(arguments[2]);
+            if target.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let target_start: i32 = fs_arraybuffer_copy_index(arguments[3]);
             let count: i32 = fs_arraybuffer_copy_index(arguments[4]);
             let source_bytes: ArrayBufferBytes = source.bytes;
@@ -4825,28 +4833,84 @@ pub fn generate_module() -> WatModule {
             let bytes: ArrayBufferBytes = [0; length];
             let result: Object = create_object();
             result.own_prototype = prototype;
-            result.value = ArrayBufferRecord { bytes: bytes, max_byte_length: maximum, resizable: resizable };
+            result.value = ArrayBufferRecord { bytes: bytes, max_byte_length: maximum, resizable: resizable, detached: 0 };
             return result;
         }
 
         fn ArrayBuffer_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(this).bytes;
+            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            if record.detached != 0 { return new_number(0 as f64); }
+            let bytes: ArrayBufferBytes = record.bytes;
             return new_number(len!(bytes) as f64);
         }
         fn ArrayBuffer_maxByteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_number(fs_arraybuffer_record(this).max_byte_length as f64);
+            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            if record.detached != 0 { return new_number(0 as f64); }
+            let bytes: ArrayBufferBytes = record.bytes;
+            if record.resizable == 0 { return new_number(len!(bytes) as f64); }
+            return new_number(record.max_byte_length as f64);
         }
         fn ArrayBuffer_resizable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return new_boolean(fs_arraybuffer_record(this).resizable);
         }
+        fn ArrayBuffer_detached(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_arraybuffer_record(this).detached);
+        }
+        fn fs_arraybuffer_copy_and_detach(this: anyref, new_length_argument: anyref, preserve_resizability: i32) -> Object {
+            let source: ArrayBufferRecord = fs_arraybuffer_record(this);
+            let new_length: i32 = 0;
+            if ref_test!(new_length_argument, null) {
+                if source.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+                let current_bytes: ArrayBufferBytes = source.bytes;
+                new_length = len!(current_bytes);
+            } else {
+                new_length = fs_binary_to_index(new_length_argument);
+            }
+            // ToIndex can run user code, including a nested transfer.
+            if source.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+            let keep_resizable: i32 = preserve_resizability != 0 && source.resizable != 0;
+            let max_byte_length: i32 = new_length;
+            if keep_resizable { max_byte_length = source.max_byte_length; }
+            if new_length > max_byte_length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum byte length exceeded"))); }
+            let source_bytes: ArrayBufferBytes = source.bytes;
+            let source_length: i32 = len!(source_bytes);
+            let copy_length: i32 = source_length;
+            if new_length < copy_length { copy_length = new_length; }
+            let target_bytes: ArrayBufferBytes = fs_empty_binary_bytes;
+            if new_length == source_length {
+                // The source is detached immediately below, so an exact-size
+                // transfer can move the backing array without copying it.
+                target_bytes = source_bytes;
+            } else if new_length != 0 {
+                target_bytes = [0; new_length];
+                if copy_length != 0 { array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, 0, source_bytes, 0, copy_length); }
+            }
+            let target: Object = create_object();
+            target.own_prototype = global_arraybuffer_prototype;
+            target.value = ArrayBufferRecord { bytes: target_bytes, max_byte_length: max_byte_length, resizable: keep_resizable, detached: 0 };
+            fs_arraybuffer_detach(source);
+            return target;
+        }
+        fn ArrayBuffer_transfer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_arraybuffer_copy_and_detach(this, first_argument_or_null(arguments), 1);
+        }
+        fn ArrayBuffer_transfer_to_fixed_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_arraybuffer_copy_and_detach(this, first_argument_or_null(arguments), 0);
+        }
         fn ArrayBuffer_resize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            // Only resizable ArrayBuffers have [[ArrayBufferMaxByteLength]].
+            // Require that slot before the observable ToIndex conversion.
             if record.resizable == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Buffer is not resizable"))); }
             let new_length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             if new_length > record.max_byte_length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Maximum byte length exceeded"))); }
             // Allocation occurs only for an actual resize; views retain the
             // record and thus observe the new buffer without copying aliases.
@@ -4876,6 +4940,7 @@ pub fn generate_module() -> WatModule {
             let buffer: anyref = first_argument_or_null(arguments);
             let record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
             let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+            if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let current: ArrayBufferBytes = record.bytes;
             let length: i32 = len!(current);
             if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
@@ -4887,6 +4952,7 @@ pub fn generate_module() -> WatModule {
                     tracking = 0;
                     // Conversion can run user code that resizes the buffer.
                     current = record.bytes;
+                    if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
                     length = len!(current);
                     if offset > length || view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
                 }
@@ -4896,7 +4962,8 @@ pub fn generate_module() -> WatModule {
             result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
             return result;
         }
-        fn fs_dataview_length_for(view: DataViewRecord, bytes: ArrayBufferBytes) -> i32 {
+        fn fs_dataview_length_for(view: DataViewRecord, buffer: ArrayBufferRecord, bytes: ArrayBufferBytes) -> i32 {
+            if buffer.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let size: i32 = len!(bytes);
             if view.byte_offset > size { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
             if view.length_tracking & 1 != 0 { return size - view.byte_offset; }
@@ -4904,8 +4971,9 @@ pub fn generate_module() -> WatModule {
             return view.byte_length;
         }
         fn fs_dataview_length(view: DataViewRecord) -> i32 {
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            return fs_dataview_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            return fs_dataview_length_for(view, buffer, bytes);
         }
         fn DataView_buffer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -4926,8 +4994,9 @@ pub fn generate_module() -> WatModule {
             let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
             // Offset coercion can resize the backing buffer; fetch it only
             // afterwards, and use the same reference for bounds and the read.
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            if index >= fs_dataview_length_for(view, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            if index >= fs_dataview_length_for(view, buffer, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             return bytes[view.byte_offset + index] as i32;
         }
         fn DataView_getUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -4946,8 +5015,9 @@ pub fn generate_module() -> WatModule {
             let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
             let number: i32 = ToInt32(second_argument_or_null(arguments));
             // Value conversion may resize; retrieve storage after it completes.
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            if index >= fs_dataview_length_for(view, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            if index >= fs_dataview_length_for(view, buffer, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             bytes[view.byte_offset + index] = number;
             return null;
         }
@@ -4960,8 +5030,9 @@ pub fn generate_module() -> WatModule {
             let index: i32 = fs_binary_to_index(first_argument_or_null(arguments));
             let little: i32 = 0;
             if len!(arguments) > 1 { little = is_true(ToBoolean(arguments[1])); }
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            let available: i32 = fs_dataview_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let available: i32 = fs_dataview_length_for(view, buffer, bytes);
             if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let start: i32 = view.byte_offset + index;
             let result: i64 = 0 as i64;
@@ -4983,8 +5054,9 @@ pub fn generate_module() -> WatModule {
             fs_dataview_write_bits(view, index, width, little, number as i64);
         }
         fn fs_dataview_write_bits(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            let available: i32 = fs_dataview_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let available: i32 = fs_dataview_length_for(view, buffer, bytes);
             if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let start: i32 = view.byte_offset + index;
             let i: i32 = 0;
@@ -5233,7 +5305,8 @@ pub fn generate_module() -> WatModule {
         }
         // Returns -1 when the view is out of bounds. Tracking views become
         // valid again if the resizable buffer grows back.
-        fn fs_uint8array_length_for(view: Uint8ArrayRecord, bytes: ArrayBufferBytes) -> i32 {
+        fn fs_uint8array_length_for(view: Uint8ArrayRecord, buffer: ArrayBufferRecord, bytes: ArrayBufferBytes) -> i32 {
+            if buffer.detached != 0 { return -1; }
             let size: i32 = len!(bytes);
             if view.byte_offset > size { return -1; }
             let element_size: i32 = fs_uint8array_element_size(view);
@@ -5242,8 +5315,9 @@ pub fn generate_module() -> WatModule {
             return view.byte_length / element_size;
         }
         fn fs_uint8array_length(view: Uint8ArrayRecord) -> i32 {
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            return fs_uint8array_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            return fs_uint8array_length_for(view, buffer, bytes);
         }
         fn fs_uint8array_valid_index(view: Uint8ArrayRecord, index: i64) -> i32 {
             if index < (0 as i64) || index >= (2147483647 as i64) { return 0; }
@@ -5300,8 +5374,9 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_uint8array_get_index(view: Uint8ArrayRecord, index: f64) -> anyref {
             if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return null; }
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            let length: i32 = fs_uint8array_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let length: i32 = fs_uint8array_length_for(view, buffer, bytes);
             if index >= length as f64 { return null; }
             let element_size: i32 = fs_uint8array_element_size(view);
             let offset: i32 = view.byte_offset + (index as i32) * element_size;
@@ -5436,8 +5511,9 @@ pub fn generate_module() -> WatModule {
             if view.length_tracking & 768 != 0 {
                 let bigint_bits: i64 = fs_dataview_bigint_bits(value);
                 if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return; }
-                let bigint_bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-                let bigint_length: i32 = fs_uint8array_length_for(view, bigint_bytes);
+                let bigint_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                let bigint_bytes: ArrayBufferBytes = bigint_buffer.bytes;
+                let bigint_length: i32 = fs_uint8array_length_for(view, bigint_buffer, bigint_bytes);
                 if index < bigint_length as f64 {
                     let bigint_offset: i32 = view.byte_offset + (index as i32) * 8;
                     let bigint_byte: i32 = 0;
@@ -5448,15 +5524,17 @@ pub fn generate_module() -> WatModule {
             if view.length_tracking & 192 != 0 {
                 let number: f64 = ToNumber(value).value;
                 if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return; }
-                let float_bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-                let float_length: i32 = fs_uint8array_length_for(view, float_bytes);
+                let float_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                let float_bytes: ArrayBufferBytes = float_buffer.bytes;
+                let float_length: i32 = fs_uint8array_length_for(view, float_buffer, float_bytes);
                 if index < float_length as f64 { fs_typedarray_write_number(float_bytes, view.byte_offset + (index as i32) * fs_uint8array_element_size(view), view.length_tracking, number); }
                 return;
             }
             let converted: i32 = fs_bytearray_convert(value, view.length_tracking);
             if index < 0.0 || index >= 2147483647.0 || index != floor!(index) { return; }
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            let length: i32 = fs_uint8array_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let length: i32 = fs_uint8array_length_for(view, buffer, bytes);
             if index < length as f64 {
                 let element_size: i32 = fs_uint8array_element_size(view);
                 let offset: i32 = view.byte_offset + (index as i32) * element_size;
@@ -5464,11 +5542,13 @@ pub fn generate_module() -> WatModule {
             }
         }
         fn fs_typedarray_set_from_typedarray(target: Uint8ArrayRecord, target_offset: Number, source: Uint8ArrayRecord) {
-            let target_bytes: ArrayBufferBytes = fs_arraybuffer_record(target.buffer).bytes;
-            let target_length: i32 = fs_uint8array_length_for(target, target_bytes);
+            let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+            let target_bytes: ArrayBufferBytes = target_buffer.bytes;
+            let target_length: i32 = fs_uint8array_length_for(target, target_buffer, target_bytes);
             if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
-            let source_bytes: ArrayBufferBytes = fs_arraybuffer_record(source.buffer).bytes;
-            let source_length: i32 = fs_uint8array_length_for(source, source_bytes);
+            let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let source_bytes: ArrayBufferBytes = source_buffer.bytes;
+            let source_length: i32 = fs_uint8array_length_for(source, source_buffer, source_bytes);
             if source_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             if is_infinity(target_offset) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
             if target_offset.value + (source_length as f64) > target_length as f64 {
@@ -5514,8 +5594,9 @@ pub fn generate_module() -> WatModule {
             }
         }
         fn fs_typedarray_set_from_arraylike(target: Uint8ArrayRecord, target_offset: Number, source: anyref) {
-            let target_bytes: ArrayBufferBytes = fs_arraybuffer_record(target.buffer).bytes;
-            let target_length: i32 = fs_uint8array_length_for(target, target_bytes);
+            let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+            let target_bytes: ArrayBufferBytes = target_buffer.bytes;
+            let target_length: i32 = fs_uint8array_length_for(target, target_buffer, target_bytes);
             if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let source_object: anyref = ToObject(source);
             let source_length: Number = LengthOfArrayLike(source_object);
@@ -5549,7 +5630,7 @@ pub fn generate_module() -> WatModule {
             if length != 0 { bytes = [0; length]; }
             let buffer: Object = create_object();
             buffer.own_prototype = global_arraybuffer_prototype;
-            buffer.value = ArrayBufferRecord { bytes: bytes, max_byte_length: length, resizable: 0 };
+            buffer.value = ArrayBufferRecord { bytes: bytes, max_byte_length: length, resizable: 0, detached: 0 };
             return buffer;
         }
         fn fs_uint8array_wrap(buffer: Object, offset: i32, length: i32, tracking: i32, prototype: anyref) -> Object {
@@ -5638,8 +5719,9 @@ pub fn generate_module() -> WatModule {
             let prototype: anyref = fs_binary_prototype(meta, fallback);
             if fs_is_uint8array(source) {
                 let source_view: Uint8ArrayRecord = fs_uint8array_record(source);
-                let source_bytes: ArrayBufferBytes = fs_arraybuffer_record(source_view.buffer).bytes;
-                let count: i32 = fs_uint8array_length_for(source_view, source_bytes);
+                let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source_view.buffer);
+                let source_bytes: ArrayBufferBytes = source_buffer.bytes;
+                let count: i32 = fs_uint8array_length_for(source_view, source_buffer, source_bytes);
                 if count < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
                 let source_is_bigint: i32 = source_view.length_tracking & 768 != 0;
                 let target_is_bigint: i32 = kind & 768 != 0;
@@ -5678,6 +5760,7 @@ pub fn generate_module() -> WatModule {
                     if explicit { byte_length = fs_typedarray_byte_length(count, element_size); }
                     // Both coercions can resize the buffer, so obtain bytes after
                     // both conversions and validate against the same snapshot.
+                    if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
                     let bytes: ArrayBufferBytes = record.bytes;
                     let size: i32 = len!(bytes);
                     if offset > size { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
@@ -5894,7 +5977,7 @@ pub fn generate_module() -> WatModule {
             let destination: i32 = view.byte_offset + target * size;
             let byte_count: i32 = count * size;
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
-            if fs_uint8array_length_for(view, current_buffer.bytes) < 0 {
+            if fs_uint8array_length_for(view, current_buffer, current_buffer.bytes) < 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
             }
             let bytes: ArrayBufferBytes = current_buffer.bytes;
@@ -5947,7 +6030,7 @@ pub fn generate_module() -> WatModule {
             // Value and index coercions can resize the buffer. Revalidate only
             // after all conversions, then cap the original end at live length.
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
-            let current_length: i32 = fs_uint8array_length_for(view, current_buffer.bytes);
+            let current_length: i32 = fs_uint8array_length_for(view, current_buffer, current_buffer.bytes);
             if current_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let final_index: i32 = end_index;
             if final_index > current_length { final_index = current_length; }
@@ -6002,7 +6085,7 @@ pub fn generate_module() -> WatModule {
                 replacement = converted;
             }
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
-            let current_length: i32 = fs_uint8array_length_for(source, current_buffer.bytes);
+            let current_length: i32 = fs_uint8array_length_for(source, current_buffer, current_buffer.bytes);
             if actual_index < 0.0 || current_length < 0 || actual_index >= current_length as f64 {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid typed array index")));
             }
@@ -6122,8 +6205,9 @@ pub fn generate_module() -> WatModule {
             let iterator: Uint8ArrayIteratorRecord = state as Uint8ArrayIteratorRecord;
             if ref_test!(iterator.target, null) { return fs_iterator_result(null, 1); }
             let view: Uint8ArrayRecord = fs_uint8array_record(iterator.target as Object);
-            let bytes: ArrayBufferBytes = fs_arraybuffer_record(view.buffer).bytes;
-            let length: i32 = fs_uint8array_length_for(view, bytes);
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let length: i32 = fs_uint8array_length_for(view, buffer, bytes);
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
             let index: i32 = iterator.next_index;
             if index >= length {
@@ -6200,9 +6284,12 @@ pub fn generate_module() -> WatModule {
             set_property(arraybuffer, data!("prototype"), create_bare_property(arraybuffer_prototype));
             set_property(arraybuffer_prototype, data!("constructor"), Property { value: arraybuffer, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             fs_binary_getter(arraybuffer_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_byteLength, null), data!("get byteLength"), 0));
+            fs_binary_getter(arraybuffer_prototype, data!("detached"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_detached, null), data!("get detached"), 0));
             fs_binary_getter(arraybuffer_prototype, data!("maxByteLength"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_maxByteLength, null), data!("get maxByteLength"), 0));
             fs_binary_getter(arraybuffer_prototype, data!("resizable"), fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_resizable, null), data!("get resizable"), 0));
             set_property(arraybuffer_prototype, data!("resize"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_resize, null), data!("resize"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(arraybuffer_prototype, data!("transfer"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_transfer, null), data!("transfer"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(arraybuffer_prototype, data!("transferToFixedLength"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_transfer_to_fixed_length, null), data!("transferToFixedLength"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(arraybuffer, data!("isView"), Property { value: fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_isView, null), data!("isView"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property_sym(arraybuffer_prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("ArrayBuffer"), 11), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("ArrayBuffer"), arraybuffer, VARIABLE_VAR);

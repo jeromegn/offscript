@@ -34,16 +34,23 @@ KNOWN_FLAGS = {'onlyStrict', 'noStrict', 'module', 'raw', 'async', 'generated',
                'CanBlockIsFalse', 'CanBlockIsTrue', 'non-deterministic'}
 ASYNC_PASS = 'Test262:AsyncTestComplete'
 ASYNC_FAIL = 'Test262:AsyncTestFailure:'
-BOOTSTRAP = '''if (!Object.prototype.hasOwnProperty.call(globalThis, "print")) {
-  Object.defineProperty(globalThis, "print", {
-    value: function(value) { console.log(value); },
-    writable: true, configurable: true, enumerable: false
-  });
+BOOTSTRAP = Path(__file__).with_name('test262-bootstrap.js').read_text()
+PINNED_DETACH_ARRAY_BUFFER_HELPER = '''// Copyright (C) 2016 the V8 project authors.  All rights reserved.
+// This code is governed by the BSD license found in the LICENSE file.
+/*---
+description: |
+    A function used in the process of asserting correctness of TypedArray objects.
+
+    $262.detachArrayBuffer is defined by a host.
+defines: [$DETACHBUFFER]
+---*/
+
+function $DETACHBUFFER(buffer) {
+  if (!$262 || typeof $262.detachArrayBuffer !== "function") {
+    throw new Test262Error("No method available to detach an ArrayBuffer");
+  }
+  $262.detachArrayBuffer(buffer);
 }
-Object.defineProperty(globalThis, "$262", {
-  value: {global: globalThis},
-  writable: true, configurable: true, enumerable: false
-});
 '''
 
 
@@ -281,8 +288,32 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
     if 'raw' in flags and negative and not structured:
         return 'raw negative test requires structured phase observation without source injection'
     # Conservatively include helper dependencies and text in comments/strings.
-    # Do not install fake implementations of host hooks to manufacture passes.
-    hooks = set(re.findall(r'\$262\s*\.\s*(\w+)', source + '\n' + harness)) - {'global'}
+    # Only detachArrayBuffer without a key is implemented, using the guest's
+    # actual transfer primitive. Keyed detachment needs a real [[DetachKey]].
+    scanned_harness = harness
+    if 'detachArrayBuffer.js' in entry.get('includes', []):
+        # Includes are concatenated in metadata order with separator newlines,
+        # and the helper need not be the final include. Remove only one exact
+        # occurrence of the pinned helper bytes from the assembled harness.
+        # This still rejects modified or duplicated versions.
+        if scanned_harness.count(PINNED_DETACH_ARRAY_BUFFER_HELPER) != 1:
+            return 'pinned detachArrayBuffer.js helper differs from the supported helper'
+        # Trust only this exact pinned helper. Its prose and typeof capability
+        # guard contain property references that are not calls; test source is
+        # still scanned in full below.
+        scanned_harness = scanned_harness.replace(PINNED_DETACH_ARRAY_BUFFER_HELPER, '', 1)
+    combined = source + '\n' + scanned_harness
+    detach_reference = re.compile(r'\$262\s*\.\s*detachArrayBuffer')
+    for reference in detach_reference.finditer(combined):
+        suffix = combined[reference.end():].lstrip()
+        if not suffix.startswith('('):
+            return '$262.detachArrayBuffer aliases require a complete host adapter'
+        # Only admit a simple one-identifier argument. Balanced parsing of
+        # comments, strings and nested expressions is intentionally avoided;
+        # uncertain calls are blocked instead of silently ignoring a key.
+        if not re.match(r'\(\s*[A-Za-z_$][\w$]*\s*\)', suffix):
+            return 'keyed or complex $262.detachArrayBuffer requires ArrayBuffer detach-key support'
+    hooks = set(re.findall(r'\$262\s*\.\s*(\w+)', combined)) - {'global', 'detachArrayBuffer'}
     if hooks:
         return 'missing $262 host hooks: ' + ', '.join(sorted(hooks))
     if re.search(r'\$262\s*\[', source + '\n' + harness):
@@ -601,19 +632,24 @@ def summarize(rows):
     return accumulator.snapshot()
 
 
-def adapter_hash(source):
+def adapter_hash(source, bootstrap=None):
     """Allow scheduling/reporting edits without reusing results from changed semantics."""
     functions = {'digest', 'file_hash', 'harness_source', 'adapter_blocker', 'assemble',
                  'invoke', 'process_failure', 'classify_compile', 'classify_runtime',
                  'structured_outcome', 'classify_structured', 'execute'}
-    constants = {'BOOTSTRAP', 'ASYNC_PASS', 'ASYNC_FAIL'}
+    constants = {'BOOTSTRAP', 'PINNED_DETACH_ARRAY_BUFFER_HELPER', 'ASYNC_PASS', 'ASYNC_FAIL'}
     nodes = []
     for node in ast.parse(source).body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
             nodes.append(node)
         elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in constants for t in node.targets):
             nodes.append(node)
-    return digest('\n'.join(ast.dump(n, include_attributes=False) for n in nodes).encode())
+    serialized = '\n'.join(ast.dump(n, include_attributes=False) for n in nodes)
+    if bootstrap is None:
+        bootstrap = BOOTSTRAP
+    if isinstance(bootstrap, str):
+        bootstrap = bootstrap.encode()
+    return digest(serialized.encode() + b'\n' + bootstrap)
 
 
 def harness_hashes(suite, selected):
@@ -650,19 +686,25 @@ def load_prepared_manifest(directory, args):
         raise ValueError('prepared manifest must use structured Ferro inventory')
     if report.get('pin') != PIN:
         raise ValueError('prepared manifest Test262 pin mismatch')
-    for name in ('runner.py', 'pin.json', 'test262_groups.py', 'inventory.jsonl', 'selection.json'):
+    for name in ('runner.py', 'test262-bootstrap.js', 'pin.json', 'test262_groups.py', 'inventory.jsonl', 'selection.json'):
         path = directory / name
         if not path.is_file() or stream_file_hash(path) != prepared_snapshot_hash(report, name):
             raise ValueError(f'prepared manifest {name} checksum mismatch')
     if (directory / 'runner.py').read_bytes() != Path(__file__).read_bytes():
         raise ValueError('prepared manifest runner differs from current runner')
+    if (directory / 'test262-bootstrap.js').read_bytes() != Path(__file__).with_name('test262-bootstrap.js').read_bytes():
+        raise ValueError('prepared manifest bootstrap differs from current bootstrap')
     if (directory / 'pin.json').read_bytes() != PIN_PATH.read_bytes():
         raise ValueError('prepared manifest pin snapshot differs from current pin')
     groups_path = Path(__file__).with_name('test262_groups.py')
     if (directory / 'test262_groups.py').read_bytes() != groups_path.read_bytes():
         raise ValueError('prepared manifest grouping snapshot differs from current code')
-    if report.get('adapter_sha256') != adapter_hash(Path(__file__).read_text()):
+    manifest_adapter = adapter_hash((directory / 'runner.py').read_text(), (directory / 'test262-bootstrap.js').read_bytes())
+    if report.get('adapter_sha256') != manifest_adapter or manifest_adapter != adapter_hash(Path(__file__).read_text(), BOOTSTRAP):
         raise ValueError('prepared manifest adapter implementation differs from current runner')
+    bootstrap_digest = stream_file_hash(directory / 'test262-bootstrap.js')
+    if report.get('adapter_bootstrap_sha256') != bootstrap_digest:
+        raise ValueError('prepared manifest bootstrap provenance mismatch')
     for key, actual in (('scopes', args.scopes), ('sample_per_group', args.sample_per_group),
                         ('seed', args.seed), ('group', args.group), ('path', args.path),
                         ('jobs', args.jobs), ('timeout', args.timeout)):
@@ -739,8 +781,16 @@ def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, a
     snapshot = previous / 'runner.py'
     if file_hash(snapshot) != recorded_snapshot_hash(old, previous, 'runner.py'):
         raise ValueError('previous runner snapshot changed')
-    if adapter_hash(snapshot.read_text()) != adapter_hash(Path(__file__).read_text()):
+    bootstrap_snapshot = previous / 'test262-bootstrap.js'
+    if (not bootstrap_snapshot.is_file() or
+            file_hash(bootstrap_snapshot) != recorded_snapshot_hash(old, previous, 'test262-bootstrap.js')):
+        raise ValueError('previous bootstrap snapshot missing or changed')
+    old_adapter = adapter_hash(snapshot.read_text(), bootstrap_snapshot.read_bytes())
+    current_adapter = adapter_hash(Path(__file__).read_text(), BOOTSTRAP)
+    if old.get('adapter_sha256') != old_adapter or old_adapter != current_adapter:
         raise ValueError('cannot reuse results from a different adapter implementation')
+    if old.get('adapter_bootstrap_sha256') != file_hash(bootstrap_snapshot):
+        raise ValueError('previous bootstrap provenance mismatch')
     if old['pin'] != PIN or old['settings']['timeout'] != timeout:
         raise ValueError('cannot reuse different suite/timeout settings')
     if old['settings'].get('adapter', 'legacy') != adapter:
@@ -762,7 +812,7 @@ def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, a
         old_hash = snapshot_binary_hash(old['hashes'], old['settings'][engine])
         if stream_file_hash(binaries[engine]) != old_hash:
             raise ValueError('cannot reuse results from a different executable')
-    for filename in ('report.json', 'runner.py', 'results.jsonl'):
+    for filename in ('report.json', 'runner.py', 'test262-bootstrap.js', 'results.jsonl'):
         hashes[str(previous / filename)] = stream_file_hash(previous / filename)
     wanted = {(e['path'], mode, engine): e for e in selected for mode in e['variants'] for engine in engines}
     seen = set()
@@ -881,12 +931,15 @@ def main():
                 shutil.copyfile(manifest_inventory, out / 'inventory.jsonl')
     dump(out / 'selection.json', selected)
     (out / 'runner.py').write_bytes(Path(__file__).read_bytes())
+    bootstrap_path = Path(__file__).with_name('test262-bootstrap.js')
+    (out / 'test262-bootstrap.js').write_bytes(bootstrap_path.read_bytes())
     (out / 'pin.json').write_bytes(PIN_PATH.read_bytes())
     groups_path = Path(__file__).with_name('test262_groups.py')
     (out / groups_path.name).write_bytes(groups_path.read_bytes())
     inventory_path = out / 'inventory.jsonl'
     hashes = {str(PIN_PATH): file_hash(PIN_PATH), str(Path(__file__)): file_hash(__file__),
               str(out / 'runner.py'): file_hash(out / 'runner.py'), str(out / 'pin.json'): file_hash(out / 'pin.json'),
+              str(bootstrap_path): file_hash(bootstrap_path), str(out / 'test262-bootstrap.js'): file_hash(out / 'test262-bootstrap.js'),
               str(inventory_path): file_hash(inventory_path),
               str(out / 'selection.json'): file_hash(out / 'selection.json')}
     hashes[str(groups_path)] = file_hash(groups_path)
@@ -921,6 +974,7 @@ def main():
     reused_count = len(complete_keys)
     report = {'complete': False, 'pin': PIN, 'settings': json.loads(json.dumps(vars(args), default=str)),
               'started_unix': started, 'hashes': hashes, 'adapter_sha256': adapter_hash(Path(__file__).read_text()),
+              'adapter_bootstrap_sha256': file_hash(out / 'test262-bootstrap.js'),
               'reused_variants': reused_count,
               'reused_integrity': dict(reused_integrity),
               'harness_hashes': helpers,

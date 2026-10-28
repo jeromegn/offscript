@@ -51,6 +51,18 @@ fn arraybuffer_slice_copies_bytes_and_observes_species_and_conversion_order() {
       check(throws(function(){ArrayBuffer.prototype.slice.call({}, {valueOf:function(){startCoercions++;return 0;}});}, TypeError) &&
         startCoercions === 0, 'receiver brand check precedes endpoint conversion');
 
+      var detachedSource = new ArrayBuffer(2); detachedSource.transfer();
+      var detachedStartCoercions = 0;
+      check(throws(function(){ detachedSource.slice({valueOf:function(){detachedStartCoercions++;return 0;}}); }, TypeError) &&
+        detachedStartCoercions === 0, 'detached receiver check precedes endpoint conversion');
+      var reentrantSource = new ArrayBuffer(2), speciesAfterDetach = 0;
+      reentrantSource.constructor = { [speciesKey]: function(length) { speciesAfterDetach++; return new ArrayBuffer(length); } };
+      check(throws(function(){ reentrantSource.slice({valueOf:function(){reentrantSource.transfer();return 0;}}); }, TypeError) &&
+        speciesAfterDetach === 1, 'source detachment during endpoint coercion is checked after species construction');
+      var detachedTargetSource = new ArrayBuffer(2);
+      detachedTargetSource.constructor = { [speciesKey]: function(length) { var target = new ArrayBuffer(length); target.transfer(); return target; } };
+      check(throws(function(){ detachedTargetSource.slice(); }, TypeError), 'detached species target is rejected');
+
       var resized = new ArrayBuffer(4, {maxByteLength:8}), resizedBytes = new Uint8Array(resized);
       resizedBytes.set([11,22,33,44]);
       resized.constructor = { [speciesKey]: function(length) { resized.resize(3); return new ArrayBuffer(length); } };

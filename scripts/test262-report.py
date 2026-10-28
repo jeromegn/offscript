@@ -136,11 +136,13 @@ def validate_manifest(directory):
         raise ValueError('manifest must select Ferro only')
     if report.get('settings', {}).get('adapter') != 'structured':
         raise ValueError('manifest must use the structured adapter')
-    for name in ('runner.py', 'selection.json', 'pin.json', 'test262_groups.py', 'inventory.jsonl'):
+    for name in ('runner.py', 'test262-bootstrap.js', 'selection.json', 'pin.json', 'test262_groups.py', 'inventory.jsonl'):
         checked_file(directory, report, name)
     pin = json.loads((directory / 'pin.json').read_text())
     if pin != report.get('pin'):
         raise ValueError('manifest pin snapshot disagrees with report')
+    if report.get('adapter_bootstrap_sha256') != recorded_snapshot_hash(report, directory, 'test262-bootstrap.js'):
+        raise ValueError('manifest adapter bootstrap provenance mismatch')
     selection = json.loads((directory / 'selection.json').read_text())
     keys = selection_keys(selection)
     variants = sum(len(entry['variants']) for entry in selection)
@@ -182,9 +184,11 @@ def validate_shard(directory, manifest_report, selection, expected_keys, shard_c
         raise ValueError('Test262 pin mismatch')
     if report.get('adapter_sha256') != manifest_report.get('adapter_sha256'):
         raise ValueError('adapter implementation hash mismatch')
+    if report.get('adapter_bootstrap_sha256') != manifest_report.get('adapter_bootstrap_sha256'):
+        raise ValueError('adapter bootstrap hash mismatch')
     if report.get('harness_hashes') != manifest_report.get('harness_hashes'):
         raise ValueError('harness hashes mismatch')
-    for name in ('runner.py', 'selection.json', 'pin.json', 'test262_groups.py'):
+    for name in ('runner.py', 'test262-bootstrap.js', 'selection.json', 'pin.json', 'test262_groups.py'):
         checked_file(directory, report, name)
     pin = json.loads((directory / 'pin.json').read_text())
     if pin != report.get('pin'):
@@ -243,7 +247,7 @@ def compare_reports(current, baseline):
     if not current.get('complete'):
         return {'comparable': False, 'reason': 'current report is incomplete', **baseline_identity}
     for key in ('test262_revision', 'archive_sha256', 'selection_sha256',
-                'adapter_sha256', 'harness_hashes', 'timeout', 'scopes',
+                'adapter_sha256', 'adapter_bootstrap_sha256', 'harness_hashes', 'timeout', 'scopes',
                 'sample_per_group', 'seed'):
         if current.get(key) != baseline.get(key):
             return {'comparable': False, 'reason': f'{key} differs', **baseline_identity}
@@ -291,6 +295,7 @@ def aggregate(manifest_dir, shard_dirs, provenance_path, binary_path, source_rev
     inventory_hash = recorded_snapshot_hash(manifest_report, manifest_dir, 'inventory.jsonl')
     manifest_snapshot_hashes = {
         'runner.py': recorded_snapshot_hash(manifest_report, manifest_dir, 'runner.py'),
+        'test262-bootstrap.js': recorded_snapshot_hash(manifest_report, manifest_dir, 'test262-bootstrap.js'),
         'pin.json': recorded_snapshot_hash(manifest_report, manifest_dir, 'pin.json'),
         'test262_groups.py': recorded_snapshot_hash(manifest_report, manifest_dir, 'test262_groups.py'),
         'inventory.jsonl': inventory_hash,
@@ -361,6 +366,7 @@ def aggregate(manifest_dir, shard_dirs, provenance_path, binary_path, source_rev
         'selection_sha256': sha256_file(manifest_dir / 'selection.json'),
         'inventory_sha256': sha256_file(manifest_dir / 'inventory.jsonl'),
         'adapter_sha256': manifest_report.get('adapter_sha256'),
+        'adapter_bootstrap_sha256': manifest_report.get('adapter_bootstrap_sha256'),
         'harness_hashes': manifest_report.get('harness_hashes'),
         'adapter': manifest_settings.get('adapter'),
         'engines': manifest_settings.get('engines'),
@@ -437,6 +443,7 @@ def render_markdown(report):
         f"- Test262 archive SHA-256: `{report['archive_sha256']}`",
         f"- Selection SHA-256: `{report['selection_sha256']}`",
         f"- Adapter SHA-256: `{report['adapter_sha256']}`",
+        f"- Adapter bootstrap SHA-256: `{report['adapter_bootstrap_sha256']}`",
         f"- Harness scripts: {len(report.get('harness_hashes') or {})} verified",
         f"- Scope: {', '.join(report['scopes'] or [])}",
         f"- Timeout: {report['timeout']} s per process phase; shards: {report['shard_count']}",

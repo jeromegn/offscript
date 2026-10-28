@@ -266,10 +266,11 @@
         "TypedArray.prototype.copyWithin with ordered coercions, resize checks and in-place byte copying",
         "TypedArray.prototype.fill with one-time value coercion, resize revalidation and native element writes",
         "TypedArray.prototype.with with ordered numeric and BigInt conversions, live index validation, resize-aware copying and captured result length",
-        "TypedArray.prototype.toReversed with same-type independent storage, live view validation and raw element copying"
+        "TypedArray.prototype.toReversed with same-type independent storage, live view validation and raw element copying",
+        "ArrayBuffer detached state and transfer APIs with typed-array/DataView invalidation and Test262 unkeyed detach hook"
       ],
       "remaining": [
-        "remaining TypedArray element types and methods, buffer detachment and transfer",
+        "remaining TypedArray element types and methods, detached-state edge cases and detach keys",
         "ArrayBuffer slice detachment and SharedArrayBuffer cases",
         "large sparse buffers and remaining binary semantics",
         "share Array Iterator prototype and next semantics with ordinary array iterators"

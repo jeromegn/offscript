@@ -102,6 +102,10 @@ Error.prototype.toString = function () {
     call,
     Object.getOwnPropertyDescriptor($ArrayBuffer.prototype, 'byteLength').get
   );
+  const arrayBufferDetached = bind(
+    call,
+    Object.getOwnPropertyDescriptor($ArrayBuffer.prototype, 'detached').get
+  );
 
   // Copyright (c) 2014-2025 Denis Pushkarev
   // MIT license
@@ -742,8 +746,7 @@ Error.prototype.toString = function () {
     slice(start, end) {
       var O = this;
       var length = arrayBufferByteLength(O);
-      // Runtime byteLength reports detached buffers as zero, and currently
-      // exposes no separate detached-state check for this operation.
+      if (arrayBufferDetached(O)) throw new $TypeError('ArrayBuffer is detached');
       var relativeStart = start === undefined ? 0 : toIntegerOrInfinity(start);
       var first = relativeStart === -Infinity ? 0 : relativeStart < 0 ? max(length + relativeStart, 0) : min(relativeStart, length);
       var relativeEnd = end === undefined ? length : toIntegerOrInfinity(end);
@@ -758,9 +761,11 @@ Error.prototype.toString = function () {
       }
       if (!isCallable(C)) throw new $TypeError('ArrayBuffer species is not a constructor');
       var target = new C(newLength);
+      if (arrayBufferDetached(target)) throw new $TypeError('ArrayBuffer species result is detached');
       if (target === O) throw new $TypeError('ArrayBuffer species returned the source buffer');
       var targetLength = arrayBufferByteLength(target);
       if (newLength > targetLength) throw new $TypeError('ArrayBuffer species result is too small');
+      if (arrayBufferDetached(O)) throw new $TypeError('ArrayBuffer is detached');
       var sourceLength = arrayBufferByteLength(O);
       var copyLength = min(newLength, max(sourceLength - first, 0));
       if (copyLength > 0) {

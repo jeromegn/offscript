@@ -50,6 +50,20 @@ def recorded_snapshot_hash(report, directory, name):
     return matches[0]
 
 
+def verify_adapter_bootstrap(report, directory):
+    """Verify the exact bootstrap used by new adapter reports; keep legacy reports readable."""
+    expected = report.get('adapter_bootstrap_sha256')
+    if expected is None:
+        return
+    path = directory / 'test262-bootstrap.js'
+    if not path.is_file():
+        raise ValueError(f'missing report input snapshot: {path}')
+    recorded = recorded_snapshot_hash(report, directory, path.name)
+    actual = sha(path)
+    if recorded != expected or actual != expected:
+        raise ValueError(f'changed report input: {path}')
+
+
 def record(directory, label, reference, source_revision=None):
     directory = directory.resolve()
     report_path = directory / 'report.json'
@@ -61,6 +75,7 @@ def record(directory, label, reference, source_revision=None):
         path = directory / name
         if sha(path) != recorded_snapshot_hash(report, directory, name):
             raise ValueError(f'changed report input: {path}')
+    verify_adapter_bootstrap(report, directory)
     result_path = directory / 'results.jsonl'
     result_digest = report.get('results_sha256')
     if result_digest is not None and sha(result_path) != result_digest:
