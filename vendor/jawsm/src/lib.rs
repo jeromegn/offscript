@@ -1250,7 +1250,9 @@ impl WasmTranslator {
         // binding for non-simple parameter lists.
         if own_arguments && !params.has_arguments() && (has_parameter_environment || !body_shadows_arguments) {
             self.current_function().add_instructions(vec![
-                W::local_get("$scope"), W::local_get("$arguments"), W::call("$declare_arguments"),
+                W::local_get("$scope"), W::local_get("$arguments"),
+                W::i32_const(i32::from(strict != 0 || !params.is_simple())),
+                W::call("$declare_arguments"),
             ]);
         }
         if async_boundary {

@@ -283,6 +283,8 @@ pub fn generate_module() -> WatModule {
             values: mut Nullable<JSArgs>,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
+            callee: anyref,
+            unmapped: i32,
         }
 
         struct GlobalThis {
@@ -443,6 +445,11 @@ pub fn generate_module() -> WatModule {
         static mut async_generator_prototype: Nullable<Object> = null;
         static mut global_generator_constructor: Nullable<Function> = null;
         static mut current_generator_function: Nullable<Function> = null;
+        // The active callable is invocation state, restored on normal and
+        // exceptional exits. Arguments objects retain the actual function.
+        static mut current_function: Nullable<Function> = null;
+        static mut fs_throw_type_error_function: Nullable<Function> = null;
+        static mut fs_throw_type_error_accessor: Nullable<AccessorMethod> = null;
         static mut global_async_generator_constructor: Nullable<Function> = null;
         static mut global_object_prototype: Nullable<Object> = null;
         static mut global_array_prototype: Nullable<Object> = null;
@@ -8472,7 +8479,7 @@ pub fn generate_module() -> WatModule {
             // An overridden or getter-provided method receives a real arguments
             // object and the original receiver, including observable mutations
             // or escape of that object. No speculative value caches are used.
-            let object: ArgumentsObject = fs_arguments_object(source);
+            let object: ArgumentsObject = fs_arguments_object(source, 1);
             return call_function(method, target, create_arguments_2(this_arg, object), null);
         }
 
@@ -12149,21 +12156,31 @@ pub fn generate_module() -> WatModule {
         // environment following a non-simple parameter list.
         fn fs_body_variable_scope() {}
 
-        fn declare_arguments(scope: Scope, arguments: JSArgs) {
-            declare_variable(scope, data!("arguments"), fs_arguments_object(arguments), VARIABLE_PARAM);
+        fn declare_arguments(scope: Scope, arguments: JSArgs, unmapped: i32) {
+            declare_variable(scope, data!("arguments"), fs_arguments_object(arguments, unmapped), VARIABLE_PARAM);
         }
 
-        fn fs_arguments_object(arguments: JSArgs) -> ArgumentsObject {
+        fn fs_arguments_object(arguments: JSArgs, unmapped: i32) -> ArgumentsObject {
             // Native callees may reuse their JSArgs buffer after returning.
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
             let values: JSArgs = [null; length];
+            let callee: Nullable<Function> = null;
+            if unmapped == 0 { callee = current_function; }
             array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
             return ArgumentsObject {
                 values: values,
+                // The callee descriptor is uncommon, so defer both its
+                // descriptor and the rest of the ordinary property map.
                 properties: null,
                 own_prototype: global_object_prototype,
+                callee: callee,
+                unmapped: unmapped,
             };
+        }
+
+        fn fs_throw_type_error(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Restricted arguments property")));
         }
 
         fn fs_arguments_properties(object: ArgumentsObject) -> PropertyMap {
@@ -12172,7 +12189,7 @@ pub fn generate_module() -> WatModule {
             let length: i32 = len!(values);
             let map: PropertyMap = create_propertymap();
             fs_materialize_propertymap(map);
-            map.entries = [null; length + 1];
+            map.entries = [null; length + 2];
             // Arbitrary named lookup may already have set this global. Creating
             // index names must not replace the name the caller is looking up.
             let lookup: Nullable<String> = current_string_lookup;
@@ -12195,6 +12212,19 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0,
             });
+            if object.unmapped != 0 {
+                propertymap_set(map, data!("callee"), Property {
+                    value: fs_throw_type_error_accessor as AccessorMethod,
+                    flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER,
+                    key: 0,
+                });
+            } else {
+                propertymap_set(map, data!("callee"), Property {
+                    value: object.callee,
+                    flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                    key: 0,
+                });
+            }
             // Arguments objects own the intrinsic Array iterator even though
             // their prototype is Object.prototype. Keep it in the lazily
             // materialized map so ordinary argument reads retain the compact
@@ -15152,6 +15182,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
+            let previous_function: Nullable<Function> = current_function;
             let previous_home_object: anyref = current_home_object;
             let previous_generator_function: Nullable<Function> = null;
             let is_generator_function: i32 = function.builtin & (1 << 30) != 0;
@@ -15176,18 +15207,29 @@ pub fn generate_module() -> WatModule {
             }
             let previous_strict: i32 = global_strict_mode;
             let result: anyref;
+            current_function = function;
             global_strict_mode = function.strict;
             try {
                 result = js_func(function.scope, current_this, arguments, meta);
             } catch(JSException, exception: anyref) {
                 global_strict_mode = previous_strict;
+                current_function = previous_function;
                 current_home_object = previous_home_object;
                 if is_generator_function {
                     current_generator_function = previous_generator_function;
                 }
                 throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                global_strict_mode = previous_strict;
+                current_function = previous_function;
+                current_home_object = previous_home_object;
+                if is_generator_function {
+                    current_generator_function = previous_generator_function;
+                }
+                throw!(GeneratorReturn, return_value);
             }
             global_strict_mode = previous_strict;
+            current_function = previous_function;
             current_home_object = previous_home_object;
             if is_generator_function {
                 current_generator_function = previous_generator_function;
@@ -17546,6 +17588,34 @@ pub fn generate_module() -> WatModule {
             global_function_prototype = function_proto;
             global_object_prototype = create_object_prototype();
             global_function_prototype = create_function_prototype();
+            fs_throw_type_error_function = fs_named_builtin(
+                new_function(global_scope as Scope, fs_throw_type_error, null), data!(""), 0,
+            );
+            // %ThrowTypeError% is the realm's shared poison pill. Its own
+            // metadata is immutable and the function itself is non-extensible.
+            // Keep using the same function for strict arguments.callee and
+            // Function.prototype's restricted caller/arguments accessors.
+            set_property(fs_throw_type_error_function as Function, data!("length"), Property {
+                value: new_number(0), flags: 0, key: 0,
+            });
+            set_property(fs_throw_type_error_function as Function, data!("name"), Property {
+                value: ToString(offset_to_string(data!(""))), flags: 0, key: 0,
+            });
+            fs_prevent_extensions(fs_throw_type_error_function as Function);
+            fs_throw_type_error_accessor = AccessorMethod {
+                get: fs_throw_type_error_function,
+                set: fs_throw_type_error_function,
+            };
+            set_property(global_function_prototype as Function, data!("caller"), Property {
+                value: fs_throw_type_error_accessor as AccessorMethod,
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(global_function_prototype as Function, data!("arguments"), Property {
+                value: fs_throw_type_error_accessor as AccessorMethod,
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
 
             setup_jawsm_global_object();
             setup_math_namespace();

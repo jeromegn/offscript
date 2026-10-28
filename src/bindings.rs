@@ -554,13 +554,16 @@ pub(crate) fn optimize(
                 return;
             }
             if target == "$declare_arguments" {
+                let call_args = cursor.get_call_arguments().unwrap();
                 let code = if info.needs_arguments {
                     let id = arguments_id.unwrap();
                     let mut code = Vec::new();
                     if cells.contains(&id) {
                         code.extend(value_address(&cell(id), slots[&id]));
                     }
-                    code.extend([W::local_get("$arguments"), W::call("$fs_arguments_object")]);
+                    code.extend([W::local_get("$arguments")]);
+                    code.extend(call_args[2].clone());
+                    code.push(W::call("$fs_arguments_object"));
                     code.push(if cells.contains(&id) {
                         W::ArraySet("$EntriesArray".into())
                     } else {
@@ -710,11 +713,11 @@ fn cache_fallback_bindings(
                 };
                 if let Some(id) = id.filter(|id| locals.contains(id)) {
                     let code = if target == "$declare_arguments" {
-                        vec![
-                            W::local_get("$arguments"),
-                            W::call("$fs_arguments_object"),
-                            W::local_set(local(id)),
-                        ]
+                        let args = cursor.get_call_arguments().unwrap();
+                        let mut code = vec![W::local_get("$arguments")];
+                        code.extend(args[2].clone());
+                        code.extend([W::call("$fs_arguments_object"), W::local_set(local(id))]);
+                        code
                     } else {
                         let args = cursor.get_call_arguments().unwrap();
                         if args[3] == [W::i32_const(4)] {

@@ -35,7 +35,7 @@ fn arguments_snapshot_is_independent_of_reused_native_call_buffers() {
             (local $buffer (ref null $JSArgs))
             (local $saved (ref null $ArgumentsObject))
             i32.const 1 ref.i31 array.new_fixed $JSArgs 1 local.set $buffer
-            local.get $buffer ref.as_non_null call $fs_arguments_object local.set $saved
+            local.get $buffer ref.as_non_null i32.const 1 call $fs_arguments_object local.set $saved
             local.get $buffer ref.as_non_null i32.const 0 i32.const 0 ref.i31 array.set $JSArgs
             local.get $saved ref.as_non_null f64.const 0 call $fs_get_numeric_index
             ref.cast (ref i31) i31.get_u i32.const 1 i32.ne if unreachable end

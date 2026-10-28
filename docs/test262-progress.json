@@ -20821,7 +20821,7 @@
       "runtime-failure": 52
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "6d2751b2e8e71fc38cd4ad6eea680a4a9318c991",
     "source_commit": "16b79f4a7d439505c1b9bf4bd137580e426a53a3"
   },
   {
@@ -20850,7 +20850,7 @@
       "pass": 52
     },
     "files_all_variants_pass": 26,
-    "introducing_commit": null,
+    "introducing_commit": "6d2751b2e8e71fc38cd4ad6eea680a4a9318c991",
     "source_commit": "0d9fd9496e3ed494c2f26d3e4091fb35dab27cae"
   },
   {
@@ -20889,6 +20889,136 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 222,
+    "introducing_commit": "6d2751b2e8e71fc38cd4ad6eea680a4a9318c991",
+    "source_commit": "6d2751b2e8e71fc38cd4ad6eea680a4a9318c991"
+  },
+  {
+    "id": "428c4f929547393efe82b160937ca04ad6e9008f8d190be1e1ce6d3f7a088cdc",
+    "label": "Arguments callee before",
+    "reference_only": false,
+    "source_revision": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4",
+    "recorded_utc": "2026-10-28T16:30:55.600440+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "4658ce53b6daa3bd9ed8e081b2806bb96451f4918f9c91372942cbbc58cd0dd8",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/arguments-callee-test262-before-final4",
+    "binary_sha256": "4b7ddfe97f6d91f8f8227bdd64a6e17fda9c82d8870fbf0ed5d03194a7fa95e3",
+    "result_integrity": "sha256",
+    "files": 20,
+    "variants": 35,
+    "statuses": {
+      "harness-blocked": 2,
+      "runtime-failure": 33
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "runtime-failure": 33
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "4f2b770fde715b7e33cb895e87ff314c5c8e9bf4"
+  },
+  {
+    "id": "4b7e1998f731a5ae375f3984ba4d19dc556497ead47ad292cc58f6395872a0cf",
+    "label": "Arguments callee isolated",
+    "reference_only": false,
+    "source_revision": "cc1c02b2e13af7b266dcaf29b1cee5e5e14522a4",
+    "recorded_utc": "2026-10-28T16:30:55.644669+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "4658ce53b6daa3bd9ed8e081b2806bb96451f4918f9c91372942cbbc58cd0dd8",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 60.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/arguments-callee-test262-after-poisonfix-final",
+    "binary_sha256": "41d4cb0267b71c349bfeb4c7c875a30aa001210d6f9c04560511d38506f96657",
+    "result_integrity": "sha256",
+    "files": 20,
+    "variants": 35,
+    "statuses": {
+      "pass": 33,
+      "harness-blocked": 2
+    },
+    "positive": {
+      "harness-blocked": 2,
+      "pass": 33
+    },
+    "files_all_variants_pass": 19,
+    "introducing_commit": null,
+    "source_commit": "cc1c02b2e13af7b266dcaf29b1cee5e5e14522a4"
+  },
+  {
+    "id": "0d278b7ab229e63a78fec42951bb3f9934498eecfd998893db0fe75668c94b4b",
+    "label": "Arguments callee combined",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T16:36:55.379110+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "bef1d789d07809d918df049fb83fa248275c6883ecee75e6fc990794a7132381",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-callee-integrated-focused",
+    "binary_sha256": "b190881605705c659a7c731430336145970e212c64e30b2fd11afa22da312a93",
+    "result_integrity": "sha256",
+    "files": 4,
+    "variants": 8,
+    "statuses": {
+      "pass": 8
+    },
+    "positive": {
+      "pass": 8
+    },
+    "files_all_variants_pass": 4,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "1d161b853bba0a9088e58e4eee37d26cc99a3f8f10d5c838e7d854340f1db180",
+    "label": "Arguments callee fixed sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T16:36:55.434090+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-callee-integrated-sample-559",
+    "binary_sha256": "b190881605705c659a7c731430336145970e212c64e30b2fd11afa22da312a93",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 8,
+      "pass": 423,
+      "runtime-failure": 57,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 262,
+      "runtime-crash": 2,
+      "runtime-failure": 57,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 223,
     "introducing_commit": null,
     "source_commit": null
   }
