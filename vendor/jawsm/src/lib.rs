@@ -4496,7 +4496,7 @@ impl WasmTranslator {
         let mut result = self.translate_function_body(name, params, body, false, true, false, true);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name);
-        result.push(W::call("$fs_nonconstructible"));
+        result.push(W::call("$fs_generator_function"));
         result
     }
 

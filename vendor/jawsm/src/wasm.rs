@@ -439,8 +439,10 @@ pub fn generate_module() -> WatModule {
         // global binding during Reflect.construct.
         static mut fs_promise_shim_constructor: Nullable<Function> = null;
         static mut generator_prototype: Nullable<Object> = null;
+        static mut generator_function_prototype: Nullable<Object> = null;
         static mut async_generator_prototype: Nullable<Object> = null;
         static mut global_generator_constructor: Nullable<Function> = null;
+        static mut current_generator_function: Nullable<Function> = null;
         static mut global_async_generator_constructor: Nullable<Function> = null;
         static mut global_object_prototype: Nullable<Object> = null;
         static mut global_array_prototype: Nullable<Object> = null;
@@ -682,9 +684,27 @@ pub fn generate_module() -> WatModule {
             set_property_sym(object, symbol_iterator as Symbol,
                 create_property_function(global_scope as Scope, Generator_iterator, null));
 
-            set_property(object, data!("constructor"),
-                create_property_function(global_scope as Scope, Generator_constructor, null));
+            return object;
+        }
 
+        fn create_generator_function_prototype() -> Object {
+            let object: Object = create_object();
+            object.own_prototype = global_function_prototype;
+            set_property(object, data!("constructor"), Property {
+                value: global_generator_constructor as Function,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(object, data!("prototype"), Property {
+                value: generator_prototype as Object,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property_sym(object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("GeneratorFunction"), 17),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             return object;
         }
 
@@ -10717,17 +10737,26 @@ pub fn generate_module() -> WatModule {
             return arguments;
         }
 
-        fn create_generator(callback: Function) -> anyref {
+        fn create_generator(callback: Function, prototype: anyref) -> anyref {
+            let instance_prototype: anyref = generator_prototype;
+            if is_object(prototype) { instance_prototype = prototype; }
             let generator: Generator = Generator {
                 properties: create_propertymap(),
-                own_prototype: generator_prototype,
+                own_prototype: instance_prototype,
                 next_callback: callback,
                 executing: 0,
                 started: 0,
                 completed: 0,
             };
-            set_property(generator, data!("constructor"), create_bare_property(global_generator_constructor as Function));
             return generator;
+        }
+
+        fn create_generator_from_current_function(callback: Function) -> anyref {
+            let prototype: anyref = null;
+            if !ref_test!(current_generator_function, null) {
+                prototype = get_property_value(current_generator_function as Function, data!("prototype"));
+            }
+            return create_generator(callback, prototype);
         }
 
         fn create_async_generator(callback: Function) -> anyref {
@@ -11175,6 +11204,15 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Generator functions are non-constructible but retain an own writable
+        // prototype object, whose instances inherit from %GeneratorPrototype%.
+        // Bit 7 is reserved for this internal function kind.
+        fn fs_generator_function(function: Function) -> Function {
+            function.builtin = function.builtin | 2 | 128;
+            function.own_prototype = generator_function_prototype;
+            return function;
+        }
+
         fn fs_constructible_property(property: Property) -> Property {
             let function: Function = property.value as Function;
             function.builtin = function.builtin & 1;
@@ -11420,7 +11458,11 @@ pub fn generate_module() -> WatModule {
                 let function_name: anyref = new_static_string(data!(""), 0);
                 if !ref_test!(lazy_name, null) { function_name = lazy_name; }
                 propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
-                if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
+                if function.builtin & 128 != 0 {
+                    let prototype: Object = create_object();
+                    prototype.own_prototype = generator_prototype as Object;
+                    propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
+                } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
@@ -14669,7 +14711,13 @@ pub fn generate_module() -> WatModule {
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
             let previous_home_object: anyref = current_home_object;
+            let previous_generator_function: Nullable<Function> = null;
+            let is_generator_function: i32 = function.builtin & 128 != 0;
             current_home_object = function.home_object;
+            if is_generator_function {
+                previous_generator_function = current_generator_function;
+                current_generator_function = function;
+            }
             if function.builtin & (1 << 31) != 0 { current_this = function.this; }
             let js_func: JSFunc = function.func;
             // Builtins perform their own receiver checks. Arrows retain their
@@ -14692,10 +14740,16 @@ pub fn generate_module() -> WatModule {
             } catch(JSException, exception: anyref) {
                 global_strict_mode = previous_strict;
                 current_home_object = previous_home_object;
+                if is_generator_function {
+                    current_generator_function = previous_generator_function;
+                }
                 throw!(JSException, exception);
             }
             global_strict_mode = previous_strict;
             current_home_object = previous_home_object;
+            if is_generator_function {
+                current_generator_function = previous_generator_function;
+            }
             return result;
         }
 
@@ -17041,7 +17095,11 @@ pub fn generate_module() -> WatModule {
             set_property(function_constructor, data!("length"), length_property);
             declare_variable(global_scope as Scope, data!("Function"), function_constructor, VARIABLE_VAR);
             let promise_constructor: Function = new_function(global_scope as Scope, Promise_constructor, null);
-            let generator_constructor: Function = new_function(global_scope as Scope, Generator_constructor, null);
+            let generator_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Generator_constructor, null), data!("GeneratorFunction"), 1);
+            // This runtime currently implements the dynamic constructor as a
+            // stub, but its intrinsic identity and prototype descriptors are
+            // still exposed through generator functions.
+            generator_constructor.builtin = generator_constructor.builtin & -3;
             global_generator_constructor = generator_constructor;
             let async_generator_constructor: Function = new_function(global_scope as Scope, AsyncGenerator_constructor, null);
             global_async_generator_constructor = async_generator_constructor;
@@ -17152,6 +17210,18 @@ pub fn generate_module() -> WatModule {
             // their shared base prototype here so string prototype construction
             // does not depend on the later typed-array setup order.
             global_iterator_prototype = create_iterator_prototype();
+            generator_prototype.own_prototype = global_iterator_prototype as Object;
+            generator_function_prototype = create_generator_function_prototype();
+            set_property(generator_constructor, data!("prototype"), Property {
+                value: generator_function_prototype as Object,
+                flags: 0,
+                key: 0,
+            });
+            set_property(generator_prototype as Object, data!("constructor"), Property {
+                value: generator_function_prototype as Object,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             global_string_prototype = create_string_prototype();
             set_property(global_string_prototype as Object, data!("constructor"), Property {
                 value: string_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0

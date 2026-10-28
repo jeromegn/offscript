@@ -221,6 +221,7 @@
         "generator construction locals across yield and completion after a resumed throw",
         "generator next receiver validation and executing-state reentrancy guard",
         "Generator.prototype Symbol.toStringTag value and descriptor",
+        "generator function and iterator prototype chains with per-function prototype mutation",
         "generator return and throw completions through catch/finally, including yields inside cleanup",
         "generator throw after nested catch compiles and resumes through an outer finally",
         "dense Array indexed descriptors and inherited setters, with conservative prototype fast-path invalidation",

@@ -17011,7 +17011,7 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 14,
-    "introducing_commit": null,
+    "introducing_commit": "ea6550ecd171e670b6e87ea1682ceb9fb3bb95a4",
     "source_commit": "d4294e736253bb9a7b74088f1032dae1f005951f"
   },
   {
@@ -17042,6 +17042,64 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 14,
+    "introducing_commit": "ea6550ecd171e670b6e87ea1682ceb9fb3bb95a4",
+    "source_commit": "ea6550ecd171e670b6e87ea1682ceb9fb3bb95a4"
+  },
+  {
+    "id": "a8a2db63cfde756af756f937632c1babd221a980219a773ffb4cd4f287d99ff3",
+    "label": "Generator function prototype baseline",
+    "reference_only": false,
+    "source_revision": "ea6550ecd171e670b6e87ea1682ceb9fb3bb95a4",
+    "recorded_utc": "2026-10-28T04:28:42.880384+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "dc1297c8623c9f9d3e5cedbef037e7ee4ad46b5c9617e026d2e1ed987bd9fe87",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-prototype-before",
+    "binary_sha256": "fc457b3e1c53b927dc0ee064b8d5867c6b9ed308b06da13f5ae48df698843c15",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "runtime-failure": 6
+    },
+    "positive": {
+      "runtime-failure": 6
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "ea6550ecd171e670b6e87ea1682ceb9fb3bb95a4"
+  },
+  {
+    "id": "d6c3fae216cd26a713e8cb2d7d4c90785a4e57c2ac8c7efe5bf436c6fd02610e",
+    "label": "Generator function prototype chain",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T04:28:45.288312+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "dc1297c8623c9f9d3e5cedbef037e7ee4ad46b5c9617e026d2e1ed987bd9fe87",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-prototype-after",
+    "binary_sha256": "06f7c6a9a9ac16e5c163c4b4bf89f20e21a7751c63489419fc440240ca5003de",
+    "result_integrity": "sha256",
+    "files": 3,
+    "variants": 6,
+    "statuses": {
+      "pass": 6
+    },
+    "positive": {
+      "pass": 6
+    },
+    "files_all_variants_pass": 3,
     "introducing_commit": null,
     "source_commit": null
   }

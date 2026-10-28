@@ -119,7 +119,7 @@ fn transform_generator_function(
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
-        W::call("$create_generator"),
+        W::call("$create_generator_from_current_function"),
     ];
 
     let old_body = cursor
