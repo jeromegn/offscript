@@ -262,7 +262,8 @@
         "DataView Float16 reads and writes with direct binary64 rounding, endian handling and resize checks",
         "TypedArray.prototype.at with receiver validation, captured length and a live read after index coercion",
         "TypedArray.prototype.reverse with in-place element-byte swaps and shared-buffer alias preservation",
-        "TypedArray.prototype.copyWithin with ordered coercions, resize checks and in-place byte copying"
+        "TypedArray.prototype.copyWithin with ordered coercions, resize checks and in-place byte copying",
+        "TypedArray.prototype.fill with one-time value coercion, resize revalidation and native element writes"
       ],
       "remaining": [
         "remaining TypedArray element types and methods, buffer detachment and transfer",
