@@ -80,6 +80,13 @@ var Date = (function () {
   defineProperty(Date.prototype, 'valueOf', {value: valueOfMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getTime', {value: getTimeMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toISOString', {value: toISOStringMethod, writable: true, configurable: true});
+  var getTimezoneOffsetMethod = ({getTimezoneOffset() {
+    var time = thisTimeValue(this);
+    // This runtime interprets Date calendar operations in UTC, so the local
+    // offset is zero for every valid time value.
+    return time === time ? 0 : NaN;
+  }}).getTimezoneOffset;
+  defineProperty(Date.prototype, 'getTimezoneOffset', {value: getTimezoneOffsetMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
 // Date time range. Keep the calendar arithmetic in JS so this helper does not
 // add a host crossing for each argument or date field.

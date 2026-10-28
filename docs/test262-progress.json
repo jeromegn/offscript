@@ -18202,7 +18202,7 @@
       "runtime-failure": 26
     },
     "files_all_variants_pass": 3,
-    "introducing_commit": null,
+    "introducing_commit": "74af2605d65d5e4bff6d2fbb75df3f3c9fd92841",
     "source_commit": "59f7feda95979718a127baf3ba32c334a880ae7d"
   },
   {
@@ -18231,6 +18231,64 @@
     "positive": {
       "pass": 18,
       "runtime-failure": 14
+    },
+    "files_all_variants_pass": 9,
+    "introducing_commit": "74af2605d65d5e4bff6d2fbb75df3f3c9fd92841",
+    "source_commit": "74af2605d65d5e4bff6d2fbb75df3f3c9fd92841"
+  },
+  {
+    "id": "93b2abecae3f6d9b32b79522ef64a8a0d1d9bf264a537cecd7c315057fc95d1f",
+    "label": "UTC timezone offset baseline",
+    "reference_only": false,
+    "source_revision": "74af2605d65d5e4bff6d2fbb75df3f3c9fd92841",
+    "recorded_utc": "2026-10-28T06:28:52.085564+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c978f0f77f1d7b6c096879a56aa8e93fbf61fc53b4b1cf7a849e49dc83a1bf76",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-timezone-74a-before",
+    "binary_sha256": "35dcfc8847c0e08bc7e0d3adf5b333b4eb4540c5e78f7fdb83c7d9635ea23f2c",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "runtime-failure": 18
+    },
+    "positive": {
+      "runtime-failure": 18
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "74af2605d65d5e4bff6d2fbb75df3f3c9fd92841"
+  },
+  {
+    "id": "9d33267bfb354eb128ba0ec36f7645a669931cf9921b0529d7998fb17e1f64e7",
+    "label": "UTC timezone offset",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T06:28:58.353050+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "c978f0f77f1d7b6c096879a56aa8e93fbf61fc53b4b1cf7a849e49dc83a1bf76",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-date-timezone-74a-after",
+    "binary_sha256": "fb096a7736b9f4891f2baf4c76263c81d731f0b2d634184f6d552f70ffc59ea1",
+    "result_integrity": "sha256",
+    "files": 9,
+    "variants": 18,
+    "statuses": {
+      "pass": 18
+    },
+    "positive": {
+      "pass": 18
     },
     "files_all_variants_pass": 9,
     "introducing_commit": null,
