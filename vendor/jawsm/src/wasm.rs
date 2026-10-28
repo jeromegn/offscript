@@ -5806,6 +5806,9 @@ pub fn generate_module() -> WatModule {
         fn TypedArray_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is abstract")));
         }
+        fn TypedArray_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return this;
+        }
         fn TypedArray_buffer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return fs_uint8array_record(this).buffer;
@@ -6059,6 +6062,16 @@ pub fn generate_module() -> WatModule {
             if kind & 2 != 0 { return global_int8array_prototype; }
             return global_uint8array_prototype;
         }
+        fn fs_typedarray_constructor_for_kind(kind: i32) -> anyref {
+            if kind & 768 != 0 { if kind & 2 != 0 { return fs_bigint64array_constructor; } return fs_biguint64array_constructor; }
+            if kind & 128 != 0 { return fs_float64array_constructor; }
+            if kind & 64 != 0 { return fs_float32array_constructor; }
+            if kind & 32 != 0 { if kind & 2 != 0 { return fs_int32array_constructor; } return fs_uint32array_constructor; }
+            if kind & 16 != 0 { if kind & 2 != 0 { return fs_int16array_constructor; } return fs_uint16array_constructor; }
+            if kind & 4 != 0 { return fs_uint8clampedarray_constructor; }
+            if kind & 2 != 0 { return fs_int8array_constructor; }
+            return fs_uint8array_constructor;
+        }
         fn TypedArray_with(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -6153,6 +6166,65 @@ pub fn generate_module() -> WatModule {
 
             let kind: i32 = source.length_tracking & 1022;
             return fs_uint8array_wrap(result_buffer, 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
+        }
+        fn TypedArray_subarray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let source: Uint8ArrayRecord = fs_uint8array_record(this);
+            let source_length: i32 = fs_uint8array_length(source);
+            // Subarray uses a buffer witness but does not ValidateTypedArray:
+            // a detached or currently out-of-bounds view has sourceLength 0.
+            // Keep that snapshot across user coercions, even if they detach or
+            // resize the backing buffer.
+            if source_length < 0 { source_length = 0; }
+
+            // Keep the spec's captured length for index clamping; coercions
+            // may resize or detach the buffer, but do not replace this witness.
+            let begin: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
+            let end_arg: anyref = second_argument_or_null(arguments);
+            let end_is_undefined: i32 = ref_test!(end_arg, null);
+            let begin_index: i32 = fs_typedarray_clamp_relative_index(begin, source_length);
+            let end_index: i32 = source_length;
+            if !end_is_undefined {
+                let end: Number = ToIntegerOrInfinity(end_arg);
+                end_index = fs_typedarray_clamp_relative_index(end, source_length);
+            }
+            let new_length: i32 = end_index - begin_index;
+            if new_length < 0 { new_length = 0; }
+
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
+            let size: i32 = fs_uint8array_element_size(source);
+            let byte_offset: i32 = source.byte_offset + begin_index * size;
+
+            // SpeciesConstructor on the source. The inherited @@species getter
+            // on %TypedArray% returns the concrete constructor by default.
+            let constructor: anyref = get_property_value(this, data!("constructor"));
+            let species: anyref = null;
+            if ref_test!(constructor, null) {
+                species = fs_typedarray_constructor_for_kind(source.length_tracking & 1022);
+            } else {
+                if !is_object(constructor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray constructor must be an object"))); }
+                species = get_property_value_sym(constructor, symbol_species as Symbol);
+                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source.length_tracking & 1022); }
+                if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
+            }
+
+            let result: anyref = null;
+            if buffer.resizable != 0 && source.length_tracking & 1 != 0 && end_is_undefined != 0 {
+                result = fs_array_from_construct(species, create_arguments_2(source.buffer, new_number(byte_offset as f64)));
+            } else {
+                result = fs_array_from_construct(species, create_arguments_3(source.buffer, new_number(byte_offset as f64), new_number(new_length as f64)));
+            }
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            // TypedArrayCreateFromConstructor always validates the returned
+            // TypedArray's bounds, even for buffer/offset/length arguments.
+            // It imposes no minimum result length for this argument list.
+            if fs_uint8array_length(target) < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is out of bounds")));
+            }
+            if (target.length_tracking & 768 != 0) != (source.length_tracking & 768 != 0) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species has incompatible content type")));
+            }
+            return result;
         }
         fn fs_typedarray_clamp_relative_index(index: Number, length: i32) -> i32 {
             if index.value == -1.0 / 0.0 { return 0; }
@@ -6332,6 +6404,7 @@ pub fn generate_module() -> WatModule {
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
             fs_typedarray_constructor = typedarray;
             typedarray.builtin = 1;
+            set_property_sym(typedarray, symbol_species as Symbol, Property { value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, TypedArray_species, null), data!("get [Symbol.species]"), 0), set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
             let iterator_prototype: Object = global_iterator_prototype as Object;
             let array_iterator_prototype: Object = create_object();
             array_iterator_prototype.own_prototype = iterator_prototype;
@@ -6361,6 +6434,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("fill"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_fill, null), data!("fill"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("with"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_with, null), data!("with"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("toReversed"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toReversed, null), data!("toReversed"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("subarray"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_subarray, null), data!("subarray"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
