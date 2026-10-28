@@ -92,15 +92,34 @@ function __fsCollectionNext(state, sequence) {
   while (lo < state.entries.length) { var node = state.entries[lo++]; if (node.alive) return node; }
   return undefined;
 }
+function __fsCollectionIteratorNext(receiver, expectedKind) {
+  var record = __fsCollectionState(receiver);
+  if (!record || record.collectionKind !== expectedKind) {
+    throw new TypeError('Incompatible collection iterator receiver');
+  }
+  if (record.done) return {value:undefined,done:true};
+  var node = __fsCollectionNext(record.state,record.sequence);
+  if (!node) {
+    record.done = true;
+    // Drop the collection reference on completion so an exhausted iterator
+    // does not keep a large, otherwise unreachable collection alive.
+    record.state = undefined;
+    return {value:undefined,done:true};
+  }
+  record.sequence = node.sequence;
+  return {value:record.kind === 0 ? node.key : record.kind === 1 ? node.value : [node.key,node.value],done:false};
+}
+function __fsMapCollectionIteratorNext() { return __fsCollectionIteratorNext(this,0); }
+function __fsSetCollectionIteratorNext() { return __fsCollectionIteratorNext(this,1); }
+function __fsCollectionIteratorIdentity() { 'use strict'; return this; }
+Object.defineProperty(__fsMapCollectionIteratorNext,'name',{value:'next',configurable:true});
+Object.defineProperty(__fsSetCollectionIteratorNext,'name',{value:'next',configurable:true});
+Object.defineProperty(__fsCollectionIteratorIdentity,'name',{value:'[Symbol.iterator]',configurable:true});
 function __fsCollectionIterator(state, kind) {
-  var sequence = 0, done = false;
-  return __fsIterator(function () {
-    if (done) return {value:undefined,done:true};
-    var node = __fsCollectionNext(state,sequence);
-    if (!node) { done = true; state = undefined; return {value:undefined,done:true}; }
-    sequence = node.sequence;
-    return {value:kind === 0 ? node.key : kind === 1 ? node.value : [node.key,node.value],done:false};
-  });
+  var iterator = {next:state.kind === 0 ? __fsMapCollectionIteratorNext : __fsSetCollectionIteratorNext};
+  iterator[Symbol.iterator] = __fsCollectionIteratorIdentity;
+  __fsCollectionBind(iterator,{state:state,kind:kind,collectionKind:state.kind,sequence:0,done:false});
+  return iterator;
 }
 // Set-like keys methods return an iterator directly. GetIteratorFromMethod
 // reads `next` once, does not perform a second @@iterator lookup, and the
