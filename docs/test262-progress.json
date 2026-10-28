@@ -19415,7 +19415,7 @@
       "runtime-failure": 52
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "6fc60d536281c61d4571b292bee7aede4458338c",
     "source_commit": "4b01bbe2e9ea856b49da4615de9bb540768870fd"
   },
   {
@@ -19444,6 +19444,88 @@
       "pass": 52
     },
     "files_all_variants_pass": 26,
+    "introducing_commit": "6fc60d536281c61d4571b292bee7aede4458338c",
+    "source_commit": "6fc60d536281c61d4571b292bee7aede4458338c"
+  },
+  {
+    "id": "3d071168b68fbff4840db316d320d54d8c7b8b1fb1e4564256b70c1f61610a5c",
+    "label": "Core+Annex B cap1 before cursor key",
+    "reference_only": false,
+    "source_revision": "6fc60d536281c61d4571b292bee7aede4458338c",
+    "recorded_utc": "2026-10-28T11:49:35.428438+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-conformance-6fc-cap1-resumed",
+    "binary_sha256": "59b04d8cf1c43c20e8d1b6ba25886182a3a572a435859ba24ec69b5213d9d843",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "runtime-failure": 59,
+      "unsupported-compiler": 50,
+      "pass": 420,
+      "syntax-rejected": 8,
+      "compiler-crash": 1,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "compiler-crash": 1,
+      "harness-blocked": 11,
+      "pass": 259,
+      "runtime-crash": 2,
+      "runtime-failure": 59,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 221,
+    "introducing_commit": null,
+    "source_commit": "6fc60d536281c61d4571b292bee7aede4458338c"
+  },
+  {
+    "id": "f6555d2e87178756756a10e50aa3819c42989b869e3366fff42e8cbebe8ed7ee",
+    "label": "Direct cursor function key",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-28T11:49:38.188872+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "81d53e1f22910f8373f9a69829ba7871bf78ba6123304b70990d95606f2eef72",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-t262-key-559",
+    "binary_sha256": "2849cb2a495788d13dfacfa3fbe873c9d1a0da70e8768db10e0c65fe412754b8",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "runtime-failure": 59,
+      "unsupported-compiler": 50,
+      "pass": 420,
+      "syntax-rejected": 8,
+      "compiler-crash": 1,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "compiler-crash": 1,
+      "harness-blocked": 11,
+      "pass": 259,
+      "runtime-crash": 2,
+      "runtime-failure": 59,
+      "syntax-rejected": 6,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 221,
     "introducing_commit": null,
     "source_commit": null
   }

@@ -168,3 +168,57 @@ serialized artifact would be necessary for the split to avoid recompiling the
 base in each one-shot process. The small proof of the Wasmtime boundary above
 does not establish that Ferro's actual generated module can be split or that
 the result is faster than the existing function cache.
+
+## Current runner profile and direct function-key lookup
+
+On committed source `6fc60d5`, an empty Test262 request still emitted a
+1.05 MB module with 1,731 Wasm functions. A tiny passing test emitted 1.08 MB
+with 1,766 functions. The tiny test's source was 388 bytes; its harness was
+6,470 bytes. In three isolated, instrumented runs, median Ferro compilation
+was about 2.5 seconds. Its Boa source and runtime parsing took 15 ms, while
+module-wide finishing passes took 2.24 seconds. The largest measured passes
+were binding optimization (842 ms, including 588 ms of analysis and 245 ms of
+rewriting), hoisting (504 ms), and binding metadata pooling (265 ms). WAT
+serialization, exception conversion, and WAT-to-Wasm encoding together took
+about 193 ms. In the execution process, Wasmtime `Module::new` took 2.08
+seconds; store/linker/instantiation and the guest call took about 0.8 ms
+combined. These are tiny-test stage timings, not averages across Test262.
+
+`InstructionsCursor::set_current_function_by_key` had converted its key to a
+name, copied the module's function-key list, and searched the list by name to
+recover the same key. Each module-wide pass repeated this for many functions.
+Using the key directly and clearing the cursor's reusable stack removed that
+scan. The three-run tiny-test compiler median fell from about 2.50 to 1.94
+seconds. The emitted Wasm hash was identical.
+
+The same fixed, 302-file core and Annex B sample selected 559 variants. The
+baseline was the clean `6fc60d5` binary; the candidate was that source with
+only the cursor-key change. All 559 statuses and all 333 generated Wasm hashes
+matched (420 passes). The 29 standalone `tarnik-ast` unit tests passed.
+
+| Matched sample measurement | Before | After |
+| --- | ---: | ---: |
+| Sum of compiler-process wall time | 851.8 s | 684.9 s |
+| Median compiler-process wall time | 2.517 s | 2.016 s |
+| Median compiler-process peak RSS | 110.6 MiB | 113.3 MiB |
+| Sum of execution-process wall time | 736.8 s | 747.4 s |
+| Median execution-process peak RSS | 742.7 MiB | 744.2 MiB |
+| Sum of all process wall time | 1,588.7 s | 1,432.3 s |
+
+The summed compiler time fell 19.6%; total process work fell 9.8%. The
+execution and RSS differences are small and may be run-to-run noise; the
+measured time reduction is in the compiler. The candidate completed in 365.8
+seconds with four workers.
+The baseline sample was interrupted after 250 results with two workers, then
+resumed with four, so its two runner wall times are not a matched wall-clock
+comparison. The reports are `/data/ferro-conformance-6fc-cap1-resumed` and
+`/data/ferro-t262-key-559`.
+
+The next measured compiler targets are binding analysis and hoisting. Each
+walks the large shared module for every test. Wasmtime native compilation is
+the other major cost: a fresh module is generated for each variant. Removing
+the 449 KB Wasm name section from the tiny test changed three-run execution
+medians only from 2.203 to 2.164 seconds, so metadata size is not the main
+driver. The existing Test262-only incremental cache and the proposed shared
+runtime split are described above; neither effect is included in this
+cursor-key comparison.

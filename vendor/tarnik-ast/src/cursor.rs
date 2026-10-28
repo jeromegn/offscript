@@ -184,11 +184,12 @@ impl<'a> InstructionsCursor<'a> {
         self.module.functions()
     }
 
-    // TODO: this is not a great imepleemntation. we get a function by key and pass it to
-    // `set_current_function`, which gets a key for a given name
     pub fn set_current_function_by_key(&mut self, key: FunctionKey) -> anyhow::Result<()> {
-        let name = self.get_function_by_key_unchecked(key).name.clone();
-        self.set_current_function(&name)
+        let body = self.get_function_by_key_unchecked(key).body.clone();
+        self.current_function = Some(key);
+        self.stack.clear();
+        self.stack.push(StackElement::new(body, None));
+        Ok(())
     }
 
     pub fn set_current_function(&mut self, name: &str) -> anyhow::Result<()> {
