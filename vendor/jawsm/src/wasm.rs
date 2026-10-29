@@ -16200,11 +16200,21 @@ pub fn generate_module() -> WatModule {
                     if (count as i64) + (extra as i64) + (len!(remainder) as i64) > (2147483647 as i64) {
                         throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
                     }
+                    // OrdinaryOwnPropertyKeys lists every integer key (the string's
+                    // indices, then other index-like keys ascending) before any
+                    // string key. The wrapper's length was created before the
+                    // remaining ordinary keys, so it follows the index keys.
+                    let index_end: i32 = 0;
+                    while index_end < len!(remainder) {
+                        if fs_array_index_key(remainder[index_end] as String) < (0 as i64) { break; }
+                        index_end += 1;
+                    }
                     let names: StringArray = [null; count + extra + len!(remainder)];
                     let i: i32 = 0;
                     while i < count { names[i] = ToString(new_number(i as f64)); i += 1; }
-                    if extra != 0 { names[count] = offset_to_string(data!("length")); }
                     let j: i32 = 0;
+                    while j < index_end { names[count + j] = remainder[j]; j += 1; }
+                    if extra != 0 { names[count + index_end] = offset_to_string(data!("length")); }
                     while j < len!(remainder) { names[count + extra + j] = remainder[j]; j += 1; }
                     return names;
                 }
