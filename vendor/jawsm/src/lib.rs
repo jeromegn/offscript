@@ -1145,6 +1145,9 @@ pub struct WasmTranslator {
     resource_stack_async: Vec<bool>,
     /// Async-function context for the function scopes currently being lowered.
     async_function_scopes: Vec<bool>,
+    /// Whether each function being lowered can suspend (async, generator or
+    /// async generator); suspension lowering keeps loops' protected regions.
+    suspendable_function_scopes: Vec<bool>,
     /// A named function-expression binding that is statically safe to use for
     /// a direct strict self-tail call in the current function.
     tail_self_targets: Vec<Option<TailSelfTarget>>,
@@ -1207,6 +1210,7 @@ impl WasmTranslator {
             resource_stack_locals: Vec::new(),
             resource_stack_async: Vec::new(),
             async_function_scopes: Vec::new(),
+            suspendable_function_scopes: Vec::new(),
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
             pending_derived_constructor: false,
@@ -2547,6 +2551,10 @@ impl WasmTranslator {
         let resource_depth = self.resource_stack_locals.len();
         let function_name =
             self.gen_function_name(name.clone().map(|i| i.to_interned_string(&self.interner)));
+        // Async generators are registered before their bodies are lowered.
+        self.suspendable_function_scopes.push(
+            async_boundary || generator_boundary || self.async_generator_functions.contains(&function_name),
+        );
         let self_tail_target = if ordinary
                     && own_arguments
                     && !async_boundary
@@ -2913,6 +2921,7 @@ impl WasmTranslator {
         self.derived_constructor_frames.pop();
         self.derived_lexical_context_frames.pop();
         self.async_function_scopes.pop();
+        self.suspendable_function_scopes.pop();
         self.exit_function();
         self.tail_self_targets.pop();
         self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
@@ -7700,8 +7709,11 @@ impl WasmTranslator {
         };
 
         let outer = self.current_function().add_local("$try_scope", WasmType::r#ref("$Scope"));
+        // `outer` was just saved from `$scope`. Deriving from `$scope` itself
+        // keeps this an ordinary block scope for the binding optimizer, which
+        // treats a scope derived from a snapshot as a catch environment.
         let initializer = vec![
-            W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+            W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
             ..initializer_expr,
         ];
 
@@ -7726,25 +7738,41 @@ impl WasmTranslator {
         );
         let body = self.translate_statement(for_loop.body());
         self.end_iteration_body(label_start);
+        // Suspension lowering resumes inside the body, so suspendable functions
+        // keep deriving the iteration parent from the current scope.
+        let suspendable = self.suspendable_function_scopes.last().copied().unwrap_or(false);
+        let iteration_parent = (!suspendable)
+            .then(|| self.current_function().add_local("$iteration_scope", WasmType::r#ref("$Scope")));
+        let mut iteration = Vec::new();
+        if let Some(parent) = &iteration_parent {
+            iteration.extend([W::local_get("$scope"), W::local_set(parent)]);
+        }
+        iteration.extend([W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope")]);
+        iteration.extend(body);
+        // Continue exits the body block too, possibly from a nested block
+        // scope, so restore the saved parent rather than relying on cleanup at
+        // the end of the body.
+        let restore_parent = match &iteration_parent {
+            Some(parent) => vec![W::local_get(parent), W::local_set("$scope")],
+            None => vec![W::local_get("$scope"), W::call("$extract_parent_scope"), W::local_set("$scope")],
+        };
         let block_instructions = vec![
             ..condition,
-            W::block(
-                &current_continue_block_name,
-                Signature::default(),
-                vec![
-                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
-                    ..body,
-                ],
-            ),
-            // Continue exits the body block too, so restore its parent here
-            // rather than relying on cleanup at the end of the body.
-            W::local_get("$scope"), W::call("$extract_parent_scope"), W::local_set("$scope"),
+            W::block(&current_continue_block_name, Signature::default(), iteration),
+            ..restore_parent,
             ..final_instr,
             W::br(&current_loop_name),
         ];
 
+        // Non-nullable locals set inside a block are unset after it; this
+        // outer assignment keeps the restore after the body block valid.
+        let initial_parent = iteration_parent
+            .iter()
+            .flat_map(|parent| [W::local_get("$scope"), W::local_set(parent)])
+            .collect::<Vec<_>>();
         let evaluation = vec![
             ..initializer,
+            ..initial_parent,
             W::r#loop(
                 &current_loop_name,
                 vec![W::block(
@@ -7755,8 +7783,21 @@ impl WasmTranslator {
             ),
         ];
         let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
-        let result = vec![W::local_get("$scope"), W::local_set(&outer),
-            ..finally::lower(self.current_function(), evaluation, cleanup)];
+        let mut result = vec![W::local_get("$scope"), W::local_set(&outer)];
+        if suspendable || finally::branches_out(&evaluation) {
+            // A labelled break or continue leaves for an enclosing construct,
+            // which expects this loop's scopes to have been exited. Suspension
+            // lowering also depends on the protected region; it keeps lexical
+            // scope storage, so the binding optimizations would not apply.
+            result.extend(finally::lower(self.current_function(), evaluation, cleanup));
+        } else {
+            // Without a protected region, the binding and numeric optimizations
+            // still apply. A break reaches the cleanup below, a return leaves
+            // the function, and an exception is handled only by an enclosing
+            // try statement, which restores the scope it saved.
+            result.extend(evaluation);
+            result.extend(cleanup);
+        }
 
         self.exit_block();
 

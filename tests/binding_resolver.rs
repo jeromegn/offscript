@@ -24,21 +24,8 @@ fn binding_id(wat: &str, name: &str) -> i32 {
         .unwrap_or_else(|| panic!("missing data binding {name:?}"))
 }
 
-fn resolved_binding_ids(wat_body: &str) -> Vec<i32> {
-    let lines = wat_body.lines().map(str::trim).collect::<Vec<_>>();
-    lines
-        .windows(2)
-        .filter_map(|pair| {
-            if pair[1] != "call $fs_resolve_binding" {
-                return None;
-            }
-            pair[0].strip_prefix("i32.const ")?.parse().ok()
-        })
-        .collect()
-}
-
 #[test]
-fn binding_references_stay_scope_backed_while_arguments_are_localized() {
+fn binding_references_to_function_bindings_become_locals() {
     let source = r#"
         function argumentsLoop() {
           var sum = 0;
@@ -71,29 +58,50 @@ fn binding_references_stay_scope_backed_while_arguments_are_localized() {
 
         let arguments = binding_id(&artifact.wat, "arguments");
         let loop_body = body(&artifact.wat, "argumentsLoop");
-        assert!(loop_body.contains(&format!("$fs_binding_{arguments}")), "{loop_body}");
-        assert!(loop_body.contains("call $fs_arguments_object"), "{loop_body}");
         assert!(
-            !loop_body.lines().map(str::trim).collect::<Vec<_>>().windows(2).any(|pair| {
-                pair[0] == format!("i32.const {arguments}")
-                    && pair[1] == "call $get_variable"
-            }),
+            loop_body.contains(&format!("$fs_binding_{arguments}")),
+            "{loop_body}"
+        );
+        assert!(
+            loop_body.contains("call $fs_arguments_object"),
+            "{loop_body}"
+        );
+        assert!(
+            !loop_body
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| {
+                    pair[0] == format!("i32.const {arguments}") && pair[1] == "call $get_variable"
+                }),
             "arguments still uses the generic lookup: {loop_body}"
         );
 
-        // The loop's sum/index updates use binding references. Keep those IDs
-        // in Scope storage while optimizing the unrelated arguments binding.
-        let resolved = resolved_binding_ids(loop_body);
-        assert!(!resolved.is_empty(), "{loop_body}");
-        for id in resolved {
-            assert!(!loop_body.contains(&format!("$fs_binding_{id}")), "{loop_body}");
+        // The loop's sum and index updates resolve binding references. A
+        // reference to a function-level binding is that binding, so the
+        // updates read and write the same Wasm locals as ordinary accesses.
+        for helper in [
+            "$fs_resolve_binding",
+            "$fs_get_binding_reference",
+            "$fs_put_binding_reference",
+        ] {
+            assert!(
+                !loop_body.contains(&format!("call {helper}")),
+                "{loop_body}"
+            );
         }
 
-        // Reassigning `arguments` itself through a compound update must also
-        // remain on the resolver path rather than using a stale local copy.
+        // Reassigning `arguments` itself through a compound update writes the
+        // local that holds the arguments object, not a separate copy.
         let compound = body(&artifact.wat, "argumentCompound");
-        assert!(resolved_binding_ids(compound).contains(&arguments), "{compound}");
-        assert!(compound.contains("call $fs_put_binding_reference"), "{compound}");
-        assert!(!compound.contains(&format!("$fs_binding_{arguments}")), "{compound}");
+        assert!(
+            compound.contains(&format!("local.set $fs_binding_{arguments}")),
+            "{compound}"
+        );
+        assert!(
+            !compound.contains("call $fs_put_binding_reference"),
+            "{compound}"
+        );
     }
 }
