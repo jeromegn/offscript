@@ -1180,11 +1180,15 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_includes, null), data!("includes"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Array_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(object, data!("join"),
-                create_property_function(global_scope as Scope, Array_join, null));
+            set_property(object, data!("join"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_join, null), data!("join"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("at"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_at, null), data!("at"), 1),
@@ -1256,6 +1260,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn setup_array_constructor(constructor: Function) {
+            // Own keys follow the constructor order: length, name, then prototype.
+            set_property(constructor, data!("length"), Property { value: new_number(1 as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(constructor, data!("name"), Property { value: ToString(offset_to_string(data!("Array"))), flags: PROPERTY_CONFIGURABLE, key: 0 });
             set_property(constructor, data!("prototype"), create_bare_property(global_array_prototype));
             // Arrays inherit their constructor from Array.prototype. Install
             // the actual global constructor so array literals, rest arrays,
@@ -1264,8 +1271,10 @@ pub fn generate_module() -> WatModule {
                 value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(constructor, data!("from"),
-                create_property_function(global_scope as Scope, Array_from, null));
+            set_property(constructor, data!("from"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_from, null), data!("from"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("of"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_of, null), data!("of"), 0),
@@ -1275,6 +1284,10 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("isArray"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_isArray, null), data!("isArray"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(constructor, symbol_species as Symbol, Property {
+                value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0), set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
         }
 
@@ -2175,6 +2188,11 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("toString is not callable")));
             }
             return call_function(method as Function, this, create_arguments_0(), null);
+        }
+
+        // get Array[@@species] returns the receiver, so subclasses inherit their own constructor.
+        fn Array_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return this;
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
