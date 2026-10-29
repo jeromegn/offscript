@@ -8567,6 +8567,32 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = source.length_tracking & 1022;
             return fs_uint8array_wrap(result_buffer, 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
         }
+        // TypedArraySpeciesCreate for a TypedArray receiver. The default
+        // constructor follows the source's concrete element type. The result
+        // must be a TypedArray with at least `count` elements and the same
+        // Number or BigInt content type as the source.
+        fn fs_typedarray_species_create(this: anyref, source_kind: i32, count: i32) -> anyref {
+            let constructor: anyref = get_property_value(this, data!("constructor"));
+            let species: anyref = null;
+            if ref_test!(constructor, null) {
+                species = fs_typedarray_constructor_for_kind(source_kind);
+            } else {
+                if !is_object(constructor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray constructor must be an object"))); }
+                species = get_property_value_sym(constructor, symbol_species as Symbol);
+                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source_kind); }
+            }
+            if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
+            let result: anyref = fs_array_from_construct(species, create_arguments_1(new_number(count as f64)));
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            let target_length: i32 = fs_uint8array_length(target);
+            if target_length < 0 || target_length < count {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is too small or out of bounds")));
+            }
+            if (target.length_tracking & 768 != 0) != (source_kind & 768 != 0) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species has incompatible content type")));
+            }
+            return result;
+        }
         fn TypedArray_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
@@ -8586,29 +8612,9 @@ pub fn generate_module() -> WatModule {
             let count: i32 = end_index - begin_index;
             if count < 0 { count = 0; }
 
-            // SpeciesConstructor defaults to this TypedArray's concrete
-            // element type. SpeciesCreate requires a constructor result with
-            // sufficient length and matching Number/BigInt content type.
             let source_kind: i32 = source.length_tracking & 1022;
-            let constructor: anyref = get_property_value(this, data!("constructor"));
-            let species: anyref = null;
-            if ref_test!(constructor, null) {
-                species = fs_typedarray_constructor_for_kind(source_kind);
-            } else {
-                if !is_object(constructor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray constructor must be an object"))); }
-                species = get_property_value_sym(constructor, symbol_species as Symbol);
-                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source_kind); }
-            }
-            if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
-            let result: anyref = fs_array_from_construct(species, create_arguments_1(new_number(count as f64)));
+            let result: anyref = fs_typedarray_species_create(this, source_kind, count);
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
-            let target_length: i32 = fs_uint8array_length(target);
-            if target_length < 0 || target_length < count {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is too small or out of bounds")));
-            }
-            if (target.length_tracking & 768 != 0) != (source.length_tracking & 768 != 0) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species has incompatible content type")));
-            }
 
             if count == 0 { return result; }
             let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
@@ -8947,6 +8953,146 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return fs_typedarray_reduce(this, arguments, 1);
         }
+        // forEach and the find family share one loop. Mode 0 is forEach,
+        // 1 find, 2 findIndex, 3 findLast and 4 findLastIndex; modes 3 and 4
+        // walk from the end. Element reads stay live, so a callback that
+        // shrinks or detaches the buffer makes later elements undefined.
+        fn fs_typedarray_iterate(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
+            let callback_this: anyref = null;
+            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            let descending: i32 = 0;
+            if mode >= 3 { descending = 1; }
+            let index: i32 = 0;
+            let step: i32 = 1;
+            if descending != 0 {
+                index = length - 1;
+                step = -1;
+            }
+            while (descending == 0 && index < length) || (descending != 0 && index >= 0) {
+                let value: anyref = fs_uint8array_get_index(view, index as f64);
+                let result: anyref = fs_call_explicit(
+                    callback as Function,
+                    callback_this,
+                    // Fresh arguments per call: a callee may retain its
+                    // arguments object past the call.
+                    create_arguments_3(value, new_number(index as f64), this),
+                    null,
+                );
+                if mode != 0 && is_true(ToBoolean(result)) != 0 {
+                    if mode == 1 || mode == 3 { return value; }
+                    return new_number(index as f64);
+                }
+                index += step;
+            }
+            if mode == 2 || mode == 4 { return new_number(-1 as f64); }
+            return null;
+        }
+        fn TypedArray_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_iterate(this, arguments, 0);
+        }
+        fn TypedArray_find(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_iterate(this, arguments, 1);
+        }
+        fn TypedArray_findIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_iterate(this, arguments, 2);
+        }
+        fn TypedArray_findLast(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_iterate(this, arguments, 3);
+        }
+        fn TypedArray_findLastIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_typedarray_iterate(this, arguments, 4);
+        }
+        // Integer-indexed [[Set]] on a TypedArray target. The value is
+        // converted first, which can run user code, and only then is the
+        // index checked; an index that is no longer valid is ignored.
+        fn fs_typedarray_set_element(target: Uint8ArrayRecord, index: i32, value: anyref) {
+            let kind: i32 = target.length_tracking & 1022;
+            if kind & 768 != 0 {
+                let bigint_bits: i64 = fs_dataview_bigint_bits(value);
+                if index < fs_uint8array_length(target) {
+                    let size: i32 = fs_uint8array_element_size(target);
+                    fs_typedarray_write_bigint_bits(fs_arraybuffer_record(target.buffer).bytes, target.byte_offset + index * size, bigint_bits);
+                }
+                return;
+            }
+            let number: anyref = ToNumber(value);
+            if index < fs_uint8array_length(target) {
+                let size: i32 = fs_uint8array_element_size(target);
+                fs_typedarray_write_value(fs_arraybuffer_record(target.buffer).bytes, target.byte_offset + index * size, kind, number);
+            }
+        }
+        fn TypedArray_map(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
+            let callback_this: anyref = null;
+            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 1022, length);
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            let index: i32 = 0;
+            while index < length {
+                let value: anyref = fs_uint8array_get_index(view, index as f64);
+                let mapped: anyref = fs_call_explicit(
+                    callback as Function,
+                    callback_this,
+                    create_arguments_3(value, new_number(index as f64), this),
+                    null,
+                );
+                fs_typedarray_set_element(target, index, mapped);
+                index += 1;
+            }
+            return result;
+        }
+        fn TypedArray_filter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
+            let callback_this: anyref = null;
+            if len!(arguments) > 1 { callback_this = arguments[1]; }
+            // Every callback runs before the species result is created, and
+            // kept values are converted only when they are written into it.
+            let kept: JSArgs = [null; length];
+            let captured: i32 = 0;
+            let index: i32 = 0;
+            while index < length {
+                let value: anyref = fs_uint8array_get_index(view, index as f64);
+                let selected: anyref = fs_call_explicit(
+                    callback as Function,
+                    callback_this,
+                    create_arguments_3(value, new_number(index as f64), this),
+                    null,
+                );
+                if is_true(ToBoolean(selected)) != 0 {
+                    kept[captured] = value;
+                    captured += 1;
+                }
+                index += 1;
+            }
+            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 1022, captured);
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            let n: i32 = 0;
+            while n < captured {
+                fs_typedarray_set_element(target, n, kept[n]);
+                n += 1;
+            }
+            return result;
+        }
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
@@ -9143,6 +9289,13 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("subarray"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_subarray, null), data!("subarray"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("toLocaleString"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toLocaleString, null), data!("toLocaleString"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("forEach"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_forEach, null), data!("forEach"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("find"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_find, null), data!("find"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("findIndex"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_findIndex, null), data!("findIndex"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("findLast"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_findLast, null), data!("findLast"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("findLastIndex"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_findLastIndex, null), data!("findLastIndex"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("map"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_map, null), data!("map"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("filter"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_filter, null), data!("filter"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
