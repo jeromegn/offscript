@@ -238,6 +238,9 @@ pub fn generate_module() -> WatModule {
                 key: i32,
                 keys: I32Array,
                 id: i32,
+                // The most recent child transition: constructors add the same
+                // keys in the same order, so this usually answers the lookup.
+                transition: mut Nullable<PropertyShape>,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
@@ -557,7 +560,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], id: 0
+            parent: null, key: 0, keys: [], id: 0, transition: null
         };
         // A fixed, non-evicting transition cache. Unknown shapes fall back when
         // full; ancestors cannot accumulate outside this bounded table.
@@ -19328,6 +19331,10 @@ pub fn generate_module() -> WatModule {
             let previous_keys: I32Array = parent.keys;
             let size: i32 = len!(previous_keys);
             if size >= 16 { return null; }
+            let recent: Nullable<PropertyShape> = parent.transition;
+            if !ref_test!(recent, null) {
+                if (recent as PropertyShape).key == key { return recent; }
+            }
             if len!(fs_property_shapes) == 0 {
                 fs_property_shapes = [null; 512];
                 fs_property_shape_hints = [null; 512];
@@ -19336,6 +19343,7 @@ pub fn generate_module() -> WatModule {
             let candidate: Nullable<PropertyShape> = fs_property_shape_hints[hint];
             if !ref_test!(candidate, null) {
                 if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
+                    parent.transition = candidate;
                     return candidate;
                 }
             }
@@ -19344,6 +19352,7 @@ pub fn generate_module() -> WatModule {
                 candidate = fs_property_shapes[i];
                 if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
                     fs_property_shape_hints[hint] = candidate;
+                    parent.transition = candidate;
                     return candidate;
                 }
                 i += 1;
@@ -19353,8 +19362,9 @@ pub fn generate_module() -> WatModule {
             array_copy(I32Array, I32Array, keys, 0, parent.keys, 0, size);
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1
+                parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1, transition: null
             };
+            parent.transition = shape;
             fs_property_shapes[fs_property_shape_count] = shape;
             fs_property_shape_count += 1;
             fs_property_shape_hints[hint] = shape;
