@@ -66,6 +66,15 @@ pub fn generate_module() -> WatModule {
             keys: mut StringArray,
             size: mut i32,
         }
+        struct ForInIterator {
+            current: mut anyref,
+            keys: mut Nullable<StringArray>,
+            index: mut i32,
+            parent: mut anyref,
+            proxy_root: mut anyref,
+            initialized: mut i32,
+            seen: mut ForInSeen,
+        }
 
         struct StaticString {
             offset: i32,
@@ -103,6 +112,17 @@ pub fn generate_module() -> WatModule {
             value: mut anyref,
             kind: mut i32,
             next: mut anyref,
+        }
+
+        // Shared state for object and callable Proxy wrappers. Revocation
+        // clears both references, releasing the target and handler even when
+        // the revoked wrapper itself remains reachable.
+        struct ProxyRecord {
+            target: mut anyref,
+            handler: mut anyref,
+            // Keep a distinct GC struct brand even if another runtime record
+            // happens to use the same target/handler reference layout.
+            brand: i32,
         }
 
         struct InternedString {
@@ -539,6 +559,7 @@ pub fn generate_module() -> WatModule {
         static mut global_function_prototype: Nullable<Function> = null;
         static mut fs_function_has_instance: Nullable<Function> = null;
         static mut fs_object_constructor: Nullable<Function> = null;
+        static mut fs_proxy_constructor: Nullable<Function> = null;
         static mut fs_function_constructor: Nullable<Function> = null;
         static mut fs_array_constructor: Nullable<Function> = null;
         static mut fs_number_constructor: Nullable<Function> = null;
@@ -945,6 +966,11 @@ pub fn generate_module() -> WatModule {
 
         fn create_array_prototype() -> Object {
             let object: Object = create_object();
+            // Array.prototype is an array exotic in ECMAScript, so it owns a
+            // writable, non-enumerable, non-configurable length of zero.
+            set_property(object, data!("length"), Property {
+                value: new_number(0), flags: PROPERTY_WRITABLE, key: 0
+            });
 
             set_property(object, data!("indexOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_indexOf, null), data!("indexOf"), 1),
@@ -1206,6 +1232,10 @@ pub fn generate_module() -> WatModule {
                 if !is_null_or_undefined(source_value) {
                 let source: anyref = ToObject(source_value);
 
+                if !ref_test!(fs_proxy_record(source), null) {
+                    fs_proxy_assign(target, source);
+                } else {
+
                 // OwnPropertyKeys is snapshotted before any source getter runs.
                 // Keep symbol keys in a private Wasm array so mutations by
                 // string-key getters cannot add, remove, or reorder the list.
@@ -1248,20 +1278,16 @@ pub fn generate_module() -> WatModule {
                 while symbol_index < symbol_count {
                     let symbol_key: Symbol = symbol_keys[symbol_index] as Symbol;
                     let property: Nullable<Property> = get_own_property_sym(source, symbol_key);
-                    // Tarnik's `&&` evaluates both operands, so keep the
-                    // descriptor cast behind a real null guard. A preceding
-                    // string getter may have deleted this snapshotted symbol.
-                    if !ref_test!(property, null) {
-                        if (property as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                    if !ref_test!(property, null) && (property as Property).flags & PROPERTY_ENUMERABLE != 0 {
                             let value: anyref = get_property_value_sym(source, symbol_key);
                             set_arguments[1] = symbol_key;
                             set_arguments[2] = value;
                             if !is_true(Reflect_set(scope, null, set_arguments, null)) {
                                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to target property")));
                             }
-                        }
                     }
                     symbol_index += 1;
+                }
                 }
                 }
             }
@@ -1313,6 +1339,10 @@ pub fn generate_module() -> WatModule {
         // then checks the current descriptor for each non-excluded key.
         fn fs_copy_data_properties(target: Object, source_value: anyref, excluded: AnyrefArray) {
             let source: anyref = ToObject(source_value);
+            if !ref_test!(fs_proxy_record(source), null) {
+                fs_proxy_copy_data_properties(target, source, excluded);
+                return;
+            }
             let string_keys: StringArray = get_own_property_names(source);
             let symbol_keys: AnyrefArray = fs_empty_array_elements;
             let symbol_count: i32 = 0;
@@ -1352,21 +1382,11 @@ pub fn generate_module() -> WatModule {
             index = 0;
             while index < symbol_count {
                 let symbol_key: Symbol = symbol_keys[index] as Symbol;
-                if len!(excluded) == 0 {
+                if (len!(excluded) == 0 || !fs_object_rest_excluded(excluded, symbol_key)) {
                     let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
-                    if !ref_test!(descriptor, null) {
-                        if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
-                            let value: anyref = get_property_value_sym(source, symbol_key);
-                            fs_define_literal_property(target, symbol_key, value);
-                        }
-                    }
-                } else if !fs_object_rest_excluded(excluded, symbol_key) {
-                    let descriptor: Nullable<Property> = get_own_property_sym(source, symbol_key);
-                    if !ref_test!(descriptor, null) {
-                        if (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
-                            let value: anyref = get_property_value_sym(source, symbol_key);
-                            fs_define_literal_property(target, symbol_key, value);
-                        }
+                    if !ref_test!(descriptor, null) && (descriptor as Property).flags & PROPERTY_ENUMERABLE != 0 {
+                        let value: anyref = get_property_value_sym(source, symbol_key);
+                        fs_define_literal_property(target, symbol_key, value);
                     }
                 }
                 index += 1;
@@ -1401,11 +1421,15 @@ pub fn generate_module() -> WatModule {
             return null;
         }
         fn fs_is_extensible(target: anyref) -> i32 {
+            let proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy, null) { return fs_proxy_is_extensible(target); }
             let map: Nullable<PropertyMap> = fs_existing_propertymap(target);
             if ref_test!(map, null) { return 1; }
             return (map as PropertyMap).identity >= 0;
         }
         fn fs_prevent_extensions(target: anyref) -> i32 {
+            let proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy, null) { return fs_proxy_prevent_extensions(target); }
             // Integer-indexed views of a resizable buffer cannot be made
             // non-extensible, including fixed-length or out-of-bounds views.
             if fs_is_uint8array(target) {
@@ -1467,6 +1491,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_apply_integrity(target: anyref, frozen: i32) -> anyref {
             if !is_object(target) { return target; }
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_apply_integrity(target, frozen); }
 
             // The Object-backed intrinsic Array.prototype is missing its
             // mandatory length descriptor; materialize that virtual own
@@ -1538,6 +1563,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
             if !is_object(target) { return new_boolean(1); }
+            if !ref_test!(fs_proxy_record(target), null) { return new_boolean(fs_proxy_test_integrity(target, 0)); }
             if fs_is_extensible(target) { return new_boolean(0); }
             if ref_test!(target, Array) {
                 let array: Array = target as Array;
@@ -1582,6 +1608,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
             if !is_object(target) { return new_boolean(1); }
+            if !ref_test!(fs_proxy_record(target), null) { return new_boolean(fs_proxy_test_integrity(target, 1)); }
             if fs_is_extensible(target) { return new_boolean(0); }
 
             if ref_test!(target, Array) {
@@ -1658,7 +1685,7 @@ pub fn generate_module() -> WatModule {
             if !is_object(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.getPrototypeOf requires an object")));
             }
-            let prototype: anyref = get_own_prototype(target);
+            let prototype: anyref = fs_proxy_get_prototype_of(target);
             // Internal null references represent the end of the prototype
             // chain; Reflect exposes the JavaScript null primitive instead.
             if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
@@ -1733,6 +1760,8 @@ pub fn generate_module() -> WatModule {
             // argumentsList. The newTarget prototype is read only after list
             // creation, as in the target's [[Construct]] path.
             let list: JSArgs = fs_create_list_from_array_like(second_argument_or_null(arguments));
+            let proxy_record: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy_record, null) { return fs_proxy_construct(target, list, new_target); }
             let intrinsic_target: Function = fs_unwrap_bound_constructor(target);
             // The Promise shim checks executor callability before
             // OrdinaryCreateFromConstructor. This Reflect.construct path must
@@ -1885,6 +1914,13 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let result: i31ref;
             let value: anyref = first_argument_or_null(arguments);
+            let proxy_value: anyref = value;
+            while !ref_test!(fs_proxy_record(proxy_value), null) {
+                let record: ProxyRecord = fs_proxy_record(proxy_value) as ProxyRecord;
+                fs_proxy_require_active(record);
+                proxy_value = record.target;
+            }
+            value = proxy_value;
             if ref_test!(value, Array) {
                 result = 1 as i31ref;
                 return result;
@@ -3659,7 +3695,95 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn fs_complete_proxy_descriptor(saved: FSSavedDescriptor) -> Property {
+            let flags: i32 = PROPERTY_IS_GETTER | PROPERTY_IS_SETTER;
+            if (saved.flags & 1) != 0 && (saved.flags & 2) != 0 { flags = flags | PROPERTY_ENUMERABLE; }
+            if (saved.flags & 4) != 0 && (saved.flags & 8) != 0 { flags = flags | PROPERTY_CONFIGURABLE; }
+            let accessor: i32 = (saved.flags & (128 | 256)) != 0;
+            if accessor {
+                let getter: Nullable<Function> = null;
+                let setter: Nullable<Function> = null;
+                if (saved.flags & 128) != 0 && !ref_test!(saved.getter, null) { getter = saved.getter as Function; }
+                if (saved.flags & 256) != 0 && !ref_test!(saved.setter, null) { setter = saved.setter as Function; }
+                return Property { value: AccessorMethod { get: getter, set: setter }, flags: flags, key: 0 };
+            }
+            let value: anyref = null;
+            if (saved.flags & 16) != 0 { value = saved.value; }
+            let data_flags: i32 = flags & -25;
+            if (saved.flags & 32) != 0 && (saved.flags & 64) != 0 { data_flags = data_flags | PROPERTY_WRITABLE; }
+            return Property { value: value, flags: data_flags, key: 0 };
+        }
+
+        fn fs_proxy_compatible_descriptor(extensible: i32, current: anyref, proposed: Property) -> i32 {
+            let current_absent: i32 = is_null_or_undefined(current);
+            if current_absent { return extensible; }
+            if !ref_test!(current, Object) { return 0; }
+            let saved_current: FSSavedDescriptor = fs_snapshot_property_descriptor(current);
+            let old: Property = fs_complete_proxy_descriptor(saved_current);
+            if old.flags & PROPERTY_CONFIGURABLE != 0 { return 1; }
+            if proposed.flags & PROPERTY_CONFIGURABLE != 0 { return 0; }
+            if ((old.flags ^ proposed.flags) & PROPERTY_ENUMERABLE) != 0 { return 0; }
+            let old_accessor: i32 = ref_test!(old.value, AccessorMethod);
+            let proposed_accessor: i32 = ref_test!(proposed.value, AccessorMethod);
+            if old_accessor != proposed_accessor { return 0; }
+            if old_accessor {
+                let old_access: AccessorMethod = old.value as AccessorMethod;
+                let proposed_access: AccessorMethod = proposed.value as AccessorMethod;
+                if old_access.get != proposed_access.get || old_access.set != proposed_access.set { return 0; }
+                return 1;
+            }
+            if old.flags & PROPERTY_WRITABLE != 0 { return 1; }
+            if proposed.flags & PROPERTY_WRITABLE != 0 { return 0; }
+            return fs_same_value(old.value, proposed.value);
+        }
+
+        fn fs_proxy_get_own_property_descriptor(proxy: anyref, key: anyref) -> anyref {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("getOwnPropertyDescriptor"));
+            if ref_test!(trap, null) { return fs_get_own_property_descriptor(target, key); }
+            let trap_result: anyref = call_function(trap as Function, handler, create_arguments_2(target, key), null);
+            let target_descriptor: anyref = fs_get_own_property_descriptor(target, key);
+            // Only JavaScript undefined (the internal null reference) means
+            // “no property”; JavaScript null is an invalid descriptor result.
+            if ref_test!(trap_result, null) {
+                if is_null_or_undefined(target_descriptor) { return null; }
+                let target_saved: FSSavedDescriptor = fs_snapshot_property_descriptor(target_descriptor);
+                let target_property: Property = fs_complete_proxy_descriptor(target_saved);
+                let target_extensible: i32 = fs_is_extensible(target);
+                if target_property.flags & PROPERTY_CONFIGURABLE == 0 || !target_extensible {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap hid a protected property")));
+                }
+                return null;
+            }
+            if !is_object(trap_result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap must return an object or undefined")));
+            }
+            let proposed: Property = fs_complete_proxy_descriptor(fs_snapshot_property_descriptor(trap_result));
+            let extensible: i32 = fs_is_extensible(target);
+            if !fs_proxy_compatible_descriptor(extensible, target_descriptor, proposed) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap returned an incompatible descriptor")));
+            }
+            if proposed.flags & PROPERTY_CONFIGURABLE == 0 {
+                if is_null_or_undefined(target_descriptor) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap made a configurable property non-configurable")));
+                }
+                let target_saved: FSSavedDescriptor = fs_snapshot_property_descriptor(target_descriptor);
+                let target_property: Property = fs_complete_proxy_descriptor(target_saved);
+                if target_property.flags & PROPERTY_CONFIGURABLE != 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap made a configurable property non-configurable")));
+                }
+                if !ref_test!(target_property.value, AccessorMethod) && target_property.flags & PROPERTY_WRITABLE != 0 && proposed.flags & PROPERTY_WRITABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getOwnPropertyDescriptor trap reported a writable property as non-writable")));
+                }
+            }
+            return fs_descriptor_object(proposed.value, proposed.flags);
+        }
+
         fn fs_get_own_property_descriptor(obj: anyref, key: anyref) -> anyref {
+            if !ref_test!(fs_proxy_record(obj), null) { return fs_proxy_get_own_property_descriptor(obj, key); }
             if ref_test!(key, String) {
                 let text: String = key as String;
                 let string: anyref = obj;
@@ -3737,6 +3861,18 @@ pub fn generate_module() -> WatModule {
             let target: anyref = ToObject(first_argument_or_null(arguments));
             let result: Object = create_object();
 
+            if !ref_test!(fs_proxy_record(target), null) {
+                let keys: Array = fs_proxy_own_keys(target) as Array;
+                let key_values: AnyrefArray = keys.array;
+                let i: i32 = 0;
+                while i < keys.length {
+                    let descriptor: anyref = fs_proxy_get_own_property_descriptor(target, key_values[i]);
+                    if !is_null_or_undefined(descriptor) { fs_define_literal_property(result, key_values[i], descriptor); }
+                    i += 1;
+                }
+                return result;
+            }
+
             // Own string keys precede own symbol keys in [[OwnPropertyKeys]].
             // Snapshot both lists before creating output properties, then ask
             // the descriptor operation for each current own descriptor. This
@@ -3799,6 +3935,7 @@ pub fn generate_module() -> WatModule {
         fn Object_getOwnPropertySymbols(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = ToObject(first_argument_or_null(arguments));
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_symbol_keys(target); }
             // Symbol enumeration only needs an already-created own-property
             // map. In particular, inspecting a function's symbols must not
             // materialize its lazy name/length/prototype properties.
@@ -3832,6 +3969,11 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let key: anyref = ToPropertyKey(first_argument_or_null(arguments));
             let target: anyref = ToObject(this);
+            if !ref_test!(fs_proxy_record(target), null) {
+                let descriptor: anyref = fs_proxy_get_own_property_descriptor(target, key);
+                if is_null_or_undefined(descriptor) { return new_boolean(0); }
+                return new_boolean(is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))));
+            }
             let property: Nullable<Property>;
             if ref_test!(key, Symbol) { property = get_own_property_sym(target, key as Symbol); }
             else { property = get_own_property_str(target, key); }
@@ -3850,6 +3992,9 @@ pub fn generate_module() -> WatModule {
         // The key is already converted. Check exotic own properties without
         // allocating descriptors or walking the prototype chain.
         fn fs_has_own_key(value: anyref, key: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(value), null) {
+                return !ref_test!(fs_proxy_get_own_property_descriptor(value, key), null);
+            }
             let property: Nullable<Property>;
             if ref_test!(key, Symbol) {
                 property = get_own_property_sym(value, key as Symbol);
@@ -3893,6 +4038,8 @@ pub fn generate_module() -> WatModule {
         fn fs_has_property_key(target: anyref, key: anyref) -> i32 {
             let current: anyref = target;
             while !ref_test!(current, null) {
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(proxy, null) { return fs_proxy_has_with_record(proxy as ProxyRecord, key); }
                 let ordinary_checked: i32 = 0;
                 if ref_test!(key, String) && fs_is_uint8array(current) {
                     let index: i64 = fs_uint8array_index_key(key as String);
@@ -4201,6 +4348,16 @@ pub fn generate_module() -> WatModule {
             has_writable: i32, writable: i32,
             has_get: i32, getter: anyref,
             has_set: i32, setter: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(target), null) {
+                let flags: i32 = 0;
+                if has_enumerable { flags = flags | 1; if enumerable { flags = flags | 2; } }
+                if has_configurable { flags = flags | 4; if configurable { flags = flags | 8; } }
+                if has_value { flags = flags | 16; }
+                if has_writable { flags = flags | 32; if writable { flags = flags | 64; } }
+                if has_get { flags = flags | 128; }
+                if has_set { flags = flags | 256; }
+                return fs_proxy_define_property(target, key, FSSavedDescriptor { flags: flags, value: value, getter: getter, setter: setter });
+            }
             let is_accessor: i32 = has_get || has_set;
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
@@ -4344,15 +4501,578 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_define_property(arguments));
         }
 
-        fn Reflect_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            fs_require_call(meta);
-            let target: anyref = first_argument_or_null(arguments);
-            if !is_object(target) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.get requires an object")));
+        fn fs_proxy_record(target: anyref) -> Nullable<ProxyRecord> {
+            if ref_test!(target, Object) {
+                let value: anyref = (target as Object).value;
+                if ref_test!(value, ProxyRecord) { return value as ProxyRecord; }
             }
-            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
-            let receiver: anyref = target;
-            if len!(arguments) >= 3 { receiver = arguments[2]; }
+            if ref_test!(target, Function) {
+                let function: Function = target as Function;
+                if ref_test!(function.home_object, ProxyRecord) { return function.home_object as ProxyRecord; }
+            }
+            return null;
+        }
+
+        fn fs_new_proxy(target: anyref, handler: anyref) -> anyref {
+            if !is_object(target) || !is_object(handler) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy target and handler must be objects")));
+            }
+            let record: ProxyRecord = ProxyRecord { target: target, handler: handler, brand: 1347570777 };
+            if ref_test!(target, Function) {
+                let entries: EntriesArray = [record];
+                let scope: Scope = Scope { parent: null, entries: entries, size: 1 };
+                let callable_proxy: Function = new_function(scope, fs_proxy_call, null);
+                // Reuse the existing home_object slot as the wrapper's
+                // unforgeable ProxyRecord marker; Proxy_call has no super
+                // semantics, and ordinary functions retain their slot value.
+                callable_proxy.home_object = record;
+                callable_proxy.strict = 1;
+                if fs_is_constructor(target) == 0 { callable_proxy.builtin = callable_proxy.builtin | 2; }
+                return callable_proxy;
+            }
+            let object_proxy: Object = create_object();
+            object_proxy.value = record;
+            return object_proxy;
+        }
+
+        fn fs_proxy_argument_array(arguments: JSArgs) -> Array {
+            let result: Array = create_array(len!(arguments));
+            let values: AnyrefArray = result.array;
+            let i: i32 = 0;
+            while i < len!(arguments) { values[i] = arguments[i]; i += 1; }
+            return result;
+        }
+
+        fn fs_proxy_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            let record: ProxyRecord = entries[0] as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            if is_new_target(meta) {
+                let new_target: Function = (meta as FunctionMetadata).new_target as Function;
+                return fs_proxy_construct_from_record(record, arguments, new_target);
+            }
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("apply"));
+            if ref_test!(trap, null) { return call_function(target, this, arguments, null); }
+            return call_function(trap as Function, handler, create_arguments_3(target, this, fs_proxy_argument_array(arguments)), null);
+        }
+
+        fn fs_proxy_construct(proxy: anyref, arguments: JSArgs, new_target: Function) -> anyref {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            return fs_proxy_construct_from_record(record, arguments, new_target);
+        }
+
+        fn fs_proxy_construct_from_record(record: ProxyRecord, arguments: JSArgs, new_target: Function) -> anyref {
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            if fs_is_constructor(target) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy target is not a constructor")));
+            }
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("construct"));
+            if ref_test!(trap, null) {
+                let argument_list: Array = fs_proxy_argument_array(arguments);
+                let args: JSArgs = create_arguments_3(target, argument_list, new_target);
+                return Reflect_construct(global_scope as Scope, null, args, null);
+            }
+            let result: anyref = call_function(trap as Function, handler, create_arguments_3(target, fs_proxy_argument_array(arguments), new_target), null);
+            if !is_object(result) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy construct trap must return an object"))); }
+            return result;
+        }
+
+        fn Proxy_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy constructor requires new"))); }
+            return fs_new_proxy(first_argument_or_null(arguments), second_argument_or_null(arguments));
+        }
+
+        fn Proxy_revoker(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            if len!(entries) == 0 || !ref_test!(entries[0], ProxyRecord) { return null; }
+            let record: ProxyRecord = entries[0] as ProxyRecord;
+            record.target = null;
+            record.handler = null;
+            return null;
+        }
+
+        fn Proxy_revocable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let proxy: anyref = fs_new_proxy(first_argument_or_null(arguments), second_argument_or_null(arguments));
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            if ref_test!(proxy, Object) { record = (proxy as Object).value as ProxyRecord; }
+            let entries: EntriesArray = [record];
+            let revoke_scope: Scope = Scope { parent: null, entries: entries, size: 1 };
+            let revoke: Function = fs_named_builtin(new_function(revoke_scope, Proxy_revoker, null), data!(""), 0);
+            let result: Object = create_object();
+            set_property(result, data!("proxy"), create_property(proxy));
+            set_property(result, data!("revoke"), create_property(revoke));
+            return result;
+        }
+
+        fn fs_proxy_require_active(record: ProxyRecord) {
+            if ref_test!(record.target, null) || ref_test!(record.handler, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot perform operation on a revoked Proxy")));
+            }
+        }
+
+        fn fs_proxy_get_method(handler: anyref, name: i32) -> Nullable<Function> {
+            let method: anyref = get_property_value(handler, name);
+            if is_null_or_undefined(method) { return null; }
+            if ref_test!(method, Function) { return method as Function; }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy trap is not callable")));
+        }
+
+        fn fs_proxy_target_own_descriptor(target: anyref, key: anyref) -> anyref {
+            // Central descriptor dispatch preserves nested proxy traps and
+            // exotic own properties while checking outer invariants.
+            return fs_get_own_property_descriptor(target, key);
+        }
+
+        fn fs_proxy_get(proxy: anyref, key: anyref, receiver: anyref) -> anyref {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            return fs_proxy_get_with_record(record, key, receiver);
+        }
+
+        fn fs_proxy_get_with_record(record: ProxyRecord, key: anyref, receiver: anyref) -> anyref {
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("get"));
+            if ref_test!(trap, null) {
+                return fs_reflect_get(target, key, receiver);
+            }
+            let result: anyref = call_function(trap as Function, handler, create_arguments_3(target, key, receiver), null);
+            let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
+            if is_null_or_undefined(target_descriptor) { return result; }
+            let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
+            if configurable { return result; }
+            if fs_has_named_property(target_descriptor, data!("value")) {
+                let writable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("writable"))));
+                if !writable {
+                    let target_value: anyref = get_property_value(target_descriptor, data!("value"));
+                    if !fs_same_value(result, target_value) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy get trap violated a non-writable property invariant")));
+                    }
+                }
+            } else if is_null_or_undefined(get_property_value(target_descriptor, data!("get"))) && !ref_test!(result, null) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy get trap returned a value for a getterless property")));
+            }
+            return result;
+        }
+
+        fn fs_proxy_set(proxy: anyref, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            return fs_proxy_set_with_record(record, key, value, receiver);
+        }
+
+        fn fs_proxy_set_with_record(record: ProxyRecord, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("set"));
+            if ref_test!(trap, null) {
+                return fs_reflect_set(target, key, value, receiver);
+            }
+            let trap_result: anyref = call_function(trap as Function, handler, create_arguments_4(target, key, value, receiver), null);
+            if !is_true(ToBoolean(trap_result)) { return 0; }
+            let target_descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
+            if is_null_or_undefined(target_descriptor) { return 1; }
+            let configurable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("configurable"))));
+            if configurable { return 1; }
+            if fs_has_named_property(target_descriptor, data!("value")) {
+                let writable: i32 = is_true(ToBoolean(get_property_value(target_descriptor, data!("writable"))));
+                if !writable {
+                    let target_value: anyref = get_property_value(target_descriptor, data!("value"));
+                    if !fs_same_value(value, target_value) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy set trap violated a non-writable property invariant")));
+                    }
+                }
+            } else if is_null_or_undefined(get_property_value(target_descriptor, data!("set"))) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy set trap accepted a property without a setter")));
+            }
+            return 1;
+        }
+
+        fn fs_proxy_define_property(proxy: anyref, key: anyref, saved: FSSavedDescriptor) -> i32 {
+            if (saved.flags & (128 | 256)) != 0 && (saved.flags & (16 | 32)) != 0 { fs_invalid_descriptor(); }
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("defineProperty"));
+            if ref_test!(trap, null) {
+                return fs_apply_property_descriptor(target, key,
+                    saved.flags & 1 != 0, saved.flags & 2 != 0,
+                    saved.flags & 4 != 0, saved.flags & 8 != 0,
+                    saved.flags & 16 != 0, saved.value,
+                    saved.flags & 32 != 0, saved.flags & 64 != 0,
+                    saved.flags & 128 != 0, saved.getter,
+                    saved.flags & 256 != 0, saved.setter);
+            }
+            let descriptor: Object = create_object();
+            if (saved.flags & (16 | 32)) != 0 {
+                if saved.flags & 16 != 0 { set_property(descriptor, data!("value"), create_property(saved.value)); }
+                if saved.flags & 32 != 0 { set_property(descriptor, data!("writable"), create_property(new_boolean(saved.flags & 64 != 0))); }
+            } else if (saved.flags & (128 | 256)) != 0 {
+                if saved.flags & 128 != 0 { set_property(descriptor, data!("get"), create_property(saved.getter)); }
+                if saved.flags & 256 != 0 { set_property(descriptor, data!("set"), create_property(saved.setter)); }
+            }
+            if saved.flags & 1 != 0 { set_property(descriptor, data!("enumerable"), create_property(new_boolean(saved.flags & 2 != 0))); }
+            if saved.flags & 4 != 0 { set_property(descriptor, data!("configurable"), create_property(new_boolean(saved.flags & 8 != 0))); }
+            let accepted: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_3(target, key, descriptor), null)));
+            if !accepted { return 0; }
+            let current: anyref = fs_proxy_target_own_descriptor(target, key);
+            let absent: i32 = is_null_or_undefined(current);
+            if absent {
+                if !fs_is_extensible(target) || (saved.flags & 4 != 0 && (saved.flags & 8) == 0) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap reported an incompatible new property")));
+                }
+                return 1;
+            }
+            let current_saved: FSSavedDescriptor = fs_snapshot_property_descriptor(current);
+            let current_property: Property = fs_complete_proxy_descriptor(current_saved);
+            if current_property.flags & PROPERTY_CONFIGURABLE == 0 {
+                if saved.flags & 4 != 0 && (saved.flags & 8) != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap made a non-configurable property configurable"))); }
+                if saved.flags & 1 != 0 && ((saved.flags & 2 != 0) != (current_property.flags & PROPERTY_ENUMERABLE != 0)) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap changed a non-configurable property"))); }
+                let proposed_accessor: i32 = (saved.flags & (128 | 256)) != 0;
+                let current_accessor: i32 = ref_test!(current_property.value, AccessorMethod);
+                let proposed_data: i32 = (saved.flags & (16 | 32)) != 0;
+                if proposed_accessor && proposed_data { fs_invalid_descriptor(); }
+                if (proposed_accessor && !current_accessor) || (proposed_data && current_accessor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap changed property kind"))); }
+                if !current_accessor && current_property.flags & PROPERTY_WRITABLE == 0 {
+                    if saved.flags & 32 != 0 && saved.flags & 64 != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap made a non-writable property writable"))); }
+                    if saved.flags & 16 != 0 && !fs_same_value(saved.value, current_property.value) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap changed a non-writable property value"))); }
+                }
+                if !current_accessor && current_property.flags & PROPERTY_WRITABLE != 0 && saved.flags & 32 != 0 && saved.flags & 64 == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap made a non-configurable writable property non-writable")));
+                }
+                if current_accessor {
+                    let old: AccessorMethod = current_property.value as AccessorMethod;
+                    if saved.flags & 128 != 0 && (saved.getter as Nullable<Function>) != old.get { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap changed a non-configurable getter"))); }
+                    if saved.flags & 256 != 0 && (saved.setter as Nullable<Function>) != old.set { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap changed a non-configurable setter"))); }
+                }
+            } else if saved.flags & 4 != 0 && (saved.flags & 8) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy defineProperty trap made a configurable property non-configurable")));
+            }
+            return 1;
+        }
+
+        fn fs_proxy_has(proxy: anyref, key: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            return fs_proxy_has_with_record(record, key);
+        }
+
+        fn fs_proxy_has_with_record(record: ProxyRecord, key: anyref) -> i32 {
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("has"));
+            if ref_test!(trap, null) { return fs_has_property_key(target, key); }
+            let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_2(target, key), null)));
+            if result { return 1; }
+            let descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
+            if is_null_or_undefined(descriptor) { return 0; }
+            if !is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy has trap hid a non-configurable property")));
+            }
+            if !fs_is_extensible(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy has trap hid a property of a non-extensible target")));
+            }
+            return 0;
+        }
+
+        fn fs_proxy_delete(proxy: anyref, key: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("deleteProperty"));
+            if ref_test!(trap, null) { return (fs_delete_property_raw(target, key) as i31ref) != (0 as i31ref); }
+            let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_2(target, key), null)));
+            if !result { return 0; }
+            let descriptor: anyref = fs_proxy_target_own_descriptor(target, key);
+            if is_null_or_undefined(descriptor) { return 1; }
+            if !is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy deleteProperty trap removed a non-configurable property")));
+            }
+            if !fs_is_extensible(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy deleteProperty trap removed a property of a non-extensible target")));
+            }
+            return 1;
+        }
+
+        fn fs_proxy_is_extensible(proxy: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("isExtensible"));
+            if ref_test!(trap, null) { return fs_is_extensible(target); }
+            let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_1(target), null)));
+            let target_result: i32 = fs_is_extensible(target);
+            if result != target_result { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy isExtensible trap disagrees with target"))); }
+            return result;
+        }
+
+        fn fs_proxy_prevent_extensions(proxy: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("preventExtensions"));
+            if ref_test!(trap, null) { return fs_prevent_extensions(target); }
+            let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_1(target), null)));
+            if !result { return 0; }
+            if fs_is_extensible(target) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy preventExtensions trap left target extensible"))); }
+            return 1;
+        }
+
+        fn fs_proxy_apply_integrity(proxy: anyref, frozen: i32) -> anyref {
+            if !fs_prevent_extensions(proxy) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot prevent extensions"))); }
+            let keys: Array = fs_proxy_own_keys(proxy) as Array;
+            let values: AnyrefArray = keys.array;
+            let i: i32 = 0;
+            while i < keys.length {
+                let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
+                if !is_null_or_undefined(descriptor) {
+                    let mut saved_flags: i32 = 4;
+                    let mut saved_value: anyref = null;
+                    let mut saved_getter: anyref = null;
+                    let mut saved_setter: anyref = null;
+                    if fs_has_named_property(descriptor, data!("value")) {
+                        saved_flags = saved_flags | 16;
+                        saved_value = get_property_value(descriptor, data!("value"));
+                        if frozen { saved_flags = saved_flags | 32; }
+                    }
+                    if fs_has_named_property(descriptor, data!("get")) {
+                        saved_flags = saved_flags | 128;
+                        saved_getter = get_property_value(descriptor, data!("get"));
+                    }
+                    if fs_has_named_property(descriptor, data!("set")) {
+                        saved_flags = saved_flags | 256;
+                        saved_setter = get_property_value(descriptor, data!("set"));
+                    }
+                    let saved: FSSavedDescriptor = FSSavedDescriptor { flags: saved_flags, value: saved_value, getter: saved_getter, setter: saved_setter };
+                    if !fs_proxy_define_property(proxy, values[i], saved) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot change property integrity")));
+                    }
+                }
+                i += 1;
+            }
+            return proxy;
+        }
+
+        fn fs_proxy_test_integrity(proxy: anyref, frozen: i32) -> i32 {
+            if fs_is_extensible(proxy) { return 0; }
+            let keys: Array = fs_proxy_own_keys(proxy) as Array;
+            let values: AnyrefArray = keys.array;
+            let i: i32 = 0;
+            while i < keys.length {
+                let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
+                if is_null_or_undefined(descriptor) { return 0; }
+                if is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))) { return 0; }
+                if frozen && fs_has_named_property(descriptor, data!("value")) && is_true(ToBoolean(get_property_value(descriptor, data!("writable")))) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
+        fn fs_proxy_get_prototype_of(proxy: anyref) -> anyref {
+            let record: Nullable<ProxyRecord> = fs_proxy_record(proxy);
+            if ref_test!(record, null) { return get_own_prototype(proxy); }
+            let active: ProxyRecord = record as ProxyRecord;
+            fs_proxy_require_active(active);
+            let target: anyref = active.target;
+            let handler: anyref = active.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("getPrototypeOf"));
+            if ref_test!(trap, null) { return get_own_prototype(target); }
+            let result: anyref = call_function(trap as Function, handler, create_arguments_1(target), null);
+            if !is_null(result) && !is_object(result) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getPrototypeOf trap must return an object or null"))); }
+            if fs_is_extensible(target) { return result; }
+            let target_prototype: anyref = get_own_prototype(target);
+            if !fs_same_prototype_object(result, target_prototype) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy getPrototypeOf trap returned an incompatible prototype"))); }
+            return result;
+        }
+
+        fn fs_proxy_set_prototype_of(proxy: anyref, prototype: anyref) -> i32 {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("setPrototypeOf"));
+            if ref_test!(trap, null) { return fs_set_prototype_checked(target, prototype); }
+            let result: i32 = is_true(ToBoolean(call_function(trap as Function, handler, create_arguments_2(target, prototype), null)));
+            if !result { return 0; }
+            if fs_is_extensible(target) { return 1; }
+            if !fs_same_prototype_object(prototype, get_own_prototype(target)) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy setPrototypeOf trap reported an incompatible prototype")));
+            }
+            return 1;
+        }
+
+        fn fs_proxy_ordinary_own_keys(target: anyref) -> Array {
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_own_keys(target) as Array; }
+            let names: StringArray = get_own_property_names(target);
+            let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
+            let own_symbol_entries: SymPropertyEntriesArray = fs_empty_symbol_entries;
+            let symbol_count: i32 = 0;
+            if !ref_test!(maybe_properties, null) {
+                let properties: PropertyMap = maybe_properties as PropertyMap;
+                if !ref_test!(properties.interner, null) {
+                    let interner: Interner = properties.interner as Interner;
+                    own_symbol_entries = interner.sym_entries;
+                    symbol_count = interner.sym_size;
+                }
+            }
+            let result: Array = create_array(len!(names) + symbol_count);
+            let output: AnyrefArray = result.array;
+            let i: i32 = 0;
+            while i < len!(names) { output[i] = names[i]; i += 1; }
+            let entries: SymPropertyEntriesArray = own_symbol_entries;
+            let j: i32 = 0;
+            while j < symbol_count { output[i] = entries[j].key; i += 1; j += 1; }
+            return result;
+        }
+
+        fn fs_proxy_string_keys(proxy: anyref, enumerable_only: i32) -> StringArray {
+            let keys: Array = fs_proxy_own_keys(proxy) as Array;
+            let key_values: AnyrefArray = keys.array;
+            let included: I32Array = [0; keys.length];
+            let count: i32 = 0;
+            let i: i32 = 0;
+            while i < keys.length {
+                if ref_test!(key_values[i], String) {
+                    let include: i32 = 1;
+                    if enumerable_only {
+                        let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, key_values[i]);
+                        include = !is_null_or_undefined(descriptor) && is_true(ToBoolean(get_property_value(descriptor, data!("enumerable"))));
+                    }
+                    if include { included[i] = 1; count += 1; }
+                }
+                i += 1;
+            }
+            let result: StringArray = [null; count];
+            let output: StringArray = result;
+            let mut j: i32 = 0;
+            let mut k: i32 = 0;
+            while k < keys.length {
+                if included[k] != 0 { output[j] = key_values[k] as String; j += 1; }
+                k += 1;
+            }
+            return result;
+        }
+
+        fn fs_proxy_symbol_keys(proxy: anyref) -> Array {
+            let keys: Array = fs_proxy_own_keys(proxy) as Array;
+            let key_values: AnyrefArray = keys.array;
+            let count: i32 = 0;
+            let i: i32 = 0;
+            while i < keys.length { if ref_test!(key_values[i], Symbol) { count += 1; } i += 1; }
+            let result: Array = create_array(count);
+            let output: AnyrefArray = result.array;
+            let j: i32 = 0;
+            let k: i32 = 0;
+            while k < keys.length { if ref_test!(key_values[k], Symbol) { output[j] = key_values[k]; j += 1; } k += 1; }
+            return result;
+        }
+
+        fn fs_proxy_assign(target: anyref, source: anyref) {
+            let keys: Array = fs_proxy_own_keys(source) as Array;
+            let values: AnyrefArray = keys.array;
+            let index: i32 = 0;
+            while index < keys.length {
+                let key: anyref = values[index];
+                let descriptor: anyref = fs_proxy_get_own_property_descriptor(source, key);
+                if !is_null_or_undefined(descriptor) && is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))) {
+                    let value: anyref = fs_reflect_get(source, key, source);
+                    // Object.assign performs Set with the target as receiver
+                    // and throws on a false result. Avoid allocating/mutating
+                    // a Reflect.set argument list for every copied key.
+                    if !fs_reflect_set(target, key, value, target) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to target property")));
+                    }
+                }
+                index += 1;
+            }
+        }
+
+        fn fs_proxy_copy_data_properties(target: Object, source: anyref, excluded: AnyrefArray) {
+            let keys: Array = fs_proxy_own_keys(source) as Array;
+            let values: AnyrefArray = keys.array;
+            let index: i32 = 0;
+            while index < keys.length {
+                let key: anyref = values[index];
+                if len!(excluded) == 0 || !fs_object_rest_excluded(excluded, key) {
+                    let descriptor: anyref = fs_proxy_get_own_property_descriptor(source, key);
+                    if !is_null_or_undefined(descriptor) && is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))) {
+                        let value: anyref = fs_reflect_get(source, key, source);
+                        fs_define_literal_property(target, key, value);
+                    }
+                }
+                index += 1;
+            }
+        }
+
+        fn fs_proxy_own_keys(proxy: anyref) -> anyref {
+            let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
+            fs_proxy_require_active(record);
+            let target: anyref = record.target;
+            let handler: anyref = record.handler;
+            let trap: Nullable<Function> = fs_proxy_get_method(handler, data!("ownKeys"));
+            if ref_test!(trap, null) { return fs_proxy_ordinary_own_keys(target); }
+            let trap_result: anyref = call_function(trap as Function, handler, create_arguments_1(target), null);
+            let keys: JSArgs = fs_create_list_from_array_like(trap_result);
+            let mut i: i32 = 0;
+            while i < len!(keys) {
+                if is_a_string(keys[i]) {
+                    // StaticString is the runtime's compact representation of
+                    // a JS string literal. Normalize it once so later dynamic
+                    // property operations use the ordinary String path.
+                    keys[i] = ToString(keys[i]);
+                } else if !ref_test!(keys[i], Symbol) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy ownKeys trap returned a non-property key")));
+                }
+                let mut j: i32 = 0;
+                while j < i {
+                    if fs_same_value(keys[i], keys[j]) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy ownKeys trap returned duplicate keys"))); }
+                    j += 1;
+                }
+                i += 1;
+            }
+            let target_keys: Array = fs_proxy_ordinary_own_keys(target);
+            let target_values: AnyrefArray = target_keys.array;
+            let extensible: i32 = fs_is_extensible(target);
+            let mut k: i32 = 0;
+            while k < target_keys.length {
+                let descriptor: anyref = fs_proxy_target_own_descriptor(target, target_values[k]);
+                if !is_null_or_undefined(descriptor) && !is_true(ToBoolean(get_property_value(descriptor, data!("configurable")))) {
+                    let found: i32 = 0;
+                    let q: i32 = 0;
+                    while q < len!(keys) { if fs_same_value(keys[q], target_values[k]) { found = 1; break; } q += 1; }
+                    if !found { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy ownKeys trap omitted a non-configurable key"))); }
+                }
+                k += 1;
+            }
+            if !extensible {
+                if len!(keys) != target_keys.length { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy ownKeys trap returned an incompatible key set"))); }
+                let t: i32 = 0;
+                while t < target_keys.length {
+                    let found: i32 = 0;
+                    let q: i32 = 0;
+                    while q < len!(keys) { if fs_same_value(keys[q], target_values[t]) { found = 1; break; } q += 1; }
+                    if !found { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Proxy ownKeys trap returned an incompatible key set"))); }
+                    t += 1;
+                }
+            }
+            let result: Array = create_array(len!(keys));
+            let output: AnyrefArray = result.array;
+            let n: i32 = 0;
+            while n < len!(keys) { output[n] = keys[n]; n += 1; }
+            return result;
+        }
+
+        fn fs_reflect_get(target: anyref, key: anyref, receiver: anyref) -> anyref {
+            let proxy_record: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy_record, null) { return fs_proxy_get_with_record(proxy_record as ProxyRecord, key, receiver); }
             let symbol: i32 = ref_test!(key, Symbol);
             let index: i64 = -1 as i64;
             let index_ready: i32 = 0;
@@ -4362,7 +5082,12 @@ pub fn generate_module() -> WatModule {
                 offset = get_data_offset_str(text.data);
             }
             let current: anyref = target;
+            let first: i32 = 1;
             while !ref_test!(current, null) {
+                let nested_proxy: Nullable<ProxyRecord> = null;
+                if !first { nested_proxy = fs_proxy_record(current); }
+                first = 0;
+                if !ref_test!(nested_proxy, null) { return fs_proxy_get_with_record(nested_proxy as ProxyRecord, key, receiver); }
                 if !symbol && ref_test!(current, Object) {
                     let object: Object = current as Object;
                     let inner: anyref = object.value;
@@ -4407,6 +5132,18 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        fn Reflect_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            if !is_object(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reflect.get requires an object")));
+            }
+            let key: anyref = ToPropertyKey(second_argument_or_null(arguments));
+            let receiver: anyref = target;
+            if len!(arguments) >= 3 { receiver = arguments[2]; }
+            return fs_reflect_get(target, key, receiver);
+        }
+
         fn Reflect_getOwnPropertyDescriptor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = first_argument_or_null(arguments);
@@ -4426,6 +5163,7 @@ pub fn generate_module() -> WatModule {
                     create_string_from_array("Reflect.ownKeys requires an object"),
                 ));
             }
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_own_keys(target); }
 
             let names: StringArray = get_own_property_names(target);
             let maybe_properties: Nullable<PropertyMap> = fs_existing_propertymap(target);
@@ -4486,6 +5224,9 @@ pub fn generate_module() -> WatModule {
             if len!(arguments) >= 3 { value = arguments[2]; }
             let receiver: anyref = target;
             if len!(arguments) >= 4 { receiver = arguments[3]; }
+            if !ref_test!(fs_proxy_record(target), null) {
+                return new_boolean(fs_proxy_set(target, key, value, receiver));
+            }
             if fs_is_uint8array(target) && ref_test!(key, String) {
                 let index: i64 = fs_uint8array_index_key(key as String);
                 if index != (-1 as i64) {
@@ -4525,6 +5266,8 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_reflect_set(target: anyref, key: anyref, value: anyref, receiver: anyref) -> i32 {
+            let target_proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(target_proxy, null) { return fs_proxy_set_with_record(target_proxy as ProxyRecord, key, value, receiver); }
             let symbol: i32 = ref_test!(key, Symbol);
             let index: i64 = -1 as i64;
             let length_key: i32 = 0;
@@ -4538,8 +5281,14 @@ pub fn generate_module() -> WatModule {
             let current: anyref = target;
             let mut descriptor: Nullable<Property> = null;
             let found: i32 = 0;
+            let first: i32 = 1;
             while !ref_test!(current, null) && !found {
-                if symbol { descriptor = get_own_property_sym(current, key as Symbol); }
+                let current_proxy: Nullable<ProxyRecord> = null;
+                if !first { current_proxy = fs_proxy_record(current); }
+                first = 0;
+                if !ref_test!(current_proxy, null) {
+                    return fs_proxy_set_with_record(current_proxy as ProxyRecord, key, value, receiver);
+                } else if symbol { descriptor = get_own_property_sym(current, key as Symbol); }
                 else { descriptor = get_own_property_str(current, key); }
                 if !ref_test!(descriptor, null) { found = 1; }
                 else if ref_test!(current, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
@@ -4559,6 +5308,22 @@ pub fn generate_module() -> WatModule {
                 if desc.flags & PROPERTY_WRITABLE == 0 { return 0; }
             }
             if !is_object(receiver) { return 0; }
+
+            // OrdinarySet performs GetOwnProperty and DefineOwnProperty on a
+            // distinct receiver. A Proxy receiver must observe both operations
+            // through its traps instead of writing into the wrapper object.
+            if !ref_test!(fs_proxy_record(receiver), null) {
+                let receiver_descriptor: anyref = fs_proxy_get_own_property_descriptor(receiver, key);
+                if is_null_or_undefined(receiver_descriptor) {
+                    return fs_proxy_define_property(receiver, key,
+                        FSSavedDescriptor { flags: 1 | 2 | 4 | 8 | 16 | 32 | 64, value: value, getter: null, setter: null });
+                } else {
+                    let receiver_property: Property = fs_complete_proxy_descriptor(fs_snapshot_property_descriptor(receiver_descriptor));
+                    if ref_test!(receiver_property.value, AccessorMethod) || receiver_property.flags & PROPERTY_WRITABLE == 0 { return 0; }
+                    return fs_proxy_define_property(receiver, key,
+                        FSSavedDescriptor { flags: 16, value: value, getter: null, setter: null });
+                }
+            }
 
             // OrdinarySet on a distinct integer-indexed receiver must update
             // its live element, not a temporary reflected descriptor.
@@ -11854,6 +12619,15 @@ pub fn generate_module() -> WatModule {
             return arguments;
         }
 
+        fn create_arguments_4(arg1: anyref, arg2: anyref, arg3: anyref, arg4: anyref) -> JSArgs {
+            let arguments: JSArgs = [null; 4];
+            arguments[0] = arg1;
+            arguments[1] = arg2;
+            arguments[2] = arg3;
+            arguments[3] = arg4;
+            return arguments;
+        }
+
         fn create_generator(callback: Function, prototype: anyref) -> anyref {
             let instance_prototype: anyref = generator_prototype;
             if is_object(prototype) { instance_prototype = prototype; }
@@ -12406,6 +13180,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_is_intrinsic_constructor(constructor: Function) -> i32 {
             return constructor == fs_object_constructor as Function ||
+                constructor == fs_proxy_constructor as Function ||
                 constructor == fs_function_constructor as Function ||
                 constructor == fs_array_constructor as Function ||
                 constructor == fs_number_constructor as Function ||
@@ -13693,6 +14468,94 @@ pub fn generate_module() -> WatModule {
             return fs_for_in_property_names(target, seen);
         }
 
+        // 0: only own enumerable keys; 1: lazy Proxy iteration; 2: ordinary
+        // inherited keys. Fuse the Proxy scan with the existing prototype
+        // enumerability scan so ordinary for-in does not walk the chain twice.
+        fn fs_for_in_strategy(target: anyref) -> i32 {
+            let current: anyref = target;
+            let inherited: i32 = 0;
+            while !ref_test!(current, null) {
+                if !ref_test!(fs_proxy_record(current), null) { return 1; }
+                current = get_own_prototype(current);
+                if !ref_test!(current, null) && inherited == 0 {
+                    let keys: StringArray = get_own_enumerable_property_names(current);
+                    if len!(keys) != 0 { inherited = 1; }
+                }
+            }
+            if inherited { return 2; }
+            return 0;
+        }
+
+        fn fs_get_enumerable_property_names_with_strategy(target: anyref, strategy: i32) -> StringArray {
+            if strategy == 0 { return get_own_enumerable_property_names(target); }
+            let seen: ForInSeen = fs_for_in_seen_new();
+            return fs_for_in_property_names(target, seen);
+        }
+
+        fn fs_for_in_iterator_new(target: anyref) -> anyref {
+            return ForInIterator {
+                current: target,
+                keys: null,
+                index: 0,
+                parent: null,
+                proxy_root: null,
+                initialized: 0,
+                seen: fs_for_in_seen_new(),
+            };
+        }
+
+        fn fs_for_in_iterator_next(iterator_value: anyref) -> anyref {
+            let iterator: ForInIterator = iterator_value as ForInIterator;
+            while !ref_test!(iterator.current, null) {
+                if !iterator.initialized {
+                    if ref_test!(fs_proxy_record(iterator.current), null) == 0 && ref_test!(iterator.proxy_root, null) {
+                        iterator.proxy_root = iterator.current;
+                    }
+                    iterator.keys = get_own_property_names(iterator.current);
+                    iterator.index = 0;
+                    iterator.parent = get_own_prototype(iterator.current);
+                    iterator.initialized = 1;
+                }
+                let keys: StringArray = iterator.keys as StringArray;
+                if iterator.index < len!(keys) {
+                    let key: String = keys[iterator.index] as String;
+                    iterator.index = iterator.index + 1;
+                    let already_seen: i32 = fs_for_in_seen_add(iterator.seen, key);
+                    let enumerable: i32 = !already_seen && fs_is_own_enumerable_string(iterator.current, key);
+                    if enumerable && !ref_test!(iterator.proxy_root, null) && !fs_same_value(iterator.current, iterator.proxy_root) {
+                        // Proxy own keys shadow inherited names even when those
+                        // names were added after enumeration began. The Proxy
+                        // internal methods remain observable during this
+                        // per-step shadow check.
+                        let shadow: anyref = fs_proxy_get_own_property_descriptor(iterator.proxy_root, key);
+                        get_own_prototype(iterator.proxy_root);
+                        if !is_null_or_undefined(shadow) { continue; }
+                    }
+                    if enumerable {
+                        return key;
+                    }
+                } else {
+                    iterator.current = iterator.parent;
+                    iterator.parent = null;
+                    iterator.keys = null;
+                    iterator.index = 0;
+                    iterator.initialized = 0;
+                }
+            }
+            return null;
+        }
+
+        fn fs_for_in_iterator_array_length(keys_value: anyref) -> i32 {
+            let keys: StringArray = keys_value as StringArray;
+            return len!(keys);
+        }
+
+        fn fs_for_in_iterator_array_next(keys_value: anyref, index: i32) -> anyref {
+            let keys: StringArray = keys_value as StringArray;
+            if index >= len!(keys) { return null; }
+            return keys[index];
+        }
+
         fn fs_has_enumerable_prototype(target: anyref) -> i32 {
             let parent: anyref = get_own_prototype(target);
             while !ref_test!(parent, null) {
@@ -13704,10 +14567,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_own_enumerable_property_names(target: anyref) -> StringArray {
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_string_keys(target, 1); }
             return get_property_names(target, 1, PROPERTY_ENUMERABLE);
         }
 
         fn get_own_property_names(target: anyref) -> StringArray {
+            if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_string_keys(target, 0); }
             return get_property_names(target, 1, 0);
         }
 
@@ -13758,7 +14623,7 @@ pub fn generate_module() -> WatModule {
         // it. The transient map lives only for this enumeration.
         fn fs_for_in_property_names(target: anyref, seen: ForInSeen) -> StringArray {
             if ref_test!(target, null) { return []; }
-            let all: StringArray = get_property_names(target, 1, 0);
+            let all: StringArray = get_own_property_names(target);
             let own: StringArray = [null; len!(all)];
             let own_count: i32 = 0;
             let i: i32 = 0;
@@ -13790,6 +14655,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_is_own_enumerable_string(target: anyref, key: String) -> i32 {
+            if !ref_test!(fs_proxy_record(target), null) {
+                let descriptor: anyref = fs_proxy_get_own_property_descriptor(target, key);
+                if is_null_or_undefined(descriptor) { return 0; }
+                return is_true(ToBoolean(get_property_value(descriptor, data!("enumerable"))));
+            }
             // Dense slots are always enumerable, even after freeze/seal. Check
             // them before descriptor lookup: frozen dense slots synthesize a
             // Property on reflective lookup, which would allocate once per
@@ -14370,6 +15240,9 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_get(target, offset_to_string(name), target);
+            }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
                 let object: Object = target as Object;
                 let map: PropertyMap = object.properties;
@@ -14386,10 +15259,20 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
-            return get_property_value(target, name);
+            return fs_get_property_value_ordinary(target, name);
         }
 
         fn get_property_value(target: anyref, offset: i32) -> anyref {
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_get(target, offset_to_string(offset), target);
+            }
+            return fs_get_property_value_ordinary(target, offset);
+        }
+
+        // The named-literal fast path has already performed Proxy dispatch.
+        // Keep the ordinary property lookup separate so cache misses don't
+        // repeat the per-read Proxy brand check.
+        fn fs_get_property_value_ordinary(target: anyref, offset: i32) -> anyref {
             // Primitive strings have an own immutable length. Avoid creating a
             // descriptor on ordinary reads and do not consult the prototype.
             if offset == data!("length") && (ref_test!(target, String) || ref_test!(target, StaticString)) {
@@ -14412,12 +15295,51 @@ pub fn generate_module() -> WatModule {
             if ref_test!(target, Array) && offset == data!("length") {
                 return new_number((target as Array).length as f64);
             }
-            let property: Nullable<Property> = get_property(target, offset);
+            return fs_get_property_value_walk(target, offset);
+        }
 
-            if !ref_test!(property, null) {
-                return get_value_of_property(property, target);
+        // Named ordinary reads can use compact slots at each object in the
+        // chain. If a Proxy appears, dispatch [[Get]] with the original
+        // receiver; convert the integer key only on that uncommon path.
+        fn fs_get_property_value_walk(target: anyref, name: i32) -> anyref {
+            let current: anyref = target;
+            let key: anyref = null;
+            let key_ready: i32 = 0;
+            let first: i32 = 1;
+            while !ref_test!(current, null) {
+                let proxy: Nullable<ProxyRecord> = null;
+                if !first { proxy = fs_proxy_record(current); }
+                first = 0;
+                if !ref_test!(proxy, null) {
+                    if !key_ready {
+                        if name == 0 { key = current_string_lookup; }
+                        else { key = offset_to_string(name); }
+                        key_ready = 1;
+                    }
+                    return fs_proxy_get(current, key, target);
+                }
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    let inner: anyref = object.value;
+                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                        let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
+                        if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
+                    }
+                    let map: PropertyMap = object.properties;
+                    if !ref_test!(map.shape, null) {
+                        let slot: i32 = fs_compact_slot(map, name);
+                        if slot >= 0 {
+                            let values: PropertyValuesArray = map.values;
+                            return values[slot];
+                        }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                }
+                let property: Nullable<Property> = get_own_property(current, name);
+                if !ref_test!(property, null) { return get_value_of_property(property, target); }
+                current = get_own_prototype(current);
             }
-
             return null;
         }
 
@@ -14427,6 +15349,9 @@ pub fn generate_module() -> WatModule {
         fn fs_get_property_with_receiver(target: anyref, key: anyref, receiver: anyref) -> anyref {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
+            }
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_get(target, ToPropertyKey(key), receiver);
             }
             if ref_test!(key, Symbol) {
                 let mut current: anyref = target;
@@ -14470,6 +15395,9 @@ pub fn generate_module() -> WatModule {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
             }
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_get(target, offset_to_string(offset), receiver);
+            }
             let property: Nullable<Property> = get_property(target, offset);
             if !ref_test!(property, null) {
                 return get_value_of_property(property, receiver);
@@ -14496,6 +15424,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_reflect_set_named(target: anyref, name: i32, value: anyref, receiver: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_set(target, offset_to_string(name), value, receiver);
+            }
             let mut current: anyref = target;
             let mut descriptor: Nullable<Property> = null;
             while !ref_test!(current, null) {
@@ -14536,6 +15467,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_property_value_sym(target: anyref, key: Symbol) -> anyref {
+            if !ref_test!(fs_proxy_record(target), null) {
+                return fs_proxy_get(target, key, target);
+            }
             let property: Nullable<Property> = get_property_sym(target, key);
 
             if !ref_test!(property, null) {
@@ -14648,6 +15582,10 @@ pub fn generate_module() -> WatModule {
 
         fn set_property_value_sym(target: anyref, key: Symbol, value: anyref) {
             // TODO: this code is almost the same as set_property_value
+            if !ref_test!(fs_proxy_record(target), null) {
+                if !fs_proxy_set(target, key, value, target) { fs_assignment_rejected(); }
+                return;
+            }
             let property: Nullable<Property> = get_own_property_sym(target, key);
             let value_property: Property;
             if ref_test!(property, null) {
@@ -15392,6 +16330,8 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
             let key: anyref = ToPropertyKey(input_key);
+            let proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy, null) { return fs_proxy_delete(target, key) as i31ref; }
             if ref_test!(target, Object) && ref_test!(key, String) {
                 if !ref_test!(fs_string_exotic_property(target as Object, key as String), null) {
                     return 0 as i31ref;
@@ -15639,9 +16579,60 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, 99101 as i31ref);
         }
 
+        // Finish an assignment after the receiver has missed its own property.
+        // A compact map, when supplied, keeps the new property compact; the
+        // prototype walk checks Proxy [[Set]] before looking through wrappers.
+        fn fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
+            let lookup: Nullable<String> = current_string_lookup;
+            let current: anyref = get_own_prototype(target);
+            let inherited: Nullable<Property> = null;
+            while !ref_test!(current, null) {
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(proxy, null) {
+                    let key: anyref = null;
+                    if name == 0 { key = lookup; }
+                    else { key = offset_to_string(name); }
+                    if !fs_proxy_set_with_record(proxy as ProxyRecord, key, value, target) {
+                        fs_assignment_rejected();
+                    }
+                    return;
+                }
+                inherited = get_own_property(current, name);
+                if !ref_test!(inherited, null) { break; }
+                current = get_own_prototype(current);
+            }
+            current_string_lookup = lookup;
+            if !ref_test!(inherited, null) {
+                let inherited_value: anyref = (inherited as Property).value;
+                if ref_test!(inherited_value, AccessorMethod) {
+                    let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
+                    if !ref_test!(setter, null) {
+                        call_function(setter as Function, target, create_arguments_1(value), null);
+                    } else { fs_assignment_rejected(); }
+                    return;
+                }
+                if (inherited as Property).flags & PROPERTY_WRITABLE == 0 {
+                    fs_assignment_rejected();
+                    return;
+                }
+            }
+            if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            if !ref_test!(compact_map, null) {
+                let map: PropertyMap = compact_map as PropertyMap;
+                if map.identity < 0 { fs_assignment_rejected(); return; }
+                if fs_compact_store(map, name, value) { return; }
+                fs_materialize_propertymap(map);
+            }
+            set_property(target, name, create_property(value));
+        }
+
         fn set_property_value(target: anyref, name: i32, value: anyref) {
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+            }
+            if !ref_test!(fs_proxy_record(target), null) {
+                if !fs_proxy_set(target, offset_to_string(name), value, target) { fs_assignment_rejected(); }
+                return;
             }
             if ref_test!(target, Object) {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
@@ -15655,26 +16646,7 @@ pub fn generate_module() -> WatModule {
             let property: Nullable<Property> = get_own_property(target, name);
             let value_property: Property;
             if ref_test!(property, null) {
-                // Assignment must invoke an inherited setter with the original
-                // receiver, rather than shadowing it with an own data property.
-                // Keep the dynamic key alive across the prototype lookup.
-                let lookup: Nullable<String> = current_string_lookup;
-                let inherited: Nullable<Property> = get_property(target, name);
-                if !ref_test!(inherited, null) {
-                    let inherited_value: anyref = (inherited as Property).value;
-                    if ref_test!(inherited_value, AccessorMethod) {
-                        let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
-                        if !ref_test!(setter, null) {
-                            call_function(setter as Function, target, create_arguments_1(value), null);
-                        } else { fs_assignment_rejected(); }
-                        return;
-                    }
-                    if (inherited as Property).flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
-                }
-                current_string_lookup = lookup;
-                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
-                value_property = create_property(value);
-                set_property(target, name, value_property);
+                fs_set_named_after_own_miss(target, name, value, null);
                 return;
             } else {
                 value_property = property as Property;
@@ -15869,26 +16841,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_get_compact_property_value(target: anyref, name: i32) -> anyref {
-            let current: anyref = target;
-            while ref_test!(current, Object) {
-                let object: Object = current as Object;
-                let inner: anyref = object.value;
-                if !ref_test!(inner, null) {
-                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
-                        let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
-                        if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
-                    }
-                }
-                let map: PropertyMap = object.properties;
-                if ref_test!(map.shape, null) { break; }
-                let slot: i32 = fs_compact_slot(map, name);
-                if slot >= 0 { let values: PropertyValuesArray = map.values; return values[slot]; }
-                current = (current as Object).own_prototype;
-            }
-            if ref_test!(current, null) { return null; }
-            let property: Nullable<Property> = get_property(current, name);
-            if !ref_test!(property, null) { return get_value_of_property(property, target); }
-            return null;
+            return fs_get_property_value_walk(target, name);
         }
 
         // HasProperty distinguishes undefined from an absent key without
@@ -15925,27 +16878,8 @@ pub fn generate_module() -> WatModule {
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 { let values: PropertyValuesArray = map.values; values[slot] = value; return 1; }
-            let lookup: Nullable<String> = current_string_lookup;
-            let parent: anyref = target.own_prototype;
-            if !ref_test!(parent, null) {
-                let inherited: Nullable<Property> = get_property(parent, name);
-                if !ref_test!(inherited, null) {
-                    let inherited_value: anyref = (inherited as Property).value;
-                    if ref_test!(inherited_value, AccessorMethod) {
-                        let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
-                        if !ref_test!(setter, null) {
-                            call_function(setter as Function, target, create_arguments_1(value), null);
-                        } else { fs_assignment_rejected(); }
-                        return 1;
-                    }
-                    if (inherited as Property).flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return 1; }
-                }
-            }
-            current_string_lookup = lookup;
-            if map.identity < 0 { fs_assignment_rejected(); return 1; }
-            if fs_compact_store(map, name, value) { return 1; }
-            fs_materialize_propertymap(map);
-            return 0;
+            fs_set_named_after_own_miss(target, name, value, map as Nullable<PropertyMap>);
+            return 1;
         }
 
         fn fs_compact_property_names(target: anyref, map: PropertyMap, own: i32, flags: i32) -> StringArray {
@@ -17528,6 +18462,8 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
         fn fs_set_prototype_checked(target: anyref, prototype: anyref) -> i32 {
+            let proxy: Nullable<ProxyRecord> = fs_proxy_record(target);
+            if !ref_test!(proxy, null) { return fs_proxy_set_prototype_of(target, prototype); }
             let previous: anyref = get_own_prototype(target);
             if fs_same_prototype_object(previous, prototype) { return 1; }
             if !fs_is_extensible(target) { return 0; }
@@ -17538,7 +18474,14 @@ pub fn generate_module() -> WatModule {
             let current: anyref = prototype;
             while is_object(current) {
                 if fs_same_prototype_object(current, target) { return 0; }
-                current = get_own_prototype(current);
+                // A Proxy is opaque to the ordinary cycle guard. Do not call
+                // its getPrototypeOf trap while checking a proposed chain.
+                let current_proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(current_proxy, null) {
+                    current = null;
+                } else {
+                    current = get_own_prototype(current);
+                }
             }
             if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
                 if (target as Object) == (global_array_prototype as Object) { fs_array_indexed_prototype_clean = 0; }
@@ -17569,6 +18512,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_own_prototype(target: anyref) -> anyref {
+             if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_get_prototype_of(target); }
              if is_boolean(target) { return global_boolean_prototype; }
              if ref_test!(target, Object) {
                 return (target as Object).own_prototype;
@@ -18832,6 +19776,10 @@ pub fn generate_module() -> WatModule {
             let async_generator_constructor: Function = new_function(global_scope as Scope, AsyncGenerator_constructor, null);
             global_async_generator_constructor = async_generator_constructor;
             let object_constructor: Function = new_function(global_scope as Scope, Object_constructor, null);
+            let proxy_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Proxy_call, null), data!("Proxy"), 2);
+            proxy_constructor.builtin = proxy_constructor.builtin & -3;
+            proxy_constructor.builtin = proxy_constructor.builtin | 8;
+            fs_proxy_constructor = proxy_constructor;
             let array_constructor: Function = new_function(global_scope as Scope, Array_constructor, null);
             let symbol_constructor: Function = new_function(global_scope as Scope, Symbol_constructor, null);
             symbol_constructor.builtin = 2;
@@ -18867,6 +19815,10 @@ pub fn generate_module() -> WatModule {
             setup_symbol_constructor(symbol_constructor);
             install_function_has_instance();
 
+            set_property(proxy_constructor, data!("revocable"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Proxy_revocable, null), data!("revocable"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             let reflect: Object = create_object();
             set_property(reflect, data!("defineProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_defineProperty, null), data!("defineProperty"), 3),
@@ -19088,6 +20040,7 @@ pub fn generate_module() -> WatModule {
 
             declare_variable(global_scope as Scope, data!("Promise"), promise_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Object"), object_constructor, VARIABLE_CONST);
+            declare_variable(global_scope as Scope, data!("Proxy"), proxy_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Error"), error_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Array"), array_constructor, VARIABLE_CONST);
             declare_variable(global_scope as Scope, data!("Number"), number_constructor, VARIABLE_CONST);

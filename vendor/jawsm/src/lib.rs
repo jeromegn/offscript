@@ -6154,10 +6154,9 @@ impl WasmTranslator {
             .add_local("$current", WasmType::Anyref);
         let i = self.current_function().add_local("$i", WasmType::I32);
         let length = self.current_function().add_local("$length", WasmType::I32);
-        let properties = self.current_function().add_local(
-            "$properties",
-            WasmType::Ref("$StringArray".to_string(), Nullable::False),
-        );
+        let has_proxy = self.current_function().add_local("$for_in_has_proxy", WasmType::I32);
+        let properties = self.current_function().add_local("$properties", WasmType::Anyref);
+        let proxy_iterator = self.current_function().add_local("$for_in_proxy_iterator", WasmType::Anyref);
 
         let initializer = match for_in_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
@@ -6241,16 +6240,25 @@ impl WasmTranslator {
         };
 
         let mut block_instructions = vec![
-            // check if we're done
-            W::local_get(&i),
-            W::local_get(&length),
-            W::I32GeS,
-            W::br_if(&current_loop_break_name),
-            // set up the current element
-            W::local_get(&properties),
-            W::local_get(&i),
-            W::array_get("$StringArray"),
-            W::local_set(&current),
+            W::local_get(&has_proxy),
+            W::I32Const(1),
+            W::I32Eq,
+            W::r#if(vec![
+                W::local_get(&proxy_iterator),
+                W::call("$fs_for_in_iterator_next"),
+                W::local_tee(&current),
+                W::RefTest(WasmType::NullRef),
+                W::br_if(&current_loop_break_name),
+            ], Some(vec![
+                W::local_get(&i),
+                W::local_get(&length),
+                W::I32GeS,
+                W::br_if(&current_loop_break_name),
+                W::local_get(&properties),
+                W::local_get(&i),
+                W::call("$fs_for_in_iterator_array_next"),
+                W::local_set(&current),
+            ])),
         ];
         if lexical.is_some() {
             block_instructions.extend([
@@ -6270,10 +6278,16 @@ impl WasmTranslator {
             &current_continue_block_name, Signature::default(), body,
         ));
         block_instructions.extend([
-            W::local_get(&i),
+            W::local_get(&has_proxy),
             W::I32Const(1),
-            W::I32Add,
-            W::local_set(&i),
+            W::I32Eq,
+            W::I32Eqz,
+            W::r#if(vec![
+                W::local_get(&i),
+                W::I32Const(1),
+                W::I32Add,
+                W::local_set(&i),
+            ], None),
             W::local_get(&outer), W::local_set("$scope"),
             W::br(&current_loop_name),
         ]);
@@ -6286,13 +6300,30 @@ impl WasmTranslator {
         evaluation.extend(target);
         evaluation.extend([
             W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
-            W::call("$get_enumerable_property_names"),
-            W::local_tee(&properties),
-            W::ArrayLen,
-            W::local_set(&length),
+            W::call("$fs_for_in_strategy"),
+            W::local_set(&has_proxy),
+            W::local_get(&has_proxy),
+            W::I32Const(1),
+            W::I32Eq,
+            W::r#if(vec![
+                W::local_get(&iterable),
+                W::call("$fs_for_in_iterator_new"),
+                W::local_set(&proxy_iterator),
+                W::I32Const(0),
+                W::local_set(&i),
+                W::I32Const(0),
+                W::local_set(&length),
+            ], Some(vec![
+                W::local_get(&iterable),
+                W::local_get(&has_proxy),
+                W::call("$fs_get_enumerable_property_names_with_strategy"),
+                W::local_tee(&properties),
+                W::call("$fs_for_in_iterator_array_length"),
+                W::local_set(&length),
+                W::I32Const(0),
+                W::local_set(&i),
+            ])),
             W::ref_null_any(), W::local_set(&iterable),
-            W::I32Const(0),
-            W::local_set(&i),
             W::r#loop(
                 &current_loop_name,
                 vec![W::block(
@@ -6307,6 +6338,8 @@ impl WasmTranslator {
             W::local_get(&outer), W::local_set("$scope"),
             W::ref_null_any(), W::local_set(&iterable),
             W::ref_null_any(), W::local_set(&current),
+            W::ref_null_any(), W::local_set(&properties),
+            W::ref_null_any(), W::local_set(&proxy_iterator),
         ];
         let result = vec![W::local_get("$scope"), W::local_set(&outer),
             ..finally::lower(self.current_function(), evaluation, cleanup)];
