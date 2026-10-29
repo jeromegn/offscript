@@ -1517,9 +1517,25 @@ impl InstructionsCursor<'_> {
                     catches,
                     catch_all,
                 } => {
-                    let try_state = self.analyze_stack_state(&try_block.borrow());
-                    if let Some(ty) = try_state.peek() {
-                        state.push(ty.clone());
+                    // A try body that ends by leaving the function (for example
+                    // a suspension point already rewritten to a tail call) has
+                    // no fallthrough value; what the analysis leaves on its
+                    // stack models the callee's result, not a value here.
+                    let try_block = try_block.borrow();
+                    let leaves = matches!(
+                        try_block.last(),
+                        Some(
+                            WatInstruction::Return
+                                | WatInstruction::ReturnCall(_)
+                                | WatInstruction::Throw(_)
+                                | WatInstruction::Br(_)
+                        )
+                    );
+                    if !leaves {
+                        let try_state = self.analyze_stack_state(&try_block);
+                        if let Some(ty) = try_state.peek() {
+                            state.push(ty.clone());
+                        }
                     }
                 }
                 WatInstruction::RefEq => {
