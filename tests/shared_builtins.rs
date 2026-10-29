@@ -186,6 +186,81 @@ fn standalone_json_stringify_replacer_spacing_and_boxed_primitives() {
 }
 
 #[test]
+fn json_stringify_uses_length_of_array_like_for_proxy_arrays() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      var valueCoercions = 0, valueLengthGets = 0;
+      var valueLength = {valueOf:function () { valueCoercions++; return 2.9; }};
+      var valueArray = new Proxy([10,20,30], {
+        get:function (target, key) { if (key === 'length') { valueLengthGets++; return valueLength; } return target[key]; }
+      });
+      check(JSON.stringify(valueArray) === '[10,20]' && valueLengthGets === 1 && valueCoercions === 1,
+            'array length is ToLength-coerced once and floored');
+
+      var replacerCoercions = 0, replacerLengthGets = 0;
+      var replacerLength = {valueOf:function () { replacerCoercions++; return 1.9; }};
+      var replacer = new Proxy(['b','a','c'], {
+        get:function (target, key) { if (key === 'length') { replacerLengthGets++; return replacerLength; } return target[key]; }
+      });
+      check(JSON.stringify({a:1,b:2,c:3}, replacer) === '{"b":2}' && replacerLengthGets === 1 && replacerCoercions === 1,
+            'replacer-array length is ToLength-coerced once and floored');
+
+      var bigintLength = new Proxy([1], {
+        get:function (target, key) { return key === 'length' ? 1n : target[key]; }
+      });
+      var bigintFailed = false;
+      try { JSON.stringify(bigintLength); } catch (e) { bigintFailed = e instanceof TypeError; }
+      check(bigintFailed, 'ToLength rejects BigInt');
+
+      var symbolLength = new Proxy([], {
+        get:function (target, key) { return key === 'length' ? Symbol('length') : target[key]; }
+      });
+      var symbolFailed = false;
+      try { JSON.stringify({}, symbolLength); } catch (e) { symbolFailed = e instanceof TypeError; }
+      check(symbolFailed, 'ToLength rejects Symbol');
+
+      var negativeLength = new Proxy([1], {
+        get:function (target, key) { return key === 'length' ? -Infinity : target[key]; }
+      });
+      check(JSON.stringify(negativeLength) === '[]', 'negative infinity length clamps to zero');
+
+      var nanLength = new Proxy([1], {
+        get:function (target, key) { return key === 'length' ? NaN : target[key]; }
+      });
+      check(JSON.stringify(nanLength) === '[]', 'NaN length clamps to zero');
+
+      var marker = new Error('length conversion'), conversionError = null;
+      var abruptLength = new Proxy([], {
+        get:function (target, key) {
+          if (key === 'length') return {valueOf:function () { throw marker; }};
+          return target[key];
+        }
+      });
+      try { JSON.stringify(abruptLength); } catch (e) { conversionError = e; }
+      check(conversionError === marker, 'length coercion abrupt completion propagates');
+
+      var sawInfiniteIndex = false, infiniteError = new Error('index access');
+      var infiniteLength = new Proxy([], {
+        get:function (target, key) {
+          if (key === 'length') return Infinity;
+          if (key === '0') { sawInfiniteIndex = true; throw infiniteError; }
+          return target[key];
+        }
+      });
+      var indexError = null;
+      try { JSON.stringify(infiniteLength); } catch (e) { indexError = e; }
+      check(sawInfiniteIndex && indexError === infiniteError,
+            'positive infinity clamps to max-safe length and index errors propagate');
+
+      console.log('json stringify length ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "json stringify length ok\n"
+    );
+}
+
+#[test]
 fn standalone_json_uses_captured_intrinsics_for_internal_work() {
     let source = r#"
       function check(value, message) { if (!value) throw new Error(message); }

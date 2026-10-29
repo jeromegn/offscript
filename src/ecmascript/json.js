@@ -154,6 +154,15 @@ JSON.stringify = (function () {
   var toString = __es.to_string, toNumber = __es.to_number;
   var defineArrayDataProperty = __es.define_array_data_property;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
+  // Array lengths are already integer uint32 values for ordinary arrays.
+  // Proxies can report any value, so take the full LengthOfArrayLike path only
+  // when the fast-path invariant does not hold.
+  function toLength(length) {
+    length = toNumber(length);
+    if (length !== length || length <= 0) return 0;
+    if (length >= 9007199254740991) return 9007199254740991;
+    return floor(length);
+  }
   return function (value, replacer, space) {
   var stack = [];
   var jsonQuote = __es.json_quote;
@@ -166,6 +175,7 @@ JSON.stringify = (function () {
     // null-prototype map bounds duplicate checking to one lookup per key.
     var seen = null;
     var replacerLength = replacer.length;
+    if (!(typeof replacerLength === 'number' && replacerLength >= 0 && replacerLength <= 4294967295 && replacerLength === (replacerLength >>> 0))) replacerLength = toLength(replacerLength);
     for (var r = 0; r < replacerLength; r++) {
       var candidate = replacer[r], candidateType = typeof candidate;
       if (candidateType === 'string' || candidateType === 'number') candidate = '' + candidate;
@@ -236,6 +246,7 @@ JSON.stringify = (function () {
     indent += gap; var currentIndent = indent;
     if (arrayIsArray(v)) {
       var arrayLength = v.length;
+      if (!(typeof arrayLength === 'number' && arrayLength >= 0 && arrayLength <= 4294967295 && arrayLength === (arrayLength >>> 0))) arrayLength = toLength(arrayLength);
       for (i = 0; i < arrayLength; i++) { item = encode(v, '' + i); append(result, item === undefined ? 'null' : item); }
       stack.length--; indent = stepback;
       return result.length && gap ? '[\n' + currentIndent + invoke(arrayJoin, result, ',\n' + currentIndent) + '\n' + stepback + ']' : '[' + invoke(arrayJoin, result, ',') + ']';
