@@ -59,6 +59,12 @@
     if (ordinary) createSortedArrayDataProperty(result, index, value);
     else createDataProperty(result, index, value);
   };
+  // The element writer for an ArraySpeciesCreate result, chosen once per call: a fresh
+  // ordinary result takes the dense define directly, and anything else gets CreateDataPropertyOrThrow.
+  const resultWriter = function (ordinary, length) {
+    return ordinary && $defineArrayDataProperty !== undefined && length < 2147483647
+      ? $defineArrayDataProperty : createDataProperty;
+  };
   // Set(A, "length", length, true) on a result array created by ArraySpeciesCreate.
   const setResultLength = function (result, length, ordinary) {
     if (ordinary) result.length = length;
@@ -192,13 +198,14 @@
       var boundFunction = that === undefined ? callbackfn : bind(callbackfn, that);
       var index = 0;
       var target = undefined;
-      var ordinary = true;
+      var write = createDataProperty;
       var toIndex = 0;
       if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
         var C = arraySpeciesConstructor(O);
-        ordinary = C === undefined;
+        var ordinary = C === undefined;
         var targetLength = IS_MAP ? length : 0;
         target = ordinary ? new $Array(targetLength) : new C(targetLength);
+        write = ordinary && $defineArrayDataProperty !== undefined && length < 2147483647 ? $defineArrayDataProperty : createDataProperty;
       }
       var value, result;
       for (;length > index; index++) {
@@ -206,15 +213,15 @@
           value = self[index];
           result = boundFunction(value, index, O);
           if (TYPE) {
-            if (IS_MAP) createResultProperty(target, index, result, ordinary); // map
+            if (IS_MAP) write(target, index, result); // map
             else if (result) switch (TYPE) {
               case 3: return true;              // some
               case 5: return value;             // find
               case 6: return index;             // findIndex
-              case 2: createResultProperty(target, toIndex++, value, ordinary); // filter
+              case 2: write(target, toIndex++, value); // filter
             } else switch (TYPE) {
               case 4: return false;             // every
-              case 7: createResultProperty(target, toIndex++, value, ordinary); // filterReject
+              case 7: write(target, toIndex++, value); // filterReject
             }
           }
         }
@@ -431,32 +438,32 @@
   let forEach = createIterationMethod(0);
   Object.defineProperty(Array.prototype, "forEach", {
     writable: true, configurable: true,
-    value: ({ forEach(callbackFn /* , thisArg */) {
-      return forEach(this, callbackFn, arguments[1]);
+    value: ({ forEach(callbackFn, thisArg = undefined) {
+      return forEach(this, callbackFn, thisArg);
     } }).forEach
   });
 
   let map = createIterationMethod(1);
   Object.defineProperty(Array.prototype, "map", {
     writable: true, configurable: true,
-    value: ({ map(callbackFn /* , thisArg */) {
-      return map(this, callbackFn, arguments[1]);
+    value: ({ map(callbackFn, thisArg = undefined) {
+      return map(this, callbackFn, thisArg);
     } }).map
   });
 
   let filter = createIterationMethod(2);
   Object.defineProperty(Array.prototype, "filter", {
     writable: true, configurable: true,
-    value: ({ filter(callbackFn /* , thisArg */) {
-      return filter(this, callbackFn, arguments[1]);
+    value: ({ filter(callbackFn, thisArg = undefined) {
+      return filter(this, callbackFn, thisArg);
     } }).filter
   });
 
   let some = createIterationMethod(3);
   Object.defineProperty(Array.prototype, "some", {
     writable: true, configurable: true,
-    value: ({ some(callbackFn /* , thisArg */) {
-      return some(this, callbackFn, arguments[1]);
+    value: ({ some(callbackFn, thisArg = undefined) {
+      return some(this, callbackFn, thisArg);
     } }).some
   });
 
@@ -474,24 +481,24 @@
   let find = createIterationMethod(5);
   Object.defineProperty(Array.prototype, "find", {
     writable: true, configurable: true,
-    value: ({ find(callbackFn /* , thisArg */) {
-      return find(this, callbackFn, arguments[1]);
+    value: ({ find(callbackFn, thisArg = undefined) {
+      return find(this, callbackFn, thisArg);
     } }).find
   });
 
   let findIndex = createIterationMethod(6);
   Object.defineProperty(Array.prototype, "findIndex", {
     writable: true, configurable: true,
-    value: ({ findIndex(callbackFn /* , thisArg */) {
-      return findIndex(this, callbackFn, arguments[1]);
+    value: ({ findIndex(callbackFn, thisArg = undefined) {
+      return findIndex(this, callbackFn, thisArg);
     } }).findIndex
   });
 
   let filterReject = createIterationMethod(7);
   Object.defineProperty(Array.prototype, "filterReject", {
     writable: true, configurable: true,
-    value: ({ filterReject(callbackFn /* , thisArg */) {
-      return filterReject(this, callbackFn, arguments[1]);
+    value: ({ filterReject(callbackFn, thisArg = undefined) {
+      return filterReject(this, callbackFn, thisArg);
     } }).filterReject
   });
 
