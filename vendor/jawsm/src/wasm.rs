@@ -10185,6 +10185,7 @@ pub fn generate_module() -> WatModule {
             let mut current: anyref = target;
             let mut offset: i32;
             let name: String;
+            let mut proxy_key: anyref = null;
             let array: Array;
             let data: AnyrefArray;
             let value: anyref;
@@ -10210,8 +10211,22 @@ pub fn generate_module() -> WatModule {
                 name = NumberToString(new_number(index as f64), 10);
                 offset = get_data_offset_str(name.data);
                 if offset == 0 { current_string_lookup = name; }
+                // Keep the already formatted key for a Proxy slow path;
+                // rebuilding it from an interned offset would allocate again.
+                proxy_key = name;
             }
             while !is_null_or_undefined(current) {
+                // Indexed reads follow [[Get]], not descriptor lookup. In
+                // particular, a Proxy in the receiver or prototype chain must
+                // observe the original receiver and its get trap must run.
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(proxy, null) {
+                    if is_null_or_undefined(proxy_key) {
+                        if offset == 0 { proxy_key = NumberToString(new_number(index as f64), 10); }
+                        else { proxy_key = offset_to_string(offset); }
+                    }
+                    return fs_proxy_get(current, proxy_key, target);
+                }
                 property = get_own_property(current, offset);
                 if !ref_test!(property, null) {
                     return get_value_of_property(property, target);
