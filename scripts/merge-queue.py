@@ -12,6 +12,7 @@ failure undoes the merge. On success, the recorded statuses advance and the
 golden target is refreshed for new agents.
 
   scripts/merge-queue.py merge agent/array-methods --path built-ins/Array/prototype
+  scripts/merge-queue.py merge agent/date agent/object --paths-from date.files --paths-from object.files
   scripts/merge-queue.py statuses /data/ferro-agents/baselines/full   # adopt a full run
 """
 import argparse
@@ -120,7 +121,7 @@ def merge(args):
         started = time.time()
         budgets = [arg for name in ('size', 'compile') if getattr(args, f'{name}_budget') is not None
                    for arg in (f'--{name}-budget', str(getattr(args, f'{name}_budget')))]
-        record = {'branch': args.branch, 'trunk_before': head, 'paths': args.path, 'perf_budgets': budgets,
+        record = {'branches': args.branches, 'trunk_before': head, 'paths': args.path, 'perf_budgets': budgets,
                   'allowed_protected': args.allow_protected, 'accepted_regressions': args.accept_regression,
                   'started_utc': datetime.now(timezone.utc).isoformat()}
         with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
@@ -132,12 +133,17 @@ def merge(args):
             reference.chmod(0o755)
             # Gate the candidate on a detached HEAD: the trunk branch moves only
             # after every gate passes, so branches rebased meanwhile never see it.
+            # Several branches are merged in turn and gated once together.
             git('checkout', '--quiet', '--detach')
             try:
-                merged = subprocess.run(['git', 'merge', '--no-ff', '--no-edit', '-m',
-                                         f"Merge branch '{args.branch}' into {trunk}", args.branch], cwd=TRUNK)
-                if merged.returncode:
-                    subprocess.run(['git', 'merge', '--abort'], cwd=TRUNK)
+                conflicts = []
+                for branch in args.branches:
+                    if subprocess.run(['git', 'merge', '--no-ff', '--no-edit', '-m',
+                                       f"Merge branch '{branch}' into {trunk}", branch], cwd=TRUNK).returncode:
+                        subprocess.run(['git', 'merge', '--abort'], cwd=TRUNK)
+                        conflicts.append(branch)
+                record.update(conflicts=conflicts)
+                if len(conflicts) == len(args.branches):
                     record.update(result='conflict')
                 else:
                     try:
@@ -181,9 +187,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     new = commands.add_parser('merge', help='merge a branch if it passes the gates')
-    new.add_argument('branch')
+    new.add_argument('branches', nargs='+', metavar='BRANCH')
     new.add_argument('--path', action='append', default=[], help='Test262 path or directory the branch targets')
-    new.add_argument('--paths-from', type=Path, help='file with one Test262 path per line, added to --path')
+    new.add_argument('--paths-from', type=Path, action='append', default=[],
+                     help='file with one Test262 path per line, added to --path')
     new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
     new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')
     new.add_argument('--compile-budget', type=float, help='approve slower compilation for this merge')
@@ -197,8 +204,10 @@ def main():
     adopt.add_argument('--commit', help='commit the report measured (default: trunk HEAD)')
     adopt.set_defaults(run=statuses)
     args = parser.parse_args()
-    if getattr(args, 'paths_from', None):
-        args.path += [line.strip() for line in args.paths_from.read_text().splitlines() if line.strip()]
+    for source in getattr(args, 'paths_from', []):
+        args.path += [line.strip() for line in source.read_text().splitlines() if line.strip()]
+    if getattr(args, 'path', None):
+        args.path = list(dict.fromkeys(args.path))
     args.run(args)
 
 
