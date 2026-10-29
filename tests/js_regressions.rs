@@ -40,7 +40,11 @@ fn main() {
         }
     }
 
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/js");
+    // Test binaries run from the package root. A compile-time path would name
+    // the worktree that built the binary, which a reflinked clone reuses.
+    let directory = env::current_dir()
+        .expect("current directory")
+        .join("tests/js");
     let mut scripts: Vec<PathBuf> = match fs::read_dir(&directory) {
         Ok(entries) => entries
             .map(|entry| entry.expect("reading tests/js").path())
@@ -54,6 +58,13 @@ fn main() {
         Err(error) => panic!("reading {}: {error}", directory.display()),
     };
     scripts.sort();
+    if scripts.is_empty() && filters.is_empty() {
+        eprintln!(
+            "no scripts in {}; run from the repository root",
+            directory.display()
+        );
+        process::exit(1);
+    }
     let variants: Vec<(String, JavascriptOptions)> = env::var("FERROSCRIPT_JS_VARIANTS")
         .unwrap_or_else(|_| "unoptimized".into())
         .split(',')
