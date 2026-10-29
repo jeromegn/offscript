@@ -60,7 +60,10 @@ cannot be reused with, or recorded as, shipping-configuration results.
 `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` restores the shipping configuration. Later
 arguments override the defaults, so `--batch-size 1` isolates a case.
 `--failing-from REPORT` reruns only the files with a failing variant in an
-earlier report; iterate with it and rerun whole directories before committing.
+earlier report, and `--paths-from FILE` runs the paths listed one per line,
+such as a lane's failing files. Iterate on failing files: whole directories
+mostly contain passing tests, which the merge queue's sample and the periodic
+full run cover.
 
 | Variable | Default | Meaning |
 | --- | ---: | --- |

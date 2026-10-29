@@ -172,6 +172,7 @@ def main():
     new = commands.add_parser('merge', help='merge a branch if it passes the gates')
     new.add_argument('branch')
     new.add_argument('--path', action='append', default=[], help='Test262 path or directory the branch targets')
+    new.add_argument('--paths-from', type=Path, help='file with one Test262 path per line, added to --path')
     new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
     new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')
     new.add_argument('--compile-budget', type=float, help='approve slower compilation for this merge')
@@ -185,6 +186,8 @@ def main():
     adopt.add_argument('--commit', help='commit the report measured (default: trunk HEAD)')
     adopt.set_defaults(run=statuses)
     args = parser.parse_args()
+    if getattr(args, 'paths_from', None):
+        args.path += [line.strip() for line in args.paths_from.read_text().splitlines() if line.strip()]
     args.run(args)
 
 

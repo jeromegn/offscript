@@ -8,6 +8,7 @@
 #
 #   scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
 #   scripts/agent-test262.sh --failing-from target/test262-agent/RUN   # rerun only its failures
+#   scripts/agent-test262.sh --paths-from FILE   # one test path or directory per line
 set -euo pipefail
 
 # --failing-from REPORT selects the files with a non-passing variant in an
@@ -31,6 +32,11 @@ for line in open(sys.argv[1] + "/results.jsonl"):
         for path in "${failing[@]}"; do
             arguments+=(--path "$path")
         done
+        shift 2
+    elif [ "$1" = --paths-from ]; then
+        while IFS= read -r path; do
+            [ -n "$path" ] && arguments+=(--path "$path")
+        done < "$2"
         shift 2
     else
         arguments+=("$1")
