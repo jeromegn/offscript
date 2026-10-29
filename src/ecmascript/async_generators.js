@@ -210,6 +210,21 @@ function __fsAFSThen(promise, onFulfilled, onRejected, child) {
   }
 }
 
+// %AsyncIteratorPrototype% [ @@asyncDispose ] ( )
+var __fsAsyncIteratorDispose = function () {
+  var promise = __fsNewPromise(), wrapper;
+  try {
+    var method = this.return;
+    if (method === undefined || method === null) {
+      __fsSettle(promise, 1, undefined);
+      return promise;
+    }
+    wrapper = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, __es.call0(method, this));
+  } catch (error) { __fsSettle(promise, 2, error); return promise; }
+  __fsAFSThen(wrapper, function () {}, undefined, promise);
+  return promise;
+};
+
 function __fsAFSReject(promise, message) {
   __fsSettle(promise, 2, new __fsAGTypeError(message));
   return promise;
@@ -273,16 +288,18 @@ var __fsAFSObjectCreate = Object.create;
 (function () {
   var defineProperty = Object.defineProperty;
   var prototype = Object.getPrototypeOf(async function* () {}).prototype;
-  function method(target, name, fn) {
+  function method(target, name, fn, key, length) {
     __es.promise_static_builtin(fn);
-    defineProperty(fn, 'length', {value: 1, configurable: true});
+    defineProperty(fn, 'length', {value: length === undefined ? 1 : length, configurable: true});
     defineProperty(fn, 'name', {value: name, configurable: true});
-    defineProperty(target, name, {value: fn, writable: true, configurable: true});
+    defineProperty(target, key === undefined ? name : key, {value: fn, writable: true, configurable: true});
   }
   method(prototype, 'next', __fsAGNext);
   method(prototype, 'return', __fsAGReturn);
   method(prototype, 'throw', __fsAGThrow);
-  __fsAFSPrototype = __fsAFSObjectCreate(Object.getPrototypeOf(prototype));
+  var iteratorPrototype = Object.getPrototypeOf(prototype);
+  method(iteratorPrototype, '[Symbol.asyncDispose]', __fsAsyncIteratorDispose, Symbol.asyncDispose, 0);
+  __fsAFSPrototype = __fsAFSObjectCreate(iteratorPrototype);
   method(__fsAFSPrototype, 'next', __fsAFSNext);
   method(__fsAFSPrototype, 'return', __fsAFSReturn);
   method(__fsAFSPrototype, 'throw', __fsAFSThrow);
