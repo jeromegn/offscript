@@ -13,7 +13,7 @@ JSON.parse = (function () {
   var floor = Math.floor;
   var parseDecimal = __es.parse_decimal;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
-  return function (source, reviver) {
+  return ({ parse(source, reviver) {
   var text = toString(source), at = 0, depth = 0;
   var scanJSONstring = __es.json_string;
   function fail() { throw new SyntaxError('Invalid JSON at ' + at); }
@@ -139,7 +139,7 @@ JSON.parse = (function () {
     return left !== left && right !== right;
   }
   return internalize(root, '', rootNode);
-  };
+  }}).parse;
 })();
 JSON.stringify = (function () {
   var invoke = Function.prototype.call.bind(Function.prototype.call);
@@ -163,7 +163,7 @@ JSON.stringify = (function () {
     if (length >= 9007199254740991) return 9007199254740991;
     return floor(length);
   }
-  return function (value, replacer, space) {
+  return ({ stringify(value, replacer, space) {
   var stack = [];
   var jsonQuote = __es.json_quote;
   var propertyList = null, gap = '';
@@ -258,5 +258,11 @@ JSON.stringify = (function () {
   }
   var wrapper = { '': value };
   return encode(wrapper, '');
-  };
+  }}).stringify;
 })();
+
+// The methods above are non-constructors with spec names; the properties are
+// non-enumerable, and JSON carries @@toStringTag.
+Object.defineProperty(JSON, 'parse', {enumerable: false});
+Object.defineProperty(JSON, 'stringify', {enumerable: false});
+Object.defineProperty(JSON, Symbol.toStringTag, {value: 'JSON', writable: false, enumerable: false, configurable: true});
