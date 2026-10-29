@@ -17682,6 +17682,11 @@ pub fn generate_module() -> WatModule {
                 if fs_plain_object_value((target as Object).value) {
                     return fs_get_property_value_walk(target, name);
                 }
+            } else if ref_test!(target, Function) {
+                // Non-Proxy functions: the walk handles their own properties.
+                if !ref_test!((target as Function).home_object, ProxyRecord) {
+                    return fs_get_property_value_walk(target, name);
+                }
             }
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
@@ -19182,14 +19187,24 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property_value(target: anyref, name: i32, value: anyref) {
-            if is_null_or_undefined(target) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+            // An Object is never nullish and is a Proxy only through its
+            // internal value; test that directly before the generic checks.
+            let object_target: i32 = ref_test!(target, Object);
+            let proxy: Nullable<ProxyRecord> = null;
+            if object_target {
+                let inner: anyref = (target as Object).value;
+                if ref_test!(inner, ProxyRecord) { proxy = inner as ProxyRecord; }
+            } else {
+                if is_null_or_undefined(target) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+                }
+                proxy = fs_proxy_record(target);
             }
-            if !ref_test!(fs_proxy_record(target), null) {
+            if !ref_test!(proxy, null) {
                 if !fs_proxy_set(target, offset_to_string(name), value, target) { fs_assignment_rejected(); }
                 return;
             }
-            if ref_test!(target, Object) {
+            if object_target {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }
             if ref_test!(target, Array) && name == data!("length") {
@@ -21181,6 +21196,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_own_prototype(target: anyref) -> anyref {
+             if ref_test!(target, Object) {
+                 if !ref_test!((target as Object).value, ProxyRecord) { return (target as Object).own_prototype; }
+             }
              if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_get_prototype_of(target); }
              if is_boolean(target) { return global_boolean_prototype; }
              if ref_test!(target, Object) {
