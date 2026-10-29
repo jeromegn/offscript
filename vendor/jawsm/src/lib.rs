@@ -7376,6 +7376,16 @@ impl WasmTranslator {
 
         use boa_ast::declaration::Binding;
         use boa_ast::statement::iteration::IterableLoopInitializer;
+        // Annex B.3.5: `for (var x = init in object)` evaluates the initializer
+        // once, before the object expression, as `var x = init` would.
+        let var_initializer = match for_in_loop.initializer() {
+            IterableLoopInitializer::Var(var) if var.init().is_some() => {
+                let list = VariableList::new(vec![var.clone()].into_boxed_slice())
+                    .expect("a single variable is a valid list");
+                self.translate_let_vars(&list, VarType::Var)
+            }
+            _ => Vec::new(),
+        };
         let target = self.translate_expression(for_in_loop.target(), true);
         let lexical = match for_in_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
@@ -7549,6 +7559,7 @@ impl WasmTranslator {
             evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
             evaluation.extend(predeclared);
         }
+        evaluation.extend(var_initializer);
         evaluation.extend(target);
         evaluation.extend([
             W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
