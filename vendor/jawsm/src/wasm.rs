@@ -16902,6 +16902,20 @@ pub fn generate_module() -> WatModule {
             return (function.builtin & 2 == 0) as i32;
         }
 
+        // ClassDefinitionEvaluation: a non-null heritage must be a constructor
+        // whose "prototype" is an object or null.
+        fn fs_check_superclass(superclass: anyref) {
+            if fs_is_constructor(superclass) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value is not a constructor or null")));
+            }
+        }
+
+        fn fs_check_superclass_prototype(prototype: anyref) {
+            if is_object(prototype) == 0 && is_null(prototype) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value does not have valid prototype property")));
+            }
+        }
+
         // Direct new on a bound constructor delegates allocation to the
         // target; a bound function's own prototype property is irrelevant.
         fn fs_constructor_prototype(function: Function) -> anyref {
