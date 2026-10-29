@@ -215,6 +215,41 @@ def inventory(suite):
     return entries
 
 
+def inventory_cache_key():
+    """An inventory depends only on the pinned suite and this runner's parsing and grouping."""
+    groups = Path(__file__).with_name('test262_groups.py')
+    return digest(PIN_PATH.read_bytes() + Path(__file__).read_bytes() + groups.read_bytes())
+
+
+def cached_inventory(directory):
+    """Return an inventory and its helper hashes saved after full suite verification."""
+    path = Path(directory) / inventory_cache_key()
+    try:
+        with (path / 'inventory.jsonl').open() as file:
+            entries = [json.loads(line) for line in file]
+        return entries, json.loads((path / 'harness.json').read_text())
+    except FileNotFoundError:
+        return None
+
+
+def store_inventory(directory, entries, helpers):
+    """Publish atomically; concurrent runners may race to save the same inventory."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    final = directory / inventory_cache_key()
+    if final.exists():
+        return
+    temporary = Path(tempfile.mkdtemp(prefix='.inventory-', dir=directory))
+    with (temporary / 'inventory.jsonl').open('w') as file:
+        for entry in entries:
+            file.write(json.dumps(entry) + '\n')
+    (temporary / 'harness.json').write_text(json.dumps(helpers, sort_keys=True))
+    try:
+        temporary.rename(final)
+    except OSError:
+        shutil.rmtree(temporary)
+
+
 def select(entries, scopes, per_group, seed, paths=()):
     eligible = [e for e in entries if e['scope'] in scopes and
                 (not paths or any(e['path'] == p or e['path'].startswith(p.rstrip('/') + '/') for p in paths))]
@@ -363,13 +398,25 @@ def invoke(command, directory, phase, timeout, env, time_tool):
 
 
 @contextmanager
-def wasmtime_cache_environment(env, enabled):
+def wasmtime_cache_environment(env, enabled, persistent=None):
     """Create an ephemeral, private per-run cache directory when requested."""
     process_env = env.copy()
     process_env.pop('FERROSCRIPT_TEST262_CACHE_DIR', None)
     process_env.pop('FERROSCRIPT_TEST262_CACHE_PARENT', None)
     process_env.pop('FERROSCRIPT_TEST262_CACHE_FAILURE', None)
     if not enabled:
+        yield process_env
+        return
+    if persistent is not None:
+        # Reuse compiled functions across runs, e.g. by local agents. The same
+        # private two-level layout satisfies the executable's directory checks.
+        parent = Path(persistent).resolve() / 'ferroscript-test262-cache-root-persistent'
+        cache = parent / 'ferroscript-test262-cache-persistent'
+        cache.mkdir(parents=True, exist_ok=True)
+        parent.chmod(0o700)
+        cache.chmod(0o700)
+        process_env['FERROSCRIPT_TEST262_CACHE_DIR'] = str(cache)
+        process_env['FERROSCRIPT_TEST262_CACHE_PARENT'] = str(parent)
         yield process_env
         return
     trusted_parent = None
@@ -897,9 +944,12 @@ def recorded_snapshot_hash(report, previous, name):
     return matches[0]
 
 
-def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy', current_harness=None):
+def iter_reuse_results(previous, selected, engines, binaries, timeout, hashes, adapter='legacy', current_harness=None,
+                       unoptimized=False):
     previous = previous.resolve()
     old = json.loads((previous / 'report.json').read_text())
+    if bool(old['settings'].get('unoptimized')) != unoptimized:
+        raise ValueError('cannot reuse results from a different compiler configuration')
     snapshot = previous / 'runner.py'
     if file_hash(snapshot) != recorded_snapshot_hash(old, previous, 'runner.py'):
         raise ValueError('previous runner snapshot changed')
@@ -1006,7 +1056,16 @@ def main():
     p.add_argument('--timeout', type=float, default=20)
     p.add_argument('--wasmtime-cache', action='store_true',
                    help='enable the Linux Test262-only ephemeral per-run Wasmtime cache')
+    p.add_argument('--wasmtime-cache-dir', type=Path,
+                   help='keep the Wasmtime cache in this local directory across runs (implies --wasmtime-cache)')
+    p.add_argument('--inventory-cache', type=Path,
+                   help='reuse a verified inventory from this directory, saved by the first run; '
+                        'later runs verify only selected sources and harness files')
+    p.add_argument('--unoptimized', action='store_true',
+                   help='compile without optional optimization passes: faster, but not the shipping configuration')
     args = p.parse_args()
+    if args.wasmtime_cache_dir is not None:
+        args.wasmtime_cache = True
     if len(set(args.engines)) != len(args.engines):
         p.error('duplicate engines are not allowed')
     if args.jobs < 1 or args.timeout <= 0 or args.sample_per_group < 0:
@@ -1015,13 +1074,20 @@ def main():
         p.error('shard count must be positive and index in [0, count)')
     if args.wasmtime_cache and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
         p.error('--wasmtime-cache requires a structured Ferro execution run')
+    if args.unoptimized and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured'):
+        p.error('--unoptimized requires a structured Ferro execution run')
+    if args.inventory_cache and args.prepared_manifest:
+        p.error('--inventory-cache and --prepared-manifest are alternatives')
     if not 1 <= args.batch_size <= 32 or (args.batch_size > 1 and (args.inventory_only or args.engines != ['ferro'] or args.adapter != 'structured')):
         p.error('--batch-size must be 1 to 32 and batching requires a structured Ferro execution run')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     if (out / 'report.json').exists():
         p.error('choose a fresh output directory')
-    suite = fetch(download=args.fetch, verify_files=args.prepared_manifest is None)
+    cached = cached_inventory(args.inventory_cache) if args.inventory_cache and not args.fetch else None
+    # A cached inventory was saved after full verification; selected sources and
+    # helpers are checked against it below instead of rehashing the whole suite.
+    suite = SUITE if cached else fetch(download=args.fetch, verify_files=args.prepared_manifest is None)
     if not suite.is_dir():
         p.error('pinned suite missing; use --fetch')
     started = time.time()
@@ -1030,14 +1096,19 @@ def main():
         manifest_report, entries = load_prepared_manifest(args.prepared_manifest, args)
         selected = entries
     else:
-        entries = inventory(suite)
+        if cached:
+            entries = cached[0]
+        else:
+            entries = inventory(suite)
+            if args.inventory_cache:
+                store_inventory(args.inventory_cache, entries, harness_hashes(suite, entries))
         selected = select(entries, args.scopes, args.sample_per_group, args.seed, args.path)
         if args.group:
             selected = [e for e in selected if e['work_group'] in args.group]
     selected = shard(selected, args.shard_index, args.shard_count)
     if not selected:
         p.error('no selected tests')
-    if manifest_report is not None:
+    if manifest_report is not None or cached:
         verify_selected_sources(suite, selected)
     if manifest_report is None:
         with (out / 'inventory.jsonl').open('w') as file:
@@ -1072,6 +1143,8 @@ def main():
     helpers = harness_hashes(suite, entries if manifest_report is not None else selected)
     if manifest_report is not None and helpers != manifest_report.get('harness_hashes'):
         raise ValueError('prepared manifest harness files differ from extracted pinned suite')
+    if cached and any(cached[1].get(name) != value for name, value in helpers.items()):
+        raise ValueError('cached inventory harness files differ from extracted pinned suite')
     for name, value in helpers.items():
         hashes[str((suite / 'harness' / name).resolve())] = value
     binaries = {'ferro': args.ferro.resolve(), 'quickjs': args.quickjs.resolve()}
@@ -1088,7 +1161,8 @@ def main():
     for previous in sources:
         if previous in args.merge_results and not json.loads((previous / 'report.json').read_text())['complete']:
             p.error('merge requires completed shards; use --reuse-results for an interrupted run')
-        for row in iter_reuse_results(previous, selected, args.engines, binaries, args.timeout, hashes, args.adapter, helpers):
+        for row in iter_reuse_results(previous, selected, args.engines, binaries, args.timeout, hashes, args.adapter, helpers,
+                                      args.unoptimized):
             key = row['path'], row['mode'], row['engine']
             if key in complete_keys:
                 p.error('overlapping reused/merged results')
@@ -1132,14 +1206,16 @@ def main():
         env['RAYON_NUM_THREADS'] = '1'
         env['RUST_BACKTRACE'] = '0'
         env['TZ'] = 'UTC'
-        for key in ('LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'):
+        for key in ('LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF', 'FERROSCRIPT_TEST262_UNOPTIMIZED'):
             env.pop(key, None)
+        if args.unoptimized:
+            env['FERROSCRIPT_TEST262_UNOPTIMIZED'] = '1'
         tasks = [(e, mode, engine) for e in selected for mode in e['variants'] for engine in args.engines]
         pending_tasks = [(e, mode, engine) for e, mode, engine in tasks if (e['path'], mode, engine) not in complete_keys]
         print(f'Reusing {reused_count} results; scheduling {len(pending_tasks)} variants', flush=True)
         completed = reused_count
         with tempfile.TemporaryDirectory(prefix='work-', dir=out) as work, \
-                wasmtime_cache_environment(env, args.wasmtime_cache) as process_env, \
+                wasmtime_cache_environment(env, args.wasmtime_cache, args.wasmtime_cache_dir) as process_env, \
                 (out / 'results.jsonl').open('w', buffering=1) as log:
             reused_log.seek(0)
             results_hasher = hashlib.sha256()

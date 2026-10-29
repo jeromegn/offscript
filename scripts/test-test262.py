@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -394,6 +395,42 @@ class RunnerTests(unittest.TestCase):
             extra = dict(helpers); extra['unrelated.js'] = 'new'
             self.assertEqual(len(reuse(extra)), 1)
 
+    def test_reuse_rejects_a_different_compiler_configuration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
+            reuse = lambda unoptimized: r.reuse_results(old, selected, ['ferro'], {'ferro': executable}, 60, {},
+                                                         'structured', helpers, unoptimized)
+            with self.assertRaisesRegex(ValueError, 'different compiler configuration'):
+                reuse(True)
+            report['settings']['unoptimized'] = True
+            (old / 'report.json').write_text(json.dumps(report))
+            self.assertEqual(len(reuse(True)), 1)
+            with self.assertRaisesRegex(ValueError, 'different compiler configuration'):
+                reuse(False)
+
+    def test_inventory_cache_round_trip_and_first_publisher_wins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / 'cache'
+            self.assertIsNone(r.cached_inventory(cache))
+            entries = [{'path': 'a.js', 'sha256': 'x', 'variants': ['strict']}]
+            r.store_inventory(cache, entries, {'assert.js': 'h'})
+            self.assertEqual(r.cached_inventory(cache), (entries, {'assert.js': 'h'}))
+            r.store_inventory(cache, [], {})
+            self.assertEqual(r.cached_inventory(cache), (entries, {'assert.js': 'h'}))
+            self.assertEqual([p.name for p in cache.iterdir()], [r.inventory_cache_key()])
+
+    def test_persistent_wasmtime_cache_uses_the_private_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with r.wasmtime_cache_environment({}, True, Path(directory)) as env:
+                cache = Path(env['FERROSCRIPT_TEST262_CACHE_DIR'])
+                parent = Path(env['FERROSCRIPT_TEST262_CACHE_PARENT'])
+            self.assertEqual(cache.parent, parent)
+            self.assertTrue(parent.name.startswith('ferroscript-test262-cache-root-'))
+            self.assertTrue(cache.name.startswith('ferroscript-test262-cache-'))
+            self.assertEqual([oct(p.stat().st_mode & 0o777) for p in (parent, cache)], ['0o700', '0o700'])
+            # Unlike the per-run cache, the directory outlives the run.
+            self.assertTrue(cache.is_dir())
+
     def test_reuse_rejects_changed_completed_result_rows(self):
         with tempfile.TemporaryDirectory() as directory:
             old, executable, selected, helpers, report = self._reuse_fixture(Path(directory))
@@ -571,6 +608,9 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); out = root / 'out'; out.mkdir()
             progress.ROOT = root; progress.LEDGER = root / 'ledger.json'
+            progress.MEASUREMENTS = root / 'progress'
+            frozen = {'schema':1,'measurements':[{'id':'frozen','recorded_utc':'2026-01-01T00:00:00+00:00'}]}
+            progress.LEDGER.write_text(json.dumps(frozen))
             for name, content in [('runner.py', 'runner'), ('pin.json', 'pin'),
                                   ('selection.json', json.dumps([{'path':'example.js','sha256':'source','variants':['sloppy']}]))]:
                 (out / name).write_text(content)
@@ -586,9 +626,14 @@ class RunnerTests(unittest.TestCase):
             report['hashes'][str(binary)] = progress.sha(binary)
             (out / 'report.json').write_text(json.dumps(report))
             progress.record(out, 'verified', False)
-            saved = json.loads(progress.LEDGER.read_text())['measurements'][0]
+            saved = progress.measurements()[1]
             self.assertEqual(saved['result_integrity'], 'sha256')
             self.assertIn('harness', saved['series'])
+            # New measurements are separate files; the frozen ledger is unchanged.
+            self.assertEqual(json.loads(progress.LEDGER.read_text()), frozen)
+            self.assertEqual(json.loads((progress.MEASUREMENTS / f'{saved["id"]}.json').read_text()), saved)
+            with self.assertRaisesRegex(ValueError, 'already recorded'):
+                progress.record(out, 'verified again', False)
             # Change the same-count row without updating the report checksum.
             rows.write_text(json.dumps({'path':'example.js','mode':'sloppy','status':'pass','changed':True,'engine':'ferro','source_sha256':'source'}) + '\n')
             with self.assertRaisesRegex(ValueError, 'changed report results'):
@@ -600,8 +645,72 @@ class RunnerTests(unittest.TestCase):
             report['reused_integrity'] = {'legacy-unhashed':1}
             (out / 'report.json').write_text(json.dumps(report))
             progress.record(out, 'legacy source', False)
-            saved = json.loads(progress.LEDGER.read_text())['measurements'][-1]
+            saved = progress.measurements()[-1]
             self.assertEqual(saved['result_integrity'], 'legacy-unhashed')
+            self.assertEqual(len(list(progress.MEASUREMENTS.glob('*.json'))), 2)
+            report['settings']['unoptimized'] = True
+            (out / 'report.json').write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'not shipping-configuration'):
+                progress.record(out, 'unoptimized', False)
+
+    def test_chart_combines_frozen_and_per_file_measurements_with_introducing_commits(self):
+        spec = importlib.util.spec_from_file_location('progress', Path(__file__).with_name('test262-progress.py'))
+        progress = importlib.util.module_from_spec(spec); spec.loader.exec_module(progress)
+        def measurement(identifier, recorded, passed, protocol='structured'):
+            return {'id':identifier, 'label':identifier, 'reference_only':False, 'recorded_utc':recorded,
+                    'series':{'protocol':protocol,'timeout':90}, 'variants':4, 'statuses':{'pass':passed}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = lambda *args: subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+                *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            progress.ROOT = root; progress.LEDGER = root / 'tests/ledger.json'
+            progress.MEASUREMENTS = root / 'tests/progress'
+            progress.LEDGER.parent.mkdir()
+            git('init', '-q')
+            progress.LEDGER.write_text(json.dumps({'schema':1, 'measurements':[
+                measurement('frozen', '2026-01-01T00:00:00+00:00', 1, 'legacy')]}))
+            git('add', '.'); git('commit', '-qm', 'frozen')
+            frozen_commit = git('rev-parse', 'HEAD')
+            progress.MEASUREMENTS.mkdir()
+            # Recording order, not file names, orders the series.
+            for identifier, recorded, passed in [('b-later', '2026-01-03T00:00:00+00:00', 3),
+                                                 ('a-earlier', '2026-01-02T00:00:00+00:00', 2)]:
+                (progress.MEASUREMENTS / f'{identifier}.json').write_text(
+                    json.dumps(measurement(identifier, recorded, passed)))
+            git('add', '.'); git('commit', '-qm', 'parallel')
+            parallel_commit = git('rev-parse', 'HEAD')
+            progress.chart(root / 'chart.svg')
+            rendered = json.loads((root / 'chart.json').read_text())
+            self.assertEqual([row['id'] for row in rendered], ['frozen', 'a-earlier', 'b-later'])
+            self.assertEqual([row['introducing_commit'] for row in rendered],
+                             [frozen_commit, parallel_commit, parallel_commit])
+
+    def test_cluster_signatures_drop_test_specific_values_and_find_recorded_outcomes(self):
+        spec = importlib.util.spec_from_file_location('clusters', Path(__file__).with_name('test262-clusters.py'))
+        clusters = importlib.util.module_from_spec(spec); spec.loader.exec_module(clusters)
+        def failure(error_type, message):
+            return {'status':'runtime-failure', 'outcome':{'protocol':1, 'error_type':error_type, 'message':message}}
+        first = failure('Test262Error', 'length is 1 Expected SameValue(«2», «1») to be true (Testing with Int8Array.)')
+        second = failure('Test262Error', 'other text Expected SameValue(«"a"», «undefined») to be true')
+        self.assertEqual(clusters.signature(first), clusters.signature(second))
+        self.assertEqual(clusters.signature(failure('ReferenceError', 'Temporal')),
+                         'runtime-failure: ReferenceError: Temporal')
+        self.assertEqual(clusters.signature({'status':'runtime-failure', 'outcome':{'protocol':1, 'error_type':None}}),
+                         'runtime-failure: non-error value: no message recorded')
+        # An individual retry has no batch outcome; its last process reports it.
+        retried = {'status':'unsupported-compiler', 'processes':[{'stdout':json.dumps({'protocol':1,
+            'status':'error', 'diagnostic':'unsupported JavaScript lowering: eval at line 3, col 9'})}]}
+        self.assertEqual(clusters.signature(retried), 'unsupported-compiler: unsupported JavaScript lowering: eval')
+        crash = {'status':'compiler-crash', 'processes':[{'stdout':'', 'stderr':
+            "thread 'main' (7) panicked at /registry/regress-0.10.5/src/codepointset.rs:141:17:\nassertion failed\n"}]}
+        self.assertEqual(clusters.signature(crash), 'compiler-crash: codepointset.rs: assertion failed')
+        trap = {'status':'runtime-crash', 'outcome':{'protocol':1, 'diagnostic':
+            'wasm backtrace:\n 0: 0x1 - <unknown>!fs_test_case_3\n 1: 0x2 - <unknown>!init'}}
+        self.assertEqual(clusters.signature(trap), 'runtime-crash: trap in unknown frame')
+        trap['outcome']['diagnostic'] = 'wasm backtrace:\n 0: 0x1 - <unknown>!array_set_length\n 1: 0x2 - <unknown>!init'
+        self.assertEqual(clusters.signature(trap), 'runtime-crash: trap in array_set_length')
+        self.assertEqual(clusters.signature({'status':'timeout', 'processes':[{'stdout':json.dumps(
+            {'protocol':1, 'status':'pass'})}]}), 'timeout')
 
     def test_adapter_fingerprint_ignores_scheduling_but_tracks_semantics(self):
         source = Path(r.__file__).read_text()

@@ -97,6 +97,23 @@ pub struct JavascriptOptions {
     pub optimize_properties: bool,
 }
 
+impl JavascriptOptions {
+    /// Every optional optimization pass disabled.
+    pub const UNOPTIMIZED: Self = Self {
+        optimize_bindings: false,
+        optimize_numbers: false,
+        optimize_additions: false,
+        optimize_lookups: false,
+        optimize_forwarding: false,
+        optimize_constants: false,
+        optimize_empty_arguments: false,
+        optimize_strings: false,
+        optimize_function_tables: false,
+        optimize_call_arguments: false,
+        optimize_properties: false,
+    };
+}
+
 impl Default for JavascriptOptions {
     fn default() -> Self {
         Self {

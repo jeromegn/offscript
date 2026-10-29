@@ -44,6 +44,32 @@ fn test262_harness_error_type_is_classified_by_captured_prototype_identity() {
 }
 
 #[test]
+fn thrown_messages_are_recorded_without_changing_classification_or_output() {
+    let result = run("print('before'); throw new TypeError('plain message');", "");
+    assert_eq!(result.status, "throw");
+    assert_eq!(result.error_type.as_deref(), Some("TypeError"));
+    assert_eq!(result.message.as_deref(), Some("plain message"));
+    assert_eq!(result.stdout, "before\n");
+
+    // Reading the message runs guest code; its abrupt completion is contained.
+    let result = run(
+        "throw { get message() { throw new Error('getter'); } };",
+        "",
+    );
+    assert_eq!((result.status.as_str(), result.error_type), ("throw", None));
+    assert_eq!((result.message, result.stdout.as_str()), (None, ""));
+
+    let result = run("throw 'text';", "");
+    assert_eq!((result.status.as_str(), result.message), ("throw", None));
+
+    let result = run("throw new Error('x'.repeat(5000));", "");
+    assert_eq!(result.message.map(|message| message.len()), Some(1024));
+
+    let result = run("print('ok');", "");
+    assert_eq!((result.status.as_str(), result.message), ("pass", None));
+}
+
+#[test]
 fn missing_test262_error_capture_does_not_match_null_prototype_thrown_values() {
     let result = run("throw Object.create(null);", "");
     assert_eq!(result.status, "throw");

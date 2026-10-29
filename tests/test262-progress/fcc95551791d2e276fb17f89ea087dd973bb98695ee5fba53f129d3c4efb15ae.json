@@ -1,0 +1,49 @@
+{
+  "id": "fcc95551791d2e276fb17f89ea087dd973bb98695ee5fba53f129d3c4efb15ae",
+  "label": "Full structured baseline",
+  "reference_only": false,
+  "source_revision": "852326642e54761d642d0a05e53900aa59f029e1",
+  "recorded_utc": "2026-10-29T17:08:57.154057+00:00",
+  "series": {
+    "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+    "selection": "981e71acd534e8739087f96e8b827f2ca72cf1ffe72159008b4b38cb93c77db8",
+    "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+    "protocol": "structured",
+    "timeout": 90.0,
+    "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+  },
+  "report": "/data/ferro-agents/baselines/8523266-full",
+  "binary_sha256": "047f723a1628f8c7e41e10f1026fafe82d9ba9c8b9524ed457ea223be81d9428",
+  "result_integrity": "sha256",
+  "files": 47792,
+  "variants": 91698,
+  "statuses": {
+    "unsupported-compiler": 17476,
+    "runtime-failure": 13246,
+    "pass": 58867,
+    "harness-blocked": 1408,
+    "harness-setup-failure": 35,
+    "syntax-rejected": 413,
+    "runtime-crash": 8,
+    "compiler-crash": 16,
+    "timeout": 2,
+    "fail-error-type": 2,
+    "fail-expected-parse-error": 9,
+    "fail-async": 2,
+    "compiler-failure": 214
+  },
+  "positive": {
+    "compiler-crash": 16,
+    "compiler-failure": 214,
+    "fail-async": 2,
+    "harness-blocked": 1173,
+    "harness-setup-failure": 35,
+    "pass": 50830,
+    "runtime-crash": 8,
+    "runtime-failure": 13246,
+    "syntax-rejected": 413,
+    "timeout": 2,
+    "unsupported-compiler": 17464
+  },
+  "files_all_variants_pass": 30218
+}

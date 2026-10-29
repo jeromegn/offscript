@@ -59,6 +59,11 @@ name = "http-bench"
 path = "src/bin/http-bench.rs"
 required-features = ["http"]
 
+# JavaScript regression scripts in tests/js; see tests/js_regressions.rs.
+[[test]]
+name = "js_regressions"
+harness = false
+
 [patch."https://github.com/drogus/jawsm.git"]
 jawsm = { path = "vendor/jawsm" }
 

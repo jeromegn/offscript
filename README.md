@@ -535,8 +535,12 @@ Those are useful next measurements; closing the V8 gap is not required.
 ![Test262 progress](docs/test262-progress.svg)
 
 The implementation ledger is [`tests/test262-campaign.json`](tests/test262-campaign.json).
-Measured checkpoints are appended to [`tests/test262-progress.json`](tests/test262-progress.json)
-and committed with the implementation. The chart separates different test selections,
+Each measured checkpoint is a separate file in [`tests/test262-progress/`](tests/test262-progress),
+committed with the implementation; earlier checkpoints remain in the frozen
+[`tests/test262-progress.json`](tests/test262-progress.json). Feature branches do not
+edit the campaign ledger or the rendered chart, so parallel branches cannot
+conflict over them; the integrator updates both after merging
+([agent workflow](docs/agent-workflow.md)). The chart separates different test selections,
 adapter protocols and timeout budgets. Pre-git samples are labelled reference results;
 they do not describe the current source tree. An incomplete full run is never plotted
 as a complete coverage result. The complete `language/statements/throw` family improved from 26/28 to 28/28
@@ -553,10 +557,9 @@ python3 scripts/test262.py --ferro target/debug/ferroscript --timeout 60 \
 # Record a completed Ferro-only run before each implementation checkpoint commit.
 python3 scripts/test262-progress.py record --report target/test262-environment-0 \
   --label 'Environment shard 0'
-python3 scripts/test262-progress.py chart --output docs/test262-progress.svg
 
-# Re-render after commits to recover introducing commit IDs from Git history.
-python3 scripts/test262-progress.py chart --output target/test262-progress.svg
+# Integrator only, after merging: re-render to recover introducing commit IDs.
+python3 scripts/test262-progress.py chart --output docs/test262-progress.svg
 ```
 
 For a longer conformance run, the dedicated `test262` Cargo profile optimizes

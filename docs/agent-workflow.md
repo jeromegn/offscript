@@ -1,0 +1,172 @@
+# Parallel agent workflow
+
+Many agents can work on separate branches on one host. Each one needs a warm
+Cargo target, bounded build and test memory, and a branch that merges without
+conflicts in shared ledgers. The scripts below provide those pieces; merging
+and regression gating remain the integrator's job.
+
+## Layout and lifecycle
+
+Everything lives under `FERROSCRIPT_AGENT_ROOT` (default `/data/ferro-agents`),
+which must be on a reflink-capable filesystem (XFS or Btrfs):
+
+- `golden/src` is a detached worktree whose `target/` is the warm golden target.
+  Its `target/tools` links to the main checkout's verified Test262 archive.
+- `agents/NAME` is an agent worktree on branch `agent/NAME`, with a
+  copy-on-write clone of the golden target in its own `target/`.
+- `slots/` holds the lock files for the host-wide build and test pools.
+
+```sh
+# Integrator: build or refresh the golden target after main moves.
+scripts/agents.py golden --commit main [--seed /path/to/existing/target]
+
+scripts/agents.py create NAME [--base REV]   # about 1 s; no data is copied
+scripts/agents.py list
+scripts/agents.py check NAME                 # protected files, new test binaries
+scripts/agents.py remove NAME [--delete-branch]
+```
+
+When `create` branches from the golden commit, it sets the new worktree's file
+times before the golden build so that Cargo reuses the cloned outputs; the first
+build is a no-op. Branching from another commit rebuilds the crates that differ.
+
+Inside a worktree:
+
+```sh
+scripts/agent-cargo.sh build --bin ferroscript
+scripts/agent-cargo.sh test --test js_regressions -- iterator
+scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
+```
+
+`agent-cargo.sh` always builds the `test262` profile with the
+`test262-cache` feature, incrementally, with `--locked --offline`, in
+`<worktree>/target`. It refuses `cargo test` without a selected target unless
+`FERROSCRIPT_AGENT_ALL_TESTS=1` is set. A build slot is held until Cargo
+exits, including while `cargo run` runs the program, so run
+`target/test262/ferroscript` directly. The `test262` profile is optimized
+because Ferro's compiler and Wasmtime run for every test; its build cost is
+almost entirely the unoptimized JAWSM runtime crate (below).
+
+`agent-test262.sh` is tuned for iteration. It runs the selection in 32-case
+batches and writes its report under `target/test262-agent/`. It reuses a
+verified inventory (`--inventory-cache`) and a Wasmtime function cache
+(`--wasmtime-cache-dir`), both shared by every agent on the host. It compiles
+without the optional optimization passes (`--unoptimized`). Such reports
+cannot be reused with, or recorded as, shipping-configuration results.
+`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` restores the shipping configuration. Later
+arguments override the defaults, so `--batch-size 1` isolates a case.
+
+| Variable | Default | Meaning |
+| --- | ---: | --- |
+| `FERROSCRIPT_AGENT_BUILD_SLOTS` | 4 | concurrent builds on the host |
+| `FERROSCRIPT_AGENT_BUILD_MEMORY_MAX` | 4G | memory limit of each build scope |
+| `CARGO_BUILD_JOBS` | 4 | rustc jobs within a build |
+| `FERROSCRIPT_AGENT_TEST_SLOTS` | 3 | concurrent Test262 runs on the host |
+| `FERROSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
+| `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each run's scope |
+| `FERROSCRIPT_AGENT_TEST_OPTIMIZED` | unset | compile tests with the default optimization passes |
+| `FERROSCRIPT_JS_VARIANTS` | `unoptimized` | `js_regressions` configurations, e.g. `default,unoptimized` |
+
+The worst-case reserved memory is roughly 4 × 4 GiB for builds plus 3 × 8 GiB
+for tests. Observed peaks are much lower (below); the limits only contain
+runaway processes. A test scope that reaches its limit kills test processes,
+which the runner would report as crashes.
+
+## Conflict-free branches
+
+- Regressions are JavaScript scripts in `tests/js/`. Each must run without an
+  uncaught exception, compiled without optimizations unless
+  `FERROSCRIPT_JS_VARIANTS` also selects `default`; an optional `NAME.stdout`
+  file must match its output exactly. The single
+  `js_regressions` test binary discovers them at run time, so a new regression
+  adds no Rust test target. Each `tests/*.rs` file is its own binary of about
+  70 MB that links all of Ferroscript.
+- `scripts/test262-progress.py record` writes one file per measurement in
+  `tests/test262-progress/`. `tests/test262-progress.json` is frozen.
+- Branches do not edit `tests/test262-campaign.json` or
+  `docs/test262-progress.{json,svg}`; `scripts/agents.py check` rejects them.
+  Feature notes belong in the branch's own `docs/` file. After merging, the
+  integrator updates the campaign ledger and renders the chart with
+  `scripts/test262-progress.py chart --output docs/test262-progress.svg`.
+
+## Failure clusters
+
+`scripts/test262-clusters.py REPORT` groups a run's failing variants by a
+normalized signature and writes `clusters.json`, with every member, and a
+ranked `clusters.md`. A signature combines the status with the error type and
+thrown message, compiler diagnostic, panic message, trapping Wasm function or
+harness blocker, without source positions and test-specific values. Test262
+assertion failures use the harness template, such as
+`Expected SameValue(«», «») to be true`, rather than the test's own text.
+A cluster suggests a shared cause and a unit of work; it does not prove one.
+
+The structured executor records a thrown object's `message` in
+`outcome.message`, truncated to 1,024 characters. After the exception is
+classified, the script entry reads `message` as ordinary script output would,
+inside a catch-all, and the host moves it out of the guest's stdout. A getter
+or Proxy trap that throws leaves the field empty. Classification never uses the
+message, and statuses do not change.
+
+## Measurements
+
+Local measurements on 2026-10-29 at `8523266`, Ryzen 9 7950X, 64 GiB, XFS
+`/data`, `test262` profile. Other workloads shared the host, and some runs
+overlapped a full Test262 run, so times are indicative, not benchmarks.
+Peaks are systemd scope `memory.peak`, which includes page cache.
+
+| Unit of work | Previous loop: 1 job, non-incremental | `agent-cargo.sh` |
+| --- | ---: | ---: |
+| Runtime edit (`vendor/jawsm/src/wasm.rs`) | 39.6 s, 0.97 GiB | 5.7–6.8 s, 1.1 GiB |
+| Compiler edit (`src/lib.rs`) | 31.2 s, 0.56 GiB | 1.7–3.4 s, 0.56 GiB |
+| JavaScript prelude edit (`src/javascript.js`) | — | 2.0 s, 0.64 GiB |
+| Runtime edit, library plus six test binaries | — | 8.7 s, 1.5 GiB |
+| Runtime edit, all 333 test executables | — | 61.8 s; ~23 GB written; reached a 12 GiB scope limit |
+
+- Creating an agent took 1.1 s. Its first build was a no-op (0.4 s). A
+  reflinked 32 GB target used no additional space when created; one target
+  had about 2.1 GiB of its own data after nine builds, including 0.7 GiB of
+  incremental state.
+- rustc's incremental state is tied to the worktree path. In a new worktree,
+  the first runtime edit took 17–24 s; later edits took about 6 s.
+- With kache as `RUSTC_WRAPPER`, a runtime-edit rebuild stayed at about 17 s,
+  versus 5.7–6.0 s without it in the same tree. Switching the wrapper on or off
+  also discards the incremental state once. The reflinked golden target already
+  provides kache's dependency reuse, so the scripts pin `RUSTC_WRAPPER` empty.
+- Test262 run on 43 files (86 variants), four workers. Run individually, each
+  variant took about 5.1 CPU-seconds: 3.3 s of Ferro compilation, which
+  rebuilds the complete runtime, plus 1.8 s of Wasmtime compilation. Each
+  process peaked at about 140 MiB. In 32-case batches, the same statuses took
+  0.27 CPU-seconds per variant, with process peaks up to 254 MiB.
+- `js_regressions`: two scripts in both variants took 11 s, including the
+  build after a test-only change. Run one at a time, compiling and running a
+  script took 3.5 s without optimization passes and 5.1–5.4 s with them.
+- A one-file Test262 run (two variants) took 12.4 s end to end. Of that,
+  2.7 s re-verified the extracted suite and 4.0 s rebuilt the 53,616-entry
+  inventory, before a 5.1 s batch process. With the cached inventory, the
+  persistent Wasmtime cache and `--unoptimized`, repeated runs took 2.4–2.6 s,
+  and the batch process 1.9 s. The first run on a host took 10.1 s while
+  creating the caches.
+- With `--unoptimized` and otherwise identical settings, the full selection
+  took 16.2 minutes instead of 34.7–35.1. All but 8 of the 91,698 statuses
+  matched. Six variants of `built-ins/Proxy/{get,set}/trap-is-{null,undefined}-target-is-proxy.js`
+  pass optimized but trap unoptimized, in recursion between `fs_reflect_get`
+  and `fs_proxy_get_with_record`. Two variants of
+  `built-ins/Array/prototype/reverse/length-exceeding-integer-limit-with-proxy.js`
+  fail optimized but time out at 90 s unoptimized.
+- After a runtime edit, `cargo build --timings` attributed 7.8 s to the JAWSM
+  crate, 0.7 s to the Ferroscript library and 0.5 s to linking the CLI.
+  Within JAWSM, `-Z time-passes` reported 5.1 s of LLVM code generation,
+  1.5 s of borrow checking, 1.1 s of macro expansion and 0.9 s of type
+  checking. Edits that do or do not change string literals rebuilt in a
+  similar 6.0–8.4 s. Runtime edits therefore cost a fixed several seconds while
+  the runtime is Rust code generated by one macro.
+- The full pinned core and Annex B selection (91,698 variants) took 35 minutes
+  with 16 workers in 32-case batches with the function cache. A second full
+  run with the message-recording executor matched every variant's status. In
+  the 73,219 rows where both runs recorded an outcome, stdout, error type and
+  phase also matched. All but two of the 13,283 runtime and harness failures
+  recorded a message.
+
+Each worktree's target diverges as it rebuilds, so remove finished agents.
+Agents that branch from an older golden commit rebuild the crates that changed
+since then; refresh the golden target as `main` advances.

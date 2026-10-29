@@ -30,6 +30,10 @@ pub struct Outcome {
     pub error_type: Option<String>,
     pub diagnostic: Option<String>,
     pub stdout: String,
+    /// A thrown object's `message`, truncated, for grouping failures by cause.
+    /// Diagnostic only: classification never depends on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl Outcome {
@@ -41,7 +45,23 @@ impl Outcome {
             error_type: None,
             diagnostic: None,
             stdout: String::new(),
+            message: None,
         }
+    }
+}
+
+/// Precedes the thrown object's message, after any guest output.
+const ERROR_MARKER: &str = "FERROSCRIPT_TEST262_ERROR";
+const MESSAGE_LIMIT: usize = 1024;
+
+/// The optional optimization passes take a large share of compiling the shared
+/// runtime. Iteration can skip them; results then describe the unoptimized
+/// compiler, and the runner keeps them apart from shipping-configuration runs.
+fn compile_options() -> crate::JavascriptOptions {
+    if std::env::var_os("FERROSCRIPT_TEST262_UNOPTIMIZED").is_some() {
+        crate::JavascriptOptions::UNOPTIMIZED
+    } else {
+        Default::default()
     }
 }
 
@@ -195,7 +215,7 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 instrument(&mut translator.module)?;
-                crate::backend::finish_javascript(translator, Default::default()).map(Ok)
+                crate::backend::finish_javascript(translator, compile_options()).map(Ok)
             })?
             .join()
             .unwrap_or_else(|error| std::panic::resume_unwind(error))
@@ -352,7 +372,7 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 instrument(&mut translator.module)?;
-                crate::backend::finish_javascript(translator, Default::default())
+                crate::backend::finish_javascript(translator, compile_options())
             })?
             .join()
             .unwrap_or_else(|error| std::panic::resume_unwind(error))
@@ -376,15 +396,17 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
             format!("${name}"),
         );
     }
-    module.globals.insert(
-        "$fs_test_test262_error_prototype".into(),
-        Global {
-            name: "$fs_test_test262_error_prototype".into(),
-            ty: T::Anyref,
-            mutable: true,
-            init: vec![W::ref_null_any()],
-        },
-    );
+    for name in ["$fs_test_test262_error_prototype", "$fs_test_thrown"] {
+        module.globals.insert(
+            name.into(),
+            Global {
+                name: name.into(),
+                ty: T::Anyref,
+                mutable: true,
+                init: vec![W::ref_null_any()],
+            },
+        );
+    }
     let mut cases = String::new();
     // Capture intrinsic prototype identity before the harness/test can replace
     // globals or mutate Error.name. Unknown thrown values remain unclassified.
@@ -446,6 +468,25 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
         &[],
         &format!("local.get $error ref.test (ref $Object) if {cases} end i32.const -1"),
     );
+    // Print a thrown object's message after any guest output, as the ordinary
+    // script entry does; execute_module moves it out of stdout.
+    let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let (marker, _) = module.add_data(utf16(ERROR_MARKER));
+    let (message, _) = module.add_data(utf16("message"));
+    crate::ecmascript::raw(
+        module,
+        "fs_test_report_error",
+        &[("$error", T::Anyref)],
+        None,
+        &[],
+        &format!(
+            "local.get $error ref.test (ref $Object) if \
+             i32.const {marker} i32.const {} call $new_static_string \
+             local.get $error i32.const {message} call $get_property_value \
+             call $create_arguments_2 call $log end",
+            ERROR_MARKER.len()
+        ),
+    );
     let outer = module
         .get_function_mut("outer_init")
         .context("script entry")?;
@@ -455,8 +496,22 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
             for (tag, body) in catches {
                 if tag == "$JSException" {
                     *body.borrow_mut() = vec![
+                        W::global_set("$fs_test_thrown"),
+                        W::global_get("$fs_test_thrown"),
                         W::call("$fs_test_error_kind"),
                         W::global_set("$fs_test_exception"),
+                        // Best effort and after classification: reading the
+                        // message can run guest getters, which may throw.
+                        W::r#try(
+                            vec![
+                                W::global_get("$fs_test_thrown"),
+                                W::call("$fs_test_report_error"),
+                            ],
+                            vec![],
+                            Some(vec![]),
+                        ),
+                        W::ref_null_any(),
+                        W::global_set("$fs_test_thrown"),
                         W::i32_const(1),
                         W::r#return(),
                     ];
@@ -614,6 +669,16 @@ fn execute_module(
     if let Err(error) = call {
         outcome.diagnostic = Some(error.to_string());
     }
-    outcome.stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    let mut stdout = String::from_utf8_lossy(&store.data().stdout).into_owned();
+    if kind != 0 {
+        if let Some(start) = stdout.rfind(ERROR_MARKER) {
+            let reported = &stdout[start + ERROR_MARKER.len()..];
+            let reported = reported.strip_prefix(' ').unwrap_or(reported);
+            let reported = reported.strip_suffix('\n').unwrap_or(reported);
+            outcome.message = Some(reported.chars().take(MESSAGE_LIMIT).collect());
+            stdout.truncate(start);
+        }
+    }
+    outcome.stdout = stdout;
     Ok(outcome)
 }

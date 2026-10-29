@@ -33,3 +33,22 @@ Before finishing, inspect the changed path for accidental allocations, copies,
 repeated conversions, and unbounded retention. Report measured effects,
 correctness checks, and remaining costs; distinguish evidence from expectations.
 Recommend broader architectural changes with supporting evidence.
+
+# Parallel agent worktrees
+
+Many agents may build and test on the same host; see `docs/agent-workflow.md`.
+
+- Build only with `scripts/agent-cargo.sh` and run Test262 only with
+  `scripts/agent-test262.sh`. They share host-wide build and test limits.
+  For speed, the latter compiles without the optional optimization passes;
+  before handing back, rerun your selection once with
+  `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
+  Select test targets (`--test js_regressions`, `--lib`); never build every
+  integration test, and do not change `RUSTC_WRAPPER` or `CARGO_TARGET_DIR`.
+- Add regressions as `tests/js/NAME.js` (with an optional exact `NAME.stdout`),
+  not as new `tests/*.rs` files.
+- Do not edit `tests/test262-campaign.json`, `tests/test262-progress.json` or
+  `docs/test262-progress.{json,svg}`. Record measurements with
+  `scripts/test262-progress.py record`, which writes a new file, and describe the
+  feature in its own `docs/` file. Run `scripts/agents.py check --path .` before
+  handing a branch back.

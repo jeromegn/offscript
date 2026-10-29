@@ -11,7 +11,10 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
+# Frozen: measurements recorded before parallel branches. Each newer measurement
+# is its own file, so concurrent branches never edit the same ledger file.
 LEDGER = ROOT / 'tests/test262-progress.json'
+MEASUREMENTS = ROOT / 'tests/test262-progress'
 
 
 def sha(path):
@@ -70,6 +73,8 @@ def record(directory, label, reference, source_revision=None):
     report = json.loads(report_path.read_text())
     if not report['complete'] or list(report['engines']) != ['ferro']:
         raise ValueError('only complete Ferro-only reports can become measurements')
+    if report['settings'].get('unoptimized'):
+        raise ValueError('unoptimized compiler runs are not shipping-configuration measurements')
     # Immutable snapshots remain verifiable after the source tree evolves.
     for name in ['runner.py', 'selection.json', 'pin.json']:
         path = directory / name
@@ -124,11 +129,17 @@ def record(directory, label, reference, source_revision=None):
         'files':engine['files'], 'variants':engine['variants'],
         'statuses':counts, 'positive':engine['breakdown']['phase'].get('positive',{}),
         'files_all_variants_pass':engine['files_all_selected_variants_pass']}
-    ledger = json.loads(LEDGER.read_text()) if LEDGER.exists() else {'schema':1,'measurements':[]}
-    if any(m['id'] == measurement['id'] for m in ledger['measurements']):
+    if any(m['id'] == measurement['id'] for m in measurements()):
         raise ValueError('report already recorded')
-    ledger['measurements'].append(measurement)
-    LEDGER.write_text(json.dumps(ledger,indent=2)+'\n')
+    MEASUREMENTS.mkdir(parents=True,exist_ok=True)
+    (MEASUREMENTS/f'{measurement["id"]}.json').write_text(json.dumps(measurement,indent=2)+'\n')
+
+
+def measurements():
+    """Frozen ledger entries, then per-file measurements in recording order."""
+    frozen = json.loads(LEDGER.read_text())['measurements'] if LEDGER.exists() else []
+    recorded = [json.loads(path.read_text()) for path in MEASUREMENTS.glob('*.json')]
+    return frozen + sorted(recorded,key=lambda m:(m['recorded_utc'],m['id']))
 
 
 def revisions():
@@ -141,14 +152,23 @@ def revisions():
             capture_output=True,text=True,check=True)
         for measurement in json.loads(snapshot.stdout)['measurements']:
             result.setdefault(measurement['id'],commit)
+    # A measurement file is introduced by the commit that added it.
+    added = subprocess.run(['git','log','--reverse','--diff-filter=A','--format=commit %H','--name-only',
+        '--',str(MEASUREMENTS.relative_to(ROOT))],cwd=ROOT,text=True,capture_output=True)
+    commit = None
+    for line in added.stdout.splitlines():
+        if line.startswith('commit '):
+            commit = line.removeprefix('commit ')
+        elif line:
+            result.setdefault(Path(line).stem,commit)
     return result
 
 
 def chart(output):
-    ledger = json.loads(LEDGER.read_text())
+    ledger = measurements()
     groups = defaultdict(list)
     commits = revisions()
-    for row in ledger['measurements']:
+    for row in ledger:
         groups[json.dumps(row['series'],sort_keys=True)].append(row)
     height = 90 + 260 * len(groups)
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="{height}" viewBox="0 0 1100 {height}">',
@@ -185,7 +205,7 @@ def chart(output):
         {**r,'introducing_commit':commits.get(r['id']),
          'source_commit':commits.get(r['id']) if r.get('source_revision','introducing-commit') == 'introducing-commit'
              and not r['reference_only'] else r.get('source_revision')}
-        for r in ledger['measurements']],indent=2)+'\n')
+        for r in ledger],indent=2)+'\n')
 
 
 def main():
