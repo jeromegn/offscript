@@ -6483,6 +6483,10 @@ impl WasmTranslator {
                         W::i32_const(slot),
                         W::local_get(value),
                         W::call("$fs_set_private_field"),
+                        // The setter returns the stored value; the assigned
+                        // value is kept in `value`, so nothing may stay on
+                        // the stack (it breaks conditional `if` bodies).
+                        W::Drop,
                     ],
                 )
             }
