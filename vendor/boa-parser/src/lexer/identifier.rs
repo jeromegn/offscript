@@ -35,7 +35,7 @@ impl Identifier {
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
     pub(super) fn is_identifier_start(ch: u32) -> bool {
         matches!(ch, 0x0024 /* $ */ | 0x005F /* _ */)
-            || icu_properties::sets::id_start().contains32(ch)
+            || icu_properties::CodePointSetData::new::<icu_properties::props::IdStart>().contains32(ch)
     }
 
     /// Checks if a character is `IdentifierPart` as per ECMAScript standards.
@@ -48,7 +48,7 @@ impl Identifier {
         matches!(
             ch,
             0x0024 /* $ */ | 0x005F /* _ */ | 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */
-        ) || icu_properties::sets::id_continue().contains32(ch)
+        ) || icu_properties::CodePointSetData::new::<icu_properties::props::IdContinue>().contains32(ch)
     }
 }
 
