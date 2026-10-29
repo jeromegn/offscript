@@ -128,8 +128,10 @@ impl Repl {
                 let trim = line.trim();
                 if trim.starts_with("(global $") {
                     let name = trim.split_whitespace().nth(1).unwrap();
-                    if name.starts_with("$fs_template_site_") && !self.shared.contains_key(name) {
-                        // Each new cell owns its fresh template-site globals.
+                    if (name.starts_with("$fs_template_site_") || name.starts_with("$fs_regexp_site_"))
+                        && !self.shared.contains_key(name)
+                    {
+                        // Each new cell owns its fresh template and regex literal sites.
                         lines.push(line.to_owned());
                     } else {
                         skipped_depth = depth;
@@ -138,6 +140,12 @@ impl Repl {
                     }
                 } else if trim.starts_with("(memory $memory ") {
                     lines.push("(import \"repl\" \"memory\" (memory $memory 1))".into());
+                } else if trim.starts_with("(memory $fs_regex_memory ") {
+                    // Every cell matches with the first cell's engine.
+                    lines.push(format!(
+                        "(import \"repl\" \"{}\" (memory $fs_regex_memory 0))",
+                        crate::regex_engine::MEMORY_EXPORT
+                    ));
                 } else if let Some((name, ty)) = tags
                     .iter()
                     .find(|(name, _)| trim.starts_with(&format!("(tag {name} ")))
@@ -168,7 +176,12 @@ impl Repl {
             rest.splice(at..at, imports);
             wat = rest.join("\n");
         }
-        let module = Module::new(&self.engine, wat).map_err(wasm_error)?;
+        let module = if first {
+            let linked = crate::regex_engine::link_shared(wat::parse_str(&wat)?)?;
+            Module::new(&self.engine, linked).map_err(wasm_error)?
+        } else {
+            Module::new(&self.engine, wat).map_err(wasm_error)?
+        };
         let mut linker = crate::host::linker(&self.engine).map_err(wasm_error)?;
         if !first {
             let memory = self.shared["memory"].clone().into_memory().unwrap();
@@ -218,8 +231,10 @@ impl Repl {
     }
     fn capture(&mut self, instance: &Instance) {
         for export in instance.exports(&mut self.store) {
-            if export.name() == "memory" {
-                self.shared.insert("memory".into(), export.into_extern());
+            if export.name() == "memory"
+                || export.name().starts_with(crate::regex_engine::FUNCTION_PREFIX)
+            {
+                self.shared.insert(export.name().into(), export.into_extern());
             } else if let Some(name) = export.name().strip_prefix("repl:") {
                 self.shared.insert(name.into(), export.into_extern());
             }
@@ -393,6 +408,41 @@ fn compile_cell(
                 .collect();
             for (name, _) in &tags {
                 module.add_export(format!("repl:{name}"), "tag", name);
+            }
+            if !first {
+                // Later cells call the first cell's linked engine: each stub
+                // forwards to an import of the first cell's stub export.
+                let stubs: Vec<(String, String)> = module
+                    .exports
+                    .iter()
+                    .filter(|(name, kind, _)| {
+                        kind == "func" && name.starts_with(crate::regex_engine::FUNCTION_PREFIX)
+                    })
+                    .map(|(name, _, internal)| (name.clone(), internal.clone()))
+                    .collect();
+                for (export, internal) in stubs {
+                    let import = format!("{internal}_shared");
+                    let function = module.get_function_mut(&internal).context("regex engine stub")?;
+                    let params = function.params.clone();
+                    let result = function.results.first().cloned();
+                    let mut body: Vec<W> = params
+                        .iter()
+                        .map(|(name, _)| W::local_get(name.clone().unwrap()))
+                        .collect();
+                    body.push(W::call(import.clone()));
+                    *function.body.borrow_mut() = body;
+                    module.add_import(
+                        "repl",
+                        export,
+                        T::Func {
+                            name: Some(import),
+                            signature: Box::new(tarnik_ast::Signature {
+                                params: params.into_iter().map(|(_, ty)| (None, ty)).collect(),
+                                result,
+                            }),
+                        },
+                    );
+                }
             }
             Ok(())
         })?;

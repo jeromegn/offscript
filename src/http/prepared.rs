@@ -58,9 +58,9 @@ pub fn compile_application_with_gc_heap(
     let start = Instant::now();
     let artifact = super::guest::compile(source)?;
     let wasm = if count_allocations {
-        wat::parse_str(super::allocation_profile::instrument(
+        crate::regex_engine::link(wat::parse_str(super::allocation_profile::instrument(
             &crate::benchmark::instrument_allocations(&artifact.wat),
-        )?)?
+        )?)?)?
     } else {
         artifact.wasm
     };

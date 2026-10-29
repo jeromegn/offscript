@@ -36,3 +36,16 @@ fn tagged_templates_keep_site_identity_across_cells() {
     assert_eq!(r.evaluate("var other=tag`same`; console.log(other===saved); function newer(){return tag`same`;} var next=newer(); console.log(newer()===next);").unwrap(), "false\ntrue\n");
     assert_eq!(r.evaluate("console.log(old()===saved); console.log(newer()===next); console.log(old()===newer());").unwrap(), "true\ntrue\nfalse\n");
 }
+
+#[test]
+fn regular_expressions_share_the_first_cells_engine() {
+    let mut r = Repl::new(Some(2 * 1024 * 1024)).unwrap();
+    assert_eq!(r.evaluate("var r=/a(b)?/g; console.log(String(r.exec('xab')));").unwrap(), "ab,b\n");
+    assert_eq!(
+        r.evaluate("console.log(r.lastIndex); console.log(r.exec('xab')); console.log('abcab'.match('b.')[0]); console.log('q1w2'.replace(/\\d/g, '#'));")
+            .unwrap(),
+        "3\nnull\nbc\nq#w#\n"
+    );
+    assert_eq!(r.evaluate("var s=/(?<n>z)/; console.log(s.exec('az').groups.n); console.log(r.test('ab'));").unwrap(), "z\ntrue\n");
+    assert_eq!(r.evaluate("console.log(s.exec('zz').index); console.log('a.b'.split(/\\./).length);").unwrap(), "0\n2\n");
+}

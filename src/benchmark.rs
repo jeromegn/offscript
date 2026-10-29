@@ -248,6 +248,8 @@ fn measure_work_inner(artifact: &Artifact, argument: f64) -> wasmtime::Result<Wo
     );
 
     let counted = instrument_allocations(&artifact.wat);
+    let counted = crate::regex_engine::link(wat::parse_str(counted)?)
+        .map_err(|error| wasmtime::Error::msg(format!("{error:#}")))?;
     let module = Module::new(&engine, counted)?;
     let (mut store, instance) = host::initialize(&engine, &module, true)?;
     let allocations_before = counter(&instance, &mut store, "ferroscript.allocations")?;

@@ -204,6 +204,16 @@ fn engine(shift: &mut Shift) -> Result<Engine> {
 /// Link the engine into `module` if its runtime declares the engine memory;
 /// otherwise return the module unchanged.
 pub(crate) fn link(module: Vec<u8>) -> Result<Vec<u8>> {
+    link_with(module, false)
+}
+
+/// Link as [`link`], but keep the marker exports: the REPL's later cells
+/// import the first cell's engine memory and functions under those names.
+pub(crate) fn link_shared(module: Vec<u8>) -> Result<Vec<u8>> {
+    link_with(module, true)
+}
+
+fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
     // Index spaces and section ranges of the generated module.
     let mut sections: Vec<(u8, std::ops::Range<usize>)> = Vec::new();
     let mut type_count = 0u32;
@@ -387,7 +397,7 @@ pub(crate) fn link(module: Vec<u8>) -> Result<Vec<u8>> {
                 ))?;
                 for export in reader {
                     let export = export?;
-                    if export.name != MEMORY_EXPORT && !export.name.starts_with(FUNCTION_PREFIX) {
+                    if keep_exports || !export.name.starts_with(FUNCTION_PREFIX) {
                         exports.export(export.name, export.kind.into(), export.index);
                     }
                 }
