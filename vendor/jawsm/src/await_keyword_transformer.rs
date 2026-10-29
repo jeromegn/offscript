@@ -547,6 +547,12 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
     }
 
     fn split_at_async_yield(&mut self, name: String) -> WatFunction {
+        // The temporary must exist before `func` is cloned: code after an
+        // `if` containing a suspension point is shared with the callbacks of
+        // earlier suspension points, so callbacks must declare it as well.
+        self.cursor
+            .current_function_mut()
+            .add_local_exact("$yield_arg", WasmType::Anyref);
         // we need to break the function into two
         let func = self.cursor.current_function().clone();
         // new function name
@@ -648,10 +654,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             })
             .collect();
 
-        let yield_arg_local = self
-            .cursor
-            .current_function_mut()
-            .add_local("$yield_arg", WasmType::Anyref);
+        let yield_arg_local = "$yield_arg".to_string();
 
         let mut callback_function = WatFunction::new(callback_function_name.clone());
         callback_function.params = vec![
@@ -774,6 +777,12 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         callback_function
     }
     fn split_at_yield(&mut self, name: String) -> WatFunction {
+        // The temporary must exist before `func` is cloned: code after an
+        // `if` containing a suspension point is shared with the callbacks of
+        // earlier suspension points, so callbacks must declare it as well.
+        self.cursor
+            .current_function_mut()
+            .add_local_exact("$yield_arg", WasmType::Anyref);
         // we need to break the function into two
         let func = self.cursor.current_function().clone();
         // new function name
@@ -875,10 +884,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             })
             .collect();
 
-        let yield_arg_local = self
-            .cursor
-            .current_function_mut()
-            .add_local("$yield_arg", WasmType::Anyref);
+        let yield_arg_local = "$yield_arg".to_string();
 
         let mut callback_function = WatFunction::new(callback_function_name.clone());
         callback_function.params = vec![
@@ -1072,6 +1078,12 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
     }
 
     fn split_at_await(&mut self, name: String) -> WatFunction {
+        // The temporary must exist before `func` is cloned: code after an
+        // `if` containing a suspension point is shared with the callbacks of
+        // earlier suspension points, so callbacks must declare it as well.
+        self.cursor
+            .current_function_mut()
+            .add_local_exact("$thenable_obj", WasmType::Anyref);
         // we need to break the function into two
         let func = self.cursor.current_function().clone();
         // new function name
@@ -1173,10 +1185,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             })
             .collect();
 
-        let thenable_obj_local = self
-            .cursor
-            .current_function_mut()
-            .add_local("$thenable_obj", WasmType::Anyref);
+        let thenable_obj_local = "$thenable_obj".to_string();
 
         let mut callback_function = WatFunction::new(callback_function_name.clone());
         callback_function.params = vec![
