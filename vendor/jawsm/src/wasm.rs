@@ -11377,6 +11377,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // A NewTarget other than Object itself (a subclass, or Reflect.construct)
+            // creates an ordinary object from NewTarget.prototype, ignoring the value.
+            if is_new_target(meta) {
+                let new_target: anyref = (meta as FunctionMetadata).new_target;
+                if ref_test!(new_target, Function) && fs_same_constructor(fs_object_constructor as Function, new_target as Function) == 0 {
+                    let object: Object = create_object();
+                    object.own_prototype = fs_binary_prototype(meta, global_object_prototype);
+                    return object;
+                }
+            }
             let value: anyref = first_argument_or_null(arguments);
 
             if is_null_or_undefined(value) {
