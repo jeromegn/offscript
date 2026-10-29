@@ -24959,7 +24959,7 @@
       "runtime-failure": 6
     },
     "files_all_variants_pass": 16,
-    "introducing_commit": null,
+    "introducing_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e",
     "source_commit": "45c69f61a62874ce63b83425fc6ad61022744380"
   },
   {
@@ -24990,8 +24990,8 @@
       "runtime-failure": 4
     },
     "files_all_variants_pass": 17,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e",
+    "source_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e"
   },
   {
     "id": "03b53256284277cfb41a7774f32ff74fdc10d292425685b1ca97d02c8f422f9d",
@@ -25009,6 +25009,103 @@
     },
     "report": "/data/ferro-proxy-descriptor-559-20261029",
     "binary_sha256": "181a76958b1608bbe1c4182e0bff8ea4330dbf757679cddc3c603037ab60f0e9",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 48,
+      "syntax-rejected": 2,
+      "pass": 462,
+      "runtime-failure": 28
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 299,
+      "runtime-failure": 28,
+      "syntax-rejected": 2,
+      "unsupported-compiler": 47
+    },
+    "files_all_variants_pass": 244,
+    "introducing_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e",
+    "source_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e"
+  },
+  {
+    "id": "81f6ac5a59a793a1eb3357f58200e4eff71b1d772dd2d71ff4b41d8e3e3d789c",
+    "label": "Iterator map/filter baseline",
+    "reference_only": false,
+    "source_revision": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e",
+    "recorded_utc": "2026-10-29T09:00:33.741807+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5c49c978828a6b67e7e927f9f3baeccc37c9e1cc301caea0d7f375957b69df61",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-iterator-map-filter-73-baseline",
+    "binary_sha256": "181a76958b1608bbe1c4182e0bff8ea4330dbf757679cddc3c603037ab60f0e9",
+    "result_integrity": "sha256",
+    "files": 73,
+    "variants": 146,
+    "statuses": {
+      "pass": 16,
+      "runtime-failure": 130
+    },
+    "positive": {
+      "pass": 16,
+      "runtime-failure": 130
+    },
+    "files_all_variants_pass": 8,
+    "introducing_commit": null,
+    "source_commit": "7bddd31cc6660e7f09e599d1263f5c4506a1be4e"
+  },
+  {
+    "id": "b3f69b72ee3e0b9b008e48b6d2e5a17e62c852e79c51edd801df51253ea3c19c",
+    "label": "Iterator map/filter helpers",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T09:00:36.408897+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "5c49c978828a6b67e7e927f9f3baeccc37c9e1cc301caea0d7f375957b69df61",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-iterator-map-filter-73-candidate",
+    "binary_sha256": "c3d5332c4758ebbd3ad5227fa43ca8bb012e510434138b8518eeb7481871df57",
+    "result_integrity": "sha256",
+    "files": 73,
+    "variants": 146,
+    "statuses": {
+      "pass": 146
+    },
+    "positive": {
+      "pass": 146
+    },
+    "files_all_variants_pass": 73,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "165d43904718e7c9fdee3602c5dad80198b66559485d0edf58aab008a4ceff0d",
+    "label": "Iterator map/filter sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T09:00:39.410272+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-iterator-map-filter-559-20261029",
+    "binary_sha256": "c3d5332c4758ebbd3ad5227fa43ca8bb012e510434138b8518eeb7481871df57",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

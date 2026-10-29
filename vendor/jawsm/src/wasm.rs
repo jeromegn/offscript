@@ -94,6 +94,21 @@ pub fn generate_module() -> WatModule {
             next_method: anyref,
         }
 
+        // Iterator map/filter helpers keep their direct iterator record and
+        // callback in a Wasm-GC object rather than observable JS properties.
+        // The state bits are completed/running; the index is bounded by the
+        // spec's maximum safe integer before it is exposed to a callback.
+        struct IteratorHelperRecord {
+            iterator: mut anyref,
+            next_method: mut anyref,
+            callback: mut anyref,
+            index: mut i64,
+            kind: i32,
+            started: mut i32,
+            completed: mut i32,
+            running: mut i32,
+        }
+
         // DisposableStack owns a linked LIFO chain. Each registration costs
         // one resource node; popping releases that node immediately, and move
         // transfers the head without copying the registered resources.
@@ -609,6 +624,7 @@ pub fn generate_module() -> WatModule {
         static mut global_array_values: Nullable<Function> = null;
         static mut global_array_iterator_next: Nullable<Function> = null;
         static mut global_iterator_prototype: Nullable<Object> = null;
+        static mut global_iterator_helper_prototype: Nullable<Object> = null;
         static mut global_wrap_for_valid_iterator_prototype: Nullable<Object> = null;
         static mut global_iterator_constructor: Nullable<Function> = null;
         static mut global_iterator_constructor_key: Nullable<String> = null;
@@ -7537,6 +7553,164 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        fn Iterator_map(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.prototype.map called on a non-object")));
+            }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) {
+                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Iterator mapper is not callable"));
+                fs_iterator_close(this, 1);
+                throw!(JSException, error);
+            }
+            // Callback validation precedes GetIteratorDirect; on invalid
+            // callbacks the error path closes without reading `next`.
+            let next_method: anyref = get_property_value(this, data!("next"));
+            let helper: Object = create_object();
+            helper.own_prototype = global_iterator_helper_prototype;
+            helper.value = IteratorHelperRecord {
+                iterator: this,
+                next_method: next_method,
+                callback: callback,
+                index: 0,
+                kind: 0,
+                started: 0,
+                completed: 0,
+                running: 0,
+            };
+            return helper;
+        }
+
+        fn Iterator_filter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.prototype.filter called on a non-object")));
+            }
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) {
+                let error: anyref = create_error(data!("TypeError"), create_string_from_array("Iterator predicate is not callable"));
+                fs_iterator_close(this, 1);
+                throw!(JSException, error);
+            }
+            let next_method: anyref = get_property_value(this, data!("next"));
+            let helper: Object = create_object();
+            helper.own_prototype = global_iterator_helper_prototype;
+            helper.value = IteratorHelperRecord {
+                iterator: this,
+                next_method: next_method,
+                callback: callback,
+                index: 0,
+                kind: 1,
+                started: 0,
+                completed: 0,
+                running: 0,
+            };
+            return helper;
+        }
+
+        fn fs_iterator_helper_record(receiver: anyref) -> IteratorHelperRecord {
+            if !ref_test!(receiver, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator helper method called on incompatible receiver")));
+            }
+            if !ref_test!((receiver as Object).value, IteratorHelperRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator helper method called on incompatible receiver")));
+            }
+            return (receiver as Object).value as IteratorHelperRecord;
+        }
+
+        fn fs_iterator_helper_release(record: IteratorHelperRecord) {
+            // A retained completed helper must not keep its source iterator
+            // or callback closure alive after the operation is finished.
+            record.iterator = null;
+            record.next_method = null;
+            record.callback = null;
+        }
+
+        fn IteratorHelper_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let record: IteratorHelperRecord = fs_iterator_helper_record(this);
+            if record.running != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator helper is already executing")));
+            }
+            if record.completed != 0 { return fs_iterator_result(null, 1); }
+            record.running = 1;
+            record.started = 1;
+            let mut callback_started: i32 = 0;
+            try {
+                while record.completed == 0 {
+                    // IsCallable is deliberately deferred until Call, matching
+                    // GetIteratorDirect's stored next method semantics.
+                    let step: anyref = call_function(record.next_method, record.iterator, create_arguments_0(), null);
+                    if !is_object(step) {
+                        record.completed = 1;
+                        record.running = 0;
+                        fs_iterator_helper_release(record);
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+                    }
+                    if is_true(ToBoolean(get_property_value(step, data!("done")))) {
+                        record.completed = 1;
+                        record.running = 0;
+                        fs_iterator_helper_release(record);
+                        return fs_iterator_result(null, 1);
+                    }
+                    let value: anyref = get_property_value(step, data!("value"));
+                    // Keep the mathematical counter exact in an integer
+                    // representation, then convert it to Number for the
+                    // callback as required by Call's argument list.
+                    let index: f64 = record.index as f64;
+                    record.index = record.index + 1;
+                    callback_started = 1;
+                    let selected: anyref = call_function(record.callback as Function, null, create_arguments_2(value, new_number(index)), null);
+                    callback_started = 0;
+                    if record.kind == 0 {
+                        record.running = 0;
+                        return fs_iterator_result(selected, 0);
+                    }
+                    if is_true(ToBoolean(selected)) {
+                        record.running = 0;
+                        return fs_iterator_result(value, 0);
+                    }
+                }
+            } catch(JSException, error: anyref) {
+                if callback_started != 0 { fs_iterator_close(record.iterator, 1); }
+                record.completed = 1;
+                record.running = 0;
+                fs_iterator_helper_release(record);
+                throw!(JSException, error);
+            }
+            return fs_iterator_result(null, 1);
+        }
+
+        fn IteratorHelper_return(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let record: IteratorHelperRecord = fs_iterator_helper_record(this);
+            if record.running != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator helper is already executing")));
+            }
+            if record.completed != 0 { return fs_iterator_result(null, 1); }
+            // A never-started helper is completed before IteratorClose; after
+            // a yielded value it is executing during close, so reentrant next
+            // or return calls must fail with TypeError.
+            if record.started == 0 {
+                record.completed = 1;
+            } else {
+                record.running = 1;
+            }
+            try {
+                fs_iterator_close(record.iterator, 0);
+            } catch(JSException, error: anyref) {
+                record.completed = 1;
+                record.running = 0;
+                fs_iterator_helper_release(record);
+                throw!(JSException, error);
+            }
+            record.completed = 1;
+            record.running = 0;
+            fs_iterator_helper_release(record);
+            return fs_iterator_result(null, 1);
+        }
+
         fn WrapForValidIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) {
@@ -7575,6 +7749,10 @@ pub fn generate_module() -> WatModule {
             let prototype: Object = create_object();
             let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
             set_property_sym(prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let map: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_map, null), data!("map"), 1));
+            let filter: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_filter, null), data!("filter"), 1));
+            set_property(prototype, data!("map"), Property { value: map, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(prototype, data!("filter"), Property { value: filter, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let to_array: Function = fs_nonconstructible_without_prototype(fs_named_builtin(
                 new_function(global_scope as Scope, IteratorPrototype_toArray, null),
                 data!("toArray"),
@@ -7592,6 +7770,21 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE,
                 key: 0,
             });
+            let helper_prototype: Object = create_object();
+            helper_prototype.own_prototype = prototype;
+            set_property(helper_prototype, data!("next"), Property {
+                value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, IteratorHelper_next, null), data!("next"), 0)),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
+            set_property(helper_prototype, data!("return"), Property {
+                value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, IteratorHelper_return, null), data!("return"), 0)),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
+            set_property_sym(helper_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Iterator Helper"), 15),
+                flags: PROPERTY_CONFIGURABLE, key: 0,
+            });
+            global_iterator_helper_prototype = helper_prototype;
             return prototype;
         }
 
