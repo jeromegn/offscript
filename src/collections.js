@@ -146,7 +146,11 @@ function __fsCollectionEachIterator(iterator, callback) {
     callback(step.value);
   }
 }
-function Map(iterable) {
+// The constructors and their methods share one scope. The runtime preinstalls
+// the Map and Set global properties as writable and configurable, so these
+// `var` bindings keep the spec descriptors and stay on the global-object path.
+var __fsCollectionIntrinsics = (function () {
+function Map(iterable = undefined) {
   if (!new.target) throw new TypeError('Map requires new');
   __fsCollectionNew(this,0);
   if (iterable !== undefined && iterable !== null) {
@@ -154,39 +158,60 @@ function Map(iterable) {
     __fsEach(iterable,function(entry){if(!__fsObject(entry))throw new TypeError('Map entry must be an object');add.call(self,entry[0],entry[1]);});
   }
 }
-Map.prototype.set = function (key,value) { __fsCollectionPut(__fsCollection(this,0),key,value); return this; };
-Map.prototype.get = function (key) { var state=__fsCollection(this,0),node=__fsCollectionFind(state,key,__fsCollectionHash(key));return node?node.value:undefined; };
-Map.prototype.has = function (key) { var state=__fsCollection(this,0);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined; };
-Map.prototype.delete = function (key) { return __fsCollectionDelete(__fsCollection(this,0),key); };
-Map.prototype.clear = function () { __fsCollectionClear(__fsCollection(this,0)); };
-Map.prototype.keys = function () { return __fsCollectionIterator(__fsCollection(this,0),0); };
-Map.prototype.values = function () { return __fsCollectionIterator(__fsCollection(this,0),1); };
-Map.prototype.entries = function () { return __fsCollectionIterator(__fsCollection(this,0),2); };
+// Methods use method definitions, so they have no [[Construct]] and take their
+// names from the property keys. A default parameter gives forEach length 1.
+Map.prototype.set = ({set(key,value) { __fsCollectionPut(__fsCollection(this,0),key,value); return this; }}).set;
+Map.prototype.get = ({get(key) { var state=__fsCollection(this,0),node=__fsCollectionFind(state,key,__fsCollectionHash(key));return node?node.value:undefined; }}).get;
+Map.prototype.has = ({has(key) { var state=__fsCollection(this,0);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined; }}).has;
+Map.prototype.delete = ({delete(key) { return __fsCollectionDelete(__fsCollection(this,0),key); }}).delete;
+Map.prototype.clear = ({clear() { __fsCollectionClear(__fsCollection(this,0)); }}).clear;
+Map.prototype.keys = ({keys() { return __fsCollectionIterator(__fsCollection(this,0),0); }}).keys;
+Map.prototype.values = ({values() { return __fsCollectionIterator(__fsCollection(this,0),1); }}).values;
+Map.prototype.entries = ({entries() { return __fsCollectionIterator(__fsCollection(this,0),2); }}).entries;
 Map.prototype[Symbol.iterator] = Map.prototype.entries;
-Map.prototype.forEach = function (callback,thisArg) {
+Map.prototype.forEach = ({forEach(callback,thisArg = undefined) {
   var state=__fsCollection(this,0);if(typeof callback!=='function')throw new TypeError('Callback required');
   var sequence=0,node;
   while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.value,node.key,this);}
-};
-Object.defineProperty(Map.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,0).size;}});
+}}).forEach;
+// Upsert methods. GetOrInsert and GetOrInsertComputed look up the canonical key
+// first. An insertion made by the callback is overwritten, as the spec requires.
+Map.prototype.getOrInsert = ({getOrInsert(key,value) {
+  var state=__fsCollection(this,0); if (key === 0) key = 0;
+  var node=__fsCollectionFind(state,key,__fsCollectionHash(key));
+  if (node) return node.value;
+  __fsCollectionPut(state,key,value);
+  return value;
+}}).getOrInsert;
+Map.prototype.getOrInsertComputed = ({getOrInsertComputed(key,callbackfn) {
+  var state=__fsCollection(this,0);
+  if (typeof callbackfn!=='function') throw new TypeError('Callback required');
+  if (key === 0) key = 0;
+  var node=__fsCollectionFind(state,key,__fsCollectionHash(key));
+  if (node) return node.value;
+  var value=__es.call1(callbackfn,undefined,key);
+  __fsCollectionPut(state,key,value);
+  return value;
+}}).getOrInsertComputed;
+Object.defineProperty(Map.prototype,'size',{configurable:true,get:Object.getOwnPropertyDescriptor({get size() { return __fsCollection(this,0).size; }},'size').get});
 Object.defineProperty(Map.prototype,Symbol.toStringTag,{value:'Map',configurable:true});
-function Set(iterable) {
+function Set(iterable = undefined) {
   if (!new.target) throw new TypeError('Set requires new');
   __fsCollectionNew(this,1);
   if (iterable !== undefined && iterable !== null) { var self=this,add=self.add;if(typeof add!=='function')throw new TypeError('Invalid Set.add');__fsEach(iterable,function(value){add.call(self,value);}); }
 }
-Set.prototype.add = function (value) {if(value===0)value=0;__fsCollectionPut(__fsCollection(this,1),value,value);return this;};
-Set.prototype.has = function (key) {var state=__fsCollection(this,1);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined;};
-Set.prototype.delete = function (key) {return __fsCollectionDelete(__fsCollection(this,1),key);};
-Set.prototype.clear = function () {__fsCollectionClear(__fsCollection(this,1));};
-Set.prototype.values = function () {return __fsCollectionIterator(__fsCollection(this,1),1);};
+Set.prototype.add = ({add(value) {if(value===0)value=0;__fsCollectionPut(__fsCollection(this,1),value,value);return this;}}).add;
+Set.prototype.has = ({has(key) {var state=__fsCollection(this,1);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined;}}).has;
+Set.prototype.delete = ({delete(key) {return __fsCollectionDelete(__fsCollection(this,1),key);}}).delete;
+Set.prototype.clear = ({clear() {__fsCollectionClear(__fsCollection(this,1));}}).clear;
+Set.prototype.values = ({values() {return __fsCollectionIterator(__fsCollection(this,1),1);}}).values;
 Set.prototype.keys = Set.prototype.values;
-Set.prototype.entries = function () {return __fsCollectionIterator(__fsCollection(this,1),2);};
+Set.prototype.entries = ({entries() {return __fsCollectionIterator(__fsCollection(this,1),2);}}).entries;
 Set.prototype[Symbol.iterator] = Set.prototype.values;
-Set.prototype.forEach = function (callback,thisArg) {
+Set.prototype.forEach = ({forEach(callback,thisArg = undefined) {
   var state=__fsCollection(this,1);if(typeof callback!=='function')throw new TypeError('Callback required');
   var sequence=0,node;while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.key,node.key,this);}
-};
+}}).forEach;
 var __fsSetPrototype = Set.prototype;
 Set.prototype.union = ({union(other) {
   var thisState = __fsCollection(this,1);
@@ -270,7 +295,7 @@ Set.prototype.difference = ({difference(other) {
   }
   return result;
 }}).difference;
-Object.defineProperty(Set.prototype,'size',{configurable:true,get:function(){return __fsCollection(this,1).size;}});
+Object.defineProperty(Set.prototype,'size',{configurable:true,get:Object.getOwnPropertyDescriptor({get size() { return __fsCollection(this,1).size; }},'size').get});
 Object.defineProperty(Set.prototype,Symbol.toStringTag,{value:'Set',configurable:true});
 
 Set.prototype.intersection = ({intersection(other) {
@@ -458,14 +483,22 @@ Set.prototype.isDisjointFrom = ({isDisjointFrom(other) {
   return true;
 }}).isDisjointFrom;
 
+// Each constructor gets its own @@species getter, named "get [Symbol.species]".
+function __fsCollectionSpecies() {
+  return Object.getOwnPropertyDescriptor({get [Symbol.species]() { return this; }}, Symbol.species).get;
+}
 // Standard method descriptors; state remains an internal GC slot.
 function __fsCollectionMethods(constructor, names) {
   for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
   Object.defineProperty(constructor.prototype,Symbol.iterator,{value:constructor.prototype[Symbol.iterator],writable:true,configurable:true,enumerable:false});
-  Object.defineProperty(constructor,Symbol.species,{get:function(){return this;},configurable:true});
+  Object.defineProperty(constructor,Symbol.species,{get:__fsCollectionSpecies(),configurable:true});
 }
-__fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach']);
+__fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach','getOrInsert','getOrInsertComputed']);
 __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);
+Object.defineProperty(Map,'name',{value:'Map',configurable:true});
+Object.defineProperty(Set,'name',{value:'Set',configurable:true});
+Object.defineProperty(Map,'prototype',{writable:false});
+Object.defineProperty(Set,'prototype',{writable:false});
 
 // Map.groupBy builds groups using the runtime's MapData helpers directly, so
 // later changes to Map.prototype.set do not affect the static algorithm.
@@ -617,6 +650,10 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
     value: groupBy, writable: true, enumerable: false, configurable: true
   });
 })();
+
+return {Map:Map,Set:Set};
+})();
+var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
 
 // WeakMap, WeakSet, WeakRef and FinalizationRegistry use the hidden tables above,
 // so receiver checks and object-key hashes match Map and Set. Wasm GC has no weak
