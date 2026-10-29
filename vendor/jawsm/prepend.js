@@ -30,7 +30,36 @@
   // callback arguments directly from the runtime's existing JSArgs frame.
   const createCall3 = JAWSM.CreateCall3;
   // TODO: this will differ once we implement more array types
-  const arraySpeciesCreate = function(that, length) { return Array(length); };
+  // ArraySpeciesCreate. Ordinary results (no species constructor) are fresh intrinsic
+  // arrays that take the dense write path; species results use CreateDataPropertyOrThrow.
+  const $isArray = Array.isArray;
+  const reflectSet = Reflect.set;
+  const isConstructorValue = __es.is_constructor;
+  const arraySpeciesConstructor = function (originalArray) {
+    if (!$isArray(originalArray)) return undefined;
+    var C = originalArray.constructor;
+    if (isObject(C)) {
+      C = C[$species];
+      if (C === null) C = undefined;
+    }
+    if (C === undefined || C === $Array) return undefined;
+    if (!isConstructorValue(C)) throw new $TypeError('Array species is not a constructor');
+    return C;
+  };
+  const arraySpeciesCreate = function (originalArray, length) {
+    var C = arraySpeciesConstructor(originalArray);
+    return C === undefined ? new $Array(length) : new C(length);
+  };
+  // CreateDataPropertyOrThrow on a result array created by ArraySpeciesCreate.
+  const createResultProperty = function (result, index, value, ordinary) {
+    if (ordinary) createSortedArrayDataProperty(result, index, value);
+    else createDataProperty(result, index, value);
+  };
+  // Set(A, "length", length, true) on a result array created by ArraySpeciesCreate.
+  const setResultLength = function (result, length, ordinary) {
+    if (ordinary) result.length = length;
+    else if (!reflectSet(result, 'length', length)) throw new $TypeError('Cannot assign to read only length');
+  };
   const push = function(target, value) {
     target.push(value);
   };
@@ -148,7 +177,7 @@
     var IS_FIND_INDEX = TYPE === 6;
     var IS_FILTER_REJECT = TYPE === 7;
     var NO_HOLES = TYPE === 5 || IS_FIND_INDEX;
-    return function ($this, callbackfn, that, specificCreate) {
+    return function ($this, callbackfn, that) {
       var O = toObject($this);
       var self = IndexedObject(O);
       var length = lengthOfArrayLike(self);
@@ -158,23 +187,30 @@
       // wrapper allocation in the common omitted/undefined case.
       var boundFunction = that === undefined ? callbackfn : bind(callbackfn, that);
       var index = 0;
-      var create = specificCreate || arraySpeciesCreate;
-      var target = IS_MAP ? create($this, length) : IS_FILTER || IS_FILTER_REJECT ? create($this, 0) : undefined;
+      var target = undefined;
+      var ordinary = true;
+      var toIndex = 0;
+      if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
+        var C = arraySpeciesConstructor(O);
+        ordinary = C === undefined;
+        var targetLength = IS_MAP ? length : 0;
+        target = ordinary ? new $Array(targetLength) : new C(targetLength);
+      }
       var value, result;
       for (;length > index; index++) {
         if (NO_HOLES || index in self) {
           value = self[index];
           result = boundFunction(value, index, O);
           if (TYPE) {
-            if (IS_MAP) target[index] = result; // map
+            if (IS_MAP) createResultProperty(target, index, result, ordinary); // map
             else if (result) switch (TYPE) {
               case 3: return true;              // some
               case 5: return value;             // find
               case 6: return index;             // findIndex
-              case 2: push(target, value);      // filter
+              case 2: createResultProperty(target, toIndex++, value, ordinary); // filter
             } else switch (TYPE) {
               case 4: return false;             // every
-              case 7: push(target, value);      // filterReject
+              case 7: createResultProperty(target, toIndex++, value, ordinary); // filterReject
             }
           }
         }
@@ -255,7 +291,7 @@
 
   // `FlattenIntoArray` abstract operation
   // https://tc39.github.io/proposal-flatMap/#sec-FlattenIntoArray
-  var flattenIntoArray = function (target, original, source, sourceLen, start, depth, mapper, thisArg) {
+  var flattenIntoArray = function (target, original, source, sourceLen, start, depth, mapper, thisArg, ordinary) {
     var targetIndex = start;
     var sourceIndex = 0;
     var mapFn = mapper ? bind(mapper, thisArg) : false;
@@ -267,10 +303,10 @@
 
         if (depth > 0 && Array.isArray(element)) {
           elementLen = lengthOfArrayLike(element);
-          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1) - 1;
+          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1, undefined, undefined, ordinary) - 1;
         } else {
           doesNotExceedSafeInteger(targetIndex + 1);
-          target[targetIndex] = element;
+          createResultProperty(target, targetIndex, element, ordinary);
         }
 
         targetIndex++;
@@ -494,7 +530,9 @@
     writable: true, configurable: true,
     value: ({ concat(arg) {
       var O = toObject(this);
-      var A = arraySpeciesCreate(O, 0);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      var A = ordinary ? new $Array(0) : new C(0);
       var n = 0;
       var i, k, length, len, E;
       for (i = -1, length = arguments.length; i < length; i++) {
@@ -502,14 +540,14 @@
         if (isConcatSpreadable(E)) {
           len = lengthOfArrayLike(E);
           doesNotExceedSafeInteger(n + len);
-          for (k = 0; k < len; k++, n++) if (k in E) createProperty(A, n, E[k]);
+          for (k = 0; k < len; k++, n++) if (k in E) createResultProperty(A, n, E[k], ordinary);
         } else {
           doesNotExceedSafeInteger(n + 1);
           // TODO: using n++ as an argument results in a WASM error
-          createProperty(A, n++, E);
+          createResultProperty(A, n++, E, ordinary);
         }
       }
-      A.length = n;
+      setResultLength(A, n, ordinary);
       return A;
     } }).concat
   });
@@ -563,8 +601,10 @@
       var depthArg = arguments.length ? arguments[0] : undefined;
       var O = toObject(this);
       var sourceLen = lengthOfArrayLike(O);
-      var A = arraySpeciesCreate(O, 0);
-      A.length = flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg));
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      var A = ordinary ? new $Array(0) : new C(0);
+      flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg), undefined, undefined, ordinary);
       return A;
     } }).flat
   });
@@ -578,8 +618,10 @@
       var sourceLen = lengthOfArrayLike(O);
       var A;
       aCallable(callbackfn);
-      A = arraySpeciesCreate(O, 0);
-      A.length = flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      A = ordinary ? new $Array(0) : new C(0);
+      flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined, ordinary);
       return A;
     } }).flatMap
   });
@@ -681,13 +723,17 @@
   Object.defineProperty(Array.prototype, "slice", {
     writable: true, configurable: true,
     value: ({ slice(start, end) {
-      var O = toIndexedObject(this);
+      var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var k = toAbsoluteIndex(start, length);
       var fin = toAbsoluteIndex(end === undefined ? length : end, length);
-      result = arraySpeciesCreate(this, max(fin - k, 0));
-      for (n = 0; k < fin; k++, n++) if (k in O) createProperty(result, n, O[k]);
-      result.length = n;
+      var count = max(fin - k, 0);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      var result = ordinary ? new $Array(count) : new C(count);
+      var n = 0;
+      for (; k < fin; k++, n++) if (k in O) createResultProperty(result, n, O[k], ordinary);
+      setResultLength(result, n, ordinary);
       return result;
     } }).slice
   });
@@ -758,12 +804,14 @@
         actualDeleteCount = min(max(toIntegerOrInfinity(deleteCount), 0), len - actualStart);
       }
       doesNotExceedSafeInteger(len + insertCount - actualDeleteCount);
-      A = arraySpeciesCreate(O, actualDeleteCount);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      A = ordinary ? new $Array(actualDeleteCount) : new C(actualDeleteCount);
       for (k = 0; k < actualDeleteCount; k++) {
         from = actualStart + k;
-        if (from in O) createProperty(A, k, O[from]);
+        if (from in O) createResultProperty(A, k, O[from], ordinary);
       }
-      A.length = actualDeleteCount;
+      setResultLength(A, actualDeleteCount, ordinary);
       if (insertCount < actualDeleteCount) {
         for (k = actualStart; k < len - actualDeleteCount; k++) {
           from = k + actualDeleteCount;
