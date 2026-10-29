@@ -6315,9 +6315,25 @@ pub fn generate_module() -> WatModule {
             return fallback;
         }
 
+        // ToIndex for ArrayBuffer lengths: values up to 2^53-1 are valid indices.
+        fn fs_binary_index_value(value: anyref) -> f64 {
+            if ref_test!(value, null) { return 0.0; }
+            let integer: Number = ToIntegerOrInfinity(value);
+            if integer.value < 0.0 || integer.value > 9007199254740991.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid byte index")));
+            }
+            return integer.value;
+        }
+
         fn ArrayBuffer_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer requires new"))); }
-            let length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            // AllocateArrayBuffer reads the prototype before it creates the data
+            // block, so a length beyond the runtime's i32 limit is reported only
+            // after the prototype lookup.
+            let index: f64 = fs_binary_index_value(first_argument_or_null(arguments));
+            let oversized: i32 = 0;
+            let length: i32 = 0;
+            if index > 2147483647.0 { oversized = 1; } else { length = index as i32; }
             let maximum: i32 = length;
             let resizable: i32 = 0;
             if len!(arguments) > 1 {
@@ -6332,6 +6348,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let prototype: anyref = fs_binary_prototype(meta, global_arraybuffer_prototype);
+            if oversized != 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array buffer allocation failed"))); }
             let bytes: ArrayBufferBytes = [0; length];
             let result: Object = create_object();
             result.own_prototype = prototype;
@@ -6460,7 +6477,14 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let result: Object = create_object();
+            // The prototype read can run user code that detaches or resizes the
+            // buffer, so the view's checks run again after it.
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
+            if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+            let resized: ArrayBufferBytes = record.bytes;
+            length = len!(resized);
+            if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
+            if tracking == 0 && view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
             result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
             return result;
         }
@@ -14794,6 +14818,14 @@ pub fn generate_module() -> WatModule {
 
         // Promise.finally's value and throw thunks are anonymous
         // nonconstructors with a lazily reflected zero length.
+        // GetCapabilitiesExecutor: a built-in with length 2, an empty name, and
+        // no [[Construct]] or prototype. The arity lives in the lazy arity field,
+        // which takes precedence over the length-1 marker of resolving functions.
+        fn fs_promise_capability_executor(function: Function) {
+            function.properties = null;
+            function.builtin = 2 | 8 | 32 | (2 << 6);
+        }
+
         fn fs_promise_finally_zero_callback(function: Function) {
             function.builtin = (function.builtin & 63) | 2 | 4 | 8 | 32;
         }
@@ -14818,14 +14850,6 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(function.properties, PropertyMap) {
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
-        // GetCapabilitiesExecutor: a built-in with length 2, an empty name, and
-        // no [[Construct]] or prototype. The arity lives in the lazy arity field,
-        // which takes precedence over the length-1 marker of resolving functions.
-        fn fs_promise_capability_executor(function: Function) {
-            function.properties = null;
-            function.builtin = 2 | 8 | 32 | (2 << 6);
-        }
-
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 16777215;
@@ -18229,6 +18253,14 @@ pub fn generate_module() -> WatModule {
         // Finish an assignment after the receiver has missed its own property.
         // A compact map, when supplied, keeps the new property compact; the
         // prototype walk checks Proxy [[Set]] before looking through wrappers.
+        // String, Number, Boolean, Symbol and BigInt primitives are receivers
+        // that cannot gain own properties.
+        fn fs_is_primitive_receiver(target: anyref) -> i32 {
+            if is_boolean(target) != 0 { return 1; }
+            if ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) || ref_test!(target, Symbol) || ref_test!(target, BigInt) { return 1; }
+            return 0;
+        }
+
         fn fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
             let lookup: Nullable<String> = current_string_lookup;
             let current: anyref = get_own_prototype(target);
@@ -18253,14 +18285,6 @@ pub fn generate_module() -> WatModule {
                 let inherited_value: anyref = (inherited as Property).value;
                 if ref_test!(inherited_value, AccessorMethod) {
                     let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
-        // String, Number, Boolean, Symbol and BigInt primitives are receivers
-        // that cannot gain own properties.
-        fn fs_is_primitive_receiver(target: anyref) -> i32 {
-            if is_boolean(target) != 0 { return 1; }
-            if ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) || ref_test!(target, Symbol) || ref_test!(target, BigInt) { return 1; }
-            return 0;
-        }
-
                     if !ref_test!(setter, null) {
                         call_function(setter as Function, target, create_arguments_1(value), null);
                     } else { fs_assignment_rejected(); }
@@ -18277,6 +18301,11 @@ pub fn generate_module() -> WatModule {
                 if map.identity < 0 { fs_assignment_rejected(); return; }
                 if fs_compact_store(map, name, value) { return; }
                 fs_materialize_propertymap(map);
+            }
+            // Primitive receivers have no own properties to create.
+            if fs_is_primitive_receiver(target) != 0 {
+                fs_assignment_rejected();
+                return;
             }
             set_property(target, name, create_property(value));
         }
@@ -18302,11 +18331,6 @@ pub fn generate_module() -> WatModule {
             let value_property: Property;
             if ref_test!(property, null) {
                 fs_set_named_after_own_miss(target, name, value, null);
-            // Primitive receivers have no own properties to create.
-            if fs_is_primitive_receiver(target) != 0 {
-                fs_assignment_rejected();
-                return;
-            }
                 return;
             } else {
                 value_property = property as Property;
@@ -19971,6 +19995,8 @@ pub fn generate_module() -> WatModule {
             return 0 as i31ref;
         }
 
+        // Compares str[start..=end] with the static string. The range is
+        // inclusive, so its length is end - start + 1.
         fn compare_string_range_and_static_string(str: String, start: i32, end: i32, static_str: StaticString) -> i32 {
             let len: i32 = end - start + 1;
             if len != static_str.length {
@@ -19990,8 +20016,6 @@ pub fn generate_module() -> WatModule {
         }
 
         fn compare_string_and_static_string(str: String, static_str: StaticString) -> i32 {
-        // Compares str[start..=end] with the static string. The range is
-        // inclusive, so its length is end - start + 1.
             let char_array: I32Array;
             let len: i32;
             let offset: i32;
@@ -21498,6 +21522,8 @@ pub fn generate_module() -> WatModule {
             let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
             let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
             boolean_constructor.builtin = 1;
             let error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Error_constructor, null), data!("Error"), 1);
@@ -21518,15 +21544,23 @@ pub fn generate_module() -> WatModule {
             uri_error_constructor.builtin = uri_error_constructor.builtin & -3;
             aggregate_error_constructor.builtin = aggregate_error_constructor.builtin & -3;
             suppressed_error_constructor.builtin = suppressed_error_constructor.builtin & -3;
+            range_error_constructor.own_prototype = error_constructor;
+            syntax_error_constructor.own_prototype = error_constructor;
+            reference_error_constructor.own_prototype = error_constructor;
+            type_error_constructor.own_prototype = error_constructor;
             eval_error_constructor.own_prototype = error_constructor;
             uri_error_constructor.own_prototype = error_constructor;
             aggregate_error_constructor.own_prototype = error_constructor;
             suppressed_error_constructor.own_prototype = error_constructor;
-            // BigInt is a constructor object; BigInt_constructor rejects `new`.
-            bigint_constructor.builtin = bigint_constructor.builtin & -3;
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
+            // Symbol.toStringTag exists only after the known symbols are created.
+            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Math"), 4),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             install_function_has_instance();
 
             set_property(proxy_constructor, data!("revocable"), Property {
@@ -21544,10 +21578,6 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
-            range_error_constructor.own_prototype = error_constructor;
-            syntax_error_constructor.own_prototype = error_constructor;
-            reference_error_constructor.own_prototype = error_constructor;
-            type_error_constructor.own_prototype = error_constructor;
             set_property(reflect, data!("getPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getPrototypeOf, null), data!("getPrototypeOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -21555,12 +21585,6 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
-            // Symbol.toStringTag exists only after the known symbols are created.
-            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
-                value: new_static_string(data!("Math"), 4),
-                flags: PROPERTY_CONFIGURABLE,
-                key: 0,
-            });
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
