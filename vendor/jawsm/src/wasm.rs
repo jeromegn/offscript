@@ -2634,6 +2634,71 @@ pub fn generate_module() -> WatModule {
             return Array_join(scope, this, create_arguments_1(create_string_from_array(",")), meta);
         }
 
+        fn TypedArray_toLocaleString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            // Validate once and snapshot the iteration bound. Element reads
+            // remain live so callbacks can resize the backing buffer.
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+
+            // Retain only the converted strings needed for final assembly;
+            // do not copy the typed-array values or invoke mutable Array
+            // methods. Per-element locale dispatch stays observable.
+            let strings: StringArray = [null; length];
+            let locale: anyref = first_argument_or_null(arguments);
+            let options: anyref = second_argument_or_null(arguments);
+            let call_args: JSArgs = create_arguments_2(locale, options);
+            let result_length: i32 = 0;
+            let mut i: i32 = 0;
+            let mut total: i64 = 0 as i64;
+            let mut item: anyref;
+            let mut method: anyref;
+            let mut rendered: String;
+            while i < length {
+                item = fs_uint8array_get_index(view, i as f64);
+                if is_null_or_undefined(item) {
+                    strings[i] = null;
+                } else {
+                    method = get_property_value(item, data!("toLocaleString"));
+                    if !ref_test!(method, Function) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("toLocaleString is not callable")));
+                    }
+                    // Callees may mutate their own arguments object; restore
+                    // the shared call vector before each invocation.
+                    call_args[0] = locale;
+                    call_args[1] = options;
+                    rendered = ToString(call_function(method as Function, item, call_args, null));
+                    strings[i] = rendered;
+                    total = total + rendered.length as i64;
+                }
+                if i + 1 < length { total = total + 1 as i64; }
+                if total > 2147483647 as i64 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+                }
+                i += 1;
+            }
+
+            result_length = total as i32;
+            let output: I32Array = [0; result_length];
+            let mut cursor: i32 = 0;
+            i = 0;
+            while i < length {
+                if !ref_test!(strings[i], null) {
+                    rendered = strings[i] as String;
+                    array_copy(I32Array, I32Array, output, cursor, rendered.data, 0, rendered.length);
+                    cursor += rendered.length;
+                }
+                if i + 1 < length {
+                    output[cursor] = 44;
+                    cursor += 1;
+                }
+                strings[i] = null;
+                i += 1;
+            }
+            return String { data: output, length: result_length };
+        }
+
         fn JAWSM_ToString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return ToString(first_argument_or_null(arguments));
         }
@@ -9044,6 +9109,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("slice"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_slice, null), data!("slice"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("subarray"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_subarray, null), data!("subarray"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("set"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_set, null), data!("set"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("toLocaleString"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toLocaleString, null), data!("toLocaleString"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
