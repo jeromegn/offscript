@@ -1,13 +1,13 @@
 //! Reject known missing lowering before entering the legacy panic sites.
 //! This is capability reporting, never a substitute for frontend syntax errors.
 use boa_ast::{
-    Script, Statement,
     expression::{
-        Call, Expression, OptionalOperationKind, access::PropertyAccess, operator::unary::UnaryOp,
+        access::PropertyAccess, operator::unary::UnaryOp, Call, Expression, OptionalOperationKind,
     },
     function::ClassElement,
     try_break,
     visitor::{VisitWith, Visitor},
+    Script, Statement,
 };
 use boa_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
@@ -30,7 +30,9 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                         names.push(name.description());
                     }
                     ClassElement::MethodDefinition(method) => {
-                        if let boa_ast::function::ClassElementName::PrivateName(name) = method.name() {
+                        if let boa_ast::function::ClassElementName::PrivateName(name) =
+                            method.name()
+                        {
                             names.push(name.description());
                         }
                     }
@@ -45,20 +47,32 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
         fn visit_expression(&mut self, value: &'ast Expression) -> ControlFlow<Self::BreakTy> {
             if let Expression::PropertyAccess(PropertyAccess::Private(access)) = value {
                 let name = access.field().description();
-                if !self.private_names.iter().rev().any(|names| names.contains(&name)) {
+                if !self
+                    .private_names
+                    .iter()
+                    .rev()
+                    .any(|names| names.contains(&name))
+                {
                     return ControlFlow::Break("unresolved private names");
                 }
             }
             if let Expression::BinaryInPrivate(binary) = value {
                 let name = binary.lhs().description();
-                if !self.private_names.iter().rev().any(|names| names.contains(&name)) {
+                if !self
+                    .private_names
+                    .iter()
+                    .rev()
+                    .any(|names| names.contains(&name))
+                {
                     return ControlFlow::Break("unresolved private names");
                 }
             }
             let missing = match value {
                 Expression::RegExpLiteral(_) => Some("regular expression literals"),
                 Expression::Spread(_) => Some("spread expressions outside supported positions"),
-                Expression::SuperCall(_) => Some("super constructor calls"),
+                Expression::SuperCall(_) if !self.derived_constructor => {
+                    Some("super constructor calls outside supported derived constructors")
+                }
                 Expression::Unary(unary)
                     if unary.op() == UnaryOp::Delete && self.derived_constructor =>
                 {
@@ -117,6 +131,20 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             }
             value.visit_with(self)
         }
+
+        fn visit_super_call(
+            &mut self,
+            call: &'ast boa_ast::expression::SuperCall,
+        ) -> ControlFlow<Self::BreakTy> {
+            for argument in call.arguments() {
+                let result = match argument {
+                    Expression::Spread(spread) => spread.target().visit_with(self),
+                    _ => argument.visit_with(self),
+                };
+                try_break!(result);
+            }
+            ControlFlow::Continue(())
+        }
         fn visit_class_declaration(
             &mut self,
             value: &'ast boa_ast::function::ClassDeclaration,
@@ -130,7 +158,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
-                try_break!(self.visit_function_expression(constructor));
+                try_break!(constructor.parameters().visit_with(self));
+                try_break!(constructor.body().visit_with(self));
             }
             self.derived_constructor = outer_constructor;
             for element in value.elements() {
@@ -156,7 +185,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
-                try_break!(self.visit_function_expression(constructor));
+                try_break!(constructor.parameters().visit_with(self));
+                try_break!(constructor.body().visit_with(self));
             }
             self.derived_constructor = outer_constructor;
             for element in value.elements() {
@@ -167,10 +197,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             let result = ControlFlow::Continue(());
             result
         }
-        fn visit_class_element(
-            &mut self,
-            value: &'ast ClassElement,
-        ) -> ControlFlow<Self::BreakTy> {
+        fn visit_class_element(&mut self, value: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
             let result = match value {
                 ClassElement::MethodDefinition(method) => {
@@ -227,6 +254,118 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 Statement::With(_) => ControlFlow::Break("with statements"),
                 _ => value.visit_with(self),
             }
+        }
+        fn visit_function_expression(
+            &mut self,
+            value: &'ast boa_ast::function::FunctionExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_arrow_function(
+            &mut self,
+            value: &'ast boa_ast::function::ArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            if self.derived_constructor
+                && [
+                    boa_ast::operations::ContainsSymbol::This,
+                    boa_ast::operations::ContainsSymbol::Super,
+                    boa_ast::operations::ContainsSymbol::NewTarget,
+                ]
+                .iter()
+                .any(|symbol| {
+                    boa_ast::operations::contains(value.parameters(), *symbol)
+                        || boa_ast::operations::contains(value.body(), *symbol)
+                })
+            {
+                return ControlFlow::Break("arrows capturing derived constructor context");
+            }
+            value.visit_with(self)
+        }
+        fn visit_async_arrow_function(
+            &mut self,
+            value: &'ast boa_ast::function::AsyncArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            if self.derived_constructor
+                && [
+                    boa_ast::operations::ContainsSymbol::This,
+                    boa_ast::operations::ContainsSymbol::Super,
+                    boa_ast::operations::ContainsSymbol::NewTarget,
+                ]
+                .iter()
+                .any(|symbol| {
+                    boa_ast::operations::contains(value.parameters(), *symbol)
+                        || boa_ast::operations::contains(value.body(), *symbol)
+                })
+            {
+                return ControlFlow::Break("arrows capturing derived constructor context");
+            }
+            value.visit_with(self)
+        }
+        fn visit_function_declaration(
+            &mut self,
+            value: &'ast boa_ast::function::FunctionDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_generator_expression(
+            &mut self,
+            value: &'ast boa_ast::function::GeneratorExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_generator_declaration(
+            &mut self,
+            value: &'ast boa_ast::function::GeneratorDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_async_function_expression(
+            &mut self,
+            value: &'ast boa_ast::function::AsyncFunctionExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_async_function_declaration(
+            &mut self,
+            value: &'ast boa_ast::function::AsyncFunctionDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_async_generator_expression(
+            &mut self,
+            value: &'ast boa_ast::function::AsyncGeneratorExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
+        }
+        fn visit_async_generator_declaration(
+            &mut self,
+            value: &'ast boa_ast::function::AsyncGeneratorDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let result = value.visit_with(self);
+            self.derived_constructor = outer;
+            result
         }
         fn visit_call(&mut self, value: &'ast Call) -> ControlFlow<Self::BreakTy> {
             if value.function().to_interned_string(self.interner) == "eval" {

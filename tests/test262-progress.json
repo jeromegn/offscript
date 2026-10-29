@@ -22614,6 +22614,101 @@
         "unsupported-compiler": 49
       },
       "files_all_variants_pass": 243
+    },
+    {
+      "id": "e47b23d7fbd32d3afd84150dbc4217da744b065d89937c42bb0d570a359f0364",
+      "label": "Derived constructors before explicit super",
+      "reference_only": false,
+      "source_revision": "14b41e151f066d0338ac8c80389b9adf72a5e0aa",
+      "recorded_utc": "2026-10-29T04:07:22.327441+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ca576e38624a8f4f040c9c8ce8f5aedaf4f18b3edfcf54fe7bb541b0d26460d0",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 30.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/derived-super-awaitusing-baseline-22",
+      "binary_sha256": "a0ffd25a65b7bc79c40f079aac6c0d2d9ef080e44093317a115a76b7b429e2bd",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "unsupported-compiler": 12,
+        "pass": 8,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 8,
+        "runtime-failure": 2,
+        "unsupported-compiler": 12
+      },
+      "files_all_variants_pass": 4
+    },
+    {
+      "id": "2055b4a69dd041419007b9303264b6f8e70bcdc024973cdc98b65212fdd3dc4e",
+      "label": "Explicit super in derived constructors",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T04:33:58.477329+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "ca576e38624a8f4f040c9c8ce8f5aedaf4f18b3edfcf54fe7bb541b0d26460d0",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 30.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/derived-super-fast-v2-22",
+      "binary_sha256": "34ac8ea71ead87f84fbf100c8d20c2102ed67615705344b6694e7421250ae6d6",
+      "result_integrity": "sha256",
+      "files": 11,
+      "variants": 22,
+      "statuses": {
+        "unsupported-compiler": 2,
+        "pass": 20
+      },
+      "positive": {
+        "pass": 20,
+        "unsupported-compiler": 2
+      },
+      "files_all_variants_pass": 10
+    },
+    {
+      "id": "c645072ea42a5f25afac47f538176c70d250fea5a4de31f5b583060e227dd4ad",
+      "label": "Derived super fixed sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T04:34:36.801816+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/derived-super-fast-v2-559",
+      "binary_sha256": "34ac8ea71ead87f84fbf100c8d20c2102ed67615705344b6694e7421250ae6d6",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 48,
+        "syntax-rejected": 2,
+        "pass": 462,
+        "runtime-failure": 28
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 299,
+        "runtime-failure": 28,
+        "syntax-rejected": 2,
+        "unsupported-compiler": 47
+      },
+      "files_all_variants_pass": 244
     }
   ]
 }

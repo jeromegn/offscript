@@ -628,6 +628,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_uri_error_prototype: Nullable<Object> = null;
         static mut fs_aggregate_error_prototype: Nullable<Object> = null;
         static mut fs_suppressed_error_prototype: Nullable<Object> = null;
+        static mut fs_intrinsic_registry_ready: i32 = 0;
         // Reused by AggregateError's per-instance InstallErrorCause check.
         static mut fs_error_cause_key: Nullable<String> = null;
         static mut pollables: PollablesArray = [null; 2];
@@ -685,22 +686,95 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+           fn fs_create_constructor_metadata(constructor: Function) -> FunctionMetadata {
+               return FunctionMetadata {
+                   new_target: constructor,
+                   // Most ordinary constructors never inspect current_constructor.
+                   // Preserve the original value here and unwrap bound targets
+                   // only when generated derived-constructor code requests it.
+                   current_constructor: constructor,
+               };
+           }
+
         fn fs_current_constructor(meta: anyref) -> anyref {
             if ref_test!(meta, null) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class constructor cannot be invoked without 'new'")));
             }
-            return (meta as FunctionMetadata).current_constructor;
+            let current: anyref = (meta as FunctionMetadata).current_constructor;
+            if ref_test!(current, Function) {
+                let function: Function = current as Function;
+                if function.builtin & 16 != 0 {
+                    return fs_unwrap_bound_constructor(function);
+                }
+            }
+            return current;
         }
 
         fn fs_class_constructor_call_error() {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class constructor cannot be invoked without 'new'")));
         }
 
+           fn fs_mark_derived_class_constructor(function: Function) {
+               // Keep the marker in the strictness word: bit 0 remains the
+               // language strictness value and bit 1 marks derived constructors.
+               function.strict = function.strict | 2;
+               return;
+           }
+
+           fn fs_is_derived_class_constructor(value: anyref) -> i32 {
+               if !ref_test!(value, Function) { return 0; }
+               let function: Function = fs_unwrap_bound_constructor(value as Function);
+               return ((function.strict & 2) != 0) as i32;
+           }
+
+           fn fs_should_defer_receiver_allocation(value: Function) -> i32 {
+               // Keep ordinary `new` on a short path: most constructors are
+               // neither proxies nor derived classes. Callers have already
+               // validated constructibility, so avoid redundant type checks.
+               // Follow bound targets only when the bound-function flag says
+               // one is present.
+               let mut function: Function = value;
+               while ref_test!(function.home_object, ProxyRecord) == 0 &&
+                   (function.builtin & 16) != 0 {
+                   let entries: EntriesArray = function.scope.entries;
+                   let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
+                   function = bound.target;
+               }
+               if ref_test!(function.home_object, ProxyRecord) { return 1; }
+               return ((function.strict & 2) != 0) as i32;
+           }
+
+           fn fs_require_derived_this(initialized: i32) {
+               if initialized == 0 {
+                   throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Must call super constructor before accessing 'this'")));
+               }
+               return;
+           }
+
+           fn fs_derived_super_twice_error() {
+               throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Super constructor may only be called once")));
+           }
+
+           fn fs_derived_constructor_return(value: anyref, this: anyref, initialized: i32) -> anyref {
+               if is_object(value) { return value; }
+               if ref_test!(value, null) {
+                   if initialized == 0 {
+                       throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Must call super constructor before returning from derived constructor")));
+                   }
+                   return this;
+               }
+               throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Derived constructors may only return object or undefined")));
+           }
+
+           fn fs_derived_field_init_marker() {
+               return;
+           }
+
         fn fs_call_super(meta: anyref, constructor: Function, this: anyref, arguments: JSArgs) -> anyref {
             let metadata: FunctionMetadata = meta as FunctionMetadata;
             let previous_constructor: anyref = metadata.current_constructor;
             let result: anyref;
-            metadata.current_constructor = constructor;
+               metadata.current_constructor = fs_unwrap_bound_constructor(constructor);
             try {
                 result = call_function(constructor, this, arguments, meta);
             } catch(JSException, exception: anyref) {
@@ -1773,6 +1847,17 @@ pub fn generate_module() -> WatModule {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise executor")));
                 }
             }
+               if fs_is_derived_class_constructor(intrinsic_target) != 0 {
+                   // A derived constructor has no receiver until its super call
+                   // reaches a base constructor. In particular, do not observe
+                   // newTarget.prototype here.
+                   return call_function(
+                       target,
+                       null,
+                       list,
+                       fs_create_function_metadata(new_target, intrinsic_target),
+                   );
+               }
             if intrinsic_target == fs_object_constructor as Function && fs_same_constructor(target, new_target) == 0 {
                 let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
                 let object_result: Object = create_object();
@@ -1782,7 +1867,7 @@ pub fn generate_module() -> WatModule {
             if fs_is_intrinsic_constructor(intrinsic_target) && !fs_is_error_constructor(intrinsic_target) {
                 // These intrinsic constructors allocate and return their own
                 // result. Avoid a throwaway receiver object for that path.
-                return call_function(target, null, list, create_function_metadata(new_target));
+                   return call_function(target, null, list, fs_create_function_metadata(new_target, target));
             }
             let instance: Object = create_object();
             // Error constructors initialize their receiver; ordinary
@@ -1790,7 +1875,7 @@ pub fn generate_module() -> WatModule {
             let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
             if !is_object(prototype) { prototype = fs_intrinsic_default_prototype(intrinsic_target); }
             initialize_instance_prototype(instance, prototype);
-            let result: anyref = call_function(target, instance, list, create_function_metadata(new_target));
+               let result: anyref = call_function(target, instance, list, fs_create_function_metadata(new_target, target));
             return constructor_result(result, instance);
         }
 
@@ -12689,6 +12774,30 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+           fn fs_prepare_derived_super_receiver(receiver: anyref, new_target: anyref, super_constructor: anyref) -> anyref {
+               // The shared predicate covers direct and bound proxies as well
+               // as derived constructors, so avoid repeating a proxy lookup.
+               if fs_should_defer_receiver_allocation(super_constructor as Function) != 0 {
+                   return receiver;
+               }
+               if ref_test!(super_constructor, Function) {
+                   let intrinsic_super: Function = fs_unwrap_bound_constructor(super_constructor as Function);
+                   if fs_is_intrinsic_constructor(intrinsic_super) != 0
+                       && fs_is_error_constructor(intrinsic_super) == 0
+                   {
+                       return receiver;
+                   }
+               }
+               let target: Function = fs_require_constructor(new_target);
+               let super_target: Function = fs_require_constructor(super_constructor);
+               // A repeated super() still performs Construct before
+               // BindThisValue rejects the second binding. The original
+               // construction placeholder is intentionally never exposed.
+               let instance: Object = create_object();
+               initialize_instance_prototype(instance, fs_reflect_new_target_prototype(super_target, target));
+               return instance;
+           }
+
         fn constructor_result(returned: anyref, instance: Object) -> anyref {
             // An explicitly returned object keeps its own prototype. Primitive
             // returns are ignored, and the initialized instance is preserved.
@@ -12697,6 +12806,12 @@ pub fn generate_module() -> WatModule {
             }
             return instance;
         }
+
+           fn fs_super_constructor_result(returned: anyref, receiver: anyref) -> anyref {
+               if is_object(returned) { return returned; }
+               if is_object(receiver) { return receiver; }
+               throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Super constructor did not produce an object")));
+           }
 
         fn return_new_instance_result(first: anyref, second: anyref, prototype: anyref, constructor: Function) -> anyref {
             let mut result: anyref;
@@ -13200,7 +13315,14 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_is_intrinsic_constructor(constructor: Function) -> i32 {
-            return constructor == fs_object_constructor as Function ||
+            // The identity test is exact and immutable for a Function's life.
+            // Cache its result in currently unused strictness bits so repeated
+            // derived construction avoids the long intrinsic list without a
+            // side table or an allocation.
+            if fs_intrinsic_registry_ready != 0 && constructor.strict & 4 != 0 {
+                return ((constructor.strict & 8) != 0) as i32;
+            }
+            let intrinsic: i32 = constructor == fs_object_constructor as Function ||
                 constructor == fs_proxy_constructor as Function ||
                 constructor == fs_function_constructor as Function ||
                 constructor == fs_array_constructor as Function ||
@@ -13224,6 +13346,11 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_bigint64array_constructor as Function ||
                 constructor == fs_biguint64array_constructor as Function ||
                 constructor == fs_uint8clampedarray_constructor as Function;
+            if fs_intrinsic_registry_ready != 0 {
+                constructor.strict = constructor.strict | 4;
+                if intrinsic != 0 { constructor.strict = constructor.strict | 8; }
+            }
+            return intrinsic;
         }
 
         // Ordinary user functions fall back to Object.prototype when
@@ -15957,7 +16084,9 @@ pub fn generate_module() -> WatModule {
                     properties: clone_propertymap(fs_function_properties(function)),
                     own_prototype: function.own_prototype,
                     builtin: function.builtin,
-                    strict: function.strict,
+                    // Clones are new function identities and therefore must
+                    // not inherit the intrinsic identity cache.
+                    strict: function.strict & -13,
                 };
             } else if ref_test!(target, Promise) {
                 promise = target as Promise;
@@ -17288,7 +17417,7 @@ pub fn generate_module() -> WatModule {
             // globalThis for nullish receivers and box other primitives.
             if ((function.builtin & 1) == 0)
                 && ((function.builtin & (1 << 31)) == 0)
-                && (function.strict == 0) {
+                   && ((function.strict & 1) == 0) {
                 if is_null_or_undefined(current_this) {
                     current_this = global_this;
                 } else if !is_object(current_this) {
@@ -17298,7 +17427,7 @@ pub fn generate_module() -> WatModule {
             let previous_strict: i32 = global_strict_mode;
             let result: anyref;
             current_function = function;
-            global_strict_mode = function.strict;
+               global_strict_mode = function.strict & 1;
             try {
                 result = js_func(function.scope, current_this, arguments, meta);
             } catch(JSException, exception: anyref) {
@@ -20158,6 +20287,9 @@ pub fn generate_module() -> WatModule {
         fn outer_init() -> i32 {
             try {
                 install_globals();
+                // All identity-comparable intrinsic constructors are now
+                // installed; only later calls may cache negative results.
+                fs_intrinsic_registry_ready = 1;
                 init();
 
                 process_thenables();

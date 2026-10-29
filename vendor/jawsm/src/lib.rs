@@ -44,6 +44,104 @@ use tarnik_ast::{
 use utf16string::{LittleEndian, WString};
 use velcro::vec;
 
+fn expand_derived_field_markers(instructions: &mut InstructionsList, initialization: &[W]) {
+    let mut index = 0;
+    while index < instructions.len() {
+        match instructions[index].clone() {
+            W::Call(name) if name == "$fs_derived_field_init_marker" => {
+                instructions.splice(index..=index, initialization.iter().cloned());
+                index += initialization.len();
+            }
+            W::Block {
+                instructions: nested,
+                ..
+            }
+            | W::Loop {
+                instructions: nested,
+                ..
+            } => {
+                expand_derived_field_markers(&mut nested.borrow_mut(), initialization);
+                index += 1;
+            }
+            W::If { then, r#else } => {
+                expand_derived_field_markers(&mut then.borrow_mut(), initialization);
+                if let Some(otherwise) = r#else {
+                    expand_derived_field_markers(&mut otherwise.borrow_mut(), initialization);
+                }
+                index += 1;
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                expand_derived_field_markers(&mut try_block.borrow_mut(), initialization);
+                for (_, block) in catches {
+                    expand_derived_field_markers(&mut block.borrow_mut(), initialization);
+                }
+                if let Some(block) = catch_all {
+                    expand_derived_field_markers(&mut block.borrow_mut(), initialization);
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+fn validate_derived_constructor_returns(instructions: &mut InstructionsList) {
+    let mut index = 0;
+    while index < instructions.len() {
+        match instructions[index].clone() {
+            W::Return => {
+                let check = vec![
+                    W::local_set("$__fs_derived_return_value"),
+                    W::local_get("$__fs_derived_return_value"),
+                    W::local_get("$this"),
+                    W::local_get("$__fs_derived_this_initialized"),
+                    W::call("$fs_derived_constructor_return"),
+                    W::Return,
+                ];
+                instructions.splice(index..=index, check);
+                index += 6;
+            }
+            W::Block {
+                instructions: nested,
+                ..
+            }
+            | W::Loop {
+                instructions: nested,
+                ..
+            } => {
+                validate_derived_constructor_returns(&mut nested.borrow_mut());
+                index += 1;
+            }
+            W::If { then, r#else } => {
+                validate_derived_constructor_returns(&mut then.borrow_mut());
+                if let Some(otherwise) = r#else {
+                    validate_derived_constructor_returns(&mut otherwise.borrow_mut());
+                }
+                index += 1;
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                validate_derived_constructor_returns(&mut try_block.borrow_mut());
+                for (_, block) in catches {
+                    validate_derived_constructor_returns(&mut block.borrow_mut());
+                }
+                if let Some(block) = catch_all {
+                    validate_derived_constructor_returns(&mut block.borrow_mut());
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+}
+
 pub mod async_functions_transformer;
 mod finally;
 mod argument_forwarding;
@@ -1015,6 +1113,10 @@ pub struct WasmTranslator {
     /// Returns inside a try/catch/finally region must use normal calls so the
     /// active exception and cleanup handlers remain on the Wasm stack.
     tail_call_barrier_depth: usize,
+    /// Present only while translating the body of an explicit derived
+    /// constructor. Nested ordinary functions get their own empty frame.
+    pending_derived_constructor: bool,
+    derived_constructor_frames: Vec<bool>,
 }
 
 impl WasmTranslator {
@@ -1065,6 +1167,8 @@ impl WasmTranslator {
             async_function_scopes: Vec::new(),
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
+            pending_derived_constructor: false,
+            derived_constructor_frames: Vec::new(),
         }
     }
 
@@ -1292,6 +1396,22 @@ impl WasmTranslator {
 
     fn current_function(&mut self) -> &mut WatFunction {
         self.function_stack.last_mut().unwrap()
+    }
+
+    fn derived_this_access_guard(&self) -> InstructionsList {
+        if self
+            .derived_constructor_frames
+            .last()
+            .copied()
+            .unwrap_or(false)
+        {
+            vec![
+                W::local_get("$__fs_derived_this_initialized"),
+                W::call("$fs_require_derived_this"),
+            ]
+        } else {
+            Vec::new()
+        }
     }
 
     fn translate_expression_in_function(
@@ -1590,6 +1710,19 @@ impl WasmTranslator {
     }
 
     fn translate_return(&mut self, ret: &Return) -> InstructionsList {
+        if self
+            .derived_constructor_frames
+            .last()
+            .copied()
+            .unwrap_or(false)
+        {
+            let mut instructions = ret
+                .target()
+                .map(|target| self.translate_expression(target, true))
+                .unwrap_or_else(|| vec![W::ref_null_any()]);
+            instructions.push(W::r#return());
+            return instructions;
+        }
         if self.tail_call_barrier_depth == 0 {
             if let (Some(target), Some(context)) = (
                 ret.target(),
@@ -1767,26 +1900,44 @@ impl WasmTranslator {
                     .resolve_private_name(private.field().description())
                     .expect("private access has a lexically validated declaration");
                 vec![
-                    ..target, W::local_set(&base), ..assign, W::local_set(&value),
+                    ..target,
+                    W::local_set(&base),
+                    ..assign,
+                    W::local_set(&value),
                     W::local_get(&base),
                     ..self.private_environment_instructions(depth),
-                    W::i32_const(slot), W::local_get(&value),
+                    W::i32_const(slot),
+                    W::local_get(&value),
                     W::call("$fs_set_private_field"),
-                    W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
+                    W::ref_null_any(),
+                    W::local_set(&base),
+                    W::ref_null_any(),
+                    W::local_set(&value),
                 ]
             }
             PropertyAccess::Super(super_access) => match super_access.field() {
                 PropertyAccessField::Const(sym) => {
                     let offset = self.add_symbol(*sym);
                     vec![
-                        W::call("$get_super"), W::local_set(&base),
-                        ..assign, W::local_set(&value),
-                        W::local_get(&base), W::i32_const(offset), W::local_get("$this"),
-                        W::local_get(&value), W::call("$fs_set_named_super_property"),
-                        W::ref_null_any(), W::local_set(&base), W::ref_null_any(), W::local_set(&value),
+                        ..self.derived_this_access_guard(),
+                        W::call("$get_super"),
+                        W::local_set(&base),
+                        ..assign,
+                        W::local_set(&value),
+                        W::local_get(&base),
+                        W::i32_const(offset),
+                        W::local_get("$this"),
+                        W::local_get(&value),
+                        W::call("$fs_set_named_super_property"),
+                        W::ref_null_any(),
+                        W::local_set(&base),
+                        W::ref_null_any(),
+                        W::local_set(&value),
                     ]
                 }
-                PropertyAccessField::Expr(_) => self.translate_property_access(access, Some(assign)),
+                PropertyAccessField::Expr(_) => {
+                    self.translate_property_access(access, Some(assign))
+                }
             },
         }
     }
@@ -1912,9 +2063,9 @@ impl WasmTranslator {
                                 PropertyName::Literal(sym) => {
                                     let offset = compiler.add_symbol(sym.to_owned());
                                     vec![W::local_get(&current_argument), W::I32Const(offset), W::call("$get_property_value")]
-                                }
-                                PropertyName::Computed(expression) => vec![W::local_get(&current_argument), ..compiler.translate_expression(expression, true), W::call("$ToPropertyKey"), W::call("$get_property_or_array_value")],
                             }
+                                PropertyName::Computed(expression) => vec![W::local_get(&current_argument), ..compiler.translate_expression(expression, true), W::call("$ToPropertyKey"), W::call("$get_property_or_array_value")],
+                        }
                         }
                     };
                     match element {
@@ -2000,7 +2151,7 @@ impl WasmTranslator {
                                 } else {
                                     result.extend([W::I32Const(var_type_index), W::call("$declare_variable")]);
                                 }
-                            }
+                                }
                             if let Some(selected_value) = &object_selected_value { result.extend([W::ref_null_any(), W::local_set(selected_value)]); }
                         }
                         ObjectPatternElement::RestProperty { ident } => {
@@ -2284,6 +2435,17 @@ impl WasmTranslator {
         self.translated_functions.push(function_name.clone());
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
+        let is_derived_constructor = std::mem::take(&mut self.pending_derived_constructor);
+        self.derived_constructor_frames.push(is_derived_constructor);
+        if is_derived_constructor {
+            self.current_function()
+                .add_local_exact("$__fs_derived_this_initialized", WasmType::I32);
+            self.current_function()
+                .add_local_exact("$__fs_derived_return_value", WasmType::Anyref);
+            self.current_function().add_instruction(W::i32_const(0));
+            self.current_function()
+                .add_instruction(W::local_set("$__fs_derived_this_initialized"));
+        }
         if generator_boundary {
             // Marker consumed by completion-aware finally lowering. Keeping it
             // local prevents nested ordinary functions from intercepting the
@@ -2534,10 +2696,17 @@ impl WasmTranslator {
         // This is a bit dumb, but it will work for now - every $JSFunc
         // has to return a value. If we already returned this will get ignored
         // If not, ie. there is no return statement, we will return undefined
+        if is_derived_constructor {
         self.current_function()
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
+            validate_derived_constructor_returns(&mut self.current_function().body.borrow_mut());
+        } else {
+            self.current_function()
+                .add_instructions(vec![W::ref_null_any(), W::r#return()]);
+        }
 
         self.suspending_function_stack.pop();
+        self.derived_constructor_frames.pop();
         self.async_function_scopes.pop();
         self.exit_function();
         self.tail_self_targets.pop();
@@ -2785,6 +2954,101 @@ impl WasmTranslator {
             W::local_set(output),
             W::ref_null(WasmType::ref_null("$Array")),
             W::local_set(&builder),
+        ]);
+        instructions
+    }
+
+    fn translate_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
+        assert!(
+            self.derived_constructor_frames
+                .last()
+                .copied()
+                .unwrap_or(false),
+            "unsupported super() outside an explicit derived constructor"
+        );
+        let initialized = "$__fs_derived_this_initialized";
+        let super_constructor = self
+            .current_function()
+            .add_local("$derived_super_constructor", WasmType::Anyref);
+        let arguments = self.current_function().add_local(
+            "$derived_super_arguments",
+            WasmType::Ref("$JSArgs".into(), Nullable::True),
+        );
+        let argument_temp = self
+            .current_function()
+            .add_local("$derived_super_argument", WasmType::Anyref);
+        let returned = self
+            .current_function()
+            .add_local("$derived_super_returned", WasmType::Anyref);
+        let mut instructions = vec![
+            W::local_get("$meta"),
+            W::call("$fs_current_constructor"),
+            W::call("$get_own_prototype"),
+            W::local_set(&super_constructor),
+        ];
+        if call
+            .arguments()
+            .iter()
+            .any(|arg| matches!(arg, Expression::Spread(_)))
+        {
+            instructions.extend(self.translate_spread_arguments(call.arguments(), &arguments));
+        } else {
+            instructions.extend([
+                W::ref_null_any(),
+                W::i32_const(call.arguments().len() as i32),
+                W::array_new("$JSArgs"),
+                W::local_set(&arguments),
+            ]);
+            for (index, argument) in call.arguments().iter().enumerate() {
+                instructions.extend(self.translate_expression(argument, true));
+                instructions.extend([
+                    W::local_set(&argument_temp),
+                    W::local_get(&arguments),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(index as i32),
+                    W::local_get(&argument_temp),
+                    W::array_set("$JSArgs"),
+                ]);
+            }
+        }
+        instructions.extend([
+            W::local_get(&super_constructor),
+            W::call("$fs_require_constructor"),
+            W::local_set(&super_constructor),
+            W::local_get("$this"),
+            W::local_get("$new_target"),
+            W::local_get(&super_constructor),
+            W::call("$fs_prepare_derived_super_receiver"),
+            W::local_set("$this"),
+            W::local_get("$meta"),
+            W::local_get(&super_constructor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::local_get("$this"),
+            W::local_get(&arguments),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::call("$fs_call_super"),
+            W::local_set(&returned),
+            W::ref_null(WasmType::ref_null("$JSArgs")),
+            W::local_set(&arguments),
+            W::ref_null_any(),
+            W::local_set(&super_constructor),
+            W::ref_null_any(),
+            W::local_set(&argument_temp),
+            // BindThisValue is checked only after argument evaluation and the
+            // superclass call, so those effects/errors keep specification order.
+            W::local_get(initialized),
+            W::I32Eqz,
+            W::r#if(vec![], Some(vec![W::call("$fs_derived_super_twice_error")])),
+            W::local_get(&returned),
+            W::local_get("$this"),
+            W::call("$fs_super_constructor_result"),
+            W::local_set("$this"),
+            W::ref_null_any(),
+            W::local_set(&returned),
+            W::i32_const(1),
+            W::local_set(initialized),
+            W::call("$fs_derived_field_init_marker"),
+            W::local_get("$this"),
         ]);
         instructions
     }
@@ -3482,6 +3746,7 @@ impl WasmTranslator {
                     let offset = self.add_symbol(*sym);
                     if let Some(assign_instructions) = assign {
                         vec![
+                            ..self.derived_this_access_guard(),
                             W::call("$get_super"),
                             W::I32Const(offset),
                             W::local_get("$this"),
@@ -3490,6 +3755,7 @@ impl WasmTranslator {
                         ]
                     } else {
                         vec![
+                            ..self.derived_this_access_guard(),
                             W::call("$get_super"),
                             W::i32_const(offset),
                             W::local_get("$this"),
@@ -3508,6 +3774,7 @@ impl WasmTranslator {
                         .current_function()
                         .add_local("$super_key", WasmType::Anyref);
                     let mut instructions = vec![
+                        ..self.derived_this_access_guard(),
                         W::local_get("$this"),
                         W::local_tee(&receiver),
                         ..self.translate_expression(expression, true),
@@ -3597,6 +3864,19 @@ impl WasmTranslator {
                 vec![W::local_get("$this")]
             }
             Expression::This if self.current_function().name == "init" => vec![W::global_get("$global_this")],
+            Expression::This
+                if self
+                    .derived_constructor_frames
+                    .last()
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                vec![
+                    W::local_get("$__fs_derived_this_initialized"),
+                    W::call("$fs_require_derived_this"),
+                    W::local_get("$this"),
+                ]
+            }
             Expression::This => vec![W::local_get("$this")],
             Expression::Identifier(identifier) => {
                 let mut instr = self.translate_identifier(identifier);
@@ -3663,7 +3943,7 @@ impl WasmTranslator {
                 will_use_return,
                 None,
             ),
-            Expression::SuperCall(_super_call) => todo!(),
+            Expression::SuperCall(super_call) => self.translate_super_call(super_call),
             Expression::ImportCall(_import_call) => todo!(),
             Expression::Optional(optional) => self.translate_optional(optional, None, false),
             Expression::TaggedTemplate(template) => {
@@ -3896,21 +4176,29 @@ impl WasmTranslator {
         let has_private_elements = private_descriptor_count != 0;
         let private_descriptor_layout = private_environment.clone();
         self.private_name_environments.push(private_environment);
-        let has_computed_instance_field = elements.iter().any(|element| matches!(
+        let has_computed_instance_field = elements.iter().any(|element| {
+            matches!(
             element,
             boa_ast::function::ClassElement::FieldDefinition(field)
                 if matches!(field.name(), PropertyName::Computed(_))
-        ));
-        let class_field_scope = has_computed_instance_field.then(|| self.current_function().add_local(
+            )
+        });
+        let class_field_scope = has_computed_instance_field.then(|| {
+            self.current_function().add_local(
             "$class-field-scope",
             WasmType::Ref("$Scope".into(), Nullable::False),
-        ));
+            )
+        });
         let class_name_binding = name.as_ref().map(|name| self.add_identifier(name));
-        let (mut constructor_instructions, constructor_function_name) = if let Some(constructor) =
-            constructor
-        {
-            let mut function_instructions =
-                self.translate_function_generic(name, constructor.parameters(), constructor.body(), false);
+        let (mut constructor_instructions, constructor_function_name) =
+            if let Some(constructor) = constructor {
+                self.pending_derived_constructor = super_ref.is_some();
+                let mut function_instructions = self.translate_function_generic(
+                    name,
+                    constructor.parameters(),
+                    constructor.body(),
+                    false,
+                );
 
             // At the moment `translate_function_generic` doesn't allow to easily get the last
             // function. Here we rely on an implementation detail, ie. that the last function is
@@ -3921,13 +4209,20 @@ impl WasmTranslator {
             // generated body before scope setup and parameter initialization;
             // the closure-creation instructions below do not execute it.
             let function_name = self.module.functions().last().unwrap().name.clone();
-            self.module.get_function_mut(&function_name).unwrap()
-                .body.borrow_mut().splice(0..0, [
+                self.module
+                    .get_function_mut(&function_name)
+                    .unwrap()
+                    .body
+                    .borrow_mut()
+                    .splice(
+                        0..0,
+                        [
                     W::local_get("$meta"),
                     W::call("$is_new_target"),
                     W::I32Eqz,
                     W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
-                ]);
+                        ],
+                    );
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -3939,28 +4234,25 @@ impl WasmTranslator {
                 &FunctionBody::default(),
                 false,
             );
-            let function_name = self
-                .module
-                .functions()
-                .iter()
-                .last()
+                let function_name = self.module.functions().iter().last().unwrap().name.clone();
+                self.module
+                    .get_function_mut(&function_name)
                 .unwrap()
-                .name
-                .clone();
-            self.module.get_function_mut(&function_name).unwrap()
-                .body.borrow_mut().splice(0..0, [
+                    .body
+                    .borrow_mut()
+                    .splice(
+                        0..0,
+                        [
                     W::local_get("$meta"),
                     W::call("$is_new_target"),
                     W::I32Eqz,
                     W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
-                ]);
+                        ],
+                    );
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
-            (
-                function_instructions,
-                function_name,
-            )
+                (function_instructions, function_name)
         };
 
         if let Some(scope) = &class_field_scope {
@@ -4000,14 +4292,18 @@ impl WasmTranslator {
                 W::call("$get_own_prototype"),
                 W::call("$fs_require_constructor"),
                 W::local_set(&super_constructor_local),
+                W::local_get("$this"),
+                W::local_get("$new_target"),
+                W::local_get(&super_constructor_local),
+                W::call("$fs_prepare_derived_super_receiver"),
+                W::local_set("$this"),
                 W::local_get("$meta"),
                 W::local_get(&super_constructor_local),
                 W::local_get("$this"),
                 W::local_get("$arguments"),
                 W::call("$fs_call_super"),
                 W::local_get("$this"),
-                W::ref_cast(WasmType::Ref("$Object".into(), Nullable::False)),
-                W::call("$constructor_result"),
+                W::call("$fs_super_constructor_result"),
                 W::local_set("$this"),
             ]);
         }
@@ -4040,8 +4336,18 @@ impl WasmTranslator {
             .current_function()
             .add_local("$prototype", WasmType::Anyref);
 
+        let mark_derived_constructor = if super_ref.is_some() {
+            vec![
+                W::local_get(&constructor_local),
+                W::ref_cast(WasmType::r#ref("$Function")),
+                W::call("$fs_mark_derived_class_constructor"),
+            ]
+        } else {
+            Vec::new()
+        };
         constructor_instructions.append(&mut vec![
             W::local_tee(&constructor_local),
+            ..mark_derived_constructor,
             W::ref_cast(WasmType::r#ref("$Function")),
             W::i32_const(self.insert_data_string("prototype").0),
             W::call("$get_property_value"),
@@ -4229,9 +4535,9 @@ impl WasmTranslator {
                                         W::call("$fs_define_class_accessor_named"),
                                     ],
                                     _ => vec![
-                                        target_instruction,
+                                    target_instruction,
                                         W::i32_const(offset),
-                                        ..function_instructions,
+                                    ..function_instructions,
                                         W::call("$fs_define_class_method_named"),
                                     ],
                                 }
@@ -4251,7 +4557,7 @@ impl WasmTranslator {
                                         W::i32_const(1), W::call("$fs_define_class_accessor"),
                                     ]),
                                     _ => result.push(W::call("$fs_define_class_method")),
-                                }
+                            }
                                 result
                             }
                         },
@@ -4518,6 +4824,16 @@ impl WasmTranslator {
                     ]);
                 }
             }
+        }
+
+        if constructor.is_some() && super_ref.is_some() {
+            let constructor_function = self
+                .module
+                .get_function_mut(&constructor_function_name)
+                .unwrap();
+            let mut body = constructor_function.body.borrow_mut();
+            expand_derived_field_markers(&mut body, &additional_constructor_instructions);
+            additional_constructor_instructions.clear();
         }
 
         {
@@ -5493,17 +5809,9 @@ impl WasmTranslator {
     }
 
     fn translate_new(&mut self, new: &New, will_use_return: bool) -> InstructionsList {
-        let is_suspending_function = self
-            .suspending_function_stack
-            .last()
-            .copied()
-            .unwrap_or(false);
         let new_instance = self.current_function().add_local(
             "$new_instance",
-            WasmType::Ref(
-                "$Object".into(),
-                if is_suspending_function { Nullable::True } else { Nullable::False },
-            ),
+            WasmType::Ref("$Object".into(), Nullable::True),
         );
         let metadata = self.current_function().add_local(
             "$metadata",
@@ -5516,31 +5824,45 @@ impl WasmTranslator {
             "$constructor",
             WasmType::Ref("$Function".to_string(), Nullable::True),
         );
+        let defer_receiver = self.current_function().add_local("$defer_receiver", WasmType::I32);
 
-        let instance_ref_cast = if is_suspending_function {
-            vec![W::ref_cast(WasmType::r#ref("$Object"))]
-        } else {
-            vec![]
-        };
+        let instance_ref_cast = vec![W::ref_cast(WasmType::r#ref("$Object"))];
         let prototype_instructions = vec![
             W::call("$fs_require_constructor"),
             W::local_tee(&constructor),
             W::ref_cast(WasmType::r#ref("$Function")),
-            W::call("$fs_constructor_prototype"),
-            W::local_set(&prototype_local),
-            // Inherited methods must be visible while the constructor runs.
-            W::local_get(&new_instance),
-            ..instance_ref_cast.clone(),
-            W::local_get(&prototype_local),
-            W::call("$initialize_instance_prototype"),
+            W::call("$fs_should_defer_receiver_allocation"),
+            W::local_set(&defer_receiver),
+            W::local_get(&defer_receiver),
+            W::I32Eqz,
+            W::r#if(
+                vec![
+                    W::local_get(&constructor),
+                    W::ref_cast(WasmType::r#ref("$Function")),
+                    W::call("$fs_constructor_prototype"),
+                    W::local_set(&prototype_local),
+                    W::call("$create_object"),
+                    W::local_set(&new_instance),
+                    W::local_get(&new_instance),
+                    ..instance_ref_cast.clone(),
+                    W::local_get(&prototype_local),
+                    W::call("$initialize_instance_prototype"),
+                ],
+                Some(vec![
+                    W::ref_null(WasmType::ref_null("$Object")),
+                    W::local_set(&new_instance),
+                ]),
+            ),
             W::local_get(&constructor),
-            W::call("$create_function_metadata"),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::call("$fs_create_constructor_metadata"),
             W::local_set(&metadata),
         ];
 
+        let returned = self
+            .current_function()
+            .add_local("$new_constructor_result", WasmType::Anyref);
         let mut result = vec![
-            W::call("$create_object"),
-            W::local_set(&new_instance),
             ..self.translate_call(
                 new.call(),
                 W::local_get(&new_instance),
@@ -5549,9 +5871,19 @@ impl WasmTranslator {
                 true,
                 None,
             ),
-            W::local_get(&new_instance),
-            ..instance_ref_cast,
-            W::call("$constructor_result"),
+            W::local_set(&returned),
+            W::local_get(&defer_receiver),
+            W::r#if(
+                vec![],
+                Some(vec![
+                    W::local_get(&returned),
+                    W::local_get(&new_instance),
+                    ..instance_ref_cast,
+                    W::call("$constructor_result"),
+                    W::local_set(&returned),
+                ]),
+            ),
+            W::local_get(&returned),
         ];
 
         if !will_use_return {
@@ -5683,16 +6015,14 @@ impl WasmTranslator {
                     .current_function()
                     .add_local("$super_base", WasmType::Anyref);
                 let mut prefix = vec![
+                    ..self.derived_this_access_guard(),
                     W::local_get("$this"),
                     W::local_tee(&receiver),
                 ];
                 match access.field() {
                     PropertyAccessField::Const(symbol) => {
                         let key = self.add_symbol(*symbol);
-                        prefix.extend([
-                            W::call("$get_super"),
-                            W::local_set(&base),
-                        ]);
+                        prefix.extend([W::call("$get_super"), W::local_set(&base)]);
                         (
                             prefix,
                             vec![
