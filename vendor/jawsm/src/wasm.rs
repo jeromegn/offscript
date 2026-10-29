@@ -24406,16 +24406,17 @@ pub fn generate_module() -> WatModule {
             fs_function_constructor = function_constructor;
             function_constructor.properties = create_propertymap();
             function_constructor.builtin = 1;
-            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             let constructor_property: Property = create_property(function_constructor);
             constructor_property.flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE;
             set_property(global_function_prototype, data!("constructor"), constructor_property);
-            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
-            name_property.flags = PROPERTY_CONFIGURABLE;
-            set_property(function_constructor, data!("name"), name_property);
+            // Own-key order is length, name, then prototype, as on every built-in constructor.
             let length_property: Property = create_bare_property(new_number(1 as f64));
             length_property.flags = PROPERTY_CONFIGURABLE;
             set_property(function_constructor, data!("length"), length_property);
+            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
+            name_property.flags = PROPERTY_CONFIGURABLE;
+            set_property(function_constructor, data!("name"), name_property);
+            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             declare_variable(global_scope as Scope, data!("Function"), function_constructor, VARIABLE_VAR);
             let async_function_constructor: Function = fs_named_builtin(
                 new_function(global_scope as Scope, Function_constructor, null),
