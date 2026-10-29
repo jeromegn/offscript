@@ -6,34 +6,19 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-fn rebuild_try_arm(parent: &WatInstruction, arm: &BlockArmType, body: InstructionsList) -> WatInstruction {
-    let WatInstruction::Try { try_block, catches, catch_all } = parent else {
+/// Rewrap the rest of a split try body in its handlers.
+fn rebuild_try_arm(parent: &WatInstruction, body: InstructionsList) -> WatInstruction {
+    let WatInstruction::Try { catches, catch_all, .. } = parent else {
         unreachable!("try arm must retain its parent Try instruction")
     };
-    match arm {
-        BlockArmType::Try => WatInstruction::r#try(
-            body,
-            catches
-                .iter()
-                .map(|(tag, instructions)| (tag.clone(), instructions.borrow().clone()))
-                .collect(),
-            catch_all.as_ref().map(|b| b.borrow().clone()),
-        ),
-        BlockArmType::Catch(tag) => WatInstruction::r#try(
-            try_block.borrow().clone(),
-            catches.iter().map(|(name, instructions)| (
-                name.clone(),
-                if name == tag { body.clone() } else { instructions.borrow().clone() },
-            )).collect(),
-            catch_all.as_ref().map(|b| b.borrow().clone()),
-        ),
-        BlockArmType::CatchAll => WatInstruction::r#try(
-            try_block.borrow().clone(),
-            catches.iter().map(|(name, instructions)| (name.clone(), instructions.borrow().clone())).collect(),
-            Some(body),
-        ),
-        _ => unreachable!("not a try arm"),
-    }
+    WatInstruction::r#try(
+        body,
+        catches
+            .iter()
+            .map(|(tag, instructions)| (tag.clone(), instructions.borrow().clone()))
+            .collect(),
+        catch_all.as_ref().map(|b| b.borrow().clone()),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -656,17 +641,16 @@ impl<'a> InstructionsCursor<'a> {
         self.stack.len()
     }
 
-    /// Active try/catch arms from outermost to innermost. This is useful when a
+    /// Active try arms from outermost to innermost. This is useful when a
     /// continuation is split out of the cursor and must be re-entered at the same
-    /// lexical handler position.
+    /// lexical handler position. A catch arm is not protected by its own try,
+    /// so a continuation that starts inside one is not rewrapped in that try:
+    /// re-entering it would execute the protected body again.
     pub fn active_try_arm_path(&self) -> Vec<BlockArm> {
         self.stack
             .iter()
             .filter_map(|element| element.block_arm.as_ref())
-            .filter(|arm| matches!(
-                arm.arm_type,
-                BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll
-            ))
+            .filter(|arm| matches!(arm.arm_type, BlockArmType::Try))
             .cloned()
             .collect()
     }
@@ -871,8 +855,8 @@ impl<'a> InstructionsCursor<'a> {
 
         if let Some(arm) = self.stack.last().and_then(|element| element.block_arm.as_ref()) {
             if let Some(parent) = &arm.parent_instruction {
-                if matches!(arm.arm_type, BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll) {
-                    return Some(vec![rebuild_try_arm(parent, &arm.arm_type, current_instructions)]);
+                if matches!(arm.arm_type, BlockArmType::Try) {
+                    return Some(vec![rebuild_try_arm(parent, current_instructions)]);
                 }
             }
         }
@@ -903,8 +887,8 @@ impl<'a> InstructionsCursor<'a> {
 
         if let Some(arm) = self.stack.last().and_then(|element| element.block_arm.as_ref()) {
             if let Some(parent) = &arm.parent_instruction {
-                if matches!(arm.arm_type, BlockArmType::Try | BlockArmType::Catch(_) | BlockArmType::CatchAll) {
-                    return Some(vec![rebuild_try_arm(parent, &arm.arm_type, current_instructions)]);
+                if matches!(arm.arm_type, BlockArmType::Try) {
+                    return Some(vec![rebuild_try_arm(parent, current_instructions)]);
                 }
             }
         }
