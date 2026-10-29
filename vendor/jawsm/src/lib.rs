@@ -468,14 +468,30 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
     }
 
     fn visit_for_loop(&mut self, loop_node: &'ast ForLoop) -> ControlFlow<Self::BreakTy> {
-        if matches!(
-            loop_node.init(),
-            Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(initializer))
-                if initializer.declaration().is_using() || initializer.declaration().is_await_using()
-        ) {
-            return ControlFlow::Break(());
-        }
-        if let Some(initializer) = loop_node.init() {
+        // A using declaration in the head owns a resource stack for the whole
+        // loop, in any scope where the declaration itself is supported.
+        if let Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(initializer)) = loop_node.init() {
+            let declaration = initializer.declaration();
+            let malformed = (declaration.is_using() || declaration.is_await_using())
+                && declaration.variable_list().as_ref().iter().any(|variable| {
+                    variable.init().is_none()
+                        || !matches!(variable.binding(), boa_ast::declaration::Binding::Identifier(_))
+                });
+            if malformed || (declaration.is_await_using() && !self.async_scope) {
+                return ControlFlow::Break(());
+            }
+            if declaration.is_using() || declaration.is_await_using() {
+                // The loop owns the declaration; only its initializers can
+                // contain nested declarations.
+                for variable in declaration.variable_list().as_ref() {
+                    if let Some(init) = variable.init() {
+                        init.visit_with(self)?;
+                    }
+                }
+            } else {
+                declaration.visit_with(self)?;
+            }
+        } else if let Some(initializer) = loop_node.init() {
             initializer.visit_with(self)?;
         }
         if let Some(condition) = loop_node.condition() {
@@ -7679,7 +7695,14 @@ impl WasmTranslator {
         let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
         let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
         let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
-        let kind = if declaration.is_const() { VarType::Const } else { VarType::Let };
+        // using and await using declarations are immutable bindings that own
+        // a resource stack for the whole loop.
+        let is_resource = declaration.is_using() || declaration.is_await_using();
+        let async_resources = declaration.is_await_using()
+            && self.async_function_scopes.last().copied().unwrap_or(false);
+        let resource_stack = is_resource
+            .then(|| self.current_function().add_local("$for_head_resources", WasmType::Anyref));
+        let kind = if declaration.is_const() || is_resource { VarType::Const } else { VarType::Let };
         let mut predeclared = vec![];
         let mut offsets = vec![];
         for name in boa_ast::operations::bound_names(declaration) {
@@ -7691,7 +7714,19 @@ impl WasmTranslator {
             ]);
         }
         let mut next_iteration = vec![];
-        if !declaration.is_const() {
+        if let Some(resource_stack) = &resource_stack {
+            predeclared.extend([
+                W::call(if async_resources {
+                    "$fs_async_resource_scope_create"
+                } else {
+                    "$fs_create_disposable_resources"
+                }),
+                W::local_set(resource_stack),
+            ]);
+            self.resource_stack_locals.push(resource_stack.clone());
+            self.resource_stack_async.push(async_resources);
+        }
+        if !declaration.is_const() && !is_resource {
             next_iteration.extend([
                 W::local_get("$scope"), W::local_set(&previous),
                 W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
@@ -7725,6 +7760,10 @@ impl WasmTranslator {
         );
         let body = self.translate_statement(for_loop.body());
         self.end_iteration_body(label_start);
+        if resource_stack.is_some() {
+            self.resource_stack_locals.pop();
+            self.resource_stack_async.pop();
+        }
         let evaluation = vec![
             W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ..predeclared, ..initializer, ..next_iteration.clone(),
@@ -7741,8 +7780,32 @@ impl WasmTranslator {
             W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous),
         ];
         self.annex_b_lexical_scopes.pop();
-        vec![W::local_get("$scope"), W::local_set(&outer),
-            ..finally::lower(self.current_function(), evaluation, cleanup)]
+        let evaluation = if let Some(resource_stack) = resource_stack {
+            // The loop ends, or the head or body completes abruptly: dispose
+            // the head's resources with that completion, then restore scope.
+            finally::lower_with_completion_and_value(
+                self.current_function(),
+                evaluation,
+                |function, kind, value| {
+                    let disposal = if async_resources {
+                        lower_async_resource_scope_disposal(function, &resource_stack, kind, value)
+                    } else {
+                        vec![
+                            W::local_get(&resource_stack),
+                            W::local_get(kind),
+                            W::local_get(value),
+                            W::call("$fs_dispose_resources"),
+                        ]
+                    };
+                    let mut cleanup = cleanup;
+                    cleanup.extend([W::ref_null_any(), W::local_set(&resource_stack)]);
+                    finally::lower(function, disposal, cleanup)
+                },
+            )
+        } else {
+            finally::lower(self.current_function(), evaluation, cleanup)
+        };
+        vec![W::local_get("$scope"), W::local_set(&outer), ..evaluation]
     }
 
     fn translate_for_loop(&mut self, for_loop: &ForLoop) -> InstructionsList {
