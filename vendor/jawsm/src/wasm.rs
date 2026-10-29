@@ -1100,6 +1100,16 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            // Object.prototype.__proto__ is a non-enumerable configurable
+            // accessor (ECMAScript B.2.2.1). Literal `__proto__: value` is
+            // compiled separately and does not reach this property.
+            let proto_getter: Function = fs_named_builtin(new_function(global_scope as Scope, Object_prototype_get_proto, null), data!("get __proto__"), 0);
+            let proto_setter: Function = fs_named_builtin(new_function(global_scope as Scope, Object_prototype_set_proto, null), data!("set __proto__"), 1);
+            set_property(object, data!("__proto__"), Property {
+                value: AccessorMethod { get: proto_getter, set: proto_setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             object.own_prototype = null;
             return object;
         }
@@ -1547,6 +1557,33 @@ pub fn generate_module() -> WatModule {
                 }
                 index += 1;
             }
+        }
+
+        // Object.prototype.__proto__ getter: O = ToObject(this), then
+        // O.[[GetPrototypeOf]](), with the internal null reference exposed as null.
+        fn Object_prototype_get_proto(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            let prototype: anyref = get_own_prototype(target);
+            if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
+            return prototype;
+        }
+
+        // Object.prototype.__proto__ setter: RequireObjectCoercible(this), then
+        // non-object, non-null arguments and primitive receivers are ignored.
+        // A failed [[SetPrototypeOf]] throws a TypeError. Returns undefined.
+        fn Object_prototype_set_proto(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.prototype.__proto__ setter called on null or undefined")));
+            }
+            let prototype: anyref = first_argument_or_null(arguments);
+            if !is_null(prototype) && !is_object(prototype) { return null; }
+            if !is_object(this) { return null; }
+            if !fs_set_prototype_checked(this, prototype) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set prototype")));
+            }
+            return null;
         }
 
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
