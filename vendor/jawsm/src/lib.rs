@@ -1130,26 +1130,111 @@ impl WasmTranslator {
         instructions
     }
 
+    fn is_direct_self_tail_call(call: &Call, name: Sym) -> bool {
+        let mut callee = call.function();
+        while let Expression::Parenthesized(parenthesized) = callee {
+            callee = parenthesized.expression();
+        }
+        matches!(callee, Expression::Identifier(identifier) if identifier.sym() == name)
+    }
+
+    fn contains_tail_self_call(expression: &Expression, name: Sym) -> bool {
+        match expression {
+            Expression::Parenthesized(parenthesized) => {
+                Self::contains_tail_self_call(parenthesized.expression(), name)
+            }
+            Expression::Call(call) => Self::is_direct_self_tail_call(call, name),
+            Expression::Conditional(conditional) => {
+                Self::contains_tail_self_call(conditional.if_true(), name)
+                    || Self::contains_tail_self_call(conditional.if_false(), name)
+            }
+            Expression::Binary(binary) => match binary.op() {
+                BinaryOp::Comma | BinaryOp::Logical(_) => {
+                    Self::contains_tail_self_call(binary.rhs(), name)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Lower a return expression with tail position propagated through the
+    /// expression forms whose evaluation selects a returned value. Every
+    /// non-call path returns the exact expression value, while only a direct
+    /// call to the statically safe named function-expression binding becomes a
+    /// Wasm return_call.
+    fn translate_tail_return_expression(
+        &mut self,
+        expression: &Expression,
+        target: &TailSelfTarget,
+    ) -> InstructionsList {
+        match expression {
+            Expression::Parenthesized(parenthesized) => {
+                self.translate_tail_return_expression(parenthesized.expression(), target)
+            }
+            Expression::Call(call) if Self::is_direct_self_tail_call(call, target.name) => {
+                self.translate_self_tail_call(call, &target.function)
+            }
+            Expression::Conditional(conditional) => {
+                let mut instructions = self.translate_expression(conditional.condition(), true);
+                instructions.extend([W::call("$ToBoolean"), W::I31GetS]);
+                let then_instructions =
+                    self.translate_tail_return_expression(conditional.if_true(), target);
+                let else_instructions =
+                    self.translate_tail_return_expression(conditional.if_false(), target);
+                instructions.push(W::r#if(then_instructions, Some(else_instructions)));
+                instructions
+            }
+            Expression::Binary(binary) => match binary.op() {
+                BinaryOp::Comma => {
+                    let mut instructions = self.translate_expression(binary.lhs(), false);
+                    instructions.extend(
+                        self.translate_tail_return_expression(binary.rhs(), target),
+                    );
+                    instructions
+                }
+                BinaryOp::Logical(logical_op) => {
+                    let lhs = self
+                        .current_function()
+                        .add_local("$tail_return_lhs", WasmType::Anyref);
+                    let condition = match logical_op {
+                        LogicalOp::And => vec![W::call("$cast_ref_to_i32_bool")],
+                        LogicalOp::Or => vec![W::call("$cast_ref_to_i32_bool"), W::I32Eqz],
+                        LogicalOp::Coalesce => vec![W::call("$is_null_or_undefined")],
+                    };
+                    let mut instructions = self.translate_expression(binary.lhs(), true);
+                    instructions.extend([W::local_set(&lhs), W::local_get(&lhs)]);
+                    instructions.extend(condition);
+                    let tail = self.translate_tail_return_expression(binary.rhs(), target);
+                    let short_circuit = vec![W::local_get(&lhs), W::r#return()];
+                    instructions.push(W::r#if(tail, Some(short_circuit)));
+                    instructions
+                }
+                _ => {
+                    let mut instructions = self.translate_expression(expression, true);
+                    instructions.push(W::r#return());
+                    instructions
+                }
+            },
+            _ => {
+                let mut instructions = self.translate_expression(expression, true);
+                instructions.push(W::r#return());
+                instructions
+            }
+        }
+    }
+
     fn translate_return(&mut self, ret: &Return) -> InstructionsList {
         if self.tail_call_barrier_depth == 0 {
             if let (Some(target), Some(context)) = (
                 ret.target(),
-                self.tail_self_targets.last().and_then(|target| target.clone()),
+                self.tail_self_targets.last().and_then(|target| target.as_ref()),
             ) {
-                if self.resource_stack_locals.len() == context.resource_depth {
-                    let mut candidate = target;
-                    while let Expression::Parenthesized(parenthesized) = candidate {
-                        candidate = parenthesized.expression();
-                    }
-                    if let Expression::Call(call) = candidate {
-                        let mut callee = call.function();
-                        while let Expression::Parenthesized(parenthesized) = callee {
-                            callee = parenthesized.expression();
-                        }
-                        if matches!(callee, Expression::Identifier(identifier) if identifier.sym() == context.name) {
-                            return self.translate_self_tail_call(call, &context.function);
-                        }
-                    }
+                if self.resource_stack_locals.len() == context.resource_depth
+                    && Self::contains_tail_self_call(target, context.name)
+                {
+                    let context = context.clone();
+                    return self.translate_tail_return_expression(target, &context);
                 }
             }
         }

@@ -4,8 +4,8 @@ Strict named function expressions can now replace the current Wasm frame for a
 direct self call in return position. The binding must be unshadowed. Calls
 inside active exception handlers, `for...of` bodies or resource scopes retain
 ordinary call behavior so that observable cleanup is preserved. This is a
-limited implementation: mutual recursion, other call targets and several
-expression tail positions still need proper tail-call support.
+limited implementation: mutual recursion and other call targets still need
+proper tail-call support.
 
 The matched pinned tail-call selection covered 34 variants. The baseline had
 30 runtime crashes and four compiler-unsupported variants; the candidate
@@ -17,6 +17,24 @@ candidate, covering 100,000 recursive calls, argument evaluation and fresh
 The fixed 559-variant sample improved from 454 to 456 passes: its two former
 runtime crashes passed, and every other status matched. This sample is a
 regression indicator, not a full-suite conformance percentage.
+
+A subsequent extension propagates tail position through conditional branches,
+the right side of comma expressions, and the selected right side of logical
+and nullish-coalescing expressions. A structural scan leaves ordinary return
+lowering unchanged when there is no supported self-tail call. In the same
+34-variant selection, this raised passes from 17 to 24, with six runtime crashes
+and four compiler-unsupported variants remaining. All seven changed variants
+moved from runtime crash to pass. Five focused runtime tests passed, including
+short-circuit values and side-effect order; the fixed sample remained at
+456/559 with no status changes.
+
+For the extension, three small programs without a newly supported tail
+expression emitted byte-identical Wasm on both revisions. Five small programs
+using the newly supported forms produced 161–199 fewer bytes each, out of
+roughly 1.16 MB per module. An eight-pair ordinary-recursion process probe had
+overlapping time ranges: median 2.295 s before and 2.298 s after. Each process
+included Wasmtime compilation, so this does not isolate guest execution or
+establish a runtime change.
 
 The compiler scans candidate function bodies when selecting the scalar call
 ABI. A function with a direct self tail call keeps the generic ABI, allowing

@@ -52,6 +52,84 @@ fn self_tail_calls_preserve_argument_evaluation_and_strict_receiver() {
 }
 
 #[test]
+fn self_tail_position_flows_through_value_selecting_expressions() {
+    let source = r#"
+      'use strict';
+      function check(value, message) { if (!value) throw new Error(message); }
+      function unselected() { throw new Error('unselected expression branch ran'); }
+
+      var conditionalResult = (function conditional(n) {
+        if (n === 0) return 'conditional-base';
+        return n > 0 ? conditional(n - 1) : unselected();
+      })(100000);
+      check(conditionalResult === 'conditional-base', 'conditional branch is tail-called');
+
+      var commaSteps = 0;
+      var commaResult = (function comma(n) {
+        if (n === 0) return 'comma-base';
+        return (commaSteps += 1, comma(n - 1));
+      })(100000);
+      check(commaResult === 'comma-base' && commaSteps === 100000,
+        'comma evaluates its left side once before tail-calling its right side');
+
+      var andResult = (function and(n) {
+        if (n === 0) return 'and-base';
+        return n > 0 && and(n - 1);
+      })(100000);
+      check(andResult === 'and-base', 'logical and tail-calls only its selected right side');
+
+      var orResult = (function or(n) {
+        if (n === 0) return 'or-base';
+        return n < 0 || or(n - 1);
+      })(100000);
+      check(orResult === 'or-base', 'logical or tail-calls only its selected right side');
+
+      var nullishResult = (function nullish(n) {
+        if (n === 0) return 'nullish-base';
+        return null ?? nullish(n - 1);
+      })(100000);
+      check(nullishResult === 'nullish-base', 'nullish coalescing tail-calls its selected right side');
+
+      check((function () { return true ? 17 : unselected(); })() === 17,
+        'unselected conditional branch is not evaluated');
+      check((function () { return false && unselected(); })() === false,
+        'logical and returns the exact short-circuit value');
+      check((function () { return true || unselected(); })() === true,
+        'logical or returns the exact short-circuit value');
+      check((function () { return 0 ?? unselected(); })() === 0,
+        'nullish coalescing returns the exact non-nullish value');
+
+      var shortCircuit = function shortCircuit(n) {
+        'use strict';
+        if (n === 0) return false && unselected();
+        if (n === 1) return true || unselected();
+        if (n === 2) return 0 ?? unselected();
+        return shortCircuit(n - 1);
+      };
+      check(shortCircuit(0) === false, 'ordinary return keeps logical and short-circuit values');
+      check(shortCircuit(1) === true, 'ordinary return keeps logical or short-circuit values');
+      check(shortCircuit(2) === 0, 'ordinary return keeps nullish short-circuit values');
+      check(shortCircuit(3) === 0, 'tail call still reaches ordinary short-circuit returns');
+
+      var shadowed = (function shadow(n) {
+        'use strict';
+        if (n === 0) return 0;
+        if (n === 1) {
+          let shadow = function () { return 29; };
+          return true ? shadow() : unselected();
+        }
+        return n > 1 ? shadow(n - 1) : unselected();
+      })(2);
+      check(shadowed === 29, 'strict lexical shadowing keeps the inner binding');
+      print('tail position expressions ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "tail position expressions ok\n"
+    );
+}
+
+#[test]
 fn self_tail_calls_keep_exception_and_cleanup_boundaries() {
     let source = r#"
       'use strict';
