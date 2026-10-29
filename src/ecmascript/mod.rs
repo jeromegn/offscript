@@ -31,6 +31,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("json.js"),
     "\n",
+    include_str!("regexp.js"),
+    "\n",
 );
 
 pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()> {
@@ -371,6 +373,57 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "async_resource_call",
             vec![T::Anyref],
             "local.get $a0 call $fs_async_resource_call",
+        ),
+        // RegExp internal slots and the embedded matcher (regexp.js).
+        (
+            "regexp_register",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_regexp_register ref.null any",
+        ),
+        (
+            "regexp_alloc",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_alloc ref.null any",
+        ),
+        (
+            "regexp_initialize",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_initialize ref.null any",
+        ),
+        (
+            "regexp_create",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_regexp_create",
+        ),
+        (
+            "regexp_has_slot",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_record_of ref.is_null i32.eqz call $new_boolean",
+        ),
+        (
+            "regexp_source",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_record_of ref.cast (ref $RegExpRecord) struct.get $RegExpRecord $source",
+        ),
+        (
+            "regexp_flags",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_record_of ref.cast (ref $RegExpRecord) struct.get $RegExpRecord $flags",
+        ),
+        (
+            "regexp_flag_bits",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_record_of ref.cast (ref $RegExpRecord) struct.get $RegExpRecord $bits f64.convert_i32_s call $new_number",
+        ),
+        (
+            "regexp_match_at",
+            vec![T::Anyref, T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_match_at",
+        ),
+        (
+            "regexp_last_end",
+            vec![],
+            "call $fs_regexp_last_end f64.convert_i32_s call $new_number",
         ),
         (
             "async_stack_move",

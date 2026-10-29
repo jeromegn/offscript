@@ -1516,8 +1516,11 @@ impl fmt::Display for WatModule {
             writeln!(f, "  (import \"{}\" \"{}\" {})", module, name, type_str)?;
         }
 
-        // Memories
-        for (label, (size, max_size)) in &self.memories {
+        // Memories. `$memory` stays memory 0, which data segments and
+        // unlabeled memory instructions use; others follow in name order.
+        let mut memories: Vec<_> = self.memories.iter().collect();
+        memories.sort_unstable_by_key(|(label, _)| (label.as_str() != "$memory", label.as_str()));
+        for (label, (size, max_size)) in memories {
             let max_size = if let Some(max_size) = max_size {
                 format!("{max_size}")
             } else {

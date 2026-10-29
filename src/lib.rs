@@ -35,6 +35,7 @@ pub mod native_allocator;
 mod numeric_helpers;
 mod numeric_locals;
 mod quickjs;
+mod regex_engine;
 pub mod repl;
 mod scalar;
 mod scope_storage;
