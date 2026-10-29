@@ -2637,8 +2637,16 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        // Array.prototype.toString: Get(array, "join") and call it when
+        // callable, otherwise fall back to Object.prototype.toString. The
+        // TypedArray prototype shares this function object.
         fn Array_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            return Array_join(scope, this, create_arguments_1(create_string_from_array(",")), meta);
+            let array: anyref = ToObject(this);
+            let join: anyref = get_property_value(array, data!("join"));
+            if ref_test!(join, Function) {
+                return call_function(join as Function, array, create_arguments_0(), null);
+            }
+            return Object_toString(scope, array, create_arguments_0(), meta);
         }
 
         fn TypedArray_toLocaleString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -9473,6 +9481,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("join"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_join, null), data!("join"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("sort"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_sort, null), data!("sort"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("toSorted"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toSorted, null), data!("toSorted"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("toString"), Property { value: get_property_value(global_array_prototype as Object, data!("toString")), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
