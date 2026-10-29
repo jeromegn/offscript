@@ -16,5 +16,6 @@ The focused runtime test also passed on the integrated candidate.
 Compiling the same pinned `builtin.js` request produced 1,183,056 bytes of
 Wasm on both revisions; this single small program does not establish a general
 code-size result. Runtime throughput, RSS and allocation traffic were not
-measured. The fixed 559-variant regression sample has not yet been rerun for
-this change.
+measured. The fixed 559-variant regression sample remained at 454 passes, with
+every status matching the preceding baseline; it is not a full-suite
+conformance percentage.
