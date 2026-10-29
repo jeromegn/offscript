@@ -15,9 +15,9 @@ fn rebuild_try_arm(parent: &WatInstruction, body: InstructionsList) -> WatInstru
         body,
         catches
             .iter()
-            .map(|(tag, instructions)| (tag.clone(), instructions.borrow().clone()))
+            .map(|(tag, instructions)| (tag.clone(), crate::deep_clone_instructions(&instructions.borrow())))
             .collect(),
-        catch_all.as_ref().map(|b| b.borrow().clone()),
+        catch_all.as_ref().map(|b| crate::deep_clone_instructions(&b.borrow())),
     )
 }
 
@@ -904,7 +904,9 @@ impl<'a> InstructionsCursor<'a> {
             return None;
         }
 
-        Some(instructions[start..=end].iter().cloned().collect())
+        // The fetched code stays in place too, so the copy must not share
+        // nested blocks that a later split of either copy rewrites.
+        Some(crate::deep_clone_instructions(&instructions[start..=end]))
     }
 
     pub fn replace_range(
