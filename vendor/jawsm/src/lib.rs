@@ -7089,7 +7089,12 @@ impl WasmTranslator {
         expression: &Expression,
         name: &str,
     ) -> InstructionsList {
-        if !Self::is_anonymous_function_definition(expression) {
+        // Boa's cover grammar names an arrow in an array-pattern default when
+        // the pattern is parsed, so such an arrow is not "anonymous" to the
+        // AST but still needs the runtime name set here.
+        if !Self::is_anonymous_function_definition(expression)
+            && !Self::is_parse_named_arrow(expression)
+        {
             return self.translate_expression(expression, true);
         }
         let mut definition = expression;
@@ -7118,6 +7123,20 @@ impl WasmTranslator {
             W::call("$fs_set_function_name"),
         ]);
         result
+    }
+
+    // A declared function's closure is created without a name; its name is the
+    // binding identifier (ECMAScript InstantiateFunctionObject).
+    fn with_declared_function_name(&mut self, mut creation: InstructionsList, name: &Identifier) -> InstructionsList {
+        let text = self.interner.resolve_expect(name.sym()).to_string();
+        let (offset, length) = self.insert_data_string(&text);
+        creation.extend([
+            W::i32_const(offset),
+            W::i32_const(length),
+            W::call("$new_static_string"),
+            W::call("$fs_set_function_name"),
+        ]);
+        creation
     }
 
     fn translate_named_evaluation_with_key(
@@ -7184,6 +7203,19 @@ impl WasmTranslator {
                 Self::is_class_expression(parenthesized.expression())
             }
             Expression::ClassExpression(_) => true,
+            _ => false,
+        }
+    }
+
+    // An arrow can only carry a name that the parser assigned by naming (it
+    // has no binding identifier of its own).
+    fn is_parse_named_arrow(expression: &Expression) -> bool {
+        match expression {
+            Expression::Parenthesized(parenthesized) => {
+                Self::is_parse_named_arrow(parenthesized.expression())
+            }
+            Expression::ArrowFunction(function) => function.name().is_some(),
+            Expression::AsyncArrowFunction(function) => function.name().is_some(),
             _ => false,
         }
     }
@@ -7411,12 +7443,13 @@ impl WasmTranslator {
         // );
         match declaration {
             Declaration::FunctionDeclaration(decl) => {
-                let mut declaration = self.translate_function_generic(
+                let declaration = self.translate_function_generic(
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
                     false,
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &decl.name());
                 // function declaration still needs to be added to the scope if function has a name
                 // TODO: declared functions need to be hoisted
                 let offset = self.add_identifier(&decl.name());
@@ -7430,11 +7463,12 @@ impl WasmTranslator {
             }
             Declaration::Lexical(v) => self.translate_lexical(v),
             Declaration::GeneratorDeclaration(generator) => {
-                let mut declaration = self.translate_generator_function(
+                let declaration = self.translate_generator_function(
                     Some(generator.name()),
                     generator.parameters(),
                     generator.body(),
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
@@ -7445,12 +7479,13 @@ impl WasmTranslator {
                 result
             }
             Declaration::AsyncFunctionDeclaration(decl) => {
-                let mut declaration = self.translate_async_function(
+                let declaration = self.translate_async_function(
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
                     true,
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &decl.name());
                 let offset = self.add_identifier(&decl.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
@@ -7461,11 +7496,12 @@ impl WasmTranslator {
                 result
             }
             Declaration::AsyncGeneratorDeclaration(generator) => {
-                let mut declaration = self.translate_async_generator_function(
+                let declaration = self.translate_async_generator_function(
                     Some(generator.name()),
                     generator.parameters(),
                     generator.body(),
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
