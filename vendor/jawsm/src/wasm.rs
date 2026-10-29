@@ -17270,7 +17270,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
 
-            throw!(JSException, create_string_from_array("could not set property by symbol"));
+            // A primitive receiver (such as a Symbol) cannot hold the property:
+            // sloppy assignment is ignored and strict assignment is a TypeError.
+            fs_assignment_rejected();
         }
 
         fn set_property_value_str(target: anyref, name: anyref, value: anyref) {
@@ -17893,8 +17895,11 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            // TODO: do we have to throw an error here? It looks like it just silently ignores on
-            // primitives
+            // A primitive receiver cannot hold the property. The key converts
+            // first, as the wrapper's [[Set]] would require; sloppy assignment
+            // is then ignored and strict assignment throws a TypeError.
+            let converted_key: anyref = ToPropertyKey(prop_name);
+            fs_assignment_rejected();
         }
 
         fn set_array_element(target: anyref, index: i32, value: anyref) {
@@ -18248,6 +18253,14 @@ pub fn generate_module() -> WatModule {
                 let inherited_value: anyref = (inherited as Property).value;
                 if ref_test!(inherited_value, AccessorMethod) {
                     let setter: Nullable<Function> = (inherited_value as AccessorMethod).set;
+        // String, Number, Boolean, Symbol and BigInt primitives are receivers
+        // that cannot gain own properties.
+        fn fs_is_primitive_receiver(target: anyref) -> i32 {
+            if is_boolean(target) != 0 { return 1; }
+            if ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) || ref_test!(target, Symbol) || ref_test!(target, BigInt) { return 1; }
+            return 0;
+        }
+
                     if !ref_test!(setter, null) {
                         call_function(setter as Function, target, create_arguments_1(value), null);
                     } else { fs_assignment_rejected(); }
@@ -18289,6 +18302,11 @@ pub fn generate_module() -> WatModule {
             let value_property: Property;
             if ref_test!(property, null) {
                 fs_set_named_after_own_miss(target, name, value, null);
+            // Primitive receivers have no own properties to create.
+            if fs_is_primitive_receiver(target) != 0 {
+                fs_assignment_rejected();
+                return;
+            }
                 return;
             } else {
                 value_property = property as Property;
@@ -18314,7 +18332,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
 
-            throw!(JSException, 101 as i31ref);
+            // A primitive receiver cannot hold the property: sloppy assignment is
+            // ignored and strict assignment throws a TypeError.
+            fs_assignment_rejected();
         }
 
         fn are_strings_eq(first: String, second: String) -> i32 {
@@ -19970,6 +19990,8 @@ pub fn generate_module() -> WatModule {
         }
 
         fn compare_string_and_static_string(str: String, static_str: StaticString) -> i32 {
+        // Compares str[start..=end] with the static string. The range is
+        // inclusive, so its length is end - start + 1.
             let char_array: I32Array;
             let len: i32;
             let offset: i32;
@@ -19990,8 +20012,6 @@ pub fn generate_module() -> WatModule {
 
             return 1;
         }
-        // Compares str[start..=end] with the static string. The range is
-        // inclusive, so its length is end - start + 1.
 
         fn is_a_string(arg: anyref) -> i32 {
             return ref_test!(arg, String) || ref_test!(arg, StaticString);
@@ -21502,6 +21522,8 @@ pub fn generate_module() -> WatModule {
             uri_error_constructor.own_prototype = error_constructor;
             aggregate_error_constructor.own_prototype = error_constructor;
             suppressed_error_constructor.own_prototype = error_constructor;
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
@@ -21522,8 +21544,10 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
-            // BigInt is a constructor object; BigInt_constructor rejects `new`.
-            bigint_constructor.builtin = bigint_constructor.builtin & -3;
+            range_error_constructor.own_prototype = error_constructor;
+            syntax_error_constructor.own_prototype = error_constructor;
+            reference_error_constructor.own_prototype = error_constructor;
+            type_error_constructor.own_prototype = error_constructor;
             set_property(reflect, data!("getPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getPrototypeOf, null), data!("getPrototypeOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -21531,6 +21555,12 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
+            // Symbol.toStringTag exists only after the known symbols are created.
+            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Math"), 4),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
@@ -21544,10 +21574,6 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
-            range_error_constructor.own_prototype = error_constructor;
-            syntax_error_constructor.own_prototype = error_constructor;
-            reference_error_constructor.own_prototype = error_constructor;
-            type_error_constructor.own_prototype = error_constructor;
             set_property(reflect, data!("deleteProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_deleteProperty, null), data!("deleteProperty"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -21555,12 +21581,6 @@ pub fn generate_module() -> WatModule {
             set_property(reflect, data!("preventExtensions"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
-            // Symbol.toStringTag exists only after the known symbols are created.
-            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
-                value: new_static_string(data!("Math"), 4),
-                flags: PROPERTY_CONFIGURABLE,
-                key: 0,
-            });
             });
             set_property(reflect, data!("isExtensible"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_isExtensible, null), data!("isExtensible"), 1),
