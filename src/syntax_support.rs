@@ -447,6 +447,38 @@ mod tests {
     use boa_interner::Interner;
     use boa_parser::{Parser, Source};
 
+    fn parses(source: &str) -> bool {
+        Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::default(), &mut Interner::default())
+            .is_ok()
+    }
+
+    #[test]
+    fn hashbang_comment_only_at_start_of_source() {
+        assert!(parses("#!Comment Here\nvar x;"));
+        assert!(!parses(" #!Comment Here\nvar x;"));
+        assert!(!parses("\n#!Comment Here\nvar x;"));
+        assert!(!parses("/* c */ #!Comment Here\nvar x;"));
+    }
+
+    #[test]
+    fn rest_property_cannot_be_followed_by_a_comma_in_a_pattern() {
+        assert!(!parses("var rest; 0, {...rest,} = {};"));
+        assert!(!parses("var rest; for ({...rest,} in [{}]) ;"));
+        assert!(!parses("var rest; for ({...rest,} of [{}]) ;"));
+        // Valid in an object literal, and only the final comma matters.
+        assert!(parses("var rest; ({...rest,});"));
+        assert!(parses("var a, b; ({...a, b,});"));
+        assert!(parses("var a, b; ({b, ...a} = {});"));
+    }
+
+    #[test]
+    fn for_of_using_declaration_conflicts_with_var_in_body() {
+        assert!(!parses("function f() { for (using x of []) { var x; } }"));
+        assert!(!parses("async function f() { for (await using x of []) { var x; } }"));
+        assert!(parses("function f() { for (using x of []) { let y; } }"));
+    }
+
     #[test]
     fn nested_class_method_does_not_inherit_constructor_this_state() {
         let source = "class Base {} class Outer extends Base { constructor() { class Inner { method() { delete super.value; } } } }";

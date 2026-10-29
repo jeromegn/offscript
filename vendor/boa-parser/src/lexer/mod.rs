@@ -189,6 +189,11 @@ impl<R> Lexer<R> {
 
         while self.cursor.peek_char()?.map_or(false, is_whitespace) {
             let _next = self.cursor.next_char();
+            // A hashbang comment is only valid at the very start of the
+            // source, so leading whitespace ends that possibility.
+            if self.goal_symbol == InputElement::HashbangOrRegExp {
+                self.goal_symbol = InputElement::RegExp;
+            }
         }
 
         // -->

@@ -84,6 +84,7 @@ where
 
         let mut has_proto = false;
         let mut duplicate_proto_position = None;
+        let mut spread_trailing_comma = false;
 
         loop {
             if cursor.next_if(Punctuator::CloseBlock, interner)?.is_some() {
@@ -107,6 +108,7 @@ where
             }
 
             elements.push(property);
+            spread_trailing_comma = false;
 
             if cursor.next_if(Punctuator::CloseBlock, interner)?.is_some() {
                 break;
@@ -121,6 +123,10 @@ where
                     "object literal",
                 ));
             }
+            spread_trailing_comma = matches!(
+                elements.last(),
+                Some(PropertyDefinitionNode::SpreadObject(_))
+            );
         }
 
         if let Some(position) = duplicate_proto_position {
@@ -136,7 +142,12 @@ where
             }
         }
 
-        Ok(literal::ObjectLiteral::from(elements))
+        let literal = literal::ObjectLiteral::from(elements);
+        Ok(if spread_trailing_comma {
+            literal.with_spread_trailing_comma()
+        } else {
+            literal
+        })
     }
 }
 
