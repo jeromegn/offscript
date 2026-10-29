@@ -402,12 +402,19 @@ pub fn generate_module() -> WatModule {
         // Arguments keep a private snapshot of the call buffer until an
         // operation needs ordinary descriptors. The wrapper remains the same
         // JS object before and after materialization, including in getters.
+        struct MappedArguments {
+            scope: mut Nullable<Scope>,
+            slots: mut Nullable<I32Array>,
+            live_count: mut i32,
+        }
+
         struct ArgumentsObject {
             values: mut Nullable<JSArgs>,
             properties: mut Nullable<PropertyMap>,
             own_prototype: mut anyref,
             callee: anyref,
             unmapped: i32,
+            mapping: mut Nullable<MappedArguments>,
         }
 
         struct GlobalThis {
@@ -4760,7 +4767,22 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if ref_test!(key, Symbol) { set_property_sym(target, key as Symbol, property); }
-            else { set_property_str(target, key, property); }
+            else {
+                if ref_test!(target, ArgumentsObject) {
+                    let args: ArgumentsObject = target as ArgumentsObject;
+                    let key_string: String = key as String;
+                    let key_offset: i32 = get_data_offset_str(key_string.data);
+                    if key_offset == 0 { current_string_lookup = key_string; }
+                    let args_mapping_index: i32 = fs_arguments_index_from_name(args, key_offset);
+                    if args_mapping_index >= 0 {
+                        if !is_accessor && has_value { fs_arguments_sync_mapped_index(args, args_mapping_index, value); }
+                        if is_accessor || (has_writable && !writable) {
+                            fs_arguments_unmap_index(args, args_mapping_index);
+                        }
+                    }
+                }
+                set_property_str(target, key, property);
+            }
             return 1;
         }
 
@@ -5623,6 +5645,17 @@ pub fn generate_module() -> WatModule {
                     let requested: i32 = fs_array_checked_length(value);
                     if (array.length_writable & 1) == 0 { return requested == array.length; }
                     return fs_array_resize(array, requested);
+                }
+                if ref_test!(receiver, ArgumentsObject) && !symbol {
+                    let args: ArgumentsObject = receiver as ArgumentsObject;
+                    let key_string: String = key as String;
+                    let key_offset: i32 = get_data_offset_str(key_string.data);
+                    if key_offset == 0 { current_string_lookup = key_string; }
+                    let mapped_index: i32 = fs_arguments_index_from_name(args, key_offset);
+                    if mapped_index >= 0 {
+                        fs_arguments_sync_mapped_index(args, mapped_index, value);
+                        return 1;
+                    }
                 }
                 prop.value = value;
                 if ref_test!(receiver, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
@@ -15104,7 +15137,150 @@ pub fn generate_module() -> WatModule {
                 own_prototype: global_object_prototype,
                 callee: callee,
                 unmapped: unmapped,
+                mapping: null,
             };
+        }
+
+        // Sloppy simple parameter lists have a mapped arguments object. Keep
+        // the index table no larger than the formal list; excess actual
+        // arguments are never mapped. -1 means a duplicate-name position is
+        // intentionally unmapped.
+        fn fs_init_mapped_arguments(scope: Scope, formal_count: i32) {
+            let slot: i32 = variablemap_get(scope, data!("arguments"));
+            if slot < 0 { return; }
+            let args_value: anyref = fs_scope_read(scope, slot);
+            if !ref_test!(args_value, ArgumentsObject) { return; }
+            let args: ArgumentsObject = args_value as ArgumentsObject;
+            let values: JSArgs = args.values as JSArgs;
+            let count: i32 = len!(values);
+            if count > formal_count { count = formal_count; }
+            if count > 0 {
+                args.mapping = MappedArguments {
+                    scope: scope,
+                    slots: [-1; count],
+                    live_count: 0,
+                };
+            }
+        }
+
+        fn fs_map_argument(scope: Scope, index: i32, name: i32) {
+            let slot: i32 = variablemap_get(scope, data!("arguments"));
+            if slot < 0 { return; }
+            let args_value: anyref = fs_scope_read(scope, slot);
+            if !ref_test!(args_value, ArgumentsObject) { return; }
+            let args: ArgumentsObject = args_value as ArgumentsObject;
+            if ref_test!(args.mapping, null) { return; }
+            let mapping: MappedArguments = args.mapping as MappedArguments;
+            let mapped: I32Array = mapping.slots as I32Array;
+            if index < 0 || index >= len!(mapped) { return; }
+            let parameter_slot: i32 = variablemap_get(scope, name);
+            if parameter_slot < 0 { return; }
+            if mapped[index] < 0 { mapping.live_count = mapping.live_count + 1; }
+            mapped[index] = parameter_slot;
+        }
+
+        fn fs_finish_mapped_arguments(scope: Scope) {
+            let slot: i32 = variablemap_get(scope, data!("arguments"));
+            if slot < 0 { return; }
+            let args_value: anyref = fs_scope_read(scope, slot);
+            if !ref_test!(args_value, ArgumentsObject) { return; }
+            let args: ArgumentsObject = args_value as ArgumentsObject;
+            if ref_test!(args.mapping, null) { return; }
+            let mapping: MappedArguments = args.mapping as MappedArguments;
+            if mapping.live_count == 0 { args.mapping = null; }
+        }
+
+        fn fs_arguments_mapped_slot(args: ArgumentsObject, index: i32) -> i32 {
+            if ref_test!(args.mapping, null) { return -1; }
+            let mapped: I32Array = (args.mapping as MappedArguments).slots as I32Array;
+            if index < 0 || index >= len!(mapped) { return -1; }
+            return mapped[index];
+        }
+
+        fn fs_arguments_index_value(args: ArgumentsObject, index: i32) -> anyref {
+            let slot: i32 = fs_arguments_mapped_slot(args, index);
+            if slot >= 0 {
+                if !ref_test!(args.mapping, null) {
+                    let mapping: MappedArguments = args.mapping as MappedArguments;
+                    if !ref_test!(mapping.scope, null) {
+                        return fs_scope_read(mapping.scope as Scope, slot);
+                    }
+                }
+            }
+            let values: JSArgs = args.values as JSArgs;
+            if index >= 0 && index < len!(values) { return values[index]; }
+            return null;
+        }
+
+        fn fs_arguments_index_from_name(args: ArgumentsObject, name: i32) -> i32 {
+            if ref_test!(args.mapping, null) { return -1; }
+            let text: Nullable<String> = null;
+            if name == 0 { text = current_string_lookup; }
+            else { text = offset_to_string(name); }
+            if !ref_test!(text, null) {
+                let index: i64 = fs_array_index_key(text as String);
+                let mapped: I32Array = (args.mapping as MappedArguments).slots as I32Array;
+                if index >= 0 && index < len!(mapped) as i64
+                    && fs_arguments_mapped_slot(args, index as i32) >= 0
+                { return index as i32; }
+            }
+            return -1;
+        }
+
+        fn fs_arguments_sync_mapped_index(args: ArgumentsObject, index: i32, value: anyref) {
+            let slot: i32 = fs_arguments_mapped_slot(args, index);
+            if slot < 0 || ref_test!(args.mapping, null) { return; }
+            let mapping: MappedArguments = args.mapping as MappedArguments;
+            if ref_test!(mapping.scope, null) { return; }
+            fs_scope_write(mapping.scope as Scope, slot, value);
+            if !ref_test!(args.values, null) {
+                let values: JSArgs = args.values as JSArgs;
+                values[index] = value;
+            }
+            if !ref_test!(args.properties, null) {
+                let name: i32 = data!("0");
+                if index != 0 {
+                    let text: String = NumberToString(new_number(index as f64), 10);
+                    name = get_data_offset_str(text.data);
+                    if name == 0 { current_string_lookup = text; }
+                }
+                let property: Nullable<Property> = propertymap_get(args.properties as PropertyMap, name);
+                if !ref_test!(property, null) && !ref_test!((property as Property).value, AccessorMethod) {
+                    (property as Property).value = value;
+                }
+            }
+        }
+
+        fn fs_arguments_unmap_index(args: ArgumentsObject, index: i32) {
+            let slot: i32 = fs_arguments_mapped_slot(args, index);
+            if slot < 0 || ref_test!(args.mapping, null) { return; }
+            let mapping: MappedArguments = args.mapping as MappedArguments;
+            if ref_test!(mapping.scope, null) { return; }
+            let value: anyref = fs_scope_read(mapping.scope as Scope, slot);
+            if !ref_test!(args.values, null) {
+                let values: JSArgs = args.values as JSArgs;
+                values[index] = value;
+            }
+            if !ref_test!(args.properties, null) {
+                let name: i32 = data!("0");
+                if index != 0 {
+                    let text: String = NumberToString(new_number(index as f64), 10);
+                    name = get_data_offset_str(text.data);
+                    if name == 0 { current_string_lookup = text; }
+                }
+                let property: Nullable<Property> = propertymap_get(args.properties as PropertyMap, name);
+                if !ref_test!(property, null) && !ref_test!((property as Property).value, AccessorMethod) {
+                    (property as Property).value = value;
+                }
+            }
+            let mapped: I32Array = mapping.slots as I32Array;
+            mapped[index] = -1;
+            mapping.live_count = mapping.live_count - 1;
+            if mapping.live_count == 0 {
+                mapping.scope = null;
+                mapping.slots = null;
+                args.mapping = null;
+            }
         }
 
         fn fs_throw_type_error(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -15132,7 +15308,7 @@ pub fn generate_module() -> WatModule {
                     if name == 0 { current_string_lookup = text; }
                 }
                 // Initial own data properties must not invoke prototype setters.
-                propertymap_set(map, name, create_property(values[i]));
+                propertymap_set(map, name, create_property(fs_arguments_index_value(object, i)));
                 i += 1;
             }
             propertymap_set(map, data!("length"), Property {
@@ -17161,6 +17337,26 @@ pub fn generate_module() -> WatModule {
                 };
             }
 
+            // A mapped arguments index reads its parameter binding even after
+            // the ordinary property map has been materialized. Descriptor
+            // flags still come from that map when present.
+            if ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                let args_mapping_index: i32 = fs_arguments_index_from_name(args, name);
+                if args_mapping_index >= 0 {
+                    let flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
+                    if !ref_test!(args.properties, null) {
+                        let stored: Nullable<Property> = propertymap_get(args.properties as PropertyMap, name);
+                        if !ref_test!(stored, null) { flags = (stored as Property).flags; }
+                    }
+                    return Property {
+                        value: fs_arguments_index_value(args, args_mapping_index),
+                        flags: flags,
+                        key: 0,
+                    };
+                }
+            }
+
             let properties: Nullable<PropertyMap> = get_propertymap(target);
             if !ref_test!(properties, null) {
                 result = propertymap_get(properties as PropertyMap, name);
@@ -17445,7 +17641,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(args.properties, null) {
                     let values: JSArgs = args.values as JSArgs;
                     if index >= 0.0 && index < len!(values) as f64 && index == floor!(index) {
-                        return values[index as i32];
+                        return fs_arguments_index_value(args, index as i32);
                     }
                 }
             }
@@ -17493,7 +17689,7 @@ pub fn generate_module() -> WatModule {
                 if ref_test!(args.properties, null) {
                     let values: JSArgs = args.values as JSArgs;
                     if args_index >= 0.0 && args_index < len!(values) as f64 && args_index == floor!(args_index) {
-                        return values[args_index as i32];
+                        return fs_arguments_index_value(args, args_index as i32);
                     }
                 }
             }
@@ -17793,6 +17989,9 @@ pub fn generate_module() -> WatModule {
                 object = target as Object;
                 propertymap_delete(object.properties, name);
             } else if ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                let args_mapping_index: i32 = fs_arguments_index_from_name(args, name);
+                if args_mapping_index >= 0 { fs_arguments_unmap_index(args, args_mapping_index); }
                 propertymap_delete(fs_arguments_properties(target as ArgumentsObject), name);
             } else if ref_test!(target, Function) {
                 function = target as Function;
@@ -18037,6 +18236,14 @@ pub fn generate_module() -> WatModule {
                     } else { fs_assignment_rejected(); }
                 } else {
                     if value_property.flags & PROPERTY_WRITABLE == 0 { fs_assignment_rejected(); return; }
+                    if ref_test!(target, ArgumentsObject) {
+                        let args: ArgumentsObject = target as ArgumentsObject;
+                        let args_mapping_index: i32 = fs_arguments_index_from_name(args, name);
+                        if args_mapping_index >= 0 {
+                            fs_arguments_sync_mapped_index(args, args_mapping_index, value);
+                            return;
+                        }
+                    }
                     value_property.value = value;
                 }
                 return;

@@ -44,6 +44,33 @@ use tarnik_ast::{
 use utf16string::{LittleEndian, WString};
 use velcro::vec;
 
+// Direct eval can resolve the caller's implicit `arguments` binding. Keep
+// this scan deliberately conservative: unlike ContainsDirectEval, which
+// omits class and object method names because they are outside method bodies,
+// a computed method name is evaluated in the enclosing function's scope.
+// Seeing any `eval` identifier is a safe false positive (including shadowed
+// names and nested ordinary functions) and avoids missing dynamic reads in
+// those computed names.
+#[doc(hidden)]
+pub fn contains_eval_identifier_for_arguments_mapping<N: VisitWith>(node: &N) -> bool {
+    #[derive(Debug, Clone, Copy)]
+    struct ContainsEvalIdentifier;
+
+    impl<'ast> Visitor<'ast> for ContainsEvalIdentifier {
+        type BreakTy = ();
+
+        fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<Self::BreakTy> {
+            if node.sym() == Sym::EVAL {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+
+    node.visit_with(&mut ContainsEvalIdentifier).is_break()
+}
+
 fn expand_derived_field_markers(instructions: &mut InstructionsList, initialization: &[W]) {
     let mut index = 0;
     while index < instructions.len() {
@@ -2701,6 +2728,58 @@ impl WasmTranslator {
                 Some(VarType::Param),
             );
             self.current_function().add_instructions(instructions);
+        }
+
+        // Only sloppy functions with a simple parameter list have mapped
+        // arguments indices. Visit formals right-to-left so duplicate names
+        // leave the map attached to the last occurrence, as required by
+        // CreateMappedArgumentsObject. The runtime helper skips indices that
+        // have no corresponding actual argument.
+        // Mapping is observable only if the implicit arguments binding can
+        // escape into the body. Creating the alias table for every ordinary
+        // call made even functions which never mention `arguments` pay for
+        // one GC allocation and a pass over their parameters. Scan using the
+        // spec's ContainsArguments operation: it stops at nested non-arrow
+        // functions but follows arrows which close over this binding. Direct
+        // eval can also resolve the binding dynamically, so conservatively
+        // retain mapping for that case.
+        let mapping_eligible = own_arguments
+            && strict == 0
+            && params.is_simple()
+            && !params.as_ref().is_empty()
+            && !params.has_arguments()
+            && !body_shadows_arguments;
+        let needs_mapped_arguments = mapping_eligible
+            && (boa_ast::operations::contains_arguments(body)
+                || contains_eval_identifier_for_arguments_mapping(body));
+        if needs_mapped_arguments {
+            use boa_ast::declaration::Binding;
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"),
+                W::i32_const(i32::try_from(params.as_ref().len()).expect("too many parameters")),
+                W::call("$fs_init_mapped_arguments"),
+            ]);
+            let mut mapped_names = HashSet::new();
+            for (index, parameter) in params.as_ref().iter().enumerate().rev() {
+                if let Binding::Identifier(identifier) = parameter.variable().binding() {
+                    if mapped_names.insert(identifier.sym()) {
+                        let name = self.add_identifier(identifier);
+                        self.current_function().add_instructions(vec![
+                            W::local_get("$scope"), W::i32_const(index as i32),
+                            W::i32_const(name), W::call("$fs_map_argument"),
+                        ]);
+                    }
+                }
+            }
+            // A unique simple parameter list always maps index 0 whenever
+            // there is an actual argument. Finalization is only needed when
+            // duplicate names can leave a nonempty actual list with no live
+            // mapped index (for example, f(a, a) called with one argument).
+            if mapped_names.len() < params.as_ref().len() {
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::call("$fs_finish_mapped_arguments"),
+                ]);
+            }
         }
 
         if separate_body_environment {

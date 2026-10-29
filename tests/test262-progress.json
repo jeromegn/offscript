@@ -24167,6 +24167,103 @@
         "unsupported-compiler": 47
       },
       "files_all_variants_pass": 244
+    },
+    {
+      "id": "0730ed384a01c92e3a23a68bb90d5ebb80e32f960bfcb28b8e5673bc7ee7adbb",
+      "label": "Mapped arguments baseline",
+      "reference_only": false,
+      "source_revision": "c135394e51ed2a88ed11663185f87ac8e452778b",
+      "recorded_utc": "2026-10-29T12:19:37.234287+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "69bdb80f6926882bc461ff45e8eb67200110b34dd8c9215a79aeea0ae8a36172",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-mapped-arguments-lazy-c135394-retention-matched-baseline",
+      "binary_sha256": "a2b90880fe984d23295a15818ce31d4cbaf6af0f8f167bd89bc8df6318c154f2",
+      "result_integrity": "sha256",
+      "files": 111,
+      "variants": 174,
+      "statuses": {
+        "pass": 149,
+        "runtime-failure": 22,
+        "unsupported-compiler": 3
+      },
+      "positive": {
+        "pass": 143,
+        "runtime-failure": 22,
+        "unsupported-compiler": 3
+      },
+      "files_all_variants_pass": 87
+    },
+    {
+      "id": "fbc4bf281d54756422eedb798d844c9273699f7295935df29e801b98a7b6fdac",
+      "label": "Mapped arguments",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T12:19:37.274083+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "69bdb80f6926882bc461ff45e8eb67200110b34dd8c9215a79aeea0ae8a36172",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-mapped-arguments-lazy-c135394-retention-matched-candidate",
+      "binary_sha256": "a2df0c2689cd9660bcbc08abc400164b49b3601d69d3ac71c717af029f03334d",
+      "result_integrity": "sha256",
+      "files": 111,
+      "variants": 174,
+      "statuses": {
+        "pass": 170,
+        "runtime-failure": 1,
+        "unsupported-compiler": 3
+      },
+      "positive": {
+        "pass": 164,
+        "runtime-failure": 1,
+        "unsupported-compiler": 3
+      },
+      "files_all_variants_pass": 108
+    },
+    {
+      "id": "f0a3c69c64c78feb2c63188220b777a47bb8c8e37c2febd1f70f84e3ebc8483c",
+      "label": "Mapped arguments sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T12:19:37.310789+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-mapped-arguments-lazy-c135394-retention-fixed559-candidate",
+      "binary_sha256": "a2df0c2689cd9660bcbc08abc400164b49b3601d69d3ac71c717af029f03334d",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 48,
+        "syntax-rejected": 2,
+        "pass": 462,
+        "runtime-failure": 28
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 299,
+        "runtime-failure": 28,
+        "syntax-rejected": 2,
+        "unsupported-compiler": 47
+      },
+      "files_all_variants_pass": 244
     }
   ]
 }
