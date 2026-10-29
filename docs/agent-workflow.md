@@ -41,9 +41,13 @@ scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
 `agent-cargo.sh` always builds the `test262` profile with the
 `test262-cache` feature, incrementally, with `--locked --offline`, in
 `<worktree>/target`. It refuses `cargo test` without a selected target unless
-`FERROSCRIPT_AGENT_ALL_TESTS=1` is set. A build slot is held until Cargo
-exits, including while `cargo run` runs the program, so run
-`target/test262/ferroscript` directly. The `test262` profile is optimized
+`FERROSCRIPT_AGENT_ALL_TESTS=1` is set. `test` builds the test binaries with
+`--no-run` under a build slot, then runs them from the worktree root under a
+test slot. Each binary runs in its own scope with the test memory limit and,
+by default, four test threads: every test compiles a complete module with
+Wasmtime, so one thread per CPU exhausted a 4 GiB limit. Other commands hold
+their build slot until Cargo exits, including while `cargo run` runs the
+program, so run `target/test262/ferroscript` directly. The `test262` profile is optimized
 because Ferro's compiler and Wasmtime run for every test; its build cost is
 almost entirely the unoptimized JAWSM runtime crate (below).
 
@@ -63,7 +67,9 @@ arguments override the defaults, so `--batch-size 1` isolates a case.
 | `CARGO_BUILD_JOBS` | 4 | rustc jobs within a build |
 | `FERROSCRIPT_AGENT_TEST_SLOTS` | 3 | concurrent Test262 runs on the host |
 | `FERROSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
-| `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each run's scope |
+| `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each Test262 run or test binary |
+| `RUST_TEST_THREADS` | 4 | test threads within one test binary |
+| `FERROSCRIPT_AGENT_CPUS` | `0,1,4-17,20-31` | CPUs for agent builds and tests; the gate uses 2, 3 |
 | `FERROSCRIPT_AGENT_TEST_OPTIMIZED` | unset | compile tests with the default optimization passes |
 | `FERROSCRIPT_JS_VARIANTS` | `unoptimized` | `js_regressions` configurations, e.g. `default,unoptimized` |
 
@@ -88,6 +94,44 @@ which the runner would report as crashes.
   Feature notes belong in the branch's own `docs/` file. After merging, the
   integrator updates the campaign ledger and renders the chart with
   `scripts/test262-progress.py chart --output docs/test262-progress.svg`.
+- The same check protects the code that judges a branch: the Test262 runner,
+  pin, bootstrap and grouping, the structured adapter (`src/conformance.rs`),
+  the performance gate and its Zoo sources, and the agent and merge scripts.
+
+## Merge queue
+
+`scripts/merge-queue.py merge BRANCH [--path P ...]` merges one branch into
+`test262/trunk` in the trunk worktree (`$FERROSCRIPT_AGENT_ROOT/trunk`),
+holding a host-wide lock. It undoes the merge unless all of these pass:
+
+1. no protected path changed, and the CLI builds;
+2. `js_regressions` in both compiler configurations, plus any `tests/*.rs`
+   binary the branch changed;
+3. the stratified Test262 sample and the `--path` selections, compiled in the
+   shipping configuration: no variant that passes in the recorded trunk
+   statuses (`trunk-status.json`) may stop passing;
+4. `scripts/perf-gate.py`, comparing the merged CLI with the trunk's CLI from
+   before the merge, measured alternately in the same run; retried once.
+   `--size-budget` and `--compile-budget` record an explicit approval for a
+   feature that legitimately grows the runtime.
+
+After a merge, the gated statuses advance, the golden target is rebuilt at
+the new trunk, and `merges.jsonl` records the result, including newly passing
+variants and the performance changes. Variants outside the gated
+selections can still regress; run the full selection on the trunk periodically
+and adopt it with `scripts/merge-queue.py statuses REPORT`.
+
+## Performance gate
+
+`scripts/perf-gate.py` compiles the six supported Zoo workloads and a minimal
+program, runs each workload three times pinned to CPUs 2 and 3, and compares
+the medians. With `--reference`, it measures a second CLI alternately in the
+same run, so load on a busy host affects both; `--baseline` compares with a
+recording and needs a quiet host. Agent builds and tests stay off CPUs 2, 3
+and their SMT siblings. It fails when a score falls more than 5%, a compile
+time grows more than 15%, or an output grows more than 2%. The minimal program's output is the fixed runtime every compiled
+program carries. Every built-in in the runtime ships in every program, so even
+correct additions show up here. `--record` writes a new baseline.
 
 ## Failure clusters
 

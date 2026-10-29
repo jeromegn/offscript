@@ -22,9 +22,21 @@ SCRIPTS = Path(__file__).resolve().parent
 AGENT_ROOT = Path(os.environ.get('FERROSCRIPT_AGENT_ROOT', '/data/ferro-agents'))
 GOLDEN = AGENT_ROOT / 'golden'
 METADATA = AGENT_ROOT / 'golden.json'
-# Files no agent branch may change; the integrator records and renders them.
+# Paths no agent branch may change. The integrator records and renders the
+# ledgers; the merge queue runs the measurement and gate code from the merged
+# tree, so a branch must not be able to change how it is judged.
 PROTECTED = ['tests/test262-progress.json', 'tests/test262-campaign.json',
-             'docs/test262-progress.json', 'docs/test262-progress.svg']
+             'docs/test262-progress.json', 'docs/test262-progress.svg',
+             'tests/test262-pin.json', 'src/conformance.rs',
+             'scripts/test262.py', 'scripts/test262_groups.py', 'scripts/test262-bootstrap.js',
+             'scripts/test262-progress.py', 'scripts/test262-clusters.py', 'scripts/perf-gate.py',
+             'scripts/bench-zoo-generalization.py', 'scripts/merge-queue.py', 'scripts/agents.py',
+             'scripts/agent-cargo.sh', 'scripts/agent-test262.sh', 'scripts/cargo.sh',
+             'vendor/javascript-zoo/']
+
+
+def protected(name):
+    return any(name == path or (path.endswith('/') and name.startswith(path)) for path in PROTECTED)
 # Source files of an unmodified clone predate every golden build output.
 CLONE_MTIME = 946684800  # 2000-01-01T00:00:00Z
 
@@ -128,15 +140,15 @@ def check(args):
     """Reject protected paths in a branch; warn about new per-feature test binaries."""
     path = Path(args.path).resolve() if args.path else AGENT_ROOT / 'agents' / args.name
     changed = changed_paths(path, args.base)
-    protected = [name for name in changed if name in PROTECTED]
+    blocked = [name for name in changed if protected(name)]
     existing = set(git('ls-tree', '--name-only', args.base, 'tests/', cwd=path).splitlines())
     for name in changed:
         if (name.startswith('tests/') and name.count('/') == 1 and name.endswith('.rs')
                 and name not in existing and (path / name).exists()):
             print(f'warning: {name} adds an integration test binary; prefer tests/js/', file=sys.stderr)
-    for name in protected:
+    for name in blocked:
         print(f'error: {name} is maintained by the integrator', file=sys.stderr)
-    sys.exit(1 if protected else 0)
+    sys.exit(1 if blocked else 0)
 
 
 def listing(_args):

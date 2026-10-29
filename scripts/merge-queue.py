@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Merge an agent branch into the campaign trunk only when it passes every gate.
+
+In the trunk worktree, one merge at a time: merge the branch, reject protected
+paths, build, then run js_regressions with both compiler configurations, any
+integration tests the branch changed, a Test262 selection, and the performance
+gate. The Test262 selection is the stratified sample plus the branch's --path
+selections, compiled in the shipping configuration. A variant that passes on
+the trunk's recorded statuses must still pass. The performance gate measures
+the merged CLI alternately with the trunk's CLI from before the merge. Any
+failure undoes the merge. On success, the recorded statuses advance and the
+golden target is refreshed for new agents.
+
+  scripts/merge-queue.py merge agent/array-methods --path built-ins/Array/prototype
+  scripts/merge-queue.py statuses /data/ferro-agents/baselines/full   # adopt a full run
+"""
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+SCRIPTS = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('agents', SCRIPTS / 'agents.py')
+agents = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(agents)
+ROOT = agents.AGENT_ROOT
+TRUNK = Path(os.environ.get('FERROSCRIPT_TRUNK_WORKTREE', ROOT / 'trunk'))
+STATUSES = ROOT / 'trunk-status.json'
+LOG = ROOT / 'merges.jsonl'
+
+
+def run(*command, env=None, check=True):
+    print('+', ' '.join(map(str, command)), flush=True)
+    return subprocess.run([str(c) for c in command], cwd=TRUNK, env={**os.environ, **(env or {})},
+                          check=check)
+
+
+def git(*args):
+    return subprocess.run(['git', *args], cwd=TRUNK, check=True, text=True,
+                          capture_output=True).stdout.strip()
+
+
+def results(report):
+    with (Path(report) / 'results.jsonl').open() as source:
+        return {f'{row["path"]}|{row["mode"]}': row['status'] for row in map(json.loads, source)}
+
+
+def test262(selection, output):
+    """Run a Test262 selection in the shipping configuration; return its statuses."""
+    env = {'FERROSCRIPT_AGENT_TEST_OPTIMIZED': '1',
+           'FERROSCRIPT_AGENT_TEST_JOBS': os.environ.get('FERROSCRIPT_MERGE_TEST_JOBS', '8')}
+    run(TRUNK / 'scripts/agent-test262.sh', *selection, '--output', output, env=env)
+    return results(output)
+
+
+class Rejected(Exception):
+    pass
+
+
+def gates(head, paths, work, skip_perf, budgets, reference, allowed):
+    changed = git('diff', '--name-only', head, 'HEAD').splitlines()
+    blocked = [name for name in changed if agents.protected(name) and name not in allowed]
+    if blocked:
+        raise Rejected(f'protected paths changed: {", ".join(blocked)}')
+    if run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript', check=False).returncode:
+        raise Rejected('build failed')
+    tests = ['--test', 'js_regressions']
+    for name in changed:
+        if name.startswith('tests/') and name.count('/') == 1 and name.endswith('.rs') and (TRUNK / name).exists():
+            tests += ['--test', Path(name).stem]
+    if run(TRUNK / 'scripts/agent-cargo.sh', 'test', *tests,
+           env={'FERROSCRIPT_JS_VARIANTS': 'default,unoptimized'}, check=False).returncode:
+        raise Rejected('Rust or JavaScript regression tests failed')
+    recorded = json.loads(STATUSES.read_text())['statuses']
+    statuses = test262(['--sample-per-group', '1'], work / 'sample')
+    if paths:
+        statuses.update(test262([arg for path in paths for arg in ('--path', path)], work / 'paths'))
+    regressed = sorted(key for key, status in statuses.items()
+                       if recorded.get(key) == 'pass' and status != 'pass')
+    fixed = sorted(key for key, status in statuses.items()
+                   if recorded.get(key) != 'pass' and status == 'pass')
+    if regressed:
+        raise Rejected(f'{len(regressed)} Test262 variants regressed, e.g. {regressed[:5]}')
+    perf = None
+    if not skip_perf:
+        ferro = TRUNK / 'target/test262/ferroscript'
+        for attempt in range(2):  # Rerun once: shared-host noise is a few percent.
+            perf = work / f'perf-{attempt}.json'
+            if run(sys.executable, SCRIPTS / 'perf-gate.py', '--ferro', ferro, '--reference', reference,
+                   '--output', perf, *budgets, check=False).returncode == 0:
+                break
+        else:
+            failed = [row for row in json.loads(perf.read_text())['comparison'] if row['failed']]
+            raise Rejected('performance gate failed: ' + ', '.join(
+                f'{row["metric"]} {row["change"]:+.1%}' for row in failed))
+    changes = {row['metric']: round(row['change'], 4)
+               for row in json.loads(perf.read_text())['comparison']} if perf else {}
+    return statuses, fixed, changes
+
+
+def merge(args):
+    with open(ROOT / 'merge.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if git('status', '--porcelain', '--untracked-files=no'):
+            sys.exit(f'trunk worktree {TRUNK} has uncommitted changes')
+        head = git('rev-parse', 'HEAD')
+        started = time.time()
+        budgets = [arg for name in ('size', 'compile') if getattr(args, f'{name}_budget') is not None
+                   for arg in (f'--{name}-budget', str(getattr(args, f'{name}_budget')))]
+        record = {'branch': args.branch, 'trunk_before': head, 'paths': args.path, 'perf_budgets': budgets,
+                  'allowed_protected': args.allow_protected,
+                  'started_utc': datetime.now(timezone.utc).isoformat()}
+        with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
+            work = Path(work)
+            # The trunk's own CLI is the performance reference.
+            run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript')
+            reference = work / 'reference-ferroscript'
+            reference.write_bytes((TRUNK / 'target/test262/ferroscript').read_bytes())
+            reference.chmod(0o755)
+            merged = subprocess.run(['git', 'merge', '--no-ff', '--no-edit', args.branch], cwd=TRUNK)
+            if merged.returncode:
+                subprocess.run(['git', 'merge', '--abort'], cwd=TRUNK)
+                record.update(result='conflict')
+            else:
+                try:
+                    statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
+                                                  args.allow_protected)
+                except Rejected as reason:
+                    git('reset', '--hard', head)
+                    record.update(result='rejected', reason=str(reason))
+                else:
+                    data = json.loads(STATUSES.read_text())
+                    data['statuses'].update(statuses)
+                    data['commit'] = git('rev-parse', 'HEAD')
+                    STATUSES.write_text(json.dumps(data) + '\n')
+                    record.update(result='merged', trunk_after=data['commit'], newly_passing=len(fixed),
+                                  newly_passing_examples=fixed[:10], performance=perf)
+                    subprocess.run([sys.executable, SCRIPTS / 'agents.py', 'golden', '--commit', data['commit']])
+        record['seconds'] = round(time.time() - started)
+        with LOG.open('a') as log:
+            log.write(json.dumps(record) + '\n')
+        print(json.dumps(record, indent=2))
+        sys.exit(0 if record['result'] == 'merged' else 1)
+
+
+def statuses(args):
+    """Adopt a complete run's statuses as the trunk's recorded statuses."""
+    report = json.loads((args.report / 'report.json').read_text())
+    if not report.get('complete') or report['settings'].get('unoptimized'):
+        sys.exit('adopt only a complete shipping-configuration report')
+    STATUSES.write_text(json.dumps({'commit': args.commit or git('rev-parse', 'HEAD'),
+                                    'report': str(args.report), 'statuses': results(args.report)}) + '\n')
+    print(f'recorded {STATUSES}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest='command', required=True)
+    new = commands.add_parser('merge', help='merge a branch if it passes the gates')
+    new.add_argument('branch')
+    new.add_argument('--path', action='append', default=[], help='Test262 path or directory the branch targets')
+    new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
+    new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')
+    new.add_argument('--compile-budget', type=float, help='approve slower compilation for this merge')
+    new.add_argument('--allow-protected', action='append', default=[], metavar='PATH',
+                     help='approve a change to this protected path after review')
+    new.set_defaults(run=merge)
+    adopt = commands.add_parser('statuses', help=statuses.__doc__)
+    adopt.add_argument('report', type=Path)
+    adopt.add_argument('--commit', help='commit the report measured (default: trunk HEAD)')
+    adopt.set_defaults(run=statuses)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == '__main__':
+    main()

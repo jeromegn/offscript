@@ -50,5 +50,11 @@ Many agents may build and test on the same host; see `docs/agent-workflow.md`.
 - Do not edit `tests/test262-campaign.json`, `tests/test262-progress.json` or
   `docs/test262-progress.{json,svg}`. Record measurements with
   `scripts/test262-progress.py record`, which writes a new file, and describe the
-  feature in its own `docs/` file. Run `scripts/agents.py check --path .` before
-  handing a branch back.
+  feature in its own `docs/` file. Do not change the Test262 runner, adapter
+  (`src/conformance.rs`), gates or agent scripts either. Run
+  `scripts/agents.py check --path .` before handing a branch back.
+- Merges are rejected when a passing Test262 variant stops passing, or when
+  `scripts/perf-gate.py` finds a Zoo score more than 5% lower, a compile more
+  than 15% slower, or output more than 2% larger. Prefer guarded fast paths
+  with a correct general fallback over slowing ordinary operations, and do not
+  wrap hot code in try regions or scope-capturing helpers it does not need.

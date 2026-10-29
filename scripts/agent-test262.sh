@@ -45,6 +45,7 @@ fi
 exec systemd-run --user --scope --quiet \
     --property="MemoryMax=${FERROSCRIPT_AGENT_TEST_MEMORY_MAX:-8G}" \
     --property=MemorySwapMax=0 \
+    taskset -c "${FERROSCRIPT_AGENT_CPUS:-0,1,4-17,20-31}" \
     python3 "$toplevel/scripts/test262.py" --ferro "$binary" --output "$output" \
     --sample-per-group 0 --jobs "${FERROSCRIPT_AGENT_TEST_JOBS:-4}" --timeout 90 \
     --batch-size 32 --inventory-cache "$root/test262-inventory" \
