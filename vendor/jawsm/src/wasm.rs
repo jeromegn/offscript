@@ -9143,6 +9143,130 @@ pub fn generate_module() -> WatModule {
             }
             return String { data: output, length: result_length };
         }
+        // SortCompare for TypedArray elements. A user comparator's result is
+        // ToNumber'd and NaN counts as +0. The default order is numeric with
+        // NaN last and -0 before +0, or BigInt order for BigInt views.
+        fn fs_typedarray_sort_compare(x: anyref, y: anyref, comparefn: anyref, bigint: i32) -> f64 {
+            if !ref_test!(comparefn, null) {
+                let v: f64 = ToNumber(call_function(comparefn as Function, null, create_arguments_2(x, y), null)).value;
+                if v != v { return 0 as f64; }
+                return v;
+            }
+            if bigint != 0 {
+                return fs_bigint_compare_bigint(x as BigInt, y as BigInt) as f64;
+            }
+            let a: f64 = ToNumber(x).value;
+            let b: f64 = ToNumber(y).value;
+            if a != a {
+                if b != b { return 0 as f64; }
+                return 1 as f64;
+            }
+            if b != b { return -1 as f64; }
+            if a < b { return -1 as f64; }
+            if a > b { return 1 as f64; }
+            if a == (0 as f64) && b == (0 as f64) {
+                let a_negative: i32 = f64_to_bits!(a) < (0 as i64);
+                let b_negative: i32 = f64_to_bits!(b) < (0 as i64);
+                if a_negative != 0 && b_negative == 0 { return -1 as f64; }
+                if a_negative == 0 && b_negative != 0 { return 1 as f64; }
+            }
+            return 0 as f64;
+        }
+        // Reads every element once (undefined for elements that are no longer
+        // valid), then stably merge-sorts the snapshot. Writes happen later in
+        // the caller, so comparator side effects cannot change the snapshot.
+        fn fs_typedarray_sorted_values(view: Uint8ArrayRecord, length: i32, comparefn: anyref) -> JSArgs {
+            let bigint: i32 = 0;
+            if view.length_tracking & 768 != 0 { bigint = 1; }
+            let values: JSArgs = [null; length];
+            let i: i32 = 0;
+            while i < length {
+                values[i] = fs_uint8array_get_index(view, i as f64);
+                i += 1;
+            }
+            let src: JSArgs = values;
+            let dst: JSArgs = [null; length];
+            let width: i32 = 1;
+            while width < length {
+                let start: i32 = 0;
+                while start < length {
+                    let mid: i32 = length;
+                    if length - start > width { mid = start + width; }
+                    let end: i32 = length;
+                    if length - mid > width { end = mid + width; }
+                    let left: i32 = start;
+                    let right: i32 = mid;
+                    let k: i32 = start;
+                    while left < mid && right < end {
+                        if fs_typedarray_sort_compare(src[left], src[right], comparefn, bigint) > (0 as f64) {
+                            dst[k] = src[right];
+                            right += 1;
+                        } else {
+                            dst[k] = src[left];
+                            left += 1;
+                        }
+                        k += 1;
+                    }
+                    while left < mid {
+                        dst[k] = src[left];
+                        left += 1;
+                        k += 1;
+                    }
+                    while right < end {
+                        dst[k] = src[right];
+                        right += 1;
+                        k += 1;
+                    }
+                    start = end;
+                }
+                let swap: JSArgs = src;
+                src = dst;
+                dst = swap;
+                if width > length - width { width = length; } else { width = width + width; }
+            }
+            return src;
+        }
+        fn TypedArray_sort(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            // The comparator is checked before ValidateTypedArray.
+            let comparefn: anyref = first_argument_or_null(arguments);
+            if !ref_test!(comparefn, null) && !ref_test!(comparefn, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray comparator must be callable")));
+            }
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let sorted: JSArgs = fs_typedarray_sorted_values(view, length, comparefn);
+            let j: i32 = 0;
+            while j < length {
+                fs_typedarray_set_element(view, j, sorted[j]);
+                j += 1;
+            }
+            return this;
+        }
+        fn TypedArray_toSorted(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let comparefn: anyref = first_argument_or_null(arguments);
+            if !ref_test!(comparefn, null) && !ref_test!(comparefn, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray comparator must be callable")));
+            }
+            let source: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(source);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            // TypedArrayCreateSameType: the default constructor for the
+            // element type, not the species constructor.
+            let kind: i32 = source.length_tracking & 1022;
+            let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
+            let result: anyref = fs_uint8array_wrap(fs_uint8array_new_buffer(byte_length), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
+            let target: Uint8ArrayRecord = fs_uint8array_record(result);
+            let sorted: JSArgs = fs_typedarray_sorted_values(source, length, comparefn);
+            let j: i32 = 0;
+            while j < length {
+                fs_typedarray_set_element(target, j, sorted[j]);
+                j += 1;
+            }
+            return result;
+        }
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
@@ -9347,6 +9471,8 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("map"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_map, null), data!("map"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("filter"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_filter, null), data!("filter"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("join"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_join, null), data!("join"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("sort"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_sort, null), data!("sort"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("toSorted"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_toSorted, null), data!("toSorted"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
