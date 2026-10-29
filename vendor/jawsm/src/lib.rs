@@ -1128,6 +1128,9 @@ pub struct WasmTranslator {
     /// `this` in static field/block initializers is the class constructor,
     /// including when those expressions are translated in the top-level init.
     in_static_initialization: bool,
+    /// Depth of `function_stack` where the current static initialization is
+    /// inlined; `new.target` is undefined directly in that frame.
+    static_initialization_frame: usize,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     tagged_template_source: u64,
@@ -1202,6 +1205,7 @@ impl WasmTranslator {
             forwarded_functions: Vec::new(),
             strict: false,
             in_static_initialization: false,
+            static_initialization_frame: 0,
             tagged_template_namespace: "module".to_owned(),
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
@@ -1444,6 +1448,19 @@ impl WasmTranslator {
 
     fn current_function(&mut self) -> &mut WatFunction {
         self.function_stack.last_mut().unwrap()
+    }
+
+    /// The value of `new.target` where the lowered code runs: undefined
+    /// directly in a static initializer (a function-like context of its own,
+    /// possibly inlined into `init`, which has no such local).
+    fn new_target_value(&mut self) -> W {
+        let in_static_initializer = self.in_static_initialization
+            && self.static_initialization_frame == self.function_stack.len();
+        if in_static_initializer || !self.current_function().locals.contains_key("$new_target") {
+            W::ref_null_any()
+        } else {
+            W::local_get("$new_target")
+        }
     }
 
     fn uses_derived_lexical_this_cell(&self) -> bool {
@@ -4132,7 +4149,7 @@ impl WasmTranslator {
         } else if captures_new_target {
             vec![
                 self.lexical_arrow_captured_this(),
-                W::local_get("$new_target"),
+                self.new_target_value(),
                 W::call("$fs_create_lexical_arrow_context"),
                 W::call("$bind_derived_this_cell"),
             ]
@@ -4281,7 +4298,7 @@ impl WasmTranslator {
             },
             Expression::NewTarget => {
                 if will_use_return {
-                    vec![W::local_get("$new_target")]
+                    vec![self.new_target_value()]
                 } else {
                     vec![]
                 }
@@ -5127,12 +5144,15 @@ impl WasmTranslator {
                     }
 
                     let previous_static_initialization = self.in_static_initialization;
+                    let previous_static_frame = self.static_initialization_frame;
                     self.in_static_initialization = true;
+                    self.static_initialization_frame = self.function_stack.len();
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
                     self.in_static_initialization = previous_static_initialization;
+                    self.static_initialization_frame = previous_static_frame;
 
                     let statements = finally::lower(
                         self.current_function(),
@@ -6265,7 +6285,7 @@ impl WasmTranslator {
         } else if captures_new_target {
             vec![
                 self.lexical_arrow_captured_this(),
-                W::local_get("$new_target"),
+                self.new_target_value(),
                 W::call("$fs_create_lexical_arrow_context"),
                 W::call("$bind_derived_this_cell"),
             ]
@@ -6724,9 +6744,12 @@ impl WasmTranslator {
         expression: &Expression,
     ) -> InstructionsList {
         let previous = self.in_static_initialization;
+        let previous_frame = self.static_initialization_frame;
         self.in_static_initialization = true;
+        self.static_initialization_frame = self.function_stack.len();
         let result = self.translate_expression(expression, true);
         self.in_static_initialization = previous;
+        self.static_initialization_frame = previous_frame;
         result
     }
 
