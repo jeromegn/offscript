@@ -291,3 +291,39 @@ fn array_from_async_uses_intrinsic_iterator_symbols() {
     assert_eq!(execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
                "fromAsync intrinsic symbols ok\n");
 }
+
+#[test]
+fn array_from_async_throws_with_captured_type_error_intrinsic() {
+    let source = r#"
+      var intrinsicTypeError = TypeError;
+      TypeError = function ReplacedTypeError() {};
+
+      var badMapper = Array.fromAsync([], 1);
+      var badIterator = {};
+      badIterator[Symbol.iterator] = 1;
+      var badIteratorMethod = Array.fromAsync(badIterator);
+      TypeError = intrinsicTypeError;
+
+      badMapper.then(function () {
+        throw new Error('invalid mapper unexpectedly fulfilled');
+      }, function (error) {
+        if (!(error instanceof intrinsicTypeError)) {
+          throw new Error('invalid mapper used the replaced TypeError global');
+        }
+      }).then(function () {
+        return badIteratorMethod;
+      }).then(function () {
+        throw new Error('non-callable iterator method unexpectedly fulfilled');
+      }, function (error) {
+        if (!(error instanceof intrinsicTypeError)) {
+          throw new Error('iterator method error used the replaced TypeError global');
+        }
+        print('Array.fromAsync intrinsic TypeError ok');
+      });
+    "#;
+
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "Array.fromAsync intrinsic TypeError ok\n"
+    );
+}

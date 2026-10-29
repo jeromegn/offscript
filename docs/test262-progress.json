@@ -25384,7 +25384,7 @@
       "runtime-failure": 44
     },
     "files_all_variants_pass": 19,
-    "introducing_commit": null,
+    "introducing_commit": "f991dca929910edc119b120b51d455a28d29d186",
     "source_commit": "130bd61b8b0bd3f30d42edbe1752b3e766f8c8a8"
   },
   {
@@ -25415,8 +25415,8 @@
       "runtime-failure": 2
     },
     "files_all_variants_pass": 40,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "f991dca929910edc119b120b51d455a28d29d186",
+    "source_commit": "f991dca929910edc119b120b51d455a28d29d186"
   },
   {
     "id": "3a479263d4869dd0761aa11d5eb2df96b187348f162927b72abcbe4601cfd7b6",
@@ -25434,6 +25434,105 @@
     },
     "report": "/data/ferro-uint8array-base64-fixed559-130bd61-timeout90",
     "binary_sha256": "2f14181d3bf70265c1ad854db8b7a4e62239628ab6703079ebc6ecc5774ea941",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 48,
+      "syntax-rejected": 2,
+      "pass": 462,
+      "runtime-failure": 28
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 299,
+      "runtime-failure": 28,
+      "syntax-rejected": 2,
+      "unsupported-compiler": 47
+    },
+    "files_all_variants_pass": 244,
+    "introducing_commit": "f991dca929910edc119b120b51d455a28d29d186",
+    "source_commit": "f991dca929910edc119b120b51d455a28d29d186"
+  },
+  {
+    "id": "6acddedb7d85fde236994fbeb28f03b7488d09548eabd0f2acd57d86638a5f16",
+    "label": "Array.fromAsync intrinsic baseline",
+    "reference_only": false,
+    "source_revision": "f991dca929910edc119b120b51d455a28d29d186",
+    "recorded_utc": "2026-10-29T10:40:16.494391+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "99c8836e16e893994a9eba2acca520ef991cc7366eb11dd9fbd6fa8284ab9ac5",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-from-async-test262-baseline-f991dca",
+    "binary_sha256": "2f14181d3bf70265c1ad854db8b7a4e62239628ab6703079ebc6ecc5774ea941",
+    "result_integrity": "sha256",
+    "files": 95,
+    "variants": 186,
+    "statuses": {
+      "unsupported-compiler": 28,
+      "pass": 158
+    },
+    "positive": {
+      "pass": 158,
+      "unsupported-compiler": 28
+    },
+    "files_all_variants_pass": 81,
+    "introducing_commit": null,
+    "source_commit": "f991dca929910edc119b120b51d455a28d29d186"
+  },
+  {
+    "id": "fd678d3374b9c1e4d8452c8b02ef25e94d87ae3da4bbbd9e7cbae758e8c0d1ea",
+    "label": "Array.fromAsync intrinsic errors",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T10:40:16.531968+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "99c8836e16e893994a9eba2acca520ef991cc7366eb11dd9fbd6fa8284ab9ac5",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-from-async-test262-candidate-f991dca",
+    "binary_sha256": "76d390a33109ee429dee5add6cbeb7967e545b88003c0523cb2bce6984bbe661",
+    "result_integrity": "sha256",
+    "files": 95,
+    "variants": 186,
+    "statuses": {
+      "unsupported-compiler": 28,
+      "pass": 158
+    },
+    "positive": {
+      "pass": 158,
+      "unsupported-compiler": 28
+    },
+    "files_all_variants_pass": 81,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "3376c45443c20391dffa2ee5fe7953c5a7dc74f33ad3f4150e6825aab4938262",
+    "label": "Array.fromAsync intrinsic sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T10:44:17.769977+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-array-from-async-fixed559-candidate-f991dca",
+    "binary_sha256": "76d390a33109ee429dee5add6cbeb7967e545b88003c0523cb2bce6984bbe661",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

@@ -1,11 +1,13 @@
 // Sequential Array.fromAsync implementation. Iterator values and mapper
 // results are awaited one at a time, so output order and backpressure match
 // the spec without buffering pending items.
+(function () {
 var __fsFromAsyncDefineProperty = Object.defineProperty;
 var __fsFromAsyncLengthOfArrayLike = JAWSM.LengthOfArrayLike;
 var __fsFromAsyncPromise = Promise;
 var __fsFromAsyncIntrinsicArray = Array;
 var __fsFromAsyncToObject = JAWSM.ToObject;
+var __fsFromAsyncTypeError = TypeError;
 // Well-known symbols are intrinsics; later replacement of the global Symbol
 // binding must not redirect iterator lookup to user-provided keys.
 var __fsFromAsyncIteratorSymbol = Symbol.iterator;
@@ -19,7 +21,7 @@ function __fsFromAsyncAwait(value, fulfilled, rejected) {
 function __fsFromAsyncGetMethod(object, key) {
   var method = object[key];
   if (method === undefined || method === null) return undefined;
-  if (typeof method !== 'function') throw new TypeError('Iterator method is not callable');
+  if (typeof method !== 'function') throw new __fsFromAsyncTypeError('Iterator method is not callable');
   return method;
 }
 
@@ -124,7 +126,7 @@ function __fsFromAsyncIterate(iterator, next, asyncIterator, result, freshIntrin
       else __fsFromAsyncAwait(undefined, function () { reject(error); }, function () { reject(error); });
     }
     if (stepResult === null || (typeof stepResult !== 'object' && typeof stepResult !== 'function')) {
-      rejectRead(new TypeError('Iterator result is not an object'));
+      rejectRead(new __fsFromAsyncTypeError('Iterator result is not an object'));
       return;
     }
     var done, value;
@@ -148,7 +150,7 @@ function __fsFromAsyncIterate(iterator, next, asyncIterator, result, freshIntrin
   }
   function step() {
     if (index >= 9007199254740991) {
-      closeAndReject(new TypeError('Array.fromAsync iterator exceeds safe integer limit'));
+      closeAndReject(new __fsFromAsyncTypeError('Array.fromAsync iterator exceeds safe integer limit'));
       return;
     }
     var stepResult;
@@ -201,7 +203,7 @@ function __fsArrayFromAsync(items, mapper, thisArg) {
   var constructor = this;
   return new __fsFromAsyncPromise(function (resolve, reject) {
     try {
-      if (mapper !== undefined && typeof mapper !== 'function') throw new TypeError('Mapper is not callable');
+      if (mapper !== undefined && typeof mapper !== 'function') throw new __fsFromAsyncTypeError('Mapper is not callable');
       var asyncMethod = __fsFromAsyncGetMethod(items, __fsFromAsyncAsyncIteratorSymbol);
       var method = asyncMethod;
       var asyncIterator = asyncMethod !== undefined;
@@ -209,7 +211,7 @@ function __fsArrayFromAsync(items, mapper, thisArg) {
       if (method !== undefined) {
         var iterator = __es.call0(method, items);
         if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
-          throw new TypeError('Iterator is not an object');
+          throw new __fsFromAsyncTypeError('Iterator is not an object');
         }
         var next = iterator.next;
         var isConstructor = __es.is_constructor(constructor);
@@ -218,7 +220,7 @@ function __fsArrayFromAsync(items, mapper, thisArg) {
         __fsFromAsyncIterate(iterator, next, asyncIterator, result, freshIntrinsicArray, mapper, thisArg, resolve, reject);
         return;
       }
-      if (items === null || items === undefined) throw new TypeError('Cannot convert nullish value to object');
+      if (items === null || items === undefined) throw new __fsFromAsyncTypeError('Cannot convert nullish value to object');
       var arrayLike = __fsFromAsyncToObject(items);
       var length = +__fsFromAsyncLengthOfArrayLike(arrayLike);
       var isConstructor = __es.is_constructor(constructor);
@@ -235,3 +237,4 @@ Object.defineProperty(__fsArrayFromAsync, 'name', {value: 'fromAsync', configura
 Object.defineProperty(Array, 'fromAsync', {
   value: __fsArrayFromAsync, writable: true, configurable: true
 });
+}());
