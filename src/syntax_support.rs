@@ -16,9 +16,27 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
     struct Check<'i> {
         interner: &'i Interner,
         derived_constructor: bool,
+        /// Arrow functions in the current derived constructor may call
+        /// super(): the class has no instance elements to initialize when
+        /// the binding happens outside the constructor's own frame.
+        arrow_super: bool,
         private_names: Vec<Vec<Sym>>,
     }
     impl Check<'_> {
+        fn initializes_instance_elements(elements: &[ClassElement]) -> bool {
+            elements.iter().any(|element| match element {
+                ClassElement::FieldDefinition(_) | ClassElement::PrivateFieldDefinition(_) => true,
+                ClassElement::MethodDefinition(method) => {
+                    !method.is_static()
+                        && matches!(
+                            method.name(),
+                            boa_ast::function::ClassElementName::PrivateName(_)
+                        )
+                }
+                _ => false,
+            })
+        }
+
         fn push_class_private_names(&mut self, elements: &[ClassElement]) {
             let mut names = Vec::new();
             for element in elements {
@@ -125,6 +143,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::ClassDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
+            let outer_arrow_super = self.arrow_super;
             try_break!(self.visit_identifier(&value.name()));
             self.derived_constructor = outer_constructor;
             if let Some(super_ref) = value.super_ref() {
@@ -133,9 +152,12 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
+                self.arrow_super =
+                    self.derived_constructor && !Self::initializes_instance_elements(value.elements());
                 try_break!(constructor.parameters().visit_with(self));
                 try_break!(constructor.body().visit_with(self));
             }
+            self.arrow_super = outer_arrow_super;
             self.derived_constructor = outer_constructor;
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
@@ -150,6 +172,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::ClassExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
+            let outer_arrow_super = self.arrow_super;
             if let Some(name) = value.name() {
                 try_break!(self.visit_identifier(&name));
             }
@@ -160,9 +183,12 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
+                self.arrow_super =
+                    self.derived_constructor && !Self::initializes_instance_elements(value.elements());
                 try_break!(constructor.parameters().visit_with(self));
                 try_break!(constructor.body().visit_with(self));
             }
+            self.arrow_super = outer_arrow_super;
             self.derived_constructor = outer_constructor;
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
@@ -244,9 +270,9 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::ArrowFunction,
         ) -> ControlFlow<Self::BreakTy> {
             // Lexical this/super/new.target are lowered through a shared
-            // derived-constructor context. A super() call itself still cannot
-            // be inherited by an arrow function.
-            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            // derived-constructor context. An arrow function may call super()
+            // when its class has no instance elements to initialize.
+            let outer = std::mem::replace(&mut self.derived_constructor, self.arrow_super);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
             result
@@ -255,7 +281,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             &mut self,
             value: &'ast boa_ast::function::AsyncArrowFunction,
         ) -> ControlFlow<Self::BreakTy> {
-            let outer = std::mem::replace(&mut self.derived_constructor, false);
+            let outer = std::mem::replace(&mut self.derived_constructor, self.arrow_super);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
             result
@@ -373,6 +399,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
     if let ControlFlow::Break(feature) = script.visit_with(&mut Check {
         interner,
         derived_constructor: false,
+        arrow_super: false,
         private_names: Vec::new(),
     }) {
         anyhow::bail!("unsupported JavaScript lowering: {feature}");
