@@ -113,7 +113,8 @@ holding a host-wide lock. It undoes the merge unless all of these pass:
 4. `scripts/perf-gate.py`, comparing the merged CLI with the trunk's CLI from
    before the merge, measured alternately in the same run; retried once.
    `--size-budget` and `--compile-budget` record an explicit approval for a
-   feature that legitimately grows the runtime.
+   feature that legitimately grows the runtime; `--accept-regression METRIC`
+   approves one measured regression, such as `splay.score`.
 
 After a merge, the gated statuses advance, the golden target is rebuilt at
 the new trunk, and `merges.jsonl` records the result, including newly passing

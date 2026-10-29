@@ -64,7 +64,7 @@ class Rejected(Exception):
     pass
 
 
-def gates(head, paths, work, skip_perf, budgets, reference, allowed):
+def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
     changed = git('diff', '--name-only', head, 'HEAD').splitlines()
     blocked = [name for name in changed if agents.protected(name) and name not in allowed]
     if blocked:
@@ -96,6 +96,9 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed):
             if run(sys.executable, SCRIPTS / 'perf-gate.py', '--ferro', ferro, '--reference', reference,
                    '--output', perf, *budgets, check=False).returncode == 0:
                 break
+            failed = {row['metric'] for row in json.loads(perf.read_text())['comparison'] if row['failed']}
+            if failed <= set(accepted):
+                break
         else:
             failed = [row for row in json.loads(perf.read_text())['comparison'] if row['failed']]
             raise Rejected('performance gate failed: ' + ', '.join(
@@ -115,7 +118,7 @@ def merge(args):
         budgets = [arg for name in ('size', 'compile') if getattr(args, f'{name}_budget') is not None
                    for arg in (f'--{name}-budget', str(getattr(args, f'{name}_budget')))]
         record = {'branch': args.branch, 'trunk_before': head, 'paths': args.path, 'perf_budgets': budgets,
-                  'allowed_protected': args.allow_protected,
+                  'allowed_protected': args.allow_protected, 'accepted_regressions': args.accept_regression,
                   'started_utc': datetime.now(timezone.utc).isoformat()}
         with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
             work = Path(work)
@@ -131,7 +134,7 @@ def merge(args):
             else:
                 try:
                     statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
-                                                  args.allow_protected)
+                                                  args.allow_protected, args.accept_regression)
                 except Rejected as reason:
                     git('reset', '--hard', head)
                     record.update(result='rejected', reason=str(reason))
@@ -172,6 +175,8 @@ def main():
     new.add_argument('--skip-perf', action='store_true', help='skip the performance gate (integrator use)')
     new.add_argument('--size-budget', type=float, help='approve larger output growth for this merge, e.g. 0.05')
     new.add_argument('--compile-budget', type=float, help='approve slower compilation for this merge')
+    new.add_argument('--accept-regression', action='append', default=[], metavar='METRIC',
+                     help='approve a measured regression of this perf-gate metric, e.g. splay.score')
     new.add_argument('--allow-protected', action='append', default=[], metavar='PATH',
                      help='approve a change to this protected path after review')
     new.set_defaults(run=merge)
