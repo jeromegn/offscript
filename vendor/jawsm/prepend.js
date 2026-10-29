@@ -35,7 +35,11 @@
   const $isArray = Array.isArray;
   const reflectSet = Reflect.set;
   const isConstructorValue = __es.is_constructor;
+  const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
   const arraySpeciesConstructor = function (originalArray) {
+    // The runtime re-reads the intrinsic state with no user code; when it still resolves to
+    // the intrinsic Array, the observable lookups below would return the same result.
+    if (arraySpeciesIsDefault(originalArray)) return undefined;
     if (!$isArray(originalArray)) return undefined;
     var C = originalArray.constructor;
     if (isObject(C)) {

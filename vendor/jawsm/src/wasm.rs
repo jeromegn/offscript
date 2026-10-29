@@ -602,6 +602,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_proxy_constructor: Nullable<Function> = null;
         static mut fs_function_constructor: Nullable<Function> = null;
         static mut fs_array_constructor: Nullable<Function> = null;
+        // The intrinsic get [Symbol.species] accessor function, for the species fast-path check.
+        static mut fs_array_species_getter: Nullable<Function> = null;
         static mut fs_number_constructor: Nullable<Function> = null;
         static mut fs_boolean_constructor: Nullable<Function> = null;
         static mut fs_string_constructor: Nullable<Function> = null;
@@ -1285,8 +1287,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_isArray, null), data!("isArray"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            let species_getter: Function = fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0);
+            fs_array_species_getter = species_getter;
             set_property_sym(constructor, symbol_species as Symbol, Property {
-                value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0), set: null },
+                value: AccessorMethod { get: species_getter, set: null },
                 flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
         }
@@ -2193,6 +2197,41 @@ pub fn generate_module() -> WatModule {
         // get Array[@@species] returns the receiver, so subclasses inherit their own constructor.
         fn Array_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return this;
+        }
+
+        // Returns 1 when ArraySpeciesCreate's observable lookups for object would
+        // resolve to the intrinsic Array without running user code: object is an Array
+        // whose prototype is the intrinsic Array.prototype and has no own "constructor";
+        // Array.prototype.constructor is a data property holding the intrinsic Array;
+        // and Array[@@species] is still the intrinsic getter. Each condition is re-read
+        // on every call, so a change to any of them takes effect at the next call and
+        // no cache needs invalidating. The getter is compared, never invoked.
+        fn fs_array_species_is_default(object: anyref) -> i32 {
+            if !ref_test!(object, Array) { return 0; }
+            let array: Array = object as Array;
+            if ref_test!(global_array_prototype, null) { return 0; }
+            if !ref_test!(array.own_prototype, Object) { return 0; }
+            if (array.own_prototype as Object) != (global_array_prototype as Object) { return 0; }
+            // Arrays without a property map have no own "constructor" to observe.
+            if !ref_test!(array.properties, null) && !ref_test!(get_own_property(object, data!("constructor")), null) { return 0; }
+
+            let prototype_constructor: Nullable<Property> = get_own_property(global_array_prototype, data!("constructor"));
+            if ref_test!(prototype_constructor, null) { return 0; }
+            let constructor_value: anyref = (prototype_constructor as Property).value;
+            if !ref_test!(constructor_value, Function) { return 0; }
+            if (constructor_value as Function) != (fs_array_constructor as Function) { return 0; }
+
+            let species: Nullable<Property> = get_own_property_sym(fs_array_constructor as Function, symbol_species as Symbol);
+            if ref_test!(species, null) { return 0; }
+            let species_property: Property = species as Property;
+            if species_property.flags & PROPERTY_IS_GETTER == 0 { return 0; }
+            let accessor: AccessorMethod = species_property.value as AccessorMethod;
+            if ref_test!(accessor.get, null) { return 0; }
+            return (accessor.get as Function) == (fs_array_species_getter as Function);
+        }
+
+        fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return new_boolean(fs_array_species_is_default(first_argument_or_null(arguments)));
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -22566,6 +22605,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_LengthOfArrayLike, null));
             set_property(JAWSM, data!("TrySetArrayLength"),
                 create_property_function(global_scope as Scope, JAWSM_TrySetArrayLength, null));
+            set_property(JAWSM, data!("ArraySpeciesIsDefault"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesIsDefault, null));
             set_property(JAWSM, data!("DoesNotExceedSafeInteger"),
                 create_property_function(global_scope as Scope, JAWSM_DoesNotExceedSafeInteger, null));
             set_property(JAWSM, data!("ToAbsoluteIndex"),
