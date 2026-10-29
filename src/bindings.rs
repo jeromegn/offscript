@@ -30,9 +30,11 @@ struct Function {
     scope_snapshots: BTreeSet<String>,
     declarations: BTreeMap<i32, i32>,
     uses: BTreeSet<i32>,
-    /// Bindings whose address is materialized by `$fs_resolve_binding` must
-    /// keep their Scope storage: compound assignments can read and write the
-    /// resulting reference without passing through the ordinary helpers.
+    /// Bindings whose address is materialized by `$fs_resolve_binding`. The
+    /// full-function rewrite turns reference reads and writes of its own
+    /// bindings into the same local or cell accesses as ordinary ones. The
+    /// fallback keeps them in Scope storage: compound assignments can read and
+    /// write the reference without passing through the ordinary helpers.
     resolved_bindings: BTreeSet<i32>,
     children: BTreeSet<String>,
     parents: BTreeSet<String>,
@@ -85,9 +87,9 @@ fn identifier(args: &[InstructionsList]) -> Option<i32> {
     }
 }
 
-/// The exception lowering saves/restores a scope in a dedicated local. Accept
-/// only snapshots whose every use is a save, restore or catch-scope creation;
-/// an unfamiliar escape still disables binding optimization.
+/// Exception and loop lowering save/restore a scope in a dedicated local.
+/// Accept only snapshots whose every use is a save, restore or catch-scope
+/// creation; an unfamiliar escape still disables binding optimization.
 fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     let mut snapshots = BTreeSet::new();
     let mut invalid = BTreeSet::new();
@@ -96,7 +98,7 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
         let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = &instruction else {
             return;
         };
-        if !name.starts_with("$try_scope-") {
+        if !name.starts_with("$try_scope-") && !name.starts_with("$iteration_scope-") {
             return;
         }
         let list = cursor.current_instructions_list();
@@ -192,10 +194,6 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
                     return;
                 }
                 info.known_scope_gets += 1;
-                // The full-function rewrite does not rewrite binding-reference
-                // operations. Route this function through the conservative
-                // fallback so unrelated bindings can still be optimized.
-                info.eligible = false;
                 let Some(id) = identifier(&args) else {
                     info.eligible = false;
                     info.opaque = true;
@@ -610,6 +608,9 @@ pub(crate) fn optimize(
                     | "$get_variable_for_typeof"
                     | "$assign_variable"
                     | "$declare_variable"
+                    | "$fs_resolve_binding"
+                    | "$fs_get_binding_reference"
+                    | "$fs_put_binding_reference"
             ) {
                 return;
             }
@@ -618,7 +619,20 @@ pub(crate) fn optimize(
             if !cells.contains(&id) && !locals.contains(&id) {
                 return; // Globals or a reference crossing an unoptimized scope.
             }
-            let read = target == "$get_variable" || target == "$get_variable_for_typeof";
+            // A function-level var/parameter binding cannot be deleted or
+            // shadowed while an assignment evaluates its right-hand side, so
+            // its resolved reference is the binding itself: reads and writes
+            // through the reference become the same local or cell accesses.
+            if target == "$fs_resolve_binding" {
+                cursor.replace_current_call_with_arguments(vec![W::ref_null(WasmType::ref_null(
+                    "$Scope",
+                ))]);
+                return;
+            }
+            let read = matches!(
+                target.as_str(),
+                "$get_variable" | "$get_variable_for_typeof" | "$fs_get_binding_reference"
+            );
             let code = if target == "$declare_variable" && args[3] == [W::i32_const(4)] {
                 // Hoisted vars start undefined. Cells and Wasm locals already do.
                 vec![W::Nop]
@@ -673,11 +687,13 @@ fn cache_fallback_bindings(
         if info.eligible || !info.ordinary_entry || info.opaque || info.parents.len() != 1 {
             continue;
         }
+        // Resolved references to these unshadowed function-level bindings
+        // always reach the binding itself, so they become local accesses too.
+        // Cached cells keep the reference helpers.
         let locals: BTreeSet<_> = info
             .root_bindings
             .difference(&info.shadowed)
             .filter(|id| !info.captures.contains_key(id))
-            .filter(|id| !info.resolved_bindings.contains(id))
             .copied()
             .collect();
         let own: BTreeSet<_> = info
@@ -779,6 +795,26 @@ fn cache_fallback_bindings(
                         W::local_set(cache(id)),
                     ]);
                 }
+                return;
+            }
+            if matches!(
+                target.as_str(),
+                "$fs_resolve_binding" | "$fs_get_binding_reference" | "$fs_put_binding_reference"
+            ) {
+                let args = cursor.get_call_arguments().unwrap();
+                let Some(id) = identifier(&args).filter(|id| locals.contains(id)) else {
+                    return;
+                };
+                let code = match target.as_str() {
+                    "$fs_resolve_binding" => vec![W::ref_null(WasmType::ref_null("$Scope"))],
+                    "$fs_get_binding_reference" => vec![W::local_get(local(id))],
+                    _ => {
+                        let mut code = args[2].clone();
+                        code.push(W::local_set(local(id)));
+                        code
+                    }
+                };
+                cursor.replace_current_call_with_arguments(code);
                 return;
             }
             let helper = match target.as_str() {

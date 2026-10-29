@@ -10,6 +10,48 @@ pub fn lower(
     lower_with_completion(function, body, |_| cleanup)
 }
 
+/// Whether a branch in `body` targets a label defined outside it, leaving the
+/// construct without reaching its normal exit. Raw text that may branch counts.
+pub fn branches_out(body: &[W]) -> bool {
+    fn visit(body: &[W], labels: &mut Vec<String>) -> bool {
+        body.iter().any(|instruction| match instruction {
+            W::Br(label) | W::BrIf(label) => !labels.contains(label),
+            W::Identifier(text) => text.contains("br"),
+            W::Block {
+                label,
+                instructions,
+                ..
+            }
+            | W::Loop {
+                label,
+                instructions,
+            } => {
+                labels.push(label.clone());
+                let escapes = visit(&instructions.borrow(), labels);
+                labels.pop();
+                escapes
+            }
+            W::If { then, r#else } => {
+                visit(&then.borrow(), labels)
+                    || r#else.as_ref().is_some_and(|b| visit(&b.borrow(), labels))
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                visit(&try_block.borrow(), labels)
+                    || catches.iter().any(|(_, b)| visit(&b.borrow(), labels))
+                    || catch_all
+                        .as_ref()
+                        .is_some_and(|b| visit(&b.borrow(), labels))
+            }
+            _ => false,
+        })
+    }
+    visit(body, &mut Vec::new())
+}
+
 // Some finalizers (notably IteratorClose) must preserve a pre-existing throw
 // over errors raised by cleanup. Expose the saved completion kind to them.
 pub fn lower_with_completion(
