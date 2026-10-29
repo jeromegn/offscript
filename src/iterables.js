@@ -246,6 +246,47 @@ function __fsIterator(next) {
     value: dispose, writable: true, enumerable: false, configurable: true
   });
 
+  // Iterator.prototype.includes(searchElement [, skippedElements]). The skip
+  // count is validated without coercion (undefined means 0). Failures close
+  // the receiver before `next` is read; skipped values are not compared.
+  var RangeErrorConstructor = RangeError;
+  function consumerSkipped(iterator, value) {
+    var error;
+    if (typeof value !== 'number' || value !== value ||
+        (value !== Infinity && value !== -Infinity && value % 1 !== 0)) {
+      error = new TypeErrorConstructor('Iterator skippedElements must be an integer');
+    } else if (value < 0 || (value > 9007199254740991 && value !== Infinity)) {
+      error = new RangeErrorConstructor('Iterator skippedElements is out of range');
+    }
+    if (error !== undefined) {
+      close(iterator, true);
+      throw error;
+    }
+    return value;
+  }
+  var includes = ({ includes(searchElement) {
+    'use strict';
+    var iterator = this;
+    consumerRequireObject(iterator);
+    var skip = arguments[1] === undefined ? 0 : consumerSkipped(iterator, arguments[1]);
+    var next = iterator.next;
+    while (true) {
+      var value = consumerStep(iterator, next);
+      if (value === consumerDone) return false;
+      if (skip > 0) {
+        skip--;
+        continue;
+      }
+      if (value === searchElement || (value !== value && searchElement !== searchElement)) {
+        close(iterator, false);
+        return true;
+      }
+    }
+  }}).includes;
+  defineProperty(iteratorPrototype, 'includes', {
+    value: includes, writable: true, enumerable: false, configurable: true
+  });
+
   // The engine installs the Iterator intrinsic before this runtime script.
   // Keep the fallback for embedders which load this file without that setup,
   // but never replace the host constructor (which owns Iterator.from and the
