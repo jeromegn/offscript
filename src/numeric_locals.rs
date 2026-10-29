@@ -87,8 +87,8 @@ pub(crate) fn operation(name: &str) -> Option<W> {
         "$less_than_or_equal" => W::F64Le,
         "$greater_than" => W::F64Gt,
         "$greater_than_or_equal" => W::F64Ge,
-        "$strict_equal" => W::F64Eq,
-        "$strict_not_equal" => W::F64Ne,
+        "$strict_equal" | "$loose_equal" => W::F64Eq,
+        "$strict_not_equal" | "$loose_not_equal" => W::F64Ne,
         _ => return None,
     })
 }

@@ -20766,6 +20766,14 @@ pub fn generate_module() -> WatModule {
             let offset: i32;
             let result: i32;
 
+            // The common cases first: two Numbers, or Objects by identity.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+            }
+            if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
+                return ((arg1 as Object) == (arg2 as Object)) as i31ref;
+            }
+
             if ref_test!(arg1, null) && ref_test!(arg2, null) {
                 return 1 as i31ref;
             }
@@ -21016,6 +21024,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn loose_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            // Two Numbers or two ordinary Objects need no conversion.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+            }
+            if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
+                return ((arg1 as Object) == (arg2 as Object)) as i31ref;
+            }
             // Null and undefined compare loosely only with each other.
             // This path performs no object/primitive conversion hooks.
             if is_null_or_undefined(arg1) {
