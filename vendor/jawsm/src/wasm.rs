@@ -6646,13 +6646,13 @@ pub fn generate_module() -> WatModule {
             if fs_is_uint8array(value) { return (value as Object).value as Uint8ArrayRecord; }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray receiver required")));
         }
-        fn fs_base64_matches_option(value: anyref, expected: StaticString) -> i32 {
+        fn fs_base64_matches_option_literal(value: anyref, offset: i32, expected_length: i32) -> i32 {
             if !ref_test!(value, String) && !ref_test!(value, StaticString) { return 0; }
             let length: i32 = fs_regex_string_length(value);
-            if length != expected.length { return 0; }
+            if length != expected_length { return 0; }
             let i: i32 = 0;
             while i < length {
-                if fs_regex_string_code(value, i) != memory::<u16>[expected.offset + i * 2] { return 0; }
+                if fs_regex_string_code(value, i) != memory::<u16>[offset + i * 2] { return 0; }
                 i += 1;
             }
             return 1;
@@ -6680,18 +6680,25 @@ pub fn generate_module() -> WatModule {
             if code == 95 && alphabet == 1 { return 63; }
             return -1;
         }
-        fn fs_base64_decode(text: anyref, alphabet: i32, handling: i32, max_length: i32) -> Base64DecodeResult {
+        fn fs_base64_decode(text: anyref, alphabet: i32, handling: i32, max_length: i32, store_bytes: i32, stop_when_full: i32, destination: anyref, destination_offset: i32) -> Base64DecodeResult {
             let length: i32 = fs_regex_string_length(text);
             // At most floor(3n/4) bytes can be decoded from n code units.
             // Split the arithmetic to avoid overflowing for large strings.
             let mut capacity: i32 = (length / 4) * 3 + ((length % 4) * 3) / 4;
             if capacity > max_length { capacity = max_length; }
             let mut bytes: ArrayBufferBytes = fs_empty_binary_bytes;
-            if capacity > 0 { bytes = [0; capacity]; }
+            if store_bytes != 0 {
+                if ref_test!(destination, null) {
+                    if capacity > 0 { bytes = [0; capacity]; }
+                } else {
+                    bytes = destination as ArrayBufferBytes;
+                }
+            }
             let result: Base64DecodeResult = Base64DecodeResult { read: 0, written: 0, bytes: bytes, error: 0 };
-            // FromBase64 returns before inspecting input when the target is
-            // full. This also avoids temporary allocation for zero capacity.
-            if max_length == 0 { return result; }
+            // setFromBase64 returns before inspecting input when the target is
+            // full. fromBase64 instead validates the entire input in a
+            // count-only pass, including when the decoded capacity is zero.
+            if stop_when_full != 0 && max_length == 0 { return result; }
 
             let mut index: i32 = 0;
             let mut chunk_length: i32 = 0;
@@ -6722,12 +6729,14 @@ pub fn generate_module() -> WatModule {
                     if index < length { result.error = 1; return result; }
                     if chunk_length == 2 {
                         if handling == 1 && (q1 & 15) != 0 { result.error = 1; return result; }
-                        bytes[result.written] = (q0 << 2) | (q1 >> 4);
+                        if store_bytes != 0 { bytes[destination_offset + result.written] = (q0 << 2) | (q1 >> 4); }
                         result.written = result.written + 1;
                     } else {
                         if handling == 1 && (q2 & 3) != 0 { result.error = 1; return result; }
-                        bytes[result.written] = (q0 << 2) | (q1 >> 4);
-                        bytes[result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
+                        if store_bytes != 0 {
+                            bytes[destination_offset + result.written] = (q0 << 2) | (q1 >> 4);
+                            bytes[destination_offset + result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
+                        }
                         result.written = result.written + 2;
                     }
                     result.read = length;
@@ -6736,8 +6745,8 @@ pub fn generate_module() -> WatModule {
 
                 let sextet: i32 = fs_base64_sextet(code, alphabet);
                 if sextet < 0 { result.error = 1; return result; }
-                if (max_length - result.written == 1 && chunk_length == 2) ||
-                    (max_length - result.written == 2 && chunk_length == 3) {
+                if stop_when_full != 0 && ((max_length - result.written == 1 && chunk_length == 2) ||
+                    (max_length - result.written == 2 && chunk_length == 3)) {
                     return result;
                 }
                 if chunk_length == 0 { q0 = sextet; }
@@ -6746,13 +6755,15 @@ pub fn generate_module() -> WatModule {
                 else { q3 = sextet; }
                 chunk_length += 1;
                 if chunk_length == 4 {
-                    bytes[result.written] = (q0 << 2) | (q1 >> 4);
-                    bytes[result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
-                    bytes[result.written + 2] = ((q2 & 3) << 6) | q3;
+                    if store_bytes != 0 {
+                        bytes[destination_offset + result.written] = (q0 << 2) | (q1 >> 4);
+                        bytes[destination_offset + result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
+                        bytes[destination_offset + result.written + 2] = ((q2 & 3) << 6) | q3;
+                    }
                     result.written = result.written + 3;
                     result.read = index;
                     chunk_length = 0;
-                    if result.written == max_length { return result; }
+                    if stop_when_full != 0 && result.written == max_length { return result; }
                 }
             }
             if chunk_length > 0 {
@@ -6762,11 +6773,13 @@ pub fn generate_module() -> WatModule {
                     return result;
                 }
                 if chunk_length == 2 {
-                    bytes[result.written] = (q0 << 2) | (q1 >> 4);
+                    if store_bytes != 0 { bytes[destination_offset + result.written] = (q0 << 2) | (q1 >> 4); }
                     result.written = result.written + 1;
                 } else {
-                    bytes[result.written] = (q0 << 2) | (q1 >> 4);
-                    bytes[result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
+                    if store_bytes != 0 {
+                        bytes[destination_offset + result.written] = (q0 << 2) | (q1 >> 4);
+                        bytes[destination_offset + result.written + 1] = ((q1 & 15) << 4) | (q2 >> 2);
+                    }
                     result.written = result.written + 2;
                 }
             }
@@ -6791,22 +6804,22 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(options, null) { alphabet_value = get_property_value(options, data!("alphabet")); }
             let mut alphabet: i32 = 0;
             if !ref_test!(alphabet_value, null) {
-                if fs_base64_matches_option(alphabet_value, new_static_string(data!("base64"), 6)) { alphabet = 0; }
-                else if fs_base64_matches_option(alphabet_value, new_static_string(data!("base64url"), 9)) { alphabet = 1; }
+                if fs_base64_matches_option_literal(alphabet_value, data!("base64"), 6) { alphabet = 0; }
+                else if fs_base64_matches_option_literal(alphabet_value, data!("base64url"), 9) { alphabet = 1; }
                 else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid base64 alphabet"))); }
             }
             let mut handling_value: anyref = null;
             if !ref_test!(options, null) { handling_value = get_property_value(options, data!("lastChunkHandling")); }
             let mut handling: i32 = 0;
             if !ref_test!(handling_value, null) {
-                if fs_base64_matches_option(handling_value, new_static_string(data!("loose"), 5)) { handling = 0; }
-                else if fs_base64_matches_option(handling_value, new_static_string(data!("strict"), 6)) { handling = 1; }
-                else if fs_base64_matches_option(handling_value, new_static_string(data!("stop-before-partial"), 19)) { handling = 2; }
+                if fs_base64_matches_option_literal(handling_value, data!("loose"), 5) { handling = 0; }
+                else if fs_base64_matches_option_literal(handling_value, data!("strict"), 6) { handling = 1; }
+                else if fs_base64_matches_option_literal(handling_value, data!("stop-before-partial"), 19) { handling = 2; }
                 else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid lastChunkHandling"))); }
             }
             let length: i32 = fs_uint8array_length(target);
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is detached or out of bounds"))); }
-            let decoded: Base64DecodeResult = fs_base64_decode(text, alphabet, handling, length);
+            let decoded: Base64DecodeResult = fs_base64_decode(text, alphabet, handling, length, 1, 1, null, 0);
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
             let target_bytes: ArrayBufferBytes = buffer.bytes;
             if decoded.written != 0 {
@@ -6817,6 +6830,130 @@ pub fn generate_module() -> WatModule {
             set_property(result, data!("read"), create_property(new_number(decoded.read as f64)));
             set_property(result, data!("written"), create_property(new_number(decoded.written as f64)));
             return result;
+        }
+        fn Uint8Array_fromBase64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = first_argument_or_null(arguments);
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Base64 input must be a string")));
+            }
+            let options: anyref = second_argument_or_null(arguments);
+            if !ref_test!(options, null) && !is_object(options) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Base64 options must be an object")));
+            }
+            let mut alphabet_value: anyref = null;
+            if !ref_test!(options, null) { alphabet_value = get_property_value(options, data!("alphabet")); }
+            let mut alphabet: i32 = 0;
+            if !ref_test!(alphabet_value, null) {
+                if fs_base64_matches_option_literal(alphabet_value, data!("base64"), 6) { alphabet = 0; }
+                else if fs_base64_matches_option_literal(alphabet_value, data!("base64url"), 9) { alphabet = 1; }
+                else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid base64 alphabet"))); }
+            }
+            let mut handling_value: anyref = null;
+            if !ref_test!(options, null) { handling_value = get_property_value(options, data!("lastChunkHandling")); }
+            let mut handling: i32 = 0;
+            if !ref_test!(handling_value, null) {
+                if fs_base64_matches_option_literal(handling_value, data!("loose"), 5) { handling = 0; }
+                else if fs_base64_matches_option_literal(handling_value, data!("strict"), 6) { handling = 1; }
+                else if fs_base64_matches_option_literal(handling_value, data!("stop-before-partial"), 19) { handling = 2; }
+                else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid lastChunkHandling"))); }
+            }
+            let input_length: i32 = fs_regex_string_length(text);
+            // The runtime's backing arrays use signed 32-bit lengths. Count
+            // and validate first so malformed input wins before allocation,
+            // and then allocate exactly the decoded byte count.
+            let maximum: i32 = (input_length / 4) * 3 + ((input_length % 4) * 3) / 4;
+            let counted: Base64DecodeResult = fs_base64_decode(text, alphabet, handling, maximum, 0, 0, null, 0);
+            if counted.error != 0 {
+                throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid base64 input")));
+            }
+            let result_buffer: Object = fs_uint8array_new_buffer(counted.written);
+            let result: Object = fs_uint8array_wrap(result_buffer, 0, counted.written, 0, global_uint8array_prototype);
+            if counted.written != 0 {
+                let result_bytes: ArrayBufferBytes = fs_arraybuffer_record(result_buffer).bytes;
+                fs_base64_decode(text, alphabet, handling, counted.written, 1, 1, result_bytes, 0);
+            }
+            return result;
+        }
+        fn Uint8Array_toBase64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            if view.length_tracking & 1022 != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
+            }
+            let options: anyref = first_argument_or_null(arguments);
+            if !ref_test!(options, null) && !is_object(options) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Base64 options must be an object")));
+            }
+            let mut alphabet_value: anyref = null;
+            if !ref_test!(options, null) { alphabet_value = get_property_value(options, data!("alphabet")); }
+            let mut alphabet: i32 = 0;
+            if !ref_test!(alphabet_value, null) {
+                if fs_base64_matches_option_literal(alphabet_value, data!("base64"), 6) { alphabet = 0; }
+                else if fs_base64_matches_option_literal(alphabet_value, data!("base64url"), 9) { alphabet = 1; }
+                else { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid base64 alphabet"))); }
+            }
+            let mut omit_padding: i32 = 0;
+            if !ref_test!(options, null) { omit_padding = is_true(ToBoolean(get_property_value(options, data!("omitPadding")))); }
+            // Validate after option getters: they may detach or resize the
+            // backing buffer, and their mutations must be reflected below.
+            let byte_length: i32 = fs_uint8array_length(view);
+            if byte_length < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is detached or out of bounds")));
+            }
+            let groups: i32 = byte_length / 3;
+            if groups > 536870911 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let mut output_length: i32 = groups * 4;
+            let remainder: i32 = byte_length % 3;
+            if remainder != 0 {
+                let mut increment: i32 = 0;
+                if omit_padding == 0 { increment = 4; }
+                else { increment = remainder + 1; }
+                if output_length > 2147483647 - increment {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+                }
+                output_length += increment;
+            }
+            if output_length < 0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let output: I32Array = [0; output_length];
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let mut alphabet_offset: i32 = data!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+            if alphabet != 0 { alphabet_offset = data!("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"); }
+            let mut input_index: i32 = 0;
+            let mut output_index: i32 = 0;
+            while input_index + 3 <= byte_length {
+                let b0: i32 = (bytes[view.byte_offset + input_index] as i32) & 255;
+                let b1: i32 = (bytes[view.byte_offset + input_index + 1] as i32) & 255;
+                let b2: i32 = (bytes[view.byte_offset + input_index + 2] as i32) & 255;
+                output[output_index] = memory::<u16>[alphabet_offset + ((b0 >> 2) * 2)];
+                output[output_index + 1] = memory::<u16>[alphabet_offset + ((((b0 & 3) << 4) | (b1 >> 4)) * 2)];
+                output[output_index + 2] = memory::<u16>[alphabet_offset + ((((b1 & 15) << 2) | (b2 >> 6)) * 2)];
+                output[output_index + 3] = memory::<u16>[alphabet_offset + ((b2 & 63) * 2)];
+                input_index += 3;
+                output_index += 4;
+            }
+            if remainder == 1 {
+                let b0: i32 = (bytes[view.byte_offset + input_index] as i32) & 255;
+                output[output_index] = memory::<u16>[alphabet_offset + ((b0 >> 2) * 2)];
+                output[output_index + 1] = memory::<u16>[alphabet_offset + (((b0 & 3) << 4) * 2)];
+                if omit_padding == 0 {
+                    output[output_index + 2] = 61;
+                    output[output_index + 3] = 61;
+                }
+            } else if remainder == 2 {
+                let b0: i32 = (bytes[view.byte_offset + input_index] as i32) & 255;
+                let b1: i32 = (bytes[view.byte_offset + input_index + 1] as i32) & 255;
+                output[output_index] = memory::<u16>[alphabet_offset + ((b0 >> 2) * 2)];
+                output[output_index + 1] = memory::<u16>[alphabet_offset + ((((b0 & 3) << 4) | (b1 >> 4)) * 2)];
+                output[output_index + 2] = memory::<u16>[alphabet_offset + (((b1 & 15) << 2) * 2)];
+                if omit_padding == 0 { output[output_index + 3] = 61; }
+            }
+            return String { data: output, length: output_length };
         }
         fn fs_uint8array_hex_nibble(text: anyref, index: i32) -> i32 {
             let code: i32 = fs_regex_string_code(text, index);
@@ -8920,6 +9057,8 @@ pub fn generate_module() -> WatModule {
             set_property(uint8array_prototype, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(1)));
             set_property(uint8array_prototype, data!("constructor"), Property { value: uint8array, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uint8array_prototype, data!("setFromBase64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Uint8Array_setFromBase64, null), data!("setFromBase64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uint8array, data!("fromBase64"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_fromBase64, null), data!("fromBase64"), 1)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uint8array_prototype, data!("toBase64"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_toBase64, null), data!("toBase64"), 0)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uint8array, data!("fromHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_fromHex, null), data!("fromHex"), 1)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uint8array_prototype, data!("setFromHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_setFromHex, null), data!("setFromHex"), 1)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uint8array_prototype, data!("toHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_toHex, null), data!("toHex"), 0)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });

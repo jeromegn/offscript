@@ -23741,6 +23741,99 @@
         "runtime-failure": 2
       },
       "files_all_variants_pass": 20
+    },
+    {
+      "id": "015a6a8cba8ed77b222c1260c2cb07089310c2eb53639d04442186aea44ff9ad",
+      "label": "Uint8Array Base64 baseline",
+      "reference_only": false,
+      "source_revision": "130bd61b8b0bd3f30d42edbe1752b3e766f8c8a8",
+      "recorded_utc": "2026-10-29T10:16:51.118604+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e99830025d138f8fe82025d31074eefda6062fab35f36a83c243039bae8ee22f",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-uint8array-base64-matched-baseline-130bd61",
+      "binary_sha256": "b82e62c8e3b4000a6531eb623bc46bf4910f4f28ee54407eb40864f08af6a19e",
+      "result_integrity": "sha256",
+      "files": 41,
+      "variants": 82,
+      "statuses": {
+        "runtime-failure": 44,
+        "pass": 38
+      },
+      "positive": {
+        "pass": 38,
+        "runtime-failure": 44
+      },
+      "files_all_variants_pass": 19
+    },
+    {
+      "id": "8800d62910ae9ea918e0d5d1ed183e37a57e25685bbe10cd545f26d7c585cd8f",
+      "label": "Uint8Array Base64",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T10:16:51.163862+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "e99830025d138f8fe82025d31074eefda6062fab35f36a83c243039bae8ee22f",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 20,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-uint8array-base64-matched-candidate-130bd61",
+      "binary_sha256": "2f14181d3bf70265c1ad854db8b7a4e62239628ab6703079ebc6ecc5774ea941",
+      "result_integrity": "sha256",
+      "files": 41,
+      "variants": 82,
+      "statuses": {
+        "pass": 80,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "pass": 80,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 40
+    },
+    {
+      "id": "3a479263d4869dd0761aa11d5eb2df96b187348f162927b72abcbe4601cfd7b6",
+      "label": "Uint8Array Base64 sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T10:22:59.104448+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-uint8array-base64-fixed559-130bd61-timeout90",
+      "binary_sha256": "2f14181d3bf70265c1ad854db8b7a4e62239628ab6703079ebc6ecc5774ea941",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 48,
+        "syntax-rejected": 2,
+        "pass": 462,
+        "runtime-failure": 28
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 299,
+        "runtime-failure": 28,
+        "syntax-rejected": 2,
+        "unsupported-compiler": 47
+      },
+      "files_all_variants_pass": 244
     }
   ]
 }
