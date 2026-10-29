@@ -12,7 +12,7 @@ const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
   ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N]
-  ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http]
+  ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
@@ -22,7 +22,9 @@ TypeScript defaults to the strict native subset. --mode js checks with TypeScrip
 and emits JavaScript for the generic Wasm backend; it never falls back silently.
 JavaScript uses the generic backend. JavaScript and --mode js TypeScript support
 static relative imports of local .ts/.js files. Native mode remains single-file.
-Compile emits portable Wasm without executing the program.
+Compile emits portable Wasm without executing the program. --link runtime instead
+emits a small module linked against this executable's separately compiled runtime
+(JavaScript scripts only); run links it, but other Ferroscript builds cannot.
 Run accepts source directly or a previously compiled Ferroscript core Wasm file.
 
 HTTP: serve and --runtime http require a build with --features http.
@@ -66,6 +68,8 @@ struct Options {
     language: Option<Language>,
     mode: Option<Mode>,
     runtime: Runtime,
+    /// Emit a unit linked against the separately compiled runtime.
+    link_runtime: bool,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -90,6 +94,7 @@ impl Options {
             } else {
                 Runtime::Script
             },
+            link_runtime: false,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -128,6 +133,13 @@ impl Options {
                         "script" => Runtime::Script,
                         "http" => Runtime::Http,
                         _ => bail!("--runtime must be script or http"),
+                    }
+                }
+                "--link" if command == "compile" => {
+                    result.link_runtime = match value()?.as_str() {
+                        "whole" => false,
+                        "runtime" => true,
+                        _ => bail!("--link must be whole or runtime"),
                     }
                 }
                 "--gc-heap-mib" if command != "compile" => {
@@ -234,6 +246,10 @@ impl Options {
             self.runtime != Runtime::Http || mode == Mode::Js,
             "HTTP TypeScript requires --mode js; the native subset does not yet support the HTTP API"
         );
+        ensure!(
+            !self.link_runtime || (mode == Mode::Js && self.runtime == Runtime::Script),
+            "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
+        );
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -266,6 +282,9 @@ impl Options {
             {
                 bail!("HTTP requires building ferroscript with --features http");
             }
+        }
+        if self.link_runtime {
+            return ferroscript::units::compile_script(&javascript, Default::default());
         }
         ferroscript::compile_javascript(&javascript)
     }

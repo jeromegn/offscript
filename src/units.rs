@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -74,9 +74,10 @@ pub struct Manifest {
     pub fingerprint: String,
     /// Hash of the runtime Wasm; part of every unit's import namespace.
     pub id: String,
-    /// Final type definitions, in order.
-    pub types: String,
-    pub type_names: Vec<String>,
+    /// Final type definitions in order: the names each defines, and its text.
+    pub types: Vec<(Vec<String>, String)>,
+    /// Code tables: element signature and entries, which units extend.
+    pub tables: BTreeMap<String, Table>,
     /// Name (with `$`) to import declaration and definition hash.
     pub functions: BTreeMap<String, Entity>,
     pub globals: BTreeMap<String, GlobalEntity>,
@@ -86,6 +87,12 @@ pub struct Manifest {
     pub names: Vec<(u32, String)>,
     pub data_end: u32,
     pub memory_pages: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Table {
+    pub signature: String,
+    pub functions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,10 +238,6 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     Ok(translator)
 }
 
-/// Units in this stage support only the unoptimized compiler.
-fn supported(options: crate::JavascriptOptions) -> bool {
-    option_bits(options) == 0
-}
 
 /// A compiled runtime unit and what is needed to compile units against it.
 pub struct Runtime {
@@ -250,7 +253,6 @@ impl Runtime {
     /// Build the runtime unit with every pass. Like `compile`, this needs a
     /// compiler thread's large stack.
     pub fn build(variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
-        ensure!(supported(options), "runtime units require the unoptimized compiler");
         {
             let translator = baseline(variant, options)?;
             let fingerprint = fingerprint(&translator.module);
@@ -306,7 +308,21 @@ fn describe(
     options: crate::JavascriptOptions,
     fingerprint: &str,
 ) -> Result<Manifest> {
-    ensure!(module.function_tables.is_empty(), "runtime code tables are not linkable yet");
+    // Units append to the code tables.
+    module.growable_tables = true;
+    let tables: BTreeMap<_, _> = module
+        .function_tables
+        .iter()
+        .map(|(name, table)| {
+            (
+                name.clone(),
+                Table {
+                    signature: table.signature.clone(),
+                    functions: table.functions.clone(),
+                },
+            )
+        })
+        .collect();
     let mut start = WatFunction::new("fs_runtime_start");
     start.add_instructions(vec![
         W::call("$install_globals"),
@@ -378,16 +394,20 @@ fn describe(
                 .keys()
                 .map(|name| (format!("tag/{}", &name[1..]), "tag", name.clone())),
         )
+        .chain(
+            tables
+                .keys()
+                .map(|name| (format!("table/{}", &name[1..]), "table", name.clone())),
+        )
         .collect();
     for (export, kind, name) in exports {
         module.add_export(export, kind, name);
     }
-    let mut types = String::new();
-    let mut type_list = Vec::new();
-    for definition in &module.types {
-        types.push_str(&type_text(definition));
-        type_list.extend(type_names(definition));
-    }
+    let types = module
+        .types
+        .iter()
+        .map(|definition| (type_names(definition), type_text(definition)))
+        .collect();
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     Ok(Manifest {
         version: VERSION,
@@ -396,7 +416,7 @@ fn describe(
         fingerprint: fingerprint.into(),
         id: String::new(),
         types,
-        type_names: type_list,
+        tables,
         functions,
         globals,
         tags: module
@@ -412,7 +432,18 @@ fn describe(
 
 /// Runtime functions whose bodies unit passes read; every other runtime body
 /// is dropped from the unit's view, so no pass can rewrite shared code.
-const READ_BODIES: &[&str] = &["new_number", "outer_init"];
+const READ_BODIES: &[&str] = &[
+    "outer_init",
+    // Contracts the passes check before relying on them.
+    "new_number",
+    "new_static_string",
+    "fs_call_explicit",
+    "ToInt32",
+    "add",
+    "sub",
+    "mul",
+    "div",
+];
 
 fn compile_unit(
     runtime: &Runtime,
@@ -489,6 +520,7 @@ fn finish_unit(
     baseline_globals: &HashSet<String>,
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
+    let options = runtime.options;
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
     let init = translator.module.get_function_mut("init").context("unit init")?;
@@ -498,19 +530,55 @@ fn finish_unit(
         W::ref_cast(scope_type),
         W::local_set("$scope"),
     ]);
+    // The same passes as `backend::finish_with_partition`, over the unit's
+    // functions; the runtime's installed helpers and tables are imported.
     let mut module = translator.module.clone();
     HoistingTransformer::new(&mut module).transform();
+    let native_async = module.get_function("fs_http_async_start").is_some();
+    if options.optimize_bindings {
+        let suspended = translator
+            .async_functions
+            .iter()
+            .filter(|_| !native_async)
+            .chain(&translator.generator_functions)
+            .chain(&translator.async_generator_functions)
+            .cloned()
+            .collect();
+        crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended);
+    }
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
     AsyncGeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
-    // As in the whole-module path: the runtime always provides native async
-    // lowering's entry points.
-    if module.get_function("fs_http_async_start").is_some() {
+    if native_async {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
     }
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
+    if options.optimize_numbers {
+        crate::numeric_locals::optimize(
+            &mut module,
+            &translator.translated_functions,
+            options.optimize_additions,
+        )?;
+    }
     crate::numeric_helpers::inline(&mut module)?;
+    if options.optimize_constants {
+        crate::constant_numbers::pool(&mut module)?;
+    }
+    if options.optimize_empty_arguments {
+        crate::empty_arguments::share(&mut module)?;
+    }
+    if options.optimize_bindings {
+        crate::scope_storage::pool_declarations(&mut module)?;
+    }
+    if options.optimize_strings {
+        crate::constant_strings::install(&mut module)?;
+        crate::string_lengths::install(&mut module)?;
+    }
+    if options.optimize_lookups {
+        // The runtime already has these names; this only checks that.
+        crate::lookups::small_index_names(&mut module)?;
+    }
     let data_start = manifest.data_end as usize;
     let names: Vec<_> = module
         .data
@@ -518,9 +586,35 @@ fn finish_unit(
         .filter(|(offset, _)| *offset >= data_start)
         .cloned()
         .collect();
-    let table = jawsm::generate_data_string(&names);
+    let (table, index) = if options.optimize_lookups {
+        (
+            crate::lookups::ordered_names(&names)?,
+            Some(crate::lookups::string_index(&names)?),
+        )
+    } else {
+        (jawsm::generate_data_string(&names), None)
+    };
     let (names_offset, _) = module.add_data(table);
+    let index = match index {
+        Some(index) => {
+            let mask = index.len() / 8 - 1;
+            let (offset, _) = module.add_data(index);
+            Some((offset, mask))
+        }
+        None => None,
+    };
     crate::lookups::specialize_configuration(&mut module)?;
+    if options.optimize_function_tables {
+        let runtime_entries = &manifest
+            .tables
+            .get("$fs_js_code_table")
+            .context("runtime code table")?
+            .functions;
+        crate::function_tables::lower(&mut module, Some(runtime_entries))?;
+        if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
+            crate::call_arguments::lower(&mut module, Some(runtime_entries.len()))?;
+        }
+    }
     let entry = entry(&module)?;
     module.add_function(entry);
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -530,7 +624,7 @@ fn finish_unit(
     for (offset, value) in module.data.iter().filter(|(offset, _)| *offset >= data_start) {
         bytes[offset - data_start..offset - data_start + value.len()].copy_from_slice(value);
     }
-    let link = format!(
+    let mut link = format!(
         "memory.size i32.const {pages} i32.lt_u
          if
            i32.const {pages} memory.size i32.sub memory.grow i32.const -1 i32.eq
@@ -544,6 +638,31 @@ fn finish_unit(
         ",
         length = bytes.len(),
     );
+    if let Some((offset, mask)) = index {
+        let _ = write!(
+            link,
+            " i32.const {offset} global.set $fs_unit_index_offset
+              i32.const {mask} global.set $fs_unit_index_mask "
+        );
+    }
+    for (name, table) in &module.function_tables {
+        if table.functions.is_empty() {
+            continue;
+        }
+        let base = manifest.tables.get(name).context("unit table without runtime table")?;
+        let _ = write!(
+            link,
+            " table.size {name} i32.const {base} i32.ne if unreachable end
+              ref.null {signature} i32.const {count} table.grow {name}
+              i32.const -1 i32.eq if unreachable end
+              i32.const {base} i32.const 0 i32.const {count} table.init {name} {elements}
+              elem.drop {elements} ",
+            base = base.functions.len(),
+            signature = table.signature,
+            count = table.functions.len(),
+            elements = elements(name),
+        );
+    }
     module
         .get_function_mut("fs_unit_run")
         .unwrap()
@@ -556,6 +675,11 @@ fn finish_unit(
         wat,
         wasm,
     })
+}
+
+/// The unit's passive element segment for a runtime table.
+fn elements(table: &str) -> String {
+    format!("$fs_unit_elements_{}", &table[1..])
 }
 
 /// The unit's run export: the runtime's script entry, with runtime startup
@@ -619,19 +743,26 @@ fn print_unit(
     variant: Variant,
 ) -> Result<String> {
     let namespace = manifest.namespace();
-    let runtime_types: HashSet<&str> = manifest.type_names.iter().map(String::as_str).collect();
+    let runtime_types: HashMap<&str, &str> = manifest
+        .types
+        .iter()
+        .flat_map(|(names, text)| names.iter().map(move |name| (name.as_str(), text.as_str())))
+        .collect();
     let mut body = String::new();
-    // Types the unit adds; the runtime's own come from the manifest verbatim.
+    // Types the unit adds; the runtime's own come from the manifest verbatim,
+    // and the unit's view of them must agree.
     for definition in &module.types {
         let names = type_names(definition);
-        if names.iter().all(|name| runtime_types.contains(name.as_str())) {
+        let text = type_text(definition);
+        if names.iter().any(|name| runtime_types.contains_key(name.as_str())) {
+            ensure!(
+                names.iter().all(|name| runtime_types.get(name.as_str()) == Some(&text.as_str())),
+                "unit type {} differs from the runtime's",
+                names[0]
+            );
             continue;
         }
-        ensure!(
-            names.iter().all(|name| !runtime_types.contains(name.as_str())),
-            "unit type group overlaps the runtime's"
-        );
-        body.push_str(&type_text(definition));
+        body.push_str(&text);
     }
     let mut defined_globals = HashSet::new();
     let mut globals: Vec<_> = module
@@ -662,6 +793,16 @@ fn print_unit(
         }
         defined_functions.insert(name);
         code.push_str(&text);
+    }
+    for (name, table) in &module.function_tables {
+        if table.functions.is_empty() {
+            continue;
+        }
+        let _ = write!(code, "(elem {} (ref {})", elements(name), table.signature);
+        for function in &table.functions {
+            let _ = write!(code, " (ref.func {function})");
+        }
+        code.push_str(")\n");
     }
     let mut referenced = BTreeSet::new();
     identifiers(&code, &mut referenced);
@@ -701,6 +842,15 @@ fn print_unit(
                 );
             }
         }
+        if let Some(table) = manifest.tables.get(name) {
+            let _ = writeln!(
+                imports,
+                "(import \"{namespace}\" \"table/{}\" (table {name} {} (ref null {})))",
+                &name[1..],
+                table.functions.len(),
+                table.signature
+            );
+        }
         if let Some(ty) = manifest.tags.get(name) {
             let _ = writeln!(
                 imports,
@@ -711,7 +861,9 @@ fn print_unit(
     }
     let mut wat = String::from("(module\n");
     wat.push_str(&imports);
-    wat.push_str(&manifest.types);
+    for (_, text) in &manifest.types {
+        wat.push_str(text);
+    }
     wat.push_str(&body);
     wat.push_str(&format!("(data {UNIT_DATA} \""));
     for byte in data {
@@ -911,14 +1063,37 @@ pub fn runtime_module(
     Ok(module)
 }
 
+/// Compile a script as a unit against the ordinary runtime.
+pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    on_compiler_thread(|| runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {}))
+}
+
+/// The ordinary runtime with id `id`, compiled for `engine`.
+pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
+    let options = crate::JavascriptOptions::default();
+    runtime_module(engine, Variant::Script, options, id, || {
+        on_compiler_thread(|| Ok(runtime(Variant::Script, options)?.wasm.clone()))
+    })
+}
+
+fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Result<R> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-unit".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, work)?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Compile each script as a unit against one runtime and run it in a
     /// fresh store; units must behave as the whole program would.
-    fn run_units(scripts: &[&str]) -> Vec<String> {
-        let options = crate::JavascriptOptions::UNOPTIMIZED;
+    fn run_units(options: crate::JavascriptOptions, scripts: &[&str]) -> Vec<String> {
         let (runtime, id, units) = std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn({
@@ -964,7 +1139,13 @@ mod tests {
 
     #[test]
     fn units_link_names_errors_async_code_and_fresh_state() {
-        let outputs = run_units(&[
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            check_units(options);
+        }
+    }
+
+    fn check_units(options: crate::JavascriptOptions) {
+        let outputs = run_units(options, &[
             // Literals new to the unit, matched by computed keys and printed
             // back from their unit offsets; runtime names keep theirs.
             r#"var o = {}; o["unit" + "Only"] = 1; var k = "zz" + "top"; o[k] = 2;
@@ -978,6 +1159,12 @@ mod tests {
                f(1).then(function (v) { print("async " + v + " " + [...g()].join()); });"#,
             // A global from the previous unit does not leak into this store.
             r#"print(typeof o + " " + typeof f + ` tpl ${1 + 1}`);"#,
+            // Unit closures enter the runtime's code tables; numbers and
+            // strings pooled by value are shared with the runtime's.
+            r#"function adder(n) { return function (x) { return x + n + 0.5; }; }
+               var add = adder(1), total = 0;
+               for (var i = 0; i < 3; i++) total = add(total);
+               print([1, 2, 3].map(function (v, i, a) { return v * a.length; }).join("-") + " " + total + " " + "ab".length);"#,
         ]);
         assert_eq!(
             outputs,
@@ -985,6 +1172,7 @@ mod tests {
                 "anotherUnitName\nunitOnly,zztop,length\n",
                 "true\nasync 2 1,2\n",
                 "undefined undefined tpl 2\n",
+                "3-6-9 4.5 2\n",
             ]
         );
     }

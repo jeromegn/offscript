@@ -418,12 +418,12 @@ pub(crate) fn finish_with_partition(
     crate::lookups::specialize_configuration(&mut module)?;
     let function_table_stats = options
         .optimize_function_tables
-        .then(|| crate::function_tables::lower(&mut module))
+        .then(|| crate::function_tables::lower(&mut module, None))
         .transpose()?;
     let call_argument_stats = (options.optimize_call_arguments
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
-    .then(|| crate::call_arguments::lower(&mut module))
+    .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
     let legacy_wat = module.to_string();

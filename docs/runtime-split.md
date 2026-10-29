@@ -1,7 +1,10 @@
 # Separately compiled runtime
 
-Status: landing in stages (see the end). Lane S-runtime-split. Stage 2 is in:
-the Test262 executor links units in the unoptimized configuration.
+Status: stages 1–3 are in (see the end). The Test262 executor compiles every
+case it can as a unit linked against a separately compiled runtime, in both
+the shipping and the unoptimized configuration. `compile --link runtime` emits
+a unit from the CLI and `run` links one; ordinary `compile` output stays a
+whole, self-contained module. Lane S-runtime-split.
 
 ## Problem
 
@@ -32,10 +35,9 @@ functions by name (output byte-identical) brought `print(1)` to 0.65–0.78
 CPU-seconds and the Zoo workloads to 0.56–0.93 s. After that, hoisting takes
 about 25 ms and binding optimization about 50 ms; printing, EH conversion and
 encoding the 1.2 MB module (0.37 s) and Wasmtime's compilation of it (about
-1.2 s even with the Test262 function cache, 2 s without) dominate. The split
-removes both from every program but the first. Wasmtime
-then compiles the 1.2 MB module again for each run (about 2 s, less with the
-Test262 function cache), and every Test262 variant or batch repeats both.
+1.2 s even with the Test262 function cache, 2 s without) dominate, and every
+Test262 variant or batch repeats both. The split removes both from every
+case but the first one compiled by an executable.
 
 ## Units
 
@@ -84,11 +86,14 @@ R is built by the existing pipeline with an empty program and these changes:
 1. Regenerate R's *pre-pass* state: `generate_module()`, lower the preludes,
    run the installs (about 0.11 s). Its fingerprint (names and signatures of
    functions, globals, types and the data table) must equal the manifest's.
-2. Freeze it: the regenerated functions stay in the module for inspection
-   (`get_function`, call signatures, helper bodies), but passes that rewrite
-   code walk only unfrozen functions. The prelude entries in the translator's
-   lists (`translated_functions`, async and generator functions) are cut off,
-   and the prelude top-level code is replaced by the unit's own `init`.
+2. Freeze it (`WasmTranslator::fork_unit`): the regenerated functions stay in
+   the module for inspection by name (call signatures, and the few bodies
+   whose contracts passes check, such as `new_number` and `fs_call_explicit`),
+   but passes walk only unfrozen functions, and every other runtime body is
+   dropped from the unit's view, so no pass can rewrite code the runtime
+   shares. The unit starts with empty translator lists (`translated_functions`,
+   async and generator functions), its own `init` and a fresh interner. A unit
+   function shadows a frozen one of the same name.
 3. Place data after R: the unit's first offset is R's data end, and R's final
    name table seeds the deduplication map, so a literal that R already has
    (including the names passes add, such as small array indices) gets R's
@@ -120,11 +125,14 @@ hash.
 - **Names.** R keeps its own sorted reverse table and hash index; their
   addresses stay constants in R's code. The unit carries tables for its *new*
   names only and registers them in mutable R globals
-  (`$fs_unit_data_start`, `$fs_unit_names`, `$fs_unit_index`,
+  (`$fs_unit_data_start`, `$fs_unit_names`, `$fs_unit_index_offset`,
   `$fs_unit_index_mask`). `get_data_offset_str`, `fs_find_static_string`,
   `get_data_offset_static_str` and `offset_to_string` consult the unit table
-  after a miss in R's, or by offset range. In a whole module these globals are
-  immutable zeros and fold away.
+  after a miss in R's, or by offset range; R's own search loops are
+  unchanged. In a whole module these globals are immutable zeros that
+  `lookups::specialize_configuration` folds, leaving dead branches and two
+  unused helpers (+3,214 bytes for `print(1)`, 0.26%, including pooled
+  strings now named by value).
 - **Code tables.** A unit's JS functions take indices from R's table length
   `N`. Its entry checks `table.size == N`, grows each table by its own count
   and copies its passive element segments in, so indices remain compile-time
@@ -152,25 +160,40 @@ hash.
 
 - **Test262 executor.** `test262 compile` writes a unit, or a whole module
   after a split error; `test262 run` recognizes a unit by its import namespace
-  and links it with R. `test262 batch` compiles each case as its own unit, so
-  one case that fails to compile no longer fails its 31 neighbors, and
-  compiles R's Wasmtime module once per process. R's Wasm and manifest are
-  cached in the runner's private cache directory
-  (`FERROSCRIPT_TEST262_CACHE_DIR`) when present, keyed by variant, options
-  and the executable's identity, and written atomically. Without a cache the
-  process builds R itself, which costs no more than today's whole module.
-- **CLI.** `run` on source links a unit with the cached runtime. `compile`
-  must emit a self-contained artifact, so it either keeps the whole module or
-  statically links the unit into R; it stays whole until the static linker
-  and the Zoo scores (cross-module calls cannot be inlined) are measured.
-- **HTTP.** A separate `http` runtime variant (its own preludes and
-  dispatcher). Servers compile once and run long, so the gain is compile time
-  only; it follows the CLI's `compile` path.
+  and links it with R. `test262 batch` compiles each case as its own unit
+  against one runtime and runs each in its own store; if any case cannot be
+  compiled as a unit, the batch takes the whole-module path exactly as
+  before, so failures and their splitting are unchanged. In the sample, the
+  only cases compiled whole were async generators, which neither path
+  supports. `FERROSCRIPT_UNITS=0` disables units;
+  `FERROSCRIPT_UNITS_DEBUG=1` prints why a case was compiled whole.
+- **CLI.** `compile` keeps emitting a whole, self-contained module: a unit
+  only links with the runtime of the executable that compiled it, and
+  dynamic linking costs steady-state speed, because Wasmtime cannot inline
+  across modules and imported calls and globals are indirect. With the Zoo
+  workloads compiled as units, the medians of three runs moved by −9%
+  (richards), −12% (splay) and −4% (crypto) on a busy host whose same-binary
+  spread was itself up to ±30%; that is too uncertain to quantify but enough
+  not to make dynamic linking the default. `compile --link runtime` emits a
+  unit for scripts (`print(1)`: 6,748 bytes), and `run` links one with the
+  runtime, building it if needed. A static linker that merges a unit into R's
+  Wasm would give `compile` both the unit's compile time and whole-module
+  performance; it is not implemented.
+- **HTTP.** Unchanged: whole modules. An `http` runtime variant (its own
+  preludes and dispatcher) would follow the CLI's `compile` path; servers
+  compile once and run long, so the gain is compile time only.
 
-The runtime cache lives in a private, user-owned directory and holds Wasm and
-JSON only; it never loads precompiled native code. One entry per variant and
-executable; entries for other executables are removed when a new one is
-written.
+The runtime's Wasm, manifest and Wasmtime-compiled native code are kept only
+in the runner's private cache directory (`FERROSCRIPT_TEST262_CACHE_DIR`,
+mode 0700, verified as for the function cache), named by variant, options and
+the executable's path, size, modification time and inode; native code is
+also keyed by the runtime's hash and the engine's compatibility hash, and
+Wasmtime rejects incompatible artifacts. Files are written to a temporary
+name and renamed, read only if they are regular, unlinked elsewhere, mode 0600
+and owned by the user, and at most 48 are kept, oldest first. Any failure is a
+miss. Without that directory, each process builds its runtime once (about
+0.6 s of Ferro compilation plus Wasmtime's), which is no more than the whole
+module it replaces, and the CLI has no cache yet.
 
 ## Compiling more code into a running instance
 
@@ -198,15 +221,39 @@ The same mechanism is the foundation for code that appears at run time:
 
 ## Stages
 
-1. This design.
+1. This design. Done.
 2. Frozen functions and a function-name index in `tarnik-ast`; the runtime
-   build, manifest and unit compiler for the unoptimized configuration; the
-   Test262 executor in that configuration (the agent loop), falling back on
-   any split error.
-3. The optimized passes in split mode; the executor in the shipping
-   configuration.
-4. CLI `run` and the cache; measurement of dynamic linking on the Zoo
-   workloads; then `compile` (static linking or whole module) and HTTP.
+   build, manifest, cache and unit compiler for the unoptimized
+   configuration; the Test262 executor in that configuration. Done.
+3. The optimized passes on fragments: `function_tables::lower` and
+   `call_arguments::lower` take the runtime tables' entries or length; string
+   pools are named by value; numeric analysis sees frozen signatures. The
+   executor in the shipping configuration; `compile --link runtime`. Done.
+4. Remaining: a CLI cache in a private user directory; a static linker for
+   `compile`; the `http` runtime variant; more than one unit per store (the
+   registry above) for eval, `Function()` and modules.
 
-Each stage must keep every Test262 status, both `js_regressions`
-configurations and the performance gate.
+Each stage keeps every Test262 status, both `js_regressions` configurations
+and the performance gate.
+
+## Measurements
+
+Shared host, other agents running; CPU time unless noted.
+
+| Measurement | `6b53c67` | After |
+| --- | ---: | ---: |
+| `compile print(1)` | 4.3–4.9 s, 1,247,060 bytes | 0.65–0.90 s, 1,250,274 bytes |
+| `compile` Zoo workloads | 3.8–6.8 s | 0.56–0.93 s |
+| `compile --link runtime print(1)`, no cache | — | 0.73 s, 6,748 bytes |
+| One-file `agent-test262.sh`, unoptimized: wall / batch process | 2.7 s / 1.67 s | 1.0–1.1 s / 0.17–0.23 s |
+| The same, shipping configuration | 8.2 s / 7.07 s | 1.0–1.1 s / 0.16–0.24 s |
+| `test262 compile` + `test262 run`, one case, warm cache | 0.52 s + 1.17 s | 0.11 s + 0.04 s |
+| Stratified sample (559 variants), shipping configuration | 145 s | 12.0–20.4 s |
+| Stratified sample, unoptimized | 22.1 s (units off) | 11.9–13.4 s |
+
+The index alone (byte-identical output) took the shipping sample from 145 s
+to 38 s; units took it to 12–20 s. All 559 sample statuses (463 passes)
+matched the baseline in both configurations. A batch process with a warm
+cache spends most of its 0.1–0.2 s regenerating the pre-pass runtime state
+(about 0.1 s); caching that state is the next compile-time step. Per process,
+the runtime's native module is about 5 MB on disk and its manifest 0.5 MB.

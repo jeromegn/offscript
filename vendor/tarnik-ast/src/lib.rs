@@ -1262,6 +1262,9 @@ pub struct WatModule {
     pub data_offsets: HashMap<Vec<u8>, usize>,
     pub memories: HashMap<String, (i32, Option<i32>)>,
     pub function_tables: IndexMap<String, StaticFunctionTable>,
+    /// Declare function tables without a maximum, so that separately
+    /// compiled units can append to them.
+    pub growable_tables: bool,
 }
 
 impl WatModule {
@@ -1278,6 +1281,7 @@ impl WatModule {
             data_offsets: HashMap::new(),
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
+            growable_tables: false,
             function_keys: Default::default(),
             function_names: HashMap::new(),
             frozen: 0,
@@ -1294,7 +1298,13 @@ impl WatModule {
         let name = function.name.clone();
         let key = self.functions.insert(function);
         self.function_keys.push(key);
-        self.function_names.entry(name).or_insert(key);
+        // A defined function shadows a frozen one of the same name.
+        match self.function_names.get(&name) {
+            Some(existing) if !self.frozen_keys.contains(existing) => {}
+            _ => {
+                self.function_names.insert(name, key);
+            }
+        }
         key
     }
 
@@ -1322,6 +1332,11 @@ impl WatModule {
     /// Every function, including frozen ones, in insertion order.
     pub fn all_functions(&self) -> Vec<&WatFunction> {
         self.functions.values().collect()
+    }
+
+    /// Every function, including frozen ones.
+    pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
+        self.functions.values_mut().collect()
     }
 
     /// Freeze every current function: later passes see them only by name.
@@ -1523,7 +1538,11 @@ impl fmt::Display for WatModule {
 
         for (name, table) in &self.function_tables {
             let count = table.functions.len();
-            writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature)?;
+            if self.growable_tables {
+                writeln!(f, "  (table {name} {count} (ref null {}))", table.signature)?;
+            } else {
+                writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature)?;
+            }
             write!(f, "  (elem (table {name}) (i32.const 0) (ref {})", table.signature)?;
             for function in &table.functions {
                 write!(f, " (ref.func {function})")?;

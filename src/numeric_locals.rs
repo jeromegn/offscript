@@ -643,7 +643,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
         );
     }
     let calls = module
-        .functions()
+        .all_functions()
         .iter()
         .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
         .collect();

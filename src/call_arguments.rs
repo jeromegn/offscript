@@ -254,7 +254,10 @@ fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
     })
 }
 
-pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
+/// For a script unit (docs/runtime-split.md), `base` is the runtime tables'
+/// length: the unit's entries follow the runtime's, whose fallback, signature
+/// and dispatchers it imports.
+pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats> {
     let entries = module
         .function_tables
         .get("$fs_js_code_table")
@@ -310,6 +313,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     }
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
+        let index = index + base.unwrap_or(0);
         let Some(read_count) = eligible else {
             stats.fallback += 1;
             table.push(FALLBACK.into());
@@ -365,6 +369,16 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         stats.eligible += 1;
         stats.reads += read_count;
         table.push(format!("${scalar_name}"));
+    }
+    if base.is_some() {
+        module.function_tables.insert(
+            TABLE.into(),
+            StaticFunctionTable {
+                signature: SIGNATURE.into(),
+                functions: table,
+            },
+        );
+        return Ok(stats);
     }
     let mut fallback = WatFunction::new(FALLBACK.trim_start_matches('$'));
     fallback.add_param("$scope", &T::r#ref("$Scope"));
