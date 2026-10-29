@@ -5906,16 +5906,22 @@ pub fn generate_module() -> WatModule {
             return get_own_prototype(current_home_object);
         }
 
+        // `||` evaluates every operand here, so test the common kinds first
+        // and return as soon as one matches.
         fn is_primitive(value: anyref) -> i32 {
-            return ref_test!(value, Number) || ref_test!(value, String) || ref_test!(value, StaticString) || ref_test!(value, i31ref) || ref_test!(value, BigInt) || ref_test!(value, null) || ref_test!(value, Symbol);
+            if ref_test!(value, null) || ref_test!(value, i31ref) { return 1; }
+            if ref_test!(value, Number) { return 1; }
+            if ref_test!(value, Object) { return 0; }
+            return ref_test!(value, String) || ref_test!(value, StaticString) || ref_test!(value, BigInt) || ref_test!(value, Symbol);
         }
 
         fn is_object(value: anyref) -> i32 {
             if ref_test!(value, null) {
                 return 0;
             }
-
-            if ref_test!(value, Object) || ref_test!(value, ArgumentsObject) || ref_test!(value, GlobalThis) || ref_test!(value, Function) || ref_test!(value, Promise) || ref_test!(value, Array) || ref_test!(value, AsyncGenerator) || ref_test!(value, Generator) {
+            if ref_test!(value, Object) { return 1; }
+            if ref_test!(value, Function) || ref_test!(value, Array) { return 1; }
+            if ref_test!(value, ArgumentsObject) || ref_test!(value, GlobalThis) || ref_test!(value, Promise) || ref_test!(value, AsyncGenerator) || ref_test!(value, Generator) {
                 return 1;
             }
 
