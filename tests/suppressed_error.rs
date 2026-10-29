@@ -68,7 +68,6 @@ fn suppressed_error_constructor_matches_error_brand_and_new_target_fallback() {
 }
 
 #[test]
-#[ignore = "Proxy constructor interception is not supported in the guest runtime yet"]
 fn suppressed_error_new_target_proxy_prototype_is_read_once_before_arguments() {
     let source = r#"
       var values = [undefined, null, 42, false, true, Symbol(), "string", SuppressedError.prototype];

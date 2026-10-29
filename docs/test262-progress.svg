@@ -3574,7 +3574,7 @@
 <circle cx="983.7037037037037" cy="76595.1610017889" r="5" fill="#34d399"><title>Iterator take/drop sample: 462/559; introducing commit 4f86b4ae71; measured checkpoint</title></circle>
 <text x="983.7037037037037" y="76583.1610017889" font-size="13" text-anchor="middle">462</text>
 <text x="983.7037037037037" y="76740" font-size="12" text-anchor="middle">Iterator take/drop sample</text>
-<circle cx="1000.0" cy="76595.1610017889" r="5" fill="#34d399"><title>Uint8Array hex native sample: 462/559; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="76595.1610017889" r="5" fill="#34d399"><title>Uint8Array hex native sample: 462/559; introducing commit 1b3044e002; measured checkpoint</title></circle>
 <text x="1000.0" y="76583.1610017889" font-size="13" text-anchor="middle">462</text>
 <text x="1000.0" y="76740" font-size="12" text-anchor="middle">Uint8Array hex native sample</text>
 <polyline points="120.0,76606.05545617173 136.2962962962963,76606.05545617173 152.5925925925926,76605.79606440071 168.88888888888889,76605.27728085867 185.1851851851852,76605.27728085867 201.48148148148147,76605.79606440071 217.77777777777777,76605.79606440071 234.07407407407408,76605.79606440071 250.37037037037038,76605.79606440071 266.66666666666663,76605.79606440071 282.96296296296293,76605.79606440071 299.25925925925924,76605.27728085867 315.55555555555554,76604.75849731664 331.85185185185185,76604.2397137746 348.14814814814815,76604.2397137746 364.44444444444446,76604.2397137746 380.74074074074076,76603.72093023256 397.037037037037,76603.20214669051 413.3333333333333,76602.68336314848 429.6296296296296,76602.16457960644 445.9259259259259,76601.6457960644 462.22222222222223,76601.12701252237 478.51851851851853,76600.08944543828 494.81481481481484,76600.08944543828 511.1111111111111,76600.08944543828 527.4074074074074,76600.08944543828 543.7037037037037,76600.08944543828 560.0,76600.08944543828 576.2962962962963,76599.83005366726 592.5925925925926,76599.31127012522 608.8888888888889,76598.79248658319 625.1851851851852,76598.79248658319 641.4814814814815,76597.23613595706 657.7777777777778,76597.23613595706 674.074074074074,76597.23613595706 690.3703703703703,76596.71735241503 706.6666666666666,76596.71735241503 722.9629629629629,76596.71735241503 739.2592592592592,76595.67978533095 755.5555555555555,76595.67978533095 771.8518518518518,76595.67978533095 788.1481481481482,76595.67978533095 804.4444444444445,76595.1610017889 820.7407407407408,76595.1610017889 837.0370370370371,76595.1610017889 853.3333333333334,76595.1610017889 869.6296296296297,76595.1610017889 885.925925925926,76595.1610017889 902.2222222222222,76595.1610017889 918.5185185185185,76595.1610017889 934.8148148148148,76595.1610017889 951.1111111111111,76595.1610017889 967.4074074074074,76595.1610017889 983.7037037037037,76595.1610017889 1000.0,76595.1610017889" fill="none" stroke="#34d399" stroke-width="2"/>
@@ -3859,10 +3859,13 @@
 <circle cx="120.0" cy="83735.0" r="5" fill="#34d399"><title>SuppressedError baseline: 0/44; introducing commit 5b764bbeae; measured checkpoint</title></circle>
 <text x="120.0" y="83723.0" font-size="13" text-anchor="middle">0</text>
 <text x="120.0" y="83760" font-size="12" text-anchor="middle">SuppressedError baseline</text>
-<circle cx="1000.0" cy="83609.77272727272" r="5" fill="#34d399"><title>SuppressedError constructor: 38/44; introducing commit 5b764bbeae; measured checkpoint</title></circle>
-<text x="1000.0" y="83597.77272727272" font-size="13" text-anchor="middle">38</text>
-<text x="1000.0" y="83760" font-size="12" text-anchor="middle">SuppressedError constructor</text>
-<polyline points="120.0,83735.0 1000.0,83609.77272727272" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="560.0" cy="83609.77272727272" r="5" fill="#34d399"><title>SuppressedError constructor: 38/44; introducing commit 5b764bbeae; measured checkpoint</title></circle>
+<text x="560.0" y="83597.77272727272" font-size="13" text-anchor="middle">38</text>
+<text x="560.0" y="83760" font-size="12" text-anchor="middle">SuppressedError constructor</text>
+<circle cx="1000.0" cy="83603.18181818182" r="5" fill="#34d399"><title>SuppressedError Proxy recheck: 40/44; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="83591.18181818182" font-size="13" text-anchor="middle">40</text>
+<text x="1000.0" y="83760" font-size="12" text-anchor="middle">SuppressedError Proxy recheck</text>
+<polyline points="120.0,83735.0 560.0,83609.77272727272 1000.0,83603.18181818182" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="83825" font-size="16">10 variants · structured · timeout 90.0s</text>
 <path d="M 90 83850 V 83995 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="83999.0" font-size="12" text-anchor="end">0</text>
@@ -4165,10 +4168,10 @@
 <path d="M 90 90610 V 90755 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="90759.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="90614.0" font-size="12" text-anchor="end">58</text>
-<circle cx="120.0" cy="90730.0" r="5" fill="#34d399"><title>Uint8Array hex baseline: 10/58; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="90730.0" r="5" fill="#34d399"><title>Uint8Array hex baseline: 10/58; introducing commit 1b3044e002; measured checkpoint</title></circle>
 <text x="120.0" y="90718.0" font-size="13" text-anchor="middle">10</text>
 <text x="120.0" y="90780" font-size="12" text-anchor="middle">Uint8Array hex baseline</text>
-<circle cx="1000.0" cy="90615.0" r="5" fill="#34d399"><title>Uint8Array hex native: 56/58; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="90615.0" r="5" fill="#34d399"><title>Uint8Array hex native: 56/58; introducing commit 1b3044e002; measured checkpoint</title></circle>
 <text x="1000.0" y="90603.0" font-size="13" text-anchor="middle">56</text>
 <text x="1000.0" y="90780" font-size="12" text-anchor="middle">Uint8Array hex native</text>
 <polyline points="120.0,90730.0 1000.0,90615.0" fill="none" stroke="#34d399" stroke-width="2"/>

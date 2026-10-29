@@ -23710,6 +23710,37 @@
         "unsupported-compiler": 47
       },
       "files_all_variants_pass": 244
+    },
+    {
+      "id": "00269dce15ec1c60c2d22570a623b551f5ecffe36deb1a337fa9e1b6ece1e3ac",
+      "label": "SuppressedError Proxy recheck",
+      "reference_only": false,
+      "source_revision": "1b3044e002565a5978ca63591eb594321603d8eb",
+      "recorded_utc": "2026-10-29T10:05:42.339542+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "8963cfa88948a990cc876661e6245cd40d5f3c2df90034e55a3ddae0f481ce5a",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-suppressed-current-1b3044e",
+      "binary_sha256": "b82e62c8e3b4000a6531eb623bc46bf4910f4f28ee54407eb40864f08af6a19e",
+      "result_integrity": "sha256",
+      "files": 22,
+      "variants": 44,
+      "statuses": {
+        "harness-blocked": 2,
+        "pass": 40,
+        "runtime-failure": 2
+      },
+      "positive": {
+        "harness-blocked": 2,
+        "pass": 40,
+        "runtime-failure": 2
+      },
+      "files_all_variants_pass": 20
     }
   ]
 }
