@@ -77,6 +77,20 @@ where
 
         let lhs =
             UpdateExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
+        self.parse_from(lhs, cursor, interner)
+    }
+}
+
+impl ExponentiationExpression {
+    pub(in crate::parser::expression) fn parse_from<R>(
+        self,
+        lhs: Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression>
+    where
+        R: ReadChar,
+    {
         if let Some(tok) = cursor.peek(0, interner)? {
             if tok.kind() == &TokenKind::Punctuator(Punctuator::Exp) {
                 cursor.advance(interner);

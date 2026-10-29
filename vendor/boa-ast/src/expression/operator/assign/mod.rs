@@ -123,6 +123,10 @@ pub enum AssignTarget {
     Access(PropertyAccess),
     /// A pattern assignment, such as `{a, b, ...c}`.
     Pattern(Pattern),
+    /// Annex B sloppy-mode function-call assignment target. Evaluation of the
+    /// call is retained so the runtime can throw the specified ReferenceError
+    /// after evaluating the left-hand side, without evaluating the RHS.
+    AnnexBCall(Expression),
 }
 
 impl AssignTarget {
@@ -170,6 +174,7 @@ impl ToInternedString for AssignTarget {
             Self::Identifier(id) => id.to_interned_string(interner),
             Self::Access(access) => access.to_interned_string(interner),
             Self::Pattern(pattern) => pattern.to_interned_string(interner),
+            Self::AnnexBCall(expression) => expression.to_interned_string(interner),
         }
     }
 }
@@ -190,6 +195,7 @@ impl VisitWith for AssignTarget {
             Self::Identifier(id) => visitor.visit_identifier(id),
             Self::Access(pa) => visitor.visit_property_access(pa),
             Self::Pattern(pat) => visitor.visit_pattern(pat),
+            Self::AnnexBCall(expression) => visitor.visit_expression(expression),
         }
     }
 
@@ -201,6 +207,7 @@ impl VisitWith for AssignTarget {
             Self::Identifier(id) => visitor.visit_identifier_mut(id),
             Self::Access(pa) => visitor.visit_property_access_mut(pa),
             Self::Pattern(pat) => visitor.visit_pattern_mut(pat),
+            Self::AnnexBCall(expression) => visitor.visit_expression_mut(expression),
         }
     }
 }

@@ -44,6 +44,7 @@ use boa_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 pub(super) use self::{assignment::AssignmentExpression, primary::Initializer};
+use self::{left_hand_side::Arguments, update::UpdateExpression};
 pub(in crate::parser) use {
     identifiers::{BindingIdentifier, LabelIdentifier},
     left_hand_side::LeftHandSideExpression,
@@ -71,20 +72,31 @@ pub(in crate::parser) use {
 /// The fifth parameter is an `Option<InputElement>` which sets the goal symbol to set before parsing (or None to leave it as is).
 macro_rules! expression {
     ($name:ident, $lower:ident, [$( $op:path ),*], [$( $low_param:ident ),*], $goal:expr ) => {
-        impl<R> TokenParser<R> for $name
-        where
-            R: ReadChar
-        {
-            type Output = ast::Expression;
-
-            fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner)-> ParseResult<ast::Expression> {
-                let _timer = Profiler::global().start_event(stringify!($name), "Parsing");
-
+        impl $name {
+            fn parse_from<R>(
+                self,
+                lhs: ast::Expression,
+                cursor: &mut Cursor<R>,
+                interner: &mut Interner,
+            ) -> ParseResult<ast::Expression>
+            where
+                R: ReadChar,
+            {
                 if $goal.is_some() {
                     cursor.set_goal($goal.unwrap());
                 }
+                self.parse_loop(lhs, cursor, interner)
+            }
 
-                let mut lhs = $lower::new($( self.$low_param ),*).parse(cursor, interner)?;
+            fn parse_loop<R>(
+                self,
+                mut lhs: ast::Expression,
+                cursor: &mut Cursor<R>,
+                interner: &mut Interner,
+            ) -> ParseResult<ast::Expression>
+            where
+                R: ReadChar,
+            {
                 while let Some(tok) = cursor.peek(0, interner)? {
                     match *tok.kind() {
                         TokenKind::Punctuator(op) if $( op == $op )||* => {
@@ -98,8 +110,25 @@ macro_rules! expression {
                         _ => break
                     }
                 }
-
                 Ok(lhs)
+            }
+        }
+
+        impl<R> TokenParser<R> for $name
+        where
+            R: ReadChar
+        {
+            type Output = ast::Expression;
+
+            fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner)-> ParseResult<ast::Expression> {
+                let _timer = Profiler::global().start_event(stringify!($name), "Parsing");
+
+                if $goal.is_some() {
+                    cursor.set_goal($goal.unwrap());
+                }
+
+                let lhs = $lower::new($( self.$low_param ),*).parse(cursor, interner)?;
+                self.parse_loop(lhs, cursor, interner)
             }
         }
     };
@@ -254,9 +283,53 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("ShortCircuitExpression", "Parsing");
 
-        let mut current_node =
+        let current_node =
             BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
                 .parse(cursor, interner)?;
+        self.parse_logical_tail(current_node, cursor, interner)
+    }
+}
+
+impl ShortCircuitExpression {
+    fn parse_from<R>(
+        self,
+        lhs: ast::Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Expression>
+    where
+        R: ReadChar,
+    {
+        let lhs = ExponentiationExpression::new(self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = MultiplicativeExpression::new(self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = AdditiveExpression::new(self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = ShiftExpression::new(self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = RelationalExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = EqualityExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = BitwiseANDExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = BitwiseXORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        let lhs = BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse_from(lhs, cursor, interner)?;
+        self.parse_logical_tail(lhs, cursor, interner)
+    }
+
+    fn parse_logical_tail<R>(
+        self,
+        mut current_node: ast::Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Expression>
+    where
+        R: ReadChar,
+    {
         let mut previous = self.previous;
 
         while let Some(tok) = cursor.peek(0, interner)? {
@@ -513,46 +586,16 @@ impl RelationalExpression {
             allow_await: allow_await.into(),
         }
     }
-}
 
-impl<R> TokenParser<R> for RelationalExpression
-where
-    R: ReadChar,
-{
-    type Output = ast::Expression;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let _timer = Profiler::global().start_event("Relation Expression", "Parsing");
-
-        if self.allow_in.0 {
-            let token = cursor.peek(0, interner).or_abrupt()?;
-            if let TokenKind::PrivateIdentifier(identifier) = token.kind() {
-                let identifier = *identifier;
-                let token = cursor.peek(1, interner).or_abrupt()?;
-                match token.kind() {
-                    TokenKind::Keyword((Keyword::In, true)) => {
-                        return Err(Error::general(
-                            "Keyword must not contain escaped characters",
-                            token.span().start(),
-                        ));
-                    }
-                    TokenKind::Keyword((Keyword::In, false)) => {
-                        cursor.advance(interner);
-                        cursor.advance(interner);
-
-                        let rhs = ShiftExpression::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?;
-
-                        return Ok(BinaryInPrivate::new(PrivateName::new(identifier), rhs).into());
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let mut lhs =
-            ShiftExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
-
+    fn parse_from<R>(
+        self,
+        mut lhs: ast::Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Expression>
+    where
+        R: ReadChar,
+    {
         while let Some(tok) = cursor.peek(0, interner)? {
             match *tok.kind() {
                 TokenKind::Punctuator(op)
@@ -592,8 +635,48 @@ where
                 _ => break,
             }
         }
-
         Ok(lhs)
+    }
+}
+
+impl<R> TokenParser<R> for RelationalExpression
+where
+    R: ReadChar,
+{
+    type Output = ast::Expression;
+
+    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let _timer = Profiler::global().start_event("Relation Expression", "Parsing");
+
+        if self.allow_in.0 {
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            if let TokenKind::PrivateIdentifier(identifier) = token.kind() {
+                let identifier = *identifier;
+                let token = cursor.peek(1, interner).or_abrupt()?;
+                match token.kind() {
+                    TokenKind::Keyword((Keyword::In, true)) => {
+                        return Err(Error::general(
+                            "Keyword must not contain escaped characters",
+                            token.span().start(),
+                        ));
+                    }
+                    TokenKind::Keyword((Keyword::In, false)) => {
+                        cursor.advance(interner);
+                        cursor.advance(interner);
+
+                        let rhs = ShiftExpression::new(self.allow_yield, self.allow_await)
+                            .parse(cursor, interner)?;
+
+                        return Ok(BinaryInPrivate::new(PrivateName::new(identifier), rhs).into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let lhs =
+            ShiftExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
+        self.parse_from(lhs, cursor, interner)
     }
 }
 

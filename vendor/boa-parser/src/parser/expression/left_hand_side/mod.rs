@@ -16,12 +16,13 @@ mod member;
 mod optional;
 mod template;
 
+pub(super) use arguments::Arguments;
+
 use crate::{
     lexer::{InputElement, TokenKind},
     parser::{
         expression::{
             left_hand_side::{
-                arguments::Arguments,
                 call::{CallExpression, CallExpressionTail},
                 member::MemberExpression,
                 optional::OptionalExpression,
@@ -65,6 +66,28 @@ impl LeftHandSideExpression {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
         }
+    }
+
+    pub(in crate::parser::expression) fn parse_call_tail<R>(
+        allow_yield: AllowYield,
+        allow_await: AllowAwait,
+        call: Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression>
+    where
+        R: ReadChar,
+    {
+        let mut lhs =
+            CallExpressionTail::new(allow_yield, allow_await, call).parse(cursor, interner)?;
+        if let Some(tok) = cursor.peek(0, interner)? {
+            if tok.kind() == &TokenKind::Punctuator(Punctuator::Optional) {
+                lhs = OptionalExpression::new(allow_yield, allow_await, lhs)
+                    .parse(cursor, interner)?
+                    .into();
+            }
+        }
+        Ok(lhs)
     }
 }
 

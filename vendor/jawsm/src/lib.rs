@@ -6284,6 +6284,16 @@ impl WasmTranslator {
     fn translate_update(&mut self, update: &Update, will_use_return: bool) -> InstructionsList {
         use boa_ast::expression::operator::update::UpdateOp;
 
+        if let UpdateTarget::AnnexBCall(lhs) = update.target() {
+            let mut result = self.translate_expression(lhs, true);
+            result.extend([
+                W::Drop,
+                W::call("$fs_annexb_call_assignment_error"),
+                W::throw("$JSException"),
+            ]);
+            return result;
+        }
+
         let var = self.current_function().add_local("$var", WasmType::Anyref);
         let var_pre = self
             .current_function()
@@ -6294,6 +6304,7 @@ impl WasmTranslator {
         let target = match update.target() {
             UpdateTarget::Identifier(identifier) => AssignTarget::Identifier(*identifier),
             UpdateTarget::PropertyAccess(access) => AssignTarget::Access(access.clone()),
+            UpdateTarget::AnnexBCall(_) => unreachable!("handled above"),
         };
         let (prefix, fetch_instructions, save_instructions) =
             self.assignment_reference(&target, &var, true);
@@ -6469,11 +6480,21 @@ impl WasmTranslator {
             AssignTarget::Access(access) => (vec![], self.translate_property_access(access, None),
                 self.translate_property_access(access, Some(vec![W::local_get(value)]))),
             AssignTarget::Pattern(_) => unreachable!(),
+            AssignTarget::AnnexBCall(_) => unreachable!("Annex B call targets do not form references"),
         }
     }
 
     fn translate_assign(&mut self, assign: &Assign, will_use_return: bool) -> InstructionsList {
         use boa_ast::expression::operator::assign::AssignOp;
+        if let AssignTarget::AnnexBCall(lhs) = assign.lhs() {
+            let mut result = self.translate_expression(lhs, true);
+            result.extend([
+                W::Drop,
+                W::call("$fs_annexb_call_assignment_error"),
+                W::throw("$JSException"),
+            ]);
+            return result;
+        }
         let value = self.current_function().add_local("$assigned", WasmType::Anyref);
         let mut result;
         if let AssignTarget::Pattern(pattern) = assign.lhs() {
@@ -7093,6 +7114,15 @@ impl WasmTranslator {
             IterableLoopInitializer::Access(property_access) => {
                 self.translate_property_access(property_access, Some(vec![W::local_get(&current)]))
             }
+            IterableLoopInitializer::AnnexBCall(expression) => {
+                let mut instructions = self.translate_expression(expression, true);
+                instructions.extend([
+                    W::Drop,
+                    W::call("$fs_annexb_call_assignment_error"),
+                    W::throw("$JSException"),
+                ]);
+                instructions
+            }
             IterableLoopInitializer::Var(var) => match var.binding() {
                 Binding::Identifier(identifier) => {
                     let s = self.interner.resolve(identifier.sym()).unwrap().to_string();
@@ -7374,6 +7404,15 @@ impl WasmTranslator {
             }
             IterableLoopInitializer::Access(property_access) => {
                 self.translate_property_access(property_access, Some(vec![W::local_get(&current)]))
+            }
+            IterableLoopInitializer::AnnexBCall(expression) => {
+                let mut instructions = self.translate_expression(expression, true);
+                instructions.extend([
+                    W::Drop,
+                    W::call("$fs_annexb_call_assignment_error"),
+                    W::throw("$JSException"),
+                ]);
+                instructions
             }
             IterableLoopInitializer::Var(var) => match var.binding() {
                 Binding::Identifier(identifier) => {

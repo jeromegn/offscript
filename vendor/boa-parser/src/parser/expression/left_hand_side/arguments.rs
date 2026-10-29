@@ -29,14 +29,14 @@ use boa_profiler::Profiler;
 /// [mdn]: https://developer.mozilla.org/en-US/docs/Glossary/Argument
 /// [spec]: https://tc39.es/ecma262/#prod-Arguments
 #[derive(Debug, Clone, Copy)]
-pub(in crate::parser::expression) struct Arguments {
+pub(in crate::parser) struct Arguments {
     allow_yield: AllowYield,
     allow_await: AllowAwait,
 }
 
 impl Arguments {
     /// Creates a new `Arguments` parser.
-    pub(in crate::parser::expression) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
+    pub(in crate::parser) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
     where
         Y: Into<AllowYield>,
         A: Into<AllowAwait>,
@@ -46,19 +46,18 @@ impl Arguments {
             allow_await: allow_await.into(),
         }
     }
-}
 
-impl<R> TokenParser<R> for Arguments
-where
-    R: ReadChar,
-{
-    type Output = Box<[Expression]>;
-
-    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let _timer = Profiler::global().start_event("Arguments", "Parsing");
-
+    pub(in crate::parser) fn parse_with_trailing_comma<R>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<(Box<[Expression]>, bool)>
+    where
+        R: ReadChar,
+    {
         cursor.expect(Punctuator::OpenParen, "arguments", interner)?;
         let mut args = Vec::new();
+        let mut trailing_comma = false;
         loop {
             cursor.set_goal(InputElement::RegExp);
             let next_token = cursor.peek(0, interner).or_abrupt()?;
@@ -69,8 +68,7 @@ where
                     break;
                 }
                 TokenKind::Punctuator(Punctuator::Comma) => {
-                    let next_token = cursor.next(interner)?.expect(", token vanished"); // Consume the token.
-
+                    let next_token = cursor.next(interner)?.expect(", token vanished");
                     if args.is_empty() {
                         return Err(Error::expected(
                             [String::from("expression")],
@@ -79,21 +77,20 @@ where
                             "call",
                         ));
                     }
-
                     if cursor.next_if(Punctuator::CloseParen, interner)?.is_some() {
+                        trailing_comma = true;
                         break;
                     }
                 }
-                _ => {
-                    if !args.is_empty() {
-                        return Err(Error::expected(
-                            [",".to_owned(), "}".to_owned()],
-                            next_token.to_string(interner),
-                            next_token.span(),
-                            "argument list",
-                        ));
-                    }
+                _ if !args.is_empty() => {
+                    return Err(Error::expected(
+                        [",".to_owned(), "}".to_owned()],
+                        next_token.to_string(interner),
+                        next_token.span(),
+                        "argument list",
+                    ));
                 }
+                _ => {}
             }
 
             if cursor.next_if(Punctuator::Spread, interner)?.is_some() {
@@ -112,6 +109,19 @@ where
             }
         }
         cursor.set_goal(InputElement::Div);
-        Ok(args.into_boxed_slice())
+        Ok((args.into_boxed_slice(), trailing_comma))
+    }
+}
+
+impl<R> TokenParser<R> for Arguments
+where
+    R: ReadChar,
+{
+    type Output = Box<[Expression]>;
+
+    fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let _timer = Profiler::global().start_event("Arguments", "Parsing");
+        self.parse_with_trailing_comma(cursor, interner)
+            .map(|(arguments, _)| arguments)
     }
 }

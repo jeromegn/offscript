@@ -15287,6 +15287,15 @@ pub fn generate_module() -> WatModule {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Restricted arguments property")));
         }
 
+        // Annex B's legacy call-expression assignment target evaluates the
+        // call, then throws a ReferenceError before the assignment RHS runs.
+        fn fs_annexb_call_assignment_error() -> anyref {
+            return create_error(
+                data!("ReferenceError"),
+                create_string_from_array("Invalid assignment target"),
+            );
+        }
+
         fn fs_arguments_properties(object: ArgumentsObject) -> PropertyMap {
             if !ref_test!(object.properties, null) { return object.properties as PropertyMap; }
             let values: JSArgs = object.values as JSArgs;

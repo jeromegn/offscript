@@ -153,6 +153,7 @@ impl ObjectLiteral {
                                     default_init: Some(assign.rhs().clone()),
                                 });
                             }
+                            AssignTarget::AnnexBCall(_) => return None,
                         }
                     }
                     (_, Expression::PropertyAccess(access)) => {

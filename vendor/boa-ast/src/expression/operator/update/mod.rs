@@ -90,6 +90,7 @@ impl VisitWith for Update {
         match self.target.as_ref() {
             UpdateTarget::Identifier(ident) => visitor.visit_identifier(ident),
             UpdateTarget::PropertyAccess(access) => visitor.visit_property_access(access),
+            UpdateTarget::AnnexBCall(expression) => visitor.visit_expression(expression),
         }
     }
 
@@ -100,6 +101,7 @@ impl VisitWith for Update {
         match &mut *self.target {
             UpdateTarget::Identifier(ident) => visitor.visit_identifier_mut(ident),
             UpdateTarget::PropertyAccess(access) => visitor.visit_property_access_mut(access),
+            UpdateTarget::AnnexBCall(expression) => visitor.visit_expression_mut(expression),
         }
     }
 }
@@ -121,6 +123,8 @@ pub enum UpdateTarget {
 
     /// An [`PropertyAccess`] expression.
     PropertyAccess(PropertyAccess),
+    /// Annex B sloppy-mode call target; it is evaluated before a ReferenceError.
+    AnnexBCall(Expression),
 }
 
 impl ToInternedString for UpdateTarget {
@@ -129,6 +133,7 @@ impl ToInternedString for UpdateTarget {
         match self {
             Self::Identifier(identifier) => identifier.to_interned_string(interner),
             Self::PropertyAccess(access) => access.to_interned_string(interner),
+            Self::AnnexBCall(expression) => expression.to_interned_string(interner),
         }
     }
 }

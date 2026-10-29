@@ -132,6 +132,7 @@ impl ArrayLiteral {
                                 });
                             }
                         },
+                        AssignTarget::AnnexBCall(_) => return None,
                     }
                 }
                 Expression::ArrayLiteral(array) => {

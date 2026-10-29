@@ -14,7 +14,7 @@ mod exponentiation;
 mod r#yield;
 
 use crate::{
-    lexer::{Error as LexError, InputElement, TokenKind},
+    lexer::{Error as LexError, InputElement, Token, TokenKind},
     parser::{
         expression::assignment::{
             arrow_function::{ArrowFunction, ConciseBody},
@@ -22,21 +22,267 @@ use crate::{
             conditional::ConditionalExpression,
             r#yield::YieldExpression,
         },
+        expression::{
+            primary::expression_to_formal_parameters, Arguments, LeftHandSideExpression,
+            UpdateExpression,
+        },
         name_in_lexically_declared_names, AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt,
         ParseResult, TokenParser,
     },
     source::ReadChar,
     Error,
 };
+use std::ops::ControlFlow;
+
 use boa_ast::{
+    declaration::Variable,
     expression::operator::assign::{Assign, AssignOp, AssignTarget},
+    expression::Call,
+    function::{
+        AsyncFunctionDeclaration, AsyncFunctionExpression, AsyncGeneratorDeclaration,
+        AsyncGeneratorExpression, ClassElement, ClassElementName, FormalParameter,
+        FormalParameterList, FunctionDeclaration, FunctionExpression, GeneratorDeclaration,
+        GeneratorExpression,
+    },
     operations::{bound_names, contains, lexically_declared_names, ContainsSymbol},
-    Expression, Keyword, Punctuator,
+    visitor::{VisitWith, Visitor},
+    Expression, Keyword, Punctuator, Span,
 };
-use boa_interner::Interner;
+use boa_interner::{Interner, Sym};
 use boa_profiler::Profiler;
 
 pub(super) use exponentiation::ExponentiationExpression;
+
+/// Checks await references and nested arrow parameter lists occurring in a
+/// prospective async arrow's parameter initializers. `Await` is inherited by
+/// those arrow parameter lists, but an ordinary function creates a new grammar
+/// boundary.
+fn async_arrow_parameters_contain_await_binding_or_reference(
+    parameters: &FormalParameterList,
+) -> bool {
+    struct AwaitBindingVisitor;
+
+    impl<'ast> Visitor<'ast> for AwaitBindingVisitor {
+        type BreakTy = ();
+
+        fn visit_identifier(
+            &mut self,
+            node: &'ast boa_ast::expression::Identifier,
+        ) -> ControlFlow<Self::BreakTy> {
+            if node.sym() == Sym::AWAIT {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+
+        fn visit_arrow_function(
+            &mut self,
+            node: &'ast boa_ast::function::ArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            if bound_names(node.parameters())
+                .iter()
+                .any(|name| *name == Sym::AWAIT)
+            {
+                return ControlFlow::Break(());
+            }
+            node.parameters().visit_with(self)
+        }
+
+        fn visit_async_arrow_function(
+            &mut self,
+            node: &'ast boa_ast::function::AsyncArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            if bound_names(node.parameters())
+                .iter()
+                .any(|name| *name == Sym::AWAIT)
+            {
+                return ControlFlow::Break(());
+            }
+            node.parameters().visit_with(self)
+        }
+
+        fn visit_function_expression(
+            &mut self,
+            _node: &'ast FunctionExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_function_declaration(
+            &mut self,
+            _node: &'ast FunctionDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_generator_expression(
+            &mut self,
+            _node: &'ast GeneratorExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_generator_declaration(
+            &mut self,
+            _node: &'ast GeneratorDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_async_function_expression(
+            &mut self,
+            _node: &'ast AsyncFunctionExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_async_function_declaration(
+            &mut self,
+            _node: &'ast AsyncFunctionDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_async_generator_expression(
+            &mut self,
+            _node: &'ast AsyncGeneratorExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_async_generator_declaration(
+            &mut self,
+            _node: &'ast AsyncGeneratorDeclaration,
+        ) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Continue(())
+        }
+
+        fn visit_object_method_definition(
+            &mut self,
+            node: &'ast boa_ast::expression::literal::ObjectMethodDefinition,
+        ) -> ControlFlow<Self::BreakTy> {
+            node.name().visit_with(self)
+        }
+
+        fn visit_class_element(
+            &mut self,
+            node: &'ast ClassElement,
+        ) -> ControlFlow<Self::BreakTy> {
+            match node {
+                ClassElement::MethodDefinition(method) => match method.name() {
+                    ClassElementName::PropertyName(name) => name.visit_with(self),
+                    ClassElementName::PrivateName(_) => ControlFlow::Continue(()),
+                },
+                ClassElement::FieldDefinition(field)
+                | ClassElement::StaticFieldDefinition(field) => {
+                    if let ControlFlow::Break(value) = field.name().visit_with(self) {
+                        return ControlFlow::Break(value);
+                    }
+                    if let Some(initializer) = field.field() {
+                        initializer.visit_with(self)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
+                ClassElement::PrivateFieldDefinition(field) => {
+                    if let Some(initializer) = field.field() {
+                        initializer.visit_with(self)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
+                ClassElement::PrivateStaticFieldDefinition(_, initializer) => {
+                    if let Some(initializer) = initializer {
+                        initializer.visit_with(self)
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                }
+                ClassElement::StaticBlock(_) => ControlFlow::Continue(()),
+            }
+        }
+    }
+
+    parameters.visit_with(&mut AwaitBindingVisitor).is_break()
+}
+
+fn call_arguments_to_formal_parameters(
+    arguments: &[Expression],
+    trailing_comma: bool,
+    strict: bool,
+    span: Span,
+) -> ParseResult<FormalParameterList> {
+    let mut parameters = Vec::with_capacity(arguments.len());
+    for (index, argument) in arguments.iter().enumerate() {
+        if let Expression::Spread(spread) = argument {
+            if index + 1 != arguments.len() {
+                return Err(Error::general(
+                    "rest parameter must be last formal parameter",
+                    span.start(),
+                ));
+            }
+            let variable = match spread.target() {
+                Expression::Identifier(identifier) => Variable::from_identifier(*identifier, None),
+                Expression::ObjectLiteral(object) => Variable::from_pattern(
+                    object
+                        .to_pattern(strict)
+                        .ok_or_else(|| {
+                            Error::general("invalid object rest parameter", span.start())
+                        })?
+                        .into(),
+                    None,
+                ),
+                Expression::ArrayLiteral(array) => Variable::from_pattern(
+                    array
+                        .to_pattern(strict)
+                        .ok_or_else(|| {
+                            Error::general("invalid array rest parameter", span.start())
+                        })?
+                        .into(),
+                    None,
+                ),
+                _ => {
+                    return Err(Error::general(
+                        "invalid rest parameter in async arrow function",
+                        span.start(),
+                    ));
+                }
+            };
+            parameters.push(FormalParameter::new(variable, true));
+        } else {
+            expression_to_formal_parameters(argument, &mut parameters, strict, span)?;
+        }
+    }
+    let parameters = FormalParameterList::from(parameters);
+    if trailing_comma && parameters.has_rest_parameter() {
+        return Err(Error::general(
+            "rest parameter must be last and cannot have a trailing comma",
+            span.start(),
+        ));
+    }
+    for name in bound_names(&parameters) {
+        if name == Sym::AWAIT {
+            return Err(Error::general(
+                "await is not a valid binding name in an async arrow function",
+                span.start(),
+            ));
+        }
+        if strict && (name == Sym::EVAL || name == Sym::ARGUMENTS) {
+            return Err(Error::general(
+                "eval and arguments are not valid binding names in strict mode",
+                span.start(),
+            ));
+        }
+    }
+    if async_arrow_parameters_contain_await_binding_or_reference(&parameters) {
+        return Err(Error::general(
+            "await is not a valid binding name in an async arrow function",
+            span.start(),
+        ));
+    }
+    Ok(parameters)
+}
 
 /// Assignment expression parsing.
 ///
@@ -88,6 +334,7 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Expression> {
         let _timer = Profiler::global().start_event("AssignmentExpression", "Parsing");
         cursor.set_goal(InputElement::RegExp);
+        let mut prefetched_lhs = None;
 
         match cursor.peek(0, interner).or_abrupt()?.kind() {
             // [+Yield]YieldExpression[?In, ?Await]
@@ -130,21 +377,64 @@ where
                 };
 
                 let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
-                if !cursor
+                if matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
+                    && !cursor
+                        .peek_is_line_terminator(skip_n, interner)
+                        .or_abrupt()?
+                {
+                    let params_span = cursor.peek(1, interner).or_abrupt()?.span();
+                    let async_position = cursor.peek(0, interner).or_abrupt()?.span().start();
+                    cursor.expect((Keyword::Async, false), "async call/arrow head", interner)?;
+                    let (arguments, trailing_comma) =
+                        Arguments::new(self.allow_yield, self.allow_await)
+                            .parse_with_trailing_comma(cursor, interner)?;
+                    let has_arrow = cursor.peek(0, interner)?.map(Token::kind)
+                        == Some(&TokenKind::Punctuator(Punctuator::Arrow))
+                        && !cursor.peek_is_line_terminator(0, interner).or_abrupt()?;
+                    if has_arrow {
+                        let parameters = call_arguments_to_formal_parameters(
+                            &arguments,
+                            trailing_comma,
+                            cursor.strict(),
+                            params_span,
+                        )?;
+                        let function = AsyncArrowFunction::new(self.allow_in, self.allow_yield)
+                            .parse_after_parameters(
+                                parameters,
+                                params_span.start(),
+                                cursor,
+                                interner,
+                            )?;
+                        return Ok(function.into());
+                    }
+                    let call = Call::new(
+                        Expression::Identifier(interner.get_or_intern("async").into()),
+                        arguments,
+                    )
+                    .into();
+                    let call = LeftHandSideExpression::parse_call_tail(
+                        self.allow_yield,
+                        self.allow_await,
+                        call,
+                        cursor,
+                        interner,
+                    )?;
+                    prefetched_lhs =
+                        Some(
+                            UpdateExpression::new(self.allow_yield, self.allow_await)
+                                .parse_from_lhs(call, async_position, cursor, interner)?,
+                        );
+                } else if matches!(
+                    peek_1,
+                    TokenKind::IdentifierName(_)
+                        | TokenKind::Keyword((Keyword::Yield | Keyword::Await | Keyword::Of, _))
+                ) && !cursor
                     .peek_is_line_terminator(skip_n, interner)
                     .or_abrupt()?
-                    && (matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
-                        || (matches!(
-                            peek_1,
-                            TokenKind::IdentifierName(_)
-                                | TokenKind::Keyword((
-                                    Keyword::Yield | Keyword::Await | Keyword::Of,
-                                    _
-                                ))
-                        ) && matches!(
-                            cursor.peek(2, interner).or_abrupt()?.kind(),
-                            TokenKind::Punctuator(Punctuator::Arrow)
-                        )))
+                    && matches!(
+                        cursor.peek(2, interner).or_abrupt()?.kind(),
+                        TokenKind::Punctuator(Punctuator::Arrow)
+                    )
                 {
                     return Ok(AsyncArrowFunction::new(self.allow_in, self.allow_yield)
                         .parse(cursor, interner)?
@@ -157,8 +447,13 @@ where
         cursor.set_goal(InputElement::Div);
 
         let position = cursor.peek(0, interner).or_abrupt()?.span().start();
-        let mut lhs = ConditionalExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-            .parse(cursor, interner)?;
+        let mut lhs = if let Some(expression) = prefetched_lhs {
+            ConditionalExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                .parse_from(expression, cursor, interner)?
+        } else {
+            ConditionalExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                .parse(cursor, interner)?
+        };
 
         // If the left hand side is a parameter list, we must parse an arrow function.
         if let Expression::FormalParameterList(parameters) = lhs {
@@ -228,7 +523,23 @@ where
                     cursor.advance(interner);
                     cursor.set_goal(InputElement::RegExp);
 
-                    if let Some(target) = AssignTarget::from_expression(&lhs, cursor.strict()) {
+                    let annex_b_call = if cursor.strict() {
+                        None
+                    } else {
+                        fn is_call(expression: &Expression) -> bool {
+                            match expression {
+                                Expression::Call(_) => true,
+                                Expression::Parenthesized(parenthesized) => {
+                                    is_call(parenthesized.expression())
+                                }
+                                _ => false,
+                            }
+                        }
+                        is_call(&lhs).then(|| AssignTarget::AnnexBCall(lhs.clone()))
+                    };
+                    if let Some(target) =
+                        AssignTarget::from_expression(&lhs, cursor.strict()).or(annex_b_call)
+                    {
                         let expr = self.parse(cursor, interner)?;
                         // Keep source anonymity intact in the AST. The runtime
                         // evaluator performs NamedEvaluation at the assignment
@@ -244,11 +555,27 @@ where
                 }
                 TokenKind::Punctuator(p) if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
-                    if let Some(target) =
-                        AssignTarget::from_expression_simple(&lhs, cursor.strict())
-                    {
-                        let assignop = p.as_assign_op().expect("assignop disappeared");
-
+                    let assignop = p.as_assign_op().expect("assignop disappeared");
+                    let normal_target = AssignTarget::from_expression_simple(&lhs, cursor.strict());
+                    let annex_b_target = if cursor.strict()
+                        || matches!(
+                            assignop,
+                            AssignOp::BoolAnd | AssignOp::BoolOr | AssignOp::Coalesce
+                        ) {
+                        None
+                    } else {
+                        fn is_call(expression: &Expression) -> bool {
+                            match expression {
+                                Expression::Call(_) => true,
+                                Expression::Parenthesized(parenthesized) => {
+                                    is_call(parenthesized.expression())
+                                }
+                                _ => false,
+                            }
+                        }
+                        is_call(&lhs).then(|| AssignTarget::AnnexBCall(lhs.clone()))
+                    };
+                    if let Some(target) = normal_target.or(annex_b_target) {
                         let rhs = self.parse(cursor, interner)?;
                         lhs = Assign::new(assignop, target, rhs).into();
                     } else {

@@ -10,7 +10,7 @@ mod while_loop;
 
 use crate::{
     declaration::{Binding, Variable},
-    expression::{access::PropertyAccess, Identifier},
+    expression::{access::PropertyAccess, Expression, Identifier},
     pattern::Pattern,
 };
 use core::ops::ControlFlow;
@@ -42,6 +42,8 @@ pub enum IterableLoopInitializer {
     Identifier(Identifier),
     /// A property access.
     Access(PropertyAccess),
+    /// Annex B sloppy-mode function-call assignment target.
+    AnnexBCall(Expression),
     /// A new var declaration.
     Var(Variable),
     /// A new let declaration.
@@ -62,6 +64,7 @@ impl ToInternedString for IterableLoopInitializer {
             Self::Identifier(ident) => return ident.to_interned_string(interner),
             Self::Pattern(pattern) => return pattern.to_interned_string(interner),
             Self::Access(access) => return access.to_interned_string(interner),
+            Self::AnnexBCall(expression) => return expression.to_interned_string(interner),
             Self::Var(binding) => (binding.to_interned_string(interner), "var"),
             Self::Let(binding) => (binding.to_interned_string(interner), "let"),
             Self::Const(binding) => (binding.to_interned_string(interner), "const"),
@@ -81,6 +84,7 @@ impl VisitWith for IterableLoopInitializer {
         match self {
             Self::Identifier(id) => visitor.visit_identifier(id),
             Self::Access(pa) => visitor.visit_property_access(pa),
+            Self::AnnexBCall(expression) => visitor.visit_expression(expression),
             Self::Var(b) => visitor.visit_variable(b),
             Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => visitor.visit_binding(b),
             Self::Pattern(p) => visitor.visit_pattern(p),
@@ -94,6 +98,7 @@ impl VisitWith for IterableLoopInitializer {
         match self {
             Self::Identifier(id) => visitor.visit_identifier_mut(id),
             Self::Access(pa) => visitor.visit_property_access_mut(pa),
+            Self::AnnexBCall(expression) => visitor.visit_expression_mut(expression),
             Self::Var(b) => visitor.visit_variable_mut(b),
             Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => visitor.visit_binding_mut(b),
             Self::Pattern(p) => visitor.visit_pattern_mut(p),

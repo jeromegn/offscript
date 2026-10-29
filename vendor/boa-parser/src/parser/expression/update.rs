@@ -51,6 +51,69 @@ impl UpdateExpression {
             allow_await: allow_await.into(),
         }
     }
+
+    pub(in crate::parser::expression) fn parse_from_lhs<R>(
+        self,
+        lhs: Expression,
+        position: Position,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression>
+    where
+        R: ReadChar,
+    {
+        self.parse_postfix(lhs, position, cursor, interner)
+    }
+
+    fn parse_postfix<R>(
+        self,
+        lhs: Expression,
+        position: Position,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression>
+    where
+        R: ReadChar,
+    {
+        if cursor.peek_is_line_terminator(0, interner)?.unwrap_or(true) {
+            return Ok(lhs);
+        }
+        if let Some(tok) = cursor.peek(0, interner)? {
+            let token_start = tok.span().start();
+            match tok.kind() {
+                TokenKind::Punctuator(Punctuator::Inc) => {
+                    cursor
+                        .next(interner)?
+                        .expect("Punctuator::Inc token disappeared");
+                    return as_simple(&lhs, position, cursor.strict())?.map_or_else(
+                        || {
+                            Err(Error::lex(LexError::Syntax(
+                                "Invalid left-hand side in assignment".into(),
+                                token_start,
+                            )))
+                        },
+                        |target| Ok(Update::new(UpdateOp::IncrementPost, target).into()),
+                    );
+                }
+                TokenKind::Punctuator(Punctuator::Dec) => {
+                    cursor
+                        .next(interner)?
+                        .expect("Punctuator::Dec token disappeared");
+                    return as_simple(&lhs, position, cursor.strict())?.map_or_else(
+                        || {
+                            Err(Error::lex(LexError::Syntax(
+                                "Invalid left-hand side in assignment".into(),
+                                token_start,
+                            )))
+                        },
+                        |target| Ok(Update::new(UpdateOp::DecrementPost, target).into()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(lhs)
+    }
 }
 
 /// Check if the assignment target type is simple and return the target as an `UpdateTarget`.
@@ -75,6 +138,7 @@ fn as_simple(
             Ok(Some(UpdateTarget::PropertyAccess(access.clone())))
         }
         Expression::Parenthesized(p) => as_simple(p.expression(), position, strict),
+        Expression::Call(_) if !strict => Ok(Some(UpdateTarget::AnnexBCall(expr.clone()))),
         _ => Ok(None),
     }
 }
@@ -135,49 +199,6 @@ where
         let lhs = LeftHandSideExpression::new(self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
 
-        if cursor.peek_is_line_terminator(0, interner)?.unwrap_or(true) {
-            return Ok(lhs);
-        }
-
-        if let Some(tok) = cursor.peek(0, interner)? {
-            let token_start = tok.span().start();
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::Inc) => {
-                    cursor
-                        .next(interner)?
-                        .expect("Punctuator::Inc token disappeared");
-
-                    // https://tc39.es/ecma262/#sec-update-expressions-static-semantics-early-errors
-                    return (as_simple(&lhs, position, cursor.strict())?).map_or_else(
-                        || {
-                            Err(Error::lex(LexError::Syntax(
-                                "Invalid left-hand side in assignment".into(),
-                                token_start,
-                            )))
-                        },
-                        |target| Ok(Update::new(UpdateOp::IncrementPost, target).into()),
-                    );
-                }
-                TokenKind::Punctuator(Punctuator::Dec) => {
-                    cursor
-                        .next(interner)?
-                        .expect("Punctuator::Dec token disappeared");
-
-                    // https://tc39.es/ecma262/#sec-update-expressions-static-semantics-early-errors
-                    return (as_simple(&lhs, position, cursor.strict())?).map_or_else(
-                        || {
-                            Err(Error::lex(LexError::Syntax(
-                                "Invalid left-hand side in assignment".into(),
-                                token_start,
-                            )))
-                        },
-                        |target| Ok(Update::new(UpdateOp::DecrementPost, target).into()),
-                    );
-                }
-                _ => {}
-            }
-        }
-
-        Ok(lhs)
+        self.parse_postfix(lhs, position, cursor, interner)
     }
 }

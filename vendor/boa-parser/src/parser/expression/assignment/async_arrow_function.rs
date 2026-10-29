@@ -97,9 +97,23 @@ where
                 )
             };
 
+        self.parse_after_parameters(params, params_start_position, cursor, interner)
+    }
+}
+
+impl AsyncArrowFunction {
+    pub(in crate::parser) fn parse_after_parameters<R>(
+        self,
+        params: FormalParameterList,
+        params_start_position: boa_ast::Position,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::function::AsyncArrowFunction>
+    where
+        R: ReadChar,
+    {
         cursor.peek_expect_no_lineterminator(0, "async arrow function", interner)?;
         cursor.expect(Punctuator::Arrow, "async arrow function", interner)?;
-
         let body = AsyncConciseBody::new(self.allow_in).parse(cursor, interner)?;
 
         // Early Error: ArrowFormalParameters are UniqueFormalParameters.

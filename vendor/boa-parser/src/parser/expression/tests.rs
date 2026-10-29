@@ -1,4 +1,7 @@
-use crate::parser::tests::{check_invalid_script, check_script_parser};
+use crate::{
+    parser::tests::{check_invalid_script, check_script_parser},
+    Parser, Source,
+};
 use boa_ast::{
     declaration::{LexicalDeclaration, Variable},
     expression::{
@@ -234,6 +237,207 @@ fn check_numeric_operations() {
         .into()],
         interner,
     );
+}
+
+#[test]
+fn async_call_cover_preserves_regexp_lexical_goal() {
+    let interner = &mut Interner::default();
+    check_script_parser(
+        "async(/x/) / 2",
+        vec![Statement::Expression(Expression::from(Binary::new(
+            ArithmeticOp::Div.into(),
+            Call::new(
+                Identifier::new(interner.get_or_intern_static("async", utf16!("async"))).into(),
+                vec![RegExpLiteral::new(
+                    interner.get_or_intern_static("x", utf16!("x")),
+                    Sym::EMPTY_STRING,
+                )
+                .into()]
+                .into(),
+            )
+            .into(),
+            Literal::from(2).into(),
+        )))
+        .into()],
+        interner,
+    );
+}
+
+fn async_call(interner: &mut Interner) -> Expression {
+    Call::new(
+        Identifier::new(interner.get_or_intern_static("async", utf16!("async"))).into(),
+        vec![Literal::from(1).into()].into(),
+    )
+    .into()
+}
+
+fn check_async_call_binary<O>(source: &str, op: O, right: Expression, interner: &mut Interner)
+where
+    O: Into<boa_ast::expression::operator::binary::BinaryOp>,
+{
+    let left = async_call(interner);
+    check_script_parser(
+        source,
+        vec![Statement::Expression(Binary::new(op.into(), left, right).into()).into()],
+        interner,
+    );
+}
+
+#[test]
+fn async_call_cover_resumes_the_full_expression_precedence_grammar() {
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) + 2 * 3",
+        ArithmeticOp::Add,
+        Binary::new(
+            ArithmeticOp::Mul.into(),
+            Literal::from(2).into(),
+            Literal::from(3).into(),
+        )
+        .into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) | 2",
+        BitwiseOp::Or,
+        Literal::from(2).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) ** 2",
+        ArithmeticOp::Exp,
+        Literal::from(2).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) in object",
+        RelationalOp::In,
+        Identifier::new(interner.get_or_intern_static("object", utf16!("object"))).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) instanceof Object",
+        RelationalOp::InstanceOf,
+        Identifier::new(interner.get_or_intern_static("Object", utf16!("Object"))).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) && 2",
+        LogicalOp::And,
+        Literal::from(2).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) ?? 2",
+        LogicalOp::Coalesce,
+        Literal::from(2).into(),
+        interner,
+    );
+
+    let interner = &mut Interner::default();
+    check_async_call_binary(
+        "async(1) / /x/",
+        ArithmeticOp::Div,
+        RegExpLiteral::new(
+            interner.get_or_intern_static("x", utf16!("x")),
+            Sym::EMPTY_STRING,
+        )
+        .into(),
+        interner,
+    );
+}
+
+#[test]
+fn async_call_cover_rejects_nested_await_bindings_without_rejecting_calls() {
+    check_invalid_script("async(a = (await) => {}) => {}; ");
+    check_invalid_script("async(a = ({ [(await) => {}]() {} })) => {}; ");
+    check_invalid_script("async(a = class { field = (await) => {}; }) => {}; ");
+    check_invalid_script("async(a = await) => {}; ");
+    check_invalid_script("async(a = ({ await })) => {}; ");
+    check_invalid_script("async(a = object[await]) => {}; ");
+    check_invalid_script("async(a = `${await}`) => {}; ");
+    check_invalid_script("async(a = (x = await) => {}) => {}; ");
+    check_invalid_script("async(a = ({ [await]() {} })) => {}; ");
+    check_invalid_script("async(a = class { [await]() {} }) => {}; ");
+    check_invalid_script("async(a = class { [(await) => {}]() {} }) => {}; ");
+    check_invalid_script("async(a = class { field = await; }) => {}; ");
+
+    let interner = &mut Interner::default();
+    check_script_parser(
+        "async(await);",
+        vec![Statement::Expression(Expression::from(Call::new(
+            Identifier::new(interner.get_or_intern_static("async", utf16!("async"))).into(),
+            vec![
+                Identifier::new(interner.get_or_intern_static("await", utf16!("await"))).into(),
+            ]
+            .into(),
+        )))
+        .into()],
+        interner,
+    );
+
+    let source = "async(a = function(await) {}) => {};";
+    assert!(Parser::new(Source::from_bytes(source))
+        .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+        .is_ok());
+
+    let source = "async(a = class { method(await) {} }) => {};";
+    assert!(Parser::new(Source::from_bytes(source))
+        .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+        .is_ok());
+
+    let source = "async(a = ({ method(await) {} })) => {};";
+    assert!(Parser::new(Source::from_bytes(source))
+        .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+        .is_ok());
+
+    // Cover parsing must preserve `await` used as an ordinary property name.
+    for source in [
+        "async(a = object.await) => {};",
+        "async(a = ({ await: 1 }).await) => {};",
+        "async(a = `await`) => {};",
+        "async(a = ({ await() {} })) => {};",
+        "async(a = class { await() {} }) => {};",
+        "async(a = class { await = 1; }) => {};",
+    ] {
+        assert!(Parser::new(Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+            .is_ok());
+    }
+}
+
+#[test]
+fn async_single_parameter_arrow_requires_no_line_terminator_after_async() {
+    // A line terminator makes `async` an identifier and leaves the following
+    // ordinary arrow as a separate expression statement.
+    for source in [
+        "async\nx => {};",
+        "function f() {\nasync\nx => {};}",
+        "function f() { async\nx => {};}",
+    ] {
+        assert!(Parser::new(Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+            .is_ok());
+    }
+
+    // The no-line-terminator form remains an async arrow.
+    assert!(Parser::new(Source::from_bytes("async x => {};"))
+        .parse_script(&boa_ast::scope::Scope::new_global(), &mut Interner::default())
+        .is_ok());
+
+    check_invalid_script("async x\n=> {}; ");
 }
 
 // Checks complex numeric operations.

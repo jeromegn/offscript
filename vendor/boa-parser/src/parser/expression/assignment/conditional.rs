@@ -52,6 +52,37 @@ impl ConditionalExpression {
             allow_await: allow_await.into(),
         }
     }
+
+    pub(in crate::parser::expression) fn parse_from<R>(
+        self,
+        lhs: Expression,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression>
+    where
+        R: ReadChar,
+    {
+        let lhs = crate::parser::expression::ShortCircuitExpression::new(
+            self.allow_in,
+            self.allow_yield,
+            self.allow_await,
+        )
+        .parse_from(lhs, cursor, interner)?;
+        if let Some(tok) = cursor.peek(0, interner)? {
+            if tok.kind() == &TokenKind::Punctuator(Punctuator::Question) {
+                cursor.advance(interner);
+                let then_clause =
+                    AssignmentExpression::new(true, self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)?;
+                cursor.expect(Punctuator::Colon, "conditional expression", interner)?;
+                let else_clause =
+                    AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)?;
+                return Ok(Conditional::new(lhs, then_clause, else_clause).into());
+            }
+        }
+        Ok(lhs)
+    }
 }
 
 impl<R> TokenParser<R> for ConditionalExpression
