@@ -17,6 +17,8 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("locale_compare.js"),
     "\n",
+    include_str!("string_match_all.js"),
+    "\n",
     include_str!("promises.js"),
     "\n",
     include_str!("async_disposable_stack.js"),
