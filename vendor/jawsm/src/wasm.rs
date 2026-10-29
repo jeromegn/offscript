@@ -16680,6 +16680,19 @@ pub fn generate_module() -> WatModule {
             return ToObject(this);
         }
 
+        // CreateMethodProperty(prototype, "constructor", F): an own writable,
+        // configurable, non-enumerable data property. It must not run a setter
+        // inherited from the heritage's prototype, so define it directly.
+        fn fs_define_class_constructor_link(prototype: anyref, constructor: anyref) {
+            if ref_test!(prototype, Object) {
+                propertymap_set((prototype as Object).properties, data!("constructor"), Property {
+                    value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                });
+                return;
+            }
+            set_property_value(prototype, data!("constructor"), constructor);
+        }
+
         // MakeConstructor for a class: the "prototype" property is not writable,
         // enumerable or configurable.
         fn fs_class_prototype_readonly(constructor: anyref) {
