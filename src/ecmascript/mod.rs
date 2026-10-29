@@ -135,6 +135,12 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Function) call $fs_promise_resolver ref.null any",
         ),
+        // The GetCapabilitiesExecutor: length 2, empty name, no [[Construct]].
+        (
+            "promise_capability_executor",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) call $fs_promise_capability_executor ref.null any",
+        ),
         (
             "promise_finally_zero_callback",
             vec![T::Anyref],

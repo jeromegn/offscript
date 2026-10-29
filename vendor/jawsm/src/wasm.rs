@@ -2889,13 +2889,55 @@ pub fn generate_module() -> WatModule {
         // and BigInt primitives are accepted, strings are parsed, while Number
         // and Symbol primitives are rejected after object-to-primitive.
         fn fs_to_bigint_abstract(target: anyref) -> BigInt {
-            let primitive: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
+            return fs_to_bigint_primitive(ToPrimitive(target, TO_PRIMITIVE_NUMBER));
+        }
+
+        // The primitive half of ToBigInt, for callers that already applied
+        // ToPrimitive. Only booleans are tested as booleans, so undefined and
+        // null reach the TypeError rather than converting to 0n.
+        fn fs_to_bigint_primitive(primitive: anyref) -> BigInt {
             if ref_test!(primitive, BigInt) { return primitive as BigInt; }
-            if is_true(primitive) { return fs_one_bigint; }
-            if is_false(primitive) { return fs_zero_bigint; }
+            if is_boolean(primitive) {
+                if is_true(primitive) { return fs_one_bigint; }
+                return fs_zero_bigint;
+            }
             if is_string(primitive) { return ToBigInt(primitive); }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert value to a BigInt")));
             return fs_zero_bigint;
+        }
+
+        // NumberToBigInt for the BigInt() function. Only integral finite values
+        // convert, and the result is the exact integer value of the Number, not
+        // its shortest decimal form. A magnitude of at least 2^63 is halved
+        // until it fits in i64; halving a double is exact, and a halved value
+        // of at least 2^62 is an integer.
+        fn fs_number_to_bigint(number: Number) -> BigInt {
+            let value: f64 = number.value;
+            if value - value != 0.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("The number is not an integer and cannot be converted to a BigInt")));
+            }
+            let magnitude: f64 = value;
+            if magnitude < 0.0 { magnitude = 0.0 - magnitude; }
+            // Nested rather than `&&`: the cast traps above the i64 range.
+            if magnitude < 9.007199254740992e15 {
+                if ((magnitude as i64) as f64) != magnitude {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("The number is not an integer and cannot be converted to a BigInt")));
+                }
+            }
+            let shift: i64 = 0 as i64;
+            while magnitude >= 9.223372036854775808e18 {
+                magnitude = magnitude / 2.0;
+                shift = shift + (1 as i64);
+            }
+            let result: BigInt = fs_bigint_from_64_bits(magnitude as i64, 0);
+            if shift != (0 as i64) {
+                result = fs_bigint_shift(result, fs_bigint_from_64_bits(shift, 0), 1);
+            }
+            let digits: I32Array = result.digits;
+            if value < 0.0 && len!(digits) != 0 {
+                result = BigInt { negative: 1, digits: digits };
+            }
+            return result;
         }
 
         fn fs_bigint_bit_length(value: BigInt) -> i64 {
@@ -6299,9 +6341,25 @@ pub fn generate_module() -> WatModule {
             return fallback;
         }
 
+        // ToIndex for ArrayBuffer lengths: values up to 2^53-1 are valid indices.
+        fn fs_binary_index_value(value: anyref) -> f64 {
+            if ref_test!(value, null) { return 0.0; }
+            let integer: Number = ToIntegerOrInfinity(value);
+            if integer.value < 0.0 || integer.value > 9007199254740991.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid byte index")));
+            }
+            return integer.value;
+        }
+
         fn ArrayBuffer_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !is_new_target(meta) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer requires new"))); }
-            let length: i32 = fs_binary_to_index(first_argument_or_null(arguments));
+            // AllocateArrayBuffer reads the prototype before it creates the data
+            // block, so a length beyond the runtime's i32 limit is reported only
+            // after the prototype lookup.
+            let index: f64 = fs_binary_index_value(first_argument_or_null(arguments));
+            let oversized: i32 = 0;
+            let length: i32 = 0;
+            if index > 2147483647.0 { oversized = 1; } else { length = index as i32; }
             let maximum: i32 = length;
             let resizable: i32 = 0;
             if len!(arguments) > 1 {
@@ -6316,6 +6374,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let prototype: anyref = fs_binary_prototype(meta, global_arraybuffer_prototype);
+            if oversized != 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array buffer allocation failed"))); }
             let bytes: ArrayBufferBytes = [0; length];
             let result: Object = create_object();
             result.own_prototype = prototype;
@@ -6444,7 +6503,14 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let result: Object = create_object();
+            // The prototype read can run user code that detaches or resizes the
+            // buffer, so the view's checks run again after it.
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
+            if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+            let resized: ArrayBufferBytes = record.bytes;
+            length = len!(resized);
+            if offset > length { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView offset"))); }
+            if tracking == 0 && view_length > length - offset { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView length"))); }
             result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
             return result;
         }
@@ -10708,11 +10774,17 @@ pub fn generate_module() -> WatModule {
         }
 
         fn BigInt_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // TODO: Handle calling this as a constructor
+            // BigInt has [[Construct]] so that it is a constructor, but `new`
+            // always throws, after the constructor check and before coercion.
+            if is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("BigInt is not a constructor")));
+            }
             let arg: anyref = first_argument_or_null(arguments);
             // BigInt first uses the number hint; wrapper overrides and abrupt
             // coercion must be observed before converting the primitive.
-            return ToBigInt(ToPrimitive(arg, TO_PRIMITIVE_NUMBER));
+            let primitive: anyref = ToPrimitive(arg, TO_PRIMITIVE_NUMBER);
+            if ref_test!(primitive, Number) { return fs_number_to_bigint(primitive as Number); }
+            return fs_to_bigint_primitive(primitive);
         }
 
         fn fs_box_boolean(value: anyref, prototype: anyref) -> Object {
@@ -15215,6 +15287,14 @@ pub fn generate_module() -> WatModule {
 
         // Promise.finally's value and throw thunks are anonymous
         // nonconstructors with a lazily reflected zero length.
+        // GetCapabilitiesExecutor: a built-in with length 2, an empty name, and
+        // no [[Construct]] or prototype. The arity lives in the lazy arity field,
+        // which takes precedence over the length-1 marker of resolving functions.
+        fn fs_promise_capability_executor(function: Function) {
+            function.properties = null;
+            function.builtin = 2 | 8 | 32 | (2 << 6);
+        }
+
         fn fs_promise_finally_zero_callback(function: Function) {
             function.builtin = (function.builtin & 63) | 2 | 4 | 8 | 32;
         }
@@ -17683,7 +17763,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
 
-            throw!(JSException, create_string_from_array("could not set property by symbol"));
+            // A primitive receiver (such as a Symbol) cannot hold the property:
+            // sloppy assignment is ignored and strict assignment is a TypeError.
+            fs_assignment_rejected();
         }
 
         fn set_property_value_str(target: anyref, name: anyref, value: anyref) {
@@ -18306,8 +18388,11 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            // TODO: do we have to throw an error here? It looks like it just silently ignores on
-            // primitives
+            // A primitive receiver cannot hold the property. The key converts
+            // first, as the wrapper's [[Set]] would require; sloppy assignment
+            // is then ignored and strict assignment throws a TypeError.
+            let converted_key: anyref = ToPropertyKey(prop_name);
+            fs_assignment_rejected();
         }
 
         fn set_array_element(target: anyref, index: i32, value: anyref) {
@@ -18637,6 +18722,16 @@ pub fn generate_module() -> WatModule {
         // Finish an assignment after the receiver has missed its own property.
         // A compact map, when supplied, keeps the new property compact; the
         // prototype walk checks Proxy [[Set]] before looking through wrappers.
+        // String, Number, Boolean, Symbol and BigInt primitives are receivers
+        // that cannot gain own properties.
+        fn fs_is_primitive_receiver(target: anyref) -> i32 {
+            // Ordinary objects are the common receiver: test them first.
+            if ref_test!(target, Object) { return 0; }
+            if is_boolean(target) != 0 { return 1; }
+            if ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) || ref_test!(target, Symbol) || ref_test!(target, BigInt) { return 1; }
+            return 0;
+        }
+
         fn fs_set_named_after_own_miss(target: anyref, name: i32, value: anyref, compact_map: Nullable<PropertyMap>) {
             let lookup: Nullable<String> = current_string_lookup;
             let current: anyref = get_own_prototype(target);
@@ -18693,6 +18788,11 @@ pub fn generate_module() -> WatModule {
                 if fs_compact_store(map, name, value) { return; }
                 fs_materialize_propertymap(map);
             }
+            // Primitive receivers have no own properties to create.
+            if fs_is_primitive_receiver(target) != 0 {
+                fs_assignment_rejected();
+                return;
+            }
             set_property(target, name, create_property(value));
         }
 
@@ -18742,7 +18842,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
 
-            throw!(JSException, 101 as i31ref);
+            // A primitive receiver cannot hold the property: sloppy assignment is
+            // ignored and strict assignment throws a TypeError.
+            fs_assignment_rejected();
         }
 
         fn are_strings_eq(first: String, second: String) -> i32 {
@@ -20379,21 +20481,18 @@ pub fn generate_module() -> WatModule {
             return 0 as i31ref;
         }
 
+        // Compares str[start..=end] with the static string. The range is
+        // inclusive, so its length is end - start + 1.
         fn compare_string_range_and_static_string(str: String, start: i32, end: i32, static_str: StaticString) -> i32 {
-            let char_array: I32Array;
-            let len: i32;
-            let static_str_len: i32 = static_str.length;
-            let offset: i32;
-            let mut i: i32;
-            len = end - start;
-
+            let len: i32 = end - start + 1;
             if len != static_str.length {
                 return 0;
             }
-            offset = static_str.offset;
-            char_array = str.data;
-            while i <= end {
-                if char_array[i] != memory::<u16>[offset + (i * 2)] {
+            let offset: i32 = static_str.offset;
+            let char_array: I32Array = str.data;
+            let i: i32 = 0;
+            while i < len {
+                if char_array[start + i] != memory::<u16>[offset + (i * 2)] {
                     return 0;
                 }
                 i += 1;
@@ -21903,11 +22002,14 @@ pub fn generate_module() -> WatModule {
             proxy_constructor.builtin = proxy_constructor.builtin | 8;
             fs_proxy_constructor = proxy_constructor;
             let array_constructor: Function = new_function(global_scope as Scope, Array_constructor, null);
-            let symbol_constructor: Function = new_function(global_scope as Scope, Symbol_constructor, null);
-            symbol_constructor.builtin = 2;
+            // Symbol has [[Construct]] (so isConstructor is true); Symbol_constructor throws for `new`.
+            let symbol_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Symbol_constructor, null), data!("Symbol"), 0);
+            symbol_constructor.builtin = symbol_constructor.builtin & -3;
             let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
             let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
             boolean_constructor.builtin = 1;
             let error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Error_constructor, null), data!("Error"), 1);
@@ -21928,6 +22030,10 @@ pub fn generate_module() -> WatModule {
             uri_error_constructor.builtin = uri_error_constructor.builtin & -3;
             aggregate_error_constructor.builtin = aggregate_error_constructor.builtin & -3;
             suppressed_error_constructor.builtin = suppressed_error_constructor.builtin & -3;
+            range_error_constructor.own_prototype = error_constructor;
+            syntax_error_constructor.own_prototype = error_constructor;
+            reference_error_constructor.own_prototype = error_constructor;
+            type_error_constructor.own_prototype = error_constructor;
             eval_error_constructor.own_prototype = error_constructor;
             uri_error_constructor.own_prototype = error_constructor;
             aggregate_error_constructor.own_prototype = error_constructor;
@@ -21935,6 +22041,12 @@ pub fn generate_module() -> WatModule {
 
             global_symbol_prototype = create_symbol_prototype(symbol_constructor);
             setup_symbol_constructor(symbol_constructor);
+            // Symbol.toStringTag exists only after the known symbols are created.
+            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Math"), 4),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             install_function_has_instance();
 
             set_property(proxy_constructor, data!("revocable"), Property {
@@ -22211,10 +22323,9 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("escape"), escape_function, VARIABLE_VAR);
             let unescape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_unescape, null), data!("unescape"), 1);
             declare_variable(global_scope as Scope, data!("unescape"), unescape_function, VARIABLE_VAR);
-            let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
-            parse_int.builtin = 2;
+            let parse_int: Function = fs_named_builtin(new_function(global_scope as Scope, Global_parseInt, null), data!("parseInt"), 2);
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
-            set_property(number_constructor, data!("parseInt"), create_property(parse_int));
+            set_property(number_constructor, data!("parseInt"), Property { value: parse_int, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let parse_float: Function = fs_named_builtin(new_function(global_scope as Scope, Global_parseFloat, null), data!("parseFloat"), 1);
             declare_variable(global_scope as Scope, data!("parseFloat"), parse_float, VARIABLE_VAR);
             set_property(number_constructor, data!("parseFloat"), Property { value: parse_float, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });

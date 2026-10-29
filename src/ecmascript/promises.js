@@ -35,6 +35,10 @@ function Promise(executor) {
 // Keep the intrinsic identity independent of the mutable global binding.
 var __fsIntrinsicPromise = Promise;
 __es.promise_constructor(Promise);
+// The global Promise is this declaration: its name is "Promise" and its
+// prototype property is non-writable, as the Promise constructor requires.
+Object.defineProperty(Promise, 'name', {value: 'Promise', configurable: true});
+Object.defineProperty(Promise, 'prototype', {writable: false});
 var __fsSpeciesGetter = function () { 'use strict'; return this; };
 __es.promise_static_builtin(__fsSpeciesGetter);
 Object.defineProperty(__fsSpeciesGetter, 'length', {value: 0, configurable: true});
@@ -209,11 +213,14 @@ Object.defineProperty(Promise, 'resolve', {writable: true, configurable: true, v
 // Resolve and reject are captured once, just as NewPromiseCapability does.
 function __fsPromiseCapability(C) {
   var resolve, reject;
-  var promise = new C(function (accept, fail) {
+  var executor = function (accept, fail) {
     if (resolve !== undefined || reject !== undefined)
       throw new TypeError('Promise capability executor called twice');
     resolve = accept; reject = fail;
-  });
+  };
+  // GetCapabilitiesExecutor: length 2, empty name, no [[Construct]] or prototype.
+  __es.promise_capability_executor(executor);
+  var promise = new C(executor);
   if (typeof resolve !== 'function' || typeof reject !== 'function')
     throw new TypeError('Promise capability requires callable resolvers');
   return {promise: promise, resolve: resolve, reject: reject};
@@ -300,11 +307,14 @@ Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
         var i = index++, called = false;
         __es.define_array_data_property(result, i, undefined); remaining++;
         var next = __es.call1(resolve, C, value);
-        next.then(function (v) {
+        var onFulfilled = function (v) {
           if (called) return;
           called = true; __es.define_array_data_property(result, i, v);
           if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
-        }, capability.reject);
+        };
+        // Resolve element functions are built-ins: length 1, empty name, no [[Construct]].
+        __es.promise_resolver(onFulfilled);
+        next.then(onFulfilled, capability.reject);
       }
       __fsEach(iterable, watch);
       if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
@@ -393,6 +403,7 @@ Object.defineProperty(Promise.any, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.any, 'name', {value: 'any', configurable: true});
 __es.promise_static_builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
+Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', configurable: true});
 
 // Compiler continuations use the same guest microtask queue as explicit chains.
 // Registering reactions here captures the incoming request's owner, including
