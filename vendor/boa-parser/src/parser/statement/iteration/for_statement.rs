@@ -156,6 +156,21 @@ where
                     .parse(cursor, interner)?
                     .into(),
             ),
+            TokenKind::Keyword((Keyword::Await, false))
+                if self.allow_await.0
+                    && cursor.peek(1, interner)?.is_some_and(|next| {
+                        matches!(next.kind(), TokenKind::IdentifierName((sym, escaped))
+                            if *sym == using_sym && !escaped.0)
+                            && init_line == next.span().start().line_number()
+                    }) =>
+            {
+                cursor.advance(interner);
+                Some(
+                    UsingDeclaration::new_await_for_head(self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
             TokenKind::IdentifierName((sym, escaped))
                 if !escaped.0
                     && sym == using_sym
@@ -446,6 +461,9 @@ fn initializer_to_iterable_loop_initializer(
                         }
                         ast::declaration::LexicalDeclaration::Using(_) if loop_type == "for-of" => {
                             IterableLoopInitializer::Using(decl.binding().clone())
+                        }
+                        ast::declaration::LexicalDeclaration::AwaitUsing(_) if loop_type == "for-of" => {
+                            IterableLoopInitializer::AwaitUsing(decl.binding().clone())
                         }
                         ast::declaration::LexicalDeclaration::Using(_)
                         | ast::declaration::LexicalDeclaration::AwaitUsing(_) => {

@@ -162,6 +162,20 @@ impl UsingDeclaration {
         }
     }
 
+    pub(in crate::parser) fn new_await_for_head<Y, A>(allow_yield: Y, allow_await: A) -> Self
+    where
+        Y: Into<AllowYield>,
+        A: Into<AllowAwait>,
+    {
+        Self {
+            allow_yield: allow_yield.into(),
+            allow_await: allow_await.into(),
+            await_using: true,
+            expect_semicolon: false,
+            loop_init: true,
+        }
+    }
+
     pub(in crate::parser) fn new_await<Y, A>(allow_yield: Y, allow_await: A) -> Self
     where
         Y: Into<AllowYield>,

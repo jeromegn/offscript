@@ -9,9 +9,21 @@ and cleanup runs on return, break, continue, and throw.
 Cleanup preserves the order of implicit awaits, including nullish async
 resources and declarations that are never evaluated. The focused runtime
 tests cover microtask ordering against an ordinary `await`, registration
-failures, mixed disposal kinds, and nested suppression. Loop-head `await
-using` and async generators remain unsupported; this is not full explicit
-resource management coverage.
+failures, mixed disposal kinds, and nested suppression. Async generators
+remain unsupported; this is not full explicit resource management coverage.
+
+Synchronous `for (await using value of iterable)` loops also create a fresh
+resource scope per iteration. Disposal finishes before advancing to the next
+item and before iterator close on an abrupt exit. On a matched selection of
+13 pinned Test262 variants, the candidate improved from 5 to 11 passes: six
+formerly syntax-rejected variants passed, five retained their passes, and two
+module variants remained harness-blocked. The fixed sample stayed at 462/559
+with no status changes. Async iteration via `for await` remains unsupported.
+The loop clears temporary iterator-result and current-value references after
+they are no longer needed, so they do not retain the resource during awaited
+disposal. One ordinary-program probe grew from 1,224,817 to 1,224,821 bytes
+of Wasm; a loop-head probe emitted 1,248,736 bytes. These are code-size probes,
+not measurements of runtime allocation traffic or resident memory.
 
 On a matched selection of 26 pinned Test262 files, the baseline rejected
 all 52 variants at parsing; the candidate passed all 52. The fixed

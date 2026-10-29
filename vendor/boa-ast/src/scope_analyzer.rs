@@ -984,7 +984,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         let initializer_bound_names = match node.initializer() {
             IterableLoopInitializer::Let(declaration)
             | IterableLoopInitializer::Const(declaration)
-            | IterableLoopInitializer::Using(declaration) => bound_names(declaration),
+            | IterableLoopInitializer::Using(declaration)
+            | IterableLoopInitializer::AwaitUsing(declaration) => bound_names(declaration),
             _ => Vec::new(),
         };
         if initializer_bound_names.is_empty() {
@@ -1049,6 +1050,14 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                 }
                 Some(scope)
             }
+            IterableLoopInitializer::AwaitUsing(declaration) => {
+                let scope = Scope::new(self.scope.clone(), false);
+                for ident in bound_names(declaration) {
+                    let ident = ident.to_js_string(self.interner);
+                    scope.create_immutable_binding(ident, true);
+                }
+                Some(scope)
+            }
             _ => None,
         };
         if let Some(mut scope) = scope {
@@ -1068,7 +1077,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         let initializer_bound_names = match node.initializer() {
             IterableLoopInitializer::Let(declaration)
             | IterableLoopInitializer::Const(declaration)
-            | IterableLoopInitializer::Using(declaration) => bound_names(declaration),
+            | IterableLoopInitializer::Using(declaration)
+            | IterableLoopInitializer::AwaitUsing(declaration) => bound_names(declaration),
             _ => Vec::new(),
         };
         if initializer_bound_names.is_empty() {
@@ -1130,6 +1140,14 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                             scope.create_immutable_binding(ident, true);
                         }
                     }
+                }
+                Some(scope)
+            }
+            IterableLoopInitializer::AwaitUsing(declaration) => {
+                let scope = Scope::new(self.scope.clone(), false);
+                for ident in bound_names(declaration) {
+                    let ident = ident.to_js_string(self.interner);
+                    scope.create_immutable_binding(ident, true);
                 }
                 Some(scope)
             }

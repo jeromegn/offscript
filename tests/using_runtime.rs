@@ -86,7 +86,8 @@ fn unsupported_using_contexts_fail_compilation() {
         "function f(){ await using x = null; }",
         "switch (0) { case 0: using x = null; }",
         "for (using x = null; false;) {}",
-        "async function f(){ for (await using x of []) {} }",
+        "function f(){ for (await using x of []) {} }",
+        "async function f(){ for await (await using x of []) {} }",
         "async function f(){ for await (using x of []) {} }",
     ] {
         assert!(
@@ -428,6 +429,128 @@ fn using_for_of_disposes_each_iteration_before_next_and_captures_fresh_bindings(
     assert_eq!(
         execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
         "using for-of iteration scopes ok\n"
+    );
+}
+
+#[test]
+fn await_using_for_of_awaits_each_iteration_and_captures_fresh_bindings() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], closures = [], index = 0;
+      var iterable = {
+        [Symbol.iterator]: function () {
+          return { next: function () {
+            trace.push('next' + index);
+            return index < 3
+              ? { value: { id: index++, [Symbol.asyncDispose]: function () {
+                  var id = this.id;
+                  trace.push('start' + id);
+                  return Promise.resolve().then(function () { trace.push('end' + id); });
+                } }, done: false }
+              : { value: undefined, done: true };
+          } };
+        }
+      };
+      async function run() {
+        for (await using resource of iterable) {
+          using syncResource = { [Symbol.dispose]: function () { trace.push('sync' + resource.id); } };
+          closures.push(function () { return resource.id; });
+          trace.push('body' + resource.id);
+        }
+        check(closures.map(function (get) { return get(); }).join(',') === '0,1,2',
+          'each iteration captures its own binding');
+        check(trace.join(',') === 'next0,body0,sync0,start0,end0,next1,body1,sync1,start1,end1,next2,body2,sync2,start2,end2,next3',
+          'awaited disposal completes before requesting the next value: ' + trace.join(','));
+        print('await using for-of iteration scopes ok');
+      }
+      run();
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "await using for-of iteration scopes ok\n"
+    );
+}
+
+#[test]
+fn await_using_for_of_disposes_before_continue_break_return_and_iterator_close() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], index = 0;
+      function iterable() {
+        index = 0;
+        return { [Symbol.iterator]: function () { return {
+          next: function () {
+            trace.push('next' + index);
+            return index < 3
+              ? { value: { id: index++, [Symbol.asyncDispose]: function () {
+                  var id = this.id;
+                  trace.push('dispose' + id);
+                  return Promise.resolve();
+                } }, done: false }
+              : { value: undefined, done: true };
+          },
+          return: function () { trace.push('return'); return {}; }
+        }; } };
+      }
+      async function run() {
+        for (await using resource of iterable()) {
+          if (resource.id === 0) continue;
+          break;
+        }
+        check(trace.join(',') === 'next0,dispose0,next1,dispose1,return',
+          'continue/break dispose before next/close: ' + trace.join(','));
+        trace.length = 0;
+        async function returnFromLoop() {
+          for (await using resource of iterable()) return 42;
+        }
+        check(await returnFromLoop() === 42, 'return value survives awaited disposal');
+        check(trace.join(',') === 'next0,dispose0,return',
+          'return disposes before IteratorClose: ' + trace.join(','));
+        print('await using for-of abrupt completions ok');
+      }
+      run();
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "await using for-of abrupt completions ok\n"
+    );
+}
+
+#[test]
+fn await_using_for_of_suppresses_body_errors_before_iterator_close() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], bodyError = new Error('body'), disposeError = new Error('dispose');
+      var closeError = new Error('close');
+      var iterable = { [Symbol.iterator]: function () { return {
+        next: function () { trace.push('next'); return { value: {
+          [Symbol.asyncDispose]: function () {
+            trace.push('dispose');
+            return Promise.reject(disposeError);
+          }
+        }, done: false }; },
+        return: function () { trace.push('return'); throw closeError; }
+      }; } };
+      async function run() {
+        var caught;
+        try {
+          for (await using resource of iterable) {
+            trace.push('body');
+            throw bodyError;
+          }
+        } catch (error) { caught = error; }
+        check(trace.join(',') === 'next,body,dispose,return',
+          'awaited disposal precedes IteratorClose: ' + trace.join(','));
+        check(caught instanceof SuppressedError && caught.error === disposeError &&
+          caught.suppressed === bodyError,
+          'disposal rejection suppresses the body throw and wins over IteratorClose error');
+        print('await using for-of suppression ok');
+      }
+      run();
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "await using for-of suppression ok\n"
     );
 }
 

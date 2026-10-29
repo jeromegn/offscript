@@ -461,14 +461,24 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
     }
 
     fn visit_for_of_loop(&mut self, loop_node: &'ast ForOfLoop) -> ControlFlow<Self::BreakTy> {
-        if let boa_ast::statement::iteration::IterableLoopInitializer::Using(binding) =
-            loop_node.initializer()
-        {
+        use boa_ast::statement::iteration::IterableLoopInitializer;
+        if let IterableLoopInitializer::Using(binding) = loop_node.initializer() {
             // The current lowering gives synchronous `using` a fresh stack
             // for every synchronous for-of iteration. Async iteration and
             // malformed, programmatically constructed binding patterns still
             // need different lowering and must fail before code generation.
             if loop_node.r#await() || !matches!(binding, boa_ast::declaration::Binding::Identifier(_)) {
+                return ControlFlow::Break(());
+            }
+        }
+        if let IterableLoopInitializer::AwaitUsing(binding) = loop_node.initializer() {
+            // This lowering handles sync iterables only. Async iterator
+            // advancement has a separate continuation protocol and remains
+            // explicitly unsupported here.
+            if loop_node.r#await()
+                || !self.async_scope
+                || !matches!(binding, boa_ast::declaration::Binding::Identifier(_))
+            {
                 return ControlFlow::Break(());
             }
         }
@@ -481,6 +491,7 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
         if matches!(
             loop_node.initializer(),
             boa_ast::statement::iteration::IterableLoopInitializer::Using(_)
+                | boa_ast::statement::iteration::IterableLoopInitializer::AwaitUsing(_)
         ) {
             return ControlFlow::Break(());
         }
@@ -6684,12 +6695,17 @@ impl WasmTranslator {
         let lexical = match for_of_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
-            IterableLoopInitializer::Using(binding) => Some((binding, VarType::Const)),
+            IterableLoopInitializer::Using(binding)
+            | IterableLoopInitializer::AwaitUsing(binding) => Some((binding, VarType::Const)),
             _ => None,
         };
         let using_resources = matches!(
             for_of_loop.initializer(),
-            IterableLoopInitializer::Using(_)
+            IterableLoopInitializer::Using(_) | IterableLoopInitializer::AwaitUsing(_)
+        );
+        let async_resources = matches!(
+            for_of_loop.initializer(),
+            IterableLoopInitializer::AwaitUsing(_)
         );
         if let Some((binding, _)) = &lexical {
             self.annex_b_lexical_scopes
@@ -6799,6 +6815,28 @@ impl WasmTranslator {
                     W::call("$fs_declare_using"),
                 ]
             }
+            IterableLoopInitializer::AwaitUsing(Binding::Identifier(identifier)) => {
+                let offset = self.add_identifier(identifier);
+                let Some(resources) = resource_stack.as_deref() else {
+                    unreachable!(
+                        "await using for-of initializer must have an iteration resource stack"
+                    );
+                };
+                vec![
+                    W::local_get(resources),
+                    W::local_get(&current),
+                    W::call("$fs_async_resource_scope_add_await"),
+                    W::local_set(&current),
+                    W::local_get("$scope"),
+                    W::i32_const(offset),
+                    W::local_get(&current),
+                    W::i32_const(VarType::Const.to_i32()),
+                    W::call("$declare_variable"),
+                ]
+            }
+            IterableLoopInitializer::AwaitUsing(Binding::Pattern(_)) => {
+                vec![W::call("$fs_unsupported_resource_management")]
+            }
             IterableLoopInitializer::Using(Binding::Pattern(_)) => {
                 vec![W::call("$fs_unsupported_resource_management")]
             }
@@ -6817,6 +6855,7 @@ impl WasmTranslator {
             W::call("$is_iterator_done"),
             W::br_if(&current_loop_break_name),
             W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
+            W::ref_null_any(), W::local_set(&iterator_result),
             W::i32_const(1), W::local_set(&close_needed),
         ];
         let mut iteration_instructions = Vec::new();
@@ -6828,12 +6867,23 @@ impl WasmTranslator {
         }
         if let Some(resources) = &resource_stack {
             iteration_instructions.extend([
-                W::call("$fs_create_disposable_resources"),
+                W::call(if async_resources {
+                    "$fs_async_resource_scope_create"
+                } else {
+                    "$fs_create_disposable_resources"
+                }),
                 W::local_set(resources),
             ]);
             self.resource_stack_locals.push(resources.clone());
+            self.resource_stack_async.push(async_resources);
         }
         iteration_instructions.extend(initializer);
+        if using_resources {
+            // The lexical binding and registered resource record own the
+            // value after initialization. Drop this temporary root before
+            // user code and any async disposal suspension.
+            iteration_instructions.extend([W::ref_null_any(), W::local_set(&current)]);
+        }
         self.pending_loop_labels = pending_loop_labels;
         let label_start = self.begin_iteration_body(
             &current_loop_break_name,
@@ -6850,16 +6900,22 @@ impl WasmTranslator {
         ));
         if let Some(resources) = &resource_stack {
             self.resource_stack_locals.pop();
+            self.resource_stack_async.pop();
             iteration_instructions = finally::lower_with_completion_and_value(
                 self.current_function(),
                 iteration_instructions,
                 |function, kind, value| {
-                    finally::lower(
-                        function,
+                    let disposal = if async_resources {
+                        lower_async_resource_scope_disposal(function, resources, kind, value)
+                    } else {
                         vec![
                             W::local_get(resources), W::local_get(kind), W::local_get(value),
                             W::call("$fs_dispose_resources"),
-                        ],
+                        ]
+                    };
+                    finally::lower(
+                        function,
+                        disposal,
                         vec![
                             W::local_get(&outer), W::local_set("$scope"),
                             W::ref_null_any(),
@@ -7030,7 +7086,7 @@ impl WasmTranslator {
                     Some(VarType::Const),
                 ),
             },
-            IterableLoopInitializer::Using(_) => {
+            IterableLoopInitializer::Using(_) | IterableLoopInitializer::AwaitUsing(_) => {
                 vec![W::call("$fs_unsupported_resource_management")]
             }
             IterableLoopInitializer::Pattern(pattern) => self.translate_pattern(
