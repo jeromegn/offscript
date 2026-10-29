@@ -1270,11 +1270,15 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwn, null), data!("hasOwn"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
-            set_property(constructor, data!("create"),
-                create_property_function(global_scope as Scope, Object_create, null));
+            set_property(constructor, data!("create"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_create, null), data!("create"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(constructor, data!("getPrototypeOf"),
-                create_property_function(global_scope as Scope, Object_getPrototypeOf, null));
+            set_property(constructor, data!("getPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getPrototypeOf, null), data!("getPrototypeOf"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("preventExtensions"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_preventExtensions, null), data!("preventExtensions"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1304,11 +1308,15 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(constructor, data!("defineProperty"),
-                create_property_function(global_scope as Scope, Object_defineProperty, null));
+            set_property(constructor, data!("defineProperty"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineProperty, null), data!("defineProperty"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(constructor, data!("defineProperties"),
-                create_property_function(global_scope as Scope, Object_defineProperties, null));
+            set_property(constructor, data!("defineProperties"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineProperties, null), data!("defineProperties"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("getOwnPropertyNames"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyNames, null), data!("getOwnPropertyNames"), 1),
@@ -1323,8 +1331,10 @@ pub fn generate_module() -> WatModule {
                     key: 0
                 });
 
-            set_property(constructor, data!("keys"),
-                create_property_function(global_scope as Scope, Object_keys, null));
+            set_property(constructor, data!("keys"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_keys, null), data!("keys"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("values"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_values, null), data!("values"), 1),
@@ -1349,8 +1359,10 @@ pub fn generate_module() -> WatModule {
                 key: 0
             });
 
-            set_property(constructor, data!("getOwnPropertyDescriptor"),
-                create_property_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null));
+            set_property(constructor, data!("getOwnPropertyDescriptor"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("getOwnPropertyDescriptors"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyDescriptors, null), data!("getOwnPropertyDescriptors"), 1),
@@ -21413,7 +21425,11 @@ pub fn generate_module() -> WatModule {
             global_generator_constructor = generator_constructor;
             let async_generator_constructor: Function = new_function(global_scope as Scope, AsyncGenerator_constructor, null);
             global_async_generator_constructor = async_generator_constructor;
-            let object_constructor: Function = new_function(global_scope as Scope, Object_constructor, null);
+            // Object is a constructor, so clear the non-constructible bit that
+            // fs_named_builtin sets; its length and name are materialized in
+            // specification order before prototype.
+            let object_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Object_constructor, null), data!("Object"), 1);
+            object_constructor.builtin = object_constructor.builtin & -3;
             let proxy_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Proxy_call, null), data!("Proxy"), 2);
             proxy_constructor.builtin = proxy_constructor.builtin & -3;
             proxy_constructor.builtin = proxy_constructor.builtin | 8;
