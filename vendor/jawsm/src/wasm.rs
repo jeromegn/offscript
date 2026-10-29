@@ -19952,20 +19952,15 @@ pub fn generate_module() -> WatModule {
         }
 
         fn compare_string_range_and_static_string(str: String, start: i32, end: i32, static_str: StaticString) -> i32 {
-            let char_array: I32Array;
-            let len: i32;
-            let static_str_len: i32 = static_str.length;
-            let offset: i32;
-            let mut i: i32;
-            len = end - start;
-
+            let len: i32 = end - start + 1;
             if len != static_str.length {
                 return 0;
             }
-            offset = static_str.offset;
-            char_array = str.data;
-            while i <= end {
-                if char_array[i] != memory::<u16>[offset + (i * 2)] {
+            let offset: i32 = static_str.offset;
+            let char_array: I32Array = str.data;
+            let i: i32 = 0;
+            while i < len {
+                if char_array[start + i] != memory::<u16>[offset + (i * 2)] {
                     return 0;
                 }
                 i += 1;
@@ -19995,6 +19990,8 @@ pub fn generate_module() -> WatModule {
 
             return 1;
         }
+        // Compares str[start..=end] with the static string. The range is
+        // inclusive, so its length is end - start + 1.
 
         fn is_a_string(arg: anyref) -> i32 {
             return ref_test!(arg, String) || ref_test!(arg, StaticString);
@@ -21522,11 +21519,11 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("get"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
-            // BigInt is a constructor object; BigInt_constructor rejects `new`.
-            bigint_constructor.builtin = bigint_constructor.builtin & -3;
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
             set_property(reflect, data!("getPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getPrototypeOf, null), data!("getPrototypeOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -21544,26 +21541,26 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("has"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_has, null), data!("has"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
             range_error_constructor.own_prototype = error_constructor;
             syntax_error_constructor.own_prototype = error_constructor;
             reference_error_constructor.own_prototype = error_constructor;
             type_error_constructor.own_prototype = error_constructor;
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
-                key: 0
-            });
             set_property(reflect, data!("deleteProperty"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_deleteProperty, null), data!("deleteProperty"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(reflect, data!("preventExtensions"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             // Symbol.toStringTag exists only after the known symbols are created.
             set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
                 value: new_static_string(data!("Math"), 4),
                 flags: PROPERTY_CONFIGURABLE,
                 key: 0,
             });
-            set_property(reflect, data!("preventExtensions"), Property {
-                value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
-                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("isExtensible"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_isExtensible, null), data!("isExtensible"), 1),
