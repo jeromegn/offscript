@@ -112,7 +112,7 @@ for line in open(sys.argv[1]):
 
 # Tests of one binary run in parallel threads, and each compiles a complete
 # module with Wasmtime; the thread default bounds that memory.
-acquire_slot test "${FERROSCRIPT_AGENT_TEST_SLOTS:-3}"
+acquire_slot test "${FERROSCRIPT_AGENT_TEST_SLOTS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
 failed=0
 for executable in "${executables[@]}"; do

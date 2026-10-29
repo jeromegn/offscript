@@ -65,7 +65,7 @@ arguments override the defaults, so `--batch-size 1` isolates a case.
 | `FERROSCRIPT_AGENT_BUILD_SLOTS` | 4 | concurrent builds on the host |
 | `FERROSCRIPT_AGENT_BUILD_MEMORY_MAX` | 4G | memory limit of each build scope |
 | `CARGO_BUILD_JOBS` | 4 | rustc jobs within a build |
-| `FERROSCRIPT_AGENT_TEST_SLOTS` | 3 | concurrent Test262 runs on the host |
+| `FERROSCRIPT_AGENT_TEST_SLOTS` | 4 | concurrent Test262 runs or test binaries on the host |
 | `FERROSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
 | `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each Test262 run or test binary |
 | `RUST_TEST_THREADS` | 4 | test threads within one test binary |
@@ -73,7 +73,7 @@ arguments override the defaults, so `--batch-size 1` isolates a case.
 | `FERROSCRIPT_AGENT_TEST_OPTIMIZED` | unset | compile tests with the default optimization passes |
 | `FERROSCRIPT_JS_VARIANTS` | `unoptimized` | `js_regressions` configurations, e.g. `default,unoptimized` |
 
-The worst-case reserved memory is roughly 4 × 4 GiB for builds plus 3 × 8 GiB
+The worst-case reserved memory is roughly 4 × 4 GiB for builds plus 4 × 8 GiB
 for tests. Observed peaks are much lower (below); the limits only contain
 runaway processes. A test scope that reaches its limit kills test processes,
 which the runner would report as crashes.

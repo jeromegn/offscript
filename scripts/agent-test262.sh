@@ -16,7 +16,7 @@ if [ ! -x "$binary" ]; then
     exit 2
 fi
 root="${FERROSCRIPT_AGENT_ROOT:-/data/ferro-agents}"
-slots="${FERROSCRIPT_AGENT_TEST_SLOTS:-3}"
+slots="${FERROSCRIPT_AGENT_TEST_SLOTS:-4}"
 mkdir -p "$root/slots"
 waiting=
 while :; do
