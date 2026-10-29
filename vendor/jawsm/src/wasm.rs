@@ -94,10 +94,10 @@ pub fn generate_module() -> WatModule {
             next_method: anyref,
         }
 
-        // Iterator map/filter helpers keep their direct iterator record and
-        // callback in a Wasm-GC object rather than observable JS properties.
-        // The state bits are completed/running; the index is bounded by the
-        // spec's maximum safe integer before it is exposed to a callback.
+        // Iterator helpers keep their direct iterator record and any callback
+        // in a Wasm-GC object rather than observable JS properties. For map
+        // and filter, index is a callback counter; for take and drop it is the
+        // finite remaining count, with -1 representing positive Infinity.
         struct IteratorHelperRecord {
             iterator: mut anyref,
             next_method: mut anyref,
@@ -7609,6 +7609,72 @@ pub fn generate_module() -> WatModule {
             return helper;
         }
 
+        fn fs_iterator_take_or_drop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, kind: i32) -> anyref {
+            fs_require_call(meta);
+            if !is_object(this) {
+                if kind == 2 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.prototype.take called on a non-object")));
+                }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.prototype.drop called on a non-object")));
+            }
+
+            // The iterator record exists before conversion so IfAbruptCloseIterator
+            // can close its receiver without ever reading `next`.
+            let mut number_limit: anyref;
+            try {
+                number_limit = ToNumber(first_argument_or_null(arguments));
+            } catch(JSException, error: anyref) {
+                fs_iterator_close(this, 1);
+                throw!(JSException, error);
+            }
+            let converted_limit: Number = number_limit as Number;
+            let max_safe_limit: f64 = 9007199254740991.0;
+            if is_nan(converted_limit) || (!is_infinity(converted_limit) && converted_limit.value > max_safe_limit) {
+                let error: anyref = create_error(data!("RangeError"), create_string_from_array("Iterator limit is out of range"));
+                fs_iterator_close(this, 1);
+                throw!(JSException, error);
+            }
+            // GetIteratorDirect reads `next` once, after argument validation;
+            // callability remains deferred until the helper is advanced.
+            let mut remaining: i64 = -1 as i64;
+            if !is_infinity(converted_limit) {
+                let limit_value: f64 = converted_limit.value;
+                let integer_limit: f64 = trunc!(limit_value);
+                if integer_limit < 0 as f64 {
+                    let error: anyref = create_error(data!("RangeError"), create_string_from_array("Iterator limit is out of range"));
+                    fs_iterator_close(this, 1);
+                    throw!(JSException, error);
+                }
+                remaining = integer_limit as i64;
+            } else if converted_limit.value < 0 as f64 {
+                let error: anyref = create_error(data!("RangeError"), create_string_from_array("Iterator limit is out of range"));
+                fs_iterator_close(this, 1);
+                throw!(JSException, error);
+            }
+            let next_method: anyref = get_property_value(this, data!("next"));
+            let helper: Object = create_object();
+            helper.own_prototype = global_iterator_helper_prototype;
+            helper.value = IteratorHelperRecord {
+                iterator: this,
+                next_method: next_method,
+                callback: null,
+                index: remaining,
+                kind: kind,
+                started: 0,
+                completed: 0,
+                running: 0,
+            };
+            return helper;
+        }
+
+        fn Iterator_take(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_iterator_take_or_drop(scope, this, arguments, meta, 2);
+        }
+
+        fn Iterator_drop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_iterator_take_or_drop(scope, this, arguments, meta, 3);
+        }
+
         fn fs_iterator_helper_record(receiver: anyref) -> IteratorHelperRecord {
             if !ref_test!(receiver, Object) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator helper method called on incompatible receiver")));
@@ -7627,6 +7693,52 @@ pub fn generate_module() -> WatModule {
             record.callback = null;
         }
 
+        fn fs_iterator_take_drop_next(record: IteratorHelperRecord) -> anyref {
+            try {
+                while record.completed == 0 {
+                    if record.kind == 2 && record.index == (0 as i64) {
+                        // take closes only when the consumer asks beyond the
+                        // last allowed value, and before another source step.
+                        fs_iterator_close(record.iterator, 0);
+                        record.completed = 1;
+                        record.running = 0;
+                        fs_iterator_helper_release(record);
+                        return fs_iterator_result(null, 1);
+                    }
+
+                    let mut skip_value: i32 = 0;
+                    if record.kind == 2 && record.index > (0 as i64) { record.index = record.index - (1 as i64); }
+                    if record.kind == 3 && (record.index > (0 as i64) || record.index == (-1 as i64)) {
+                        if record.index > (0 as i64) { record.index = record.index - (1 as i64); }
+                        skip_value = 1;
+                    }
+
+                    // A dropped step uses IteratorStep: read `done`, but do
+                    // not access its `value` property.
+                    let step: anyref = call_function(record.next_method, record.iterator, create_arguments_0(), null);
+                    if !is_object(step) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+                    }
+                    if is_true(ToBoolean(get_property_value(step, data!("done")))) {
+                        record.completed = 1;
+                        record.running = 0;
+                        fs_iterator_helper_release(record);
+                        return fs_iterator_result(null, 1);
+                    }
+                    if skip_value != 0 { continue; }
+                    let value: anyref = get_property_value(step, data!("value"));
+                    record.running = 0;
+                    return fs_iterator_result(value, 0);
+                }
+            } catch(JSException, error: anyref) {
+                record.completed = 1;
+                record.running = 0;
+                fs_iterator_helper_release(record);
+                throw!(JSException, error);
+            }
+            return fs_iterator_result(null, 1);
+        }
+
         fn IteratorHelper_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: IteratorHelperRecord = fs_iterator_helper_record(this);
@@ -7636,6 +7748,7 @@ pub fn generate_module() -> WatModule {
             if record.completed != 0 { return fs_iterator_result(null, 1); }
             record.running = 1;
             record.started = 1;
+            if record.kind >= 2 { return fs_iterator_take_drop_next(record); }
             let mut callback_started: i32 = 0;
             try {
                 while record.completed == 0 {
@@ -7659,7 +7772,10 @@ pub fn generate_module() -> WatModule {
                     // representation, then convert it to Number for the
                     // callback as required by Call's argument list.
                     let index: f64 = record.index as f64;
-                    record.index = record.index + 1;
+                    // Iterator helper counters stop changing once the next
+                    // mathematical integer cannot be represented exactly.
+                    let max_safe_counter: i64 = 9007199254740991;
+                    if record.index <= max_safe_counter { record.index = record.index + 1; }
                     callback_started = 1;
                     let selected: anyref = call_function(record.callback as Function, null, create_arguments_2(value, new_number(index)), null);
                     callback_started = 0;
@@ -7751,8 +7867,12 @@ pub fn generate_module() -> WatModule {
             set_property_sym(prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let map: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_map, null), data!("map"), 1));
             let filter: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_filter, null), data!("filter"), 1));
+            let take: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_take, null), data!("take"), 1));
+            let drop: Function = fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Iterator_drop, null), data!("drop"), 1));
             set_property(prototype, data!("map"), Property { value: map, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(prototype, data!("filter"), Property { value: filter, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(prototype, data!("take"), Property { value: take, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(prototype, data!("drop"), Property { value: drop, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let to_array: Function = fs_nonconstructible_without_prototype(fs_named_builtin(
                 new_function(global_scope as Scope, IteratorPrototype_toArray, null),
                 data!("toArray"),

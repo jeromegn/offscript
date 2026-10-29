@@ -5,8 +5,8 @@ iterator-helper prototype and cache the underlying iterator's `next` method.
 Callbacks receive the value and index, and abrupt callback completion closes
 the underlying iterator. Helper state guards reentrant execution and releases
 references to the iterator, cached method, and callback on completion, error,
-or return. The callback index uses an i64 counter, which has a theoretical
-representational limit after approximately 9.22e18 calls.
+or return. The callback index uses an i64 counter that saturates at 2^53, matching
+the specification’s Number counter.
 
 Two focused regression tests passed. A matched cohort of 73 pinned Test262
 files improved from 16/146 to 146/146 passing variants, with no regressions.
