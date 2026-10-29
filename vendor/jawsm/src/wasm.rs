@@ -5265,24 +5265,15 @@ pub fn generate_module() -> WatModule {
             while i < keys.length {
                 let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
                 if !is_null_or_undefined(descriptor) {
+                    // SetIntegrityLevel defines only [[Configurable]] false, and
+                    // [[Writable]] false for a data property when frozen. The
+                    // trap therefore sees no value, get or set field.
+                    let mut accessor: i32 = 0;
+                    if fs_has_named_property(descriptor, data!("get")) { accessor = 1; }
+                    if fs_has_named_property(descriptor, data!("set")) { accessor = 1; }
                     let mut saved_flags: i32 = 4;
-                    let mut saved_value: anyref = null;
-                    let mut saved_getter: anyref = null;
-                    let mut saved_setter: anyref = null;
-                    if fs_has_named_property(descriptor, data!("value")) {
-                        saved_flags = saved_flags | 16;
-                        saved_value = get_property_value(descriptor, data!("value"));
-                        if frozen { saved_flags = saved_flags | 32; }
-                    }
-                    if fs_has_named_property(descriptor, data!("get")) {
-                        saved_flags = saved_flags | 128;
-                        saved_getter = get_property_value(descriptor, data!("get"));
-                    }
-                    if fs_has_named_property(descriptor, data!("set")) {
-                        saved_flags = saved_flags | 256;
-                        saved_setter = get_property_value(descriptor, data!("set"));
-                    }
-                    let saved: FSSavedDescriptor = FSSavedDescriptor { flags: saved_flags, value: saved_value, getter: saved_getter, setter: saved_setter };
+                    if accessor == 0 && frozen { saved_flags = saved_flags | 32; }
+                    let saved: FSSavedDescriptor = FSSavedDescriptor { flags: saved_flags, value: null, getter: null, setter: null };
                     if !fs_proxy_define_property(proxy, values[i], saved) {
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot change property integrity")));
                     }
