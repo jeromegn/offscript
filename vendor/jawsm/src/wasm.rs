@@ -17172,6 +17172,17 @@ pub fn generate_module() -> WatModule {
         // Calls need only code, scope and receiver. Create the property map and
         // constructor prototype on the first property observation or mutation.
         // Publish the map first and use raw maps to avoid recursive lookup.
+        // Ordinary sloppy functions own `arguments` and `caller`, both undefined
+        // (the implementation does not track callers). Reading them then does not
+        // reach the throwing accessors inherited from Function.prototype. Strict
+        // functions, built-ins and non-constructible functions keep inheriting.
+        fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
+            if function.builtin & 15 == 0 && function.strict & 1 == 0 {
+                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
+                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+            }
+        }
+
         fn fs_function_properties(function: Function) -> PropertyMap {
             if !ref_test!(function.properties, PropertyMap) {
                 let lazy_name: anyref = function.properties;
@@ -17191,6 +17202,7 @@ pub fn generate_module() -> WatModule {
                     prototype.own_prototype = fs_generator_instance_prototype(function);
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
+                    fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
@@ -17211,6 +17223,7 @@ pub fn generate_module() -> WatModule {
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                        fs_add_sloppy_function_caller_properties(function, properties);
                     }
                 }
             }
