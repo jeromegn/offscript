@@ -16641,7 +16641,22 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_accessor(target, offset_to_string(key), callable, is_set);
         }
 
+        // DefinePropertyOrThrow for a class element: an existing
+        // non-configurable own property, such as a class constructor's
+        // `prototype`, rejects a static method or accessor with the same key.
+        fn fs_class_element_key_check(target: anyref, key: anyref) {
+            let previous: Nullable<Property> = null;
+            if ref_test!(key, Symbol) { previous = get_own_property_sym(target, key as Symbol); }
+            else { previous = get_own_property_str(target, key); }
+            if !ref_test!(previous, null) {
+                if (previous as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            }
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);
             callable.home_object = target;
             let property: Property = Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
@@ -16650,6 +16665,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_class_accessor(target: anyref, key: anyref, callable: Function, is_set: i32) {
+            fs_class_element_key_check(target, key);
             fs_define_accessor(target, key, callable, is_set, 0);
         }
 
