@@ -22146,8 +22146,8 @@ pub fn generate_module() -> WatModule {
             // Symbol has [[Construct]] (so isConstructor is true); Symbol_constructor throws for `new`.
             let symbol_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Symbol_constructor, null), data!("Symbol"), 0);
             symbol_constructor.builtin = symbol_constructor.builtin & -3;
-            let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
-            let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
+            let number_constructor: Function = fs_function_with_length(new_function(global_scope as Scope, Number_constructor, null), 1);
+            let string_constructor: Function = fs_function_with_length(new_function(global_scope as Scope, String_constructor, null), 1);
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
             // BigInt is a constructor object; BigInt_constructor rejects `new`.
             bigint_constructor.builtin = bigint_constructor.builtin & -3;
