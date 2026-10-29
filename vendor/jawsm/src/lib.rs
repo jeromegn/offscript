@@ -859,6 +859,49 @@ fn lexical_names_in_statement_list(statements: &boa_ast::StatementList) -> HashS
         .collect()
 }
 
+/// Names of the declarations that are lexically scoped to a block or switch
+/// body, as an enclosing scope sees them: let/const/class and every function
+/// form. Used for Annex B.3.3 applicability of nested block functions.
+fn block_scope_names<'a>(
+    statements: impl IntoIterator<Item = &'a StatementListItem>,
+) -> HashSet<Identifier> {
+    statements
+        .into_iter()
+        .filter_map(|statement| match statement {
+            StatementListItem::Declaration(declaration) => Some(boa_ast::operations::bound_names(declaration)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Annex B.3.2.4 lets a sloppy block or switch body declare a function name
+/// more than once; the last declaration initializes the binding. Returns, by
+/// item position, whether a plain function declaration is followed by another
+/// one of the same name. Empty when no name can repeat, the usual case.
+fn superseded_block_functions<'a>(
+    items: impl Iterator<Item = &'a StatementListItem> + Clone,
+) -> Vec<bool> {
+    let functions = items
+        .clone()
+        .filter(|item| matches!(item, StatementListItem::Declaration(Declaration::FunctionDeclaration(_))))
+        .count();
+    if functions < 2 {
+        return Vec::new();
+    }
+    let items: Vec<_> = items.collect();
+    let mut result = vec![false; items.len()];
+    let mut later = HashSet::new();
+    for (index, item) in items.iter().enumerate().rev() {
+        if let StatementListItem::Declaration(Declaration::FunctionDeclaration(function)) = item {
+            if !later.insert(function.name().sym()) {
+                result[index] = true;
+            }
+        }
+    }
+    result
+}
+
 /// Conservatively rejects a named-function-expression self-tail-call
 /// optimization if any binding in the function body could shadow its name.
 /// The detector skips nested function and class bodies because their bindings
@@ -2632,6 +2675,20 @@ impl WasmTranslator {
         let body_vars = boa_ast::operations::var_declared_names(body);
         let mut function_lexical_names: HashSet<Identifier> = parameter_names.iter().copied().collect();
         function_lexical_names.extend(lexical_names_in_statement_list(body.statement_list()));
+        if own_arguments && !parameter_names.iter().any(|name| *name == Sym::ARGUMENTS) {
+            // FunctionDeclarationInstantiation appends "arguments" to
+            // parameterNames when the arguments object is created, which makes a
+            // block function of that name ineligible for the Annex B var copy.
+            let declares_arguments_function = body.statements().iter().any(|statement| {
+                matches!(statement, StatementListItem::Declaration(
+                    declaration @ (Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
+                        | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_))
+                ) if boa_ast::operations::bound_names(declaration).iter().any(|name| *name == Sym::ARGUMENTS))
+            });
+            if params.has_expressions() || !(declares_arguments_function || body_shadows_arguments) {
+                function_lexical_names.insert(Identifier::new(Sym::ARGUMENTS));
+            }
+        }
         let outer_annex_b_lexical_scopes = std::mem::replace(
             &mut self.annex_b_lexical_scopes,
             vec![function_lexical_names],
@@ -7376,6 +7433,16 @@ impl WasmTranslator {
 
         use boa_ast::declaration::Binding;
         use boa_ast::statement::iteration::IterableLoopInitializer;
+        // Annex B.3.5: `for (var x = init in object)` evaluates the initializer
+        // once, before the object expression, as `var x = init` would.
+        let var_initializer = match for_in_loop.initializer() {
+            IterableLoopInitializer::Var(var) if var.init().is_some() => {
+                let list = VariableList::new(vec![var.clone()].into_boxed_slice())
+                    .expect("a single variable is a valid list");
+                self.translate_let_vars(&list, VarType::Var)
+            }
+            _ => Vec::new(),
+        };
         let target = self.translate_expression(for_in_loop.target(), true);
         let lexical = match for_in_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
@@ -7549,6 +7616,7 @@ impl WasmTranslator {
             evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
             evaluation.extend(predeclared);
         }
+        evaluation.extend(var_initializer);
         evaluation.extend(target);
         evaluation.extend([
             W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
@@ -7987,10 +8055,15 @@ impl WasmTranslator {
         if needs_environment {
             let mut names = HashSet::new();
             for case in switch.cases() {
-                names.extend(lexical_names_in_statement_list(case.body()));
+                names.extend(block_scope_names(case.body().statements()));
             }
             self.annex_b_lexical_scopes.push(names);
         }
+        let mut own_lexical_names = None;
+        let superseded = superseded_block_functions(
+            switch.cases().iter().flat_map(|case| case.body().statements()),
+        );
+        let mut item_index = 0usize;
         let mut instructions = self.translate_expression(switch.val(), true);
         instructions.push(W::local_set(&value_local));
 
@@ -8013,6 +8086,8 @@ impl WasmTranslator {
         let mut function_entries = Vec::new();
         for case in switch.cases() {
             for statement in case.body().statements() {
+                let index = item_index;
+                item_index += 1;
                 let StatementListItem::Declaration(declaration) = statement else {
                     continue;
                 };
@@ -8041,19 +8116,28 @@ impl WasmTranslator {
                     | Declaration::AsyncFunctionDeclaration(_)
                     | Declaration::AsyncGeneratorDeclaration(_) => {
                         let names = boa_ast::operations::bound_names(declaration);
-                        let mut entry = self.translate_declaration(declaration);
-                        let last = entry.len();
-                        assert_eq!(entry[last - 2], W::i32_const(VarType::Function.to_i32()));
-                        entry[last - 2] = W::i32_const(VarType::Let.to_i32());
-                        function_entries.extend(entry);
+                        if !superseded.get(index).copied().unwrap_or(false) {
+                            let mut entry = self.translate_declaration(declaration);
+                            let last = entry.len();
+                            assert_eq!(entry[last - 2], W::i32_const(VarType::Function.to_i32()));
+                            entry[last - 2] = W::i32_const(VarType::Let.to_i32());
+                            function_entries.extend(entry);
+                        }
                         if !self.strict
                             && matches!(declaration, Declaration::FunctionDeclaration(_))
                         {
                             let outer_scope = outer_scope
                                 .as_ref()
                                 .expect("switch function declarations require an environment");
+                            let own = own_lexical_names.get_or_insert_with(|| {
+                                let mut own = HashSet::new();
+                                for case in switch.cases() {
+                                    own.extend(lexical_names_in_statement_list(case.body()));
+                                }
+                                own
+                            });
                             for name in names {
-                                if self.annex_b_lexical_scopes.iter().any(|scope| scope.contains(&name)) {
+                                if self.annex_b_function_conflicts(&name, own) {
                                     continue;
                                 }
                                 let offset = self.add_identifier(&name);
@@ -8260,6 +8344,16 @@ impl WasmTranslator {
         )]
     }
 
+    /// Whether replacing a block function with `var name` would be an early
+    /// error, so Annex B.3.3 gives it no var binding. The innermost scope is
+    /// the declaring block, whose own function names are not a conflict; only
+    /// its let/const/class names are.
+    fn annex_b_function_conflicts(&self, name: &Identifier, own_lexical: &HashSet<Identifier>) -> bool {
+        let enclosing = self.annex_b_lexical_scopes.len().saturating_sub(1);
+        own_lexical.contains(name)
+            || self.annex_b_lexical_scopes[..enclosing].iter().any(|scope| scope.contains(name))
+    }
+
     fn translate_block(&mut self, block: &Block) -> InstructionsList {
         let has_using_resources = statement_list_has_using(block.statement_list());
         let async_resources = statement_list_has_await_using(block.statement_list())
@@ -8279,8 +8373,10 @@ impl WasmTranslator {
                 .flat_map(|statement| self.translate_statement_list_item(statement)).collect();
         }
 
+        let mut own_lexical_names = None;
         self.annex_b_lexical_scopes
-            .push(lexical_names_in_statement_list(block.statement_list()));
+            .push(block_scope_names(block.statement_list().statements()));
+        let superseded = superseded_block_functions(block.statement_list().statements().iter());
 
         let outer = self.current_function().add_local("$block_scope", WasmType::r#ref("$Scope"));
         let mut predeclared = vec![];
@@ -8324,7 +8420,7 @@ impl WasmTranslator {
             self.resource_stack_locals.push(resource_stack.clone());
             self.resource_stack_async.push(async_resources);
         }
-        for statement in block.statement_list().statements() {
+        for (index, statement) in block.statement_list().statements().iter().enumerate() {
             if let StatementListItem::Declaration(declaration @ (
                 Declaration::FunctionDeclaration(_) | Declaration::GeneratorDeclaration(_)
                 | Declaration::AsyncFunctionDeclaration(_) | Declaration::AsyncGeneratorDeclaration(_)
@@ -8332,16 +8428,20 @@ impl WasmTranslator {
                 // Lexical block functions are instantiated at block entry and
                 // capture this block's scope, not the enclosing function scope.
                 let names = boa_ast::operations::bound_names(declaration);
-                let mut function = self.translate_declaration(declaration);
-                let last = function.len();
-                assert_eq!(function[last - 2], W::i32_const(VarType::Function.to_i32()));
-                function[last - 2] = W::i32_const(VarType::Let.to_i32());
-                entry.extend(function);
+                if !superseded.get(index).copied().unwrap_or(false) {
+                    let mut function = self.translate_declaration(declaration);
+                    let last = function.len();
+                    assert_eq!(function[last - 2], W::i32_const(VarType::Function.to_i32()));
+                    function[last - 2] = W::i32_const(VarType::Let.to_i32());
+                    entry.extend(function);
+                }
                 if !self.strict && matches!(declaration, Declaration::FunctionDeclaration(_)) {
                     // Annex B creates an enclosing var binding during script or
                     // function instantiation and updates it at this statement.
+                    let own = own_lexical_names
+                        .get_or_insert_with(|| lexical_names_in_statement_list(block.statement_list()));
                     for name in names {
-                        if self.annex_b_lexical_scopes.iter().any(|scope| scope.contains(&name)) {
+                        if self.annex_b_function_conflicts(&name, own) {
                             continue;
                         }
                         let offset = self.add_identifier(&name);
