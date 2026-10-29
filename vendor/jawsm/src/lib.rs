@@ -4136,7 +4136,11 @@ impl WasmTranslator {
         vec![
             ..self.translate_async_function(f.name(), f.parameters(), f.body(), false),
             W::global_get("$current_home_object"),
-            W::call("$fs_set_function_execution_context"),
+            // translate_async_function already stores the arrow body's
+            // lexical strictness. Set only [[HomeObject]] here; the
+            // execution-context helper would overwrite Function.strict with
+            // the enclosing strictness and lose an explicit arrow directive.
+            W::call("$fs_set_function_home_object"),
             ..bind_instructions,
         ]
     }
@@ -6270,7 +6274,8 @@ impl WasmTranslator {
                 false,
             ),
             W::global_get("$current_home_object"),
-            W::call("$fs_set_function_execution_context"),
+            // translate_function_body has already set the arrow's strict bit.
+            W::call("$fs_set_function_home_object"),
             ..bind_instructions,
             W::call("$fs_nonconstructible_without_prototype"),
         ]

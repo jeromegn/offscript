@@ -24264,6 +24264,70 @@
         "unsupported-compiler": 47
       },
       "files_all_variants_pass": 244
+    },
+    {
+      "id": "d925186e788cb71626a3124fe7268be4038f540dcfa408b848ddf6d6d986c509",
+      "label": "Strict arrow deletion",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T12:42:46.993918+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "69bdb80f6926882bc461ff45e8eb67200110b34dd8c9215a79aeea0ae8a36172",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-strict-arrow-delete-test262-matched-candidate",
+      "binary_sha256": "2346387fcfbca6678e67e87db2987c6b53986aaa9e85b6232af740666f2cfa06",
+      "result_integrity": "sha256",
+      "files": 111,
+      "variants": 174,
+      "statuses": {
+        "pass": 171,
+        "unsupported-compiler": 3
+      },
+      "positive": {
+        "pass": 165,
+        "unsupported-compiler": 3
+      },
+      "files_all_variants_pass": 109
+    },
+    {
+      "id": "16bc798aac0af74b0448dba964577abb0261363d11e0cdd1d61d9b1ff51cf9ea",
+      "label": "Strict arrow deletion sample",
+      "reference_only": false,
+      "source_revision": "introducing-commit",
+      "recorded_utc": "2026-10-29T12:46:49.996878+00:00",
+      "series": {
+        "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+        "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+        "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+        "protocol": "structured",
+        "timeout": 90.0,
+        "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+      },
+      "report": "/data/ferro-strict-arrow-delete-test262-fixed559-candidate",
+      "binary_sha256": "2346387fcfbca6678e67e87db2987c6b53986aaa9e85b6232af740666f2cfa06",
+      "result_integrity": "sha256",
+      "files": 302,
+      "variants": 559,
+      "statuses": {
+        "harness-blocked": 19,
+        "unsupported-compiler": 48,
+        "syntax-rejected": 2,
+        "pass": 462,
+        "runtime-failure": 28
+      },
+      "positive": {
+        "harness-blocked": 11,
+        "pass": 299,
+        "runtime-failure": 28,
+        "syntax-rejected": 2,
+        "unsupported-compiler": 47
+      },
+      "files_all_variants_pass": 244
     }
   ]
 }
