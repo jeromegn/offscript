@@ -2051,6 +2051,23 @@ pub fn generate_module() -> WatModule {
             return new_boolean(0);
         }
 
+        // IsArray for Object.prototype.toString: a proxy is looked through to
+        // its target (a revoked proxy throws), and the intrinsic Array.prototype
+        // is an array. Array.isArray keeps its own copy of this walk.
+        fn fs_is_array_for_tag(value: anyref) -> i32 {
+            let proxy_value: anyref = value;
+            while !ref_test!(fs_proxy_record(proxy_value), null) {
+                let record: ProxyRecord = fs_proxy_record(proxy_value) as ProxyRecord;
+                fs_proxy_require_active(record);
+                proxy_value = record.target;
+            }
+            if ref_test!(proxy_value, Array) { return 1; }
+            if ref_test!(proxy_value, Object) && !ref_test!(global_array_prototype, null) {
+                if (proxy_value as Object) == (global_array_prototype as Object) { return 1; }
+            }
+            return 0;
+        }
+
         fn Object_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, null) { return new_static_string(data!("[object Undefined]"), 18); }
@@ -2058,7 +2075,7 @@ pub fn generate_module() -> WatModule {
                 if this as i31ref as i32 == 2 { return new_static_string(data!("[object Null]"), 13); }
             }
             let builtin: anyref = new_static_string(data!("Object"), 6);
-            if ref_test!(this, Array) { builtin = new_static_string(data!("Array"), 5); }
+            if fs_is_array_for_tag(this) != 0 { builtin = new_static_string(data!("Array"), 5); }
             else if ref_test!(this, Function) { builtin = new_static_string(data!("Function"), 8); }
             else if ref_test!(this, ArgumentsObject) { builtin = new_static_string(data!("Arguments"), 9); }
             else if ref_test!(this, Number) { builtin = new_static_string(data!("Number"), 6); }
