@@ -38,6 +38,11 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
   `Reencode`). This costs a few milliseconds per compile.
 - Tarnik now prints `$memory` first so data segments and unlabeled memory
   instructions keep memory 0.
+- The REPL links its first cell and makes later cells import that cell's
+  engine memory and stub functions, so every cell shares one engine. The
+  allocation-counting benchmark and HTTP profiling paths, which encode WAT
+  themselves, link too. Other hosts need multi-memory support (current
+  Chrome and Firefox have it).
 
 A host import backed by `regress` on Wasmtime was the fallback; it was not
 needed, and it would have added a host crossing per match and left modules
@@ -68,7 +73,9 @@ program for an identical (pattern, flags) pair, and evicts the least recently
 used one. A `RegExp` keeps its source and flags in its record
 (`$RegExpRecord`, in the object's value field); when its 64-bit handle was
 evicted, `exec` recompiles from them. Engine buffers larger than 64 Ki code
-units shrink again once a much smaller input follows. Each regex literal site
+units shrink again once a much smaller input follows. The subject cache keeps
+one reference to the last subject string until another subject replaces it;
+that is the price of copying a subject once across separate `exec` calls. Each regex literal site
 caches its record in a global, so evaluating a literal allocates only the
 object and its `lastIndex` property.
 
@@ -84,9 +91,21 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
   `RegExpBuiltinExec`'s `lastIndex` handling, `RegExpExec`, the accessors,
   `Symbol.*` methods, `GetSubstitution`, `RegExp.escape`,
   `%RegExpStringIteratorPrototype%` and `String.prototype.matchAll`.
-- The runtime does flag validation, compilation, matching and match-array
-  construction (`index`, `input`, `groups`, `indices`), and `RegExpCreate` for
+- The runtime does flag validation, compilation, `RegExpBuiltinExec`
+  (including its `lastIndex` accesses) and match-array construction
+  (`index`, `input`, `groups`, `indices`), and `RegExpCreate` for
   `String.prototype.match`/`search` with non-object patterns.
+- When `RegExpExec` cannot run guest code (a RegExp without an own `exec`
+  whose prototype is `%RegExp.prototype%` with its original `exec` data
+  property; `fs_regexp_exec_is_builtin`), whole loops run natively: global
+  `@@replace` with a string replacement (including `GetSubstitution`) or the
+  match collection before calling a replacement function, global `@@match`,
+  `@@split` with a fresh `%RegExp%` splitter (one leftmost search per piece
+  instead of a sticky attempt per position), and `test` without a match
+  array. The empty-match step uses the observable flags string, and global
+  loops require the internal `g` flag, as the specification's loops do. On a
+  20,000-field string this took `split(/,/)` from 591 to 3 ms and a global
+  string replace from 3.2 s (quadratic concatenation) to 4 ms.
 - Patches to `regress` are listed in `vendor/regress/FERROSCRIPT.md`. The same
   vendored crate validates literals at compile time, so early errors and
   runtime compilation agree.
