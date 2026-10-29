@@ -7501,6 +7501,42 @@ pub fn generate_module() -> WatModule {
             return wrapper;
         }
 
+        fn IteratorPrototype_toArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            // GetIteratorDirect requires an object and reads `next` exactly
+            // once. In particular, do not close the iterator when this getter,
+            // a next call, or IteratorStepValue later completes abruptly.
+            if !is_object(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.prototype.toArray called on a non-object")));
+            }
+            let next_method: anyref = get_property_value(this, data!("next"));
+            let result: Array = create_array(0);
+            let mut index: i32 = 0;
+            // index never overflows because the capacity guard below throws
+            // before attempting to append at i32::MAX.
+            while index >= 0 {
+                // Call performs the required deferred IsCallable failure for
+                // GetIteratorDirect's stored next method.
+                let step: anyref = call_function(next_method, this, create_arguments_0(), null);
+                if !is_object(step) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+                }
+                if is_true(ToBoolean(get_property_value(step, data!("done")))) {
+                    return result;
+                }
+                let value: anyref = get_property_value(step, data!("value"));
+                // The current array representation uses signed i32 lengths.
+                // Fail explicitly at its limit rather than overflowing the
+                // backing-array length or retaining a corrupted result.
+                if index == 2147483647 {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Iterator result is too large")));
+                }
+                fs_create_array_data_property(result, index, value);
+                index += 1;
+            }
+            return result;
+        }
+
         fn WrapForValidIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) {
@@ -7539,6 +7575,16 @@ pub fn generate_module() -> WatModule {
             let prototype: Object = create_object();
             let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
             set_property_sym(prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let to_array: Function = fs_nonconstructible_without_prototype(fs_named_builtin(
+                new_function(global_scope as Scope, IteratorPrototype_toArray, null),
+                data!("toArray"),
+                0,
+            ));
+            set_property(prototype, data!("toArray"), Property {
+                value: to_array,
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_get_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
             let tag_setter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_set_toStringTag, null), data!("set [Symbol.toStringTag]"), 1);
             set_property_sym(prototype, symbol_to_string_tag as Symbol, Property {
