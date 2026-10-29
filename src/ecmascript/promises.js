@@ -35,6 +35,10 @@ function Promise(executor) {
 // Keep the intrinsic identity independent of the mutable global binding.
 var __fsIntrinsicPromise = Promise;
 __es.promise_constructor(Promise);
+// The global Promise is this declaration: its name is "Promise" and its
+// prototype property is non-writable, as the Promise constructor requires.
+Object.defineProperty(Promise, 'name', {value: 'Promise', configurable: true});
+Object.defineProperty(Promise, 'prototype', {writable: false});
 var __fsSpeciesGetter = function () { 'use strict'; return this; };
 __es.promise_static_builtin(__fsSpeciesGetter);
 Object.defineProperty(__fsSpeciesGetter, 'length', {value: 0, configurable: true});
@@ -399,6 +403,7 @@ __es.promise_prototype(Promise.prototype);
 // when a different request later settles the awaited promise.
 function __fsAsyncStart(executor, constructing) {
   if (constructing) throw new TypeError('Async functions are not constructors');
+Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', configurable: true});
   var p = __fsNewPromise();
   try { executor(p); } catch (e) { __fsSettle(p, 2, e); }
   return p;

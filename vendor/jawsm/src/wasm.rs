@@ -21467,8 +21467,9 @@ pub fn generate_module() -> WatModule {
             proxy_constructor.builtin = proxy_constructor.builtin | 8;
             fs_proxy_constructor = proxy_constructor;
             let array_constructor: Function = new_function(global_scope as Scope, Array_constructor, null);
-            let symbol_constructor: Function = new_function(global_scope as Scope, Symbol_constructor, null);
-            symbol_constructor.builtin = 2;
+            // Symbol has [[Construct]] (so isConstructor is true); Symbol_constructor throws for `new`.
+            let symbol_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Symbol_constructor, null), data!("Symbol"), 0);
+            symbol_constructor.builtin = symbol_constructor.builtin & -3;
             let number_constructor: Function = new_function(global_scope as Scope, Number_constructor, null);
             let string_constructor: Function = new_function(global_scope as Scope, String_constructor, null);
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
@@ -21521,9 +21522,9 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
-            set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
             // BigInt is a constructor object; BigInt_constructor rejects `new`.
             bigint_constructor.builtin = bigint_constructor.builtin & -3;
+            set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
@@ -21543,12 +21544,22 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("preventExtensions"), Property {
+            range_error_constructor.own_prototype = error_constructor;
+            syntax_error_constructor.own_prototype = error_constructor;
+            reference_error_constructor.own_prototype = error_constructor;
+            type_error_constructor.own_prototype = error_constructor;
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("isExtensible"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_isExtensible, null), data!("isExtensible"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            // Symbol.toStringTag exists only after the known symbols are created.
+            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Math"), 4),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
             });
             set_property(reflect, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_setPrototypeOf, null), data!("setPrototypeOf"), 2),
@@ -21777,10 +21788,9 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("escape"), escape_function, VARIABLE_VAR);
             let unescape_function: Function = fs_named_builtin(new_function(global_scope as Scope, Global_unescape, null), data!("unescape"), 1);
             declare_variable(global_scope as Scope, data!("unescape"), unescape_function, VARIABLE_VAR);
-            let parse_int: Function = new_function(global_scope as Scope, Global_parseInt, null);
-            parse_int.builtin = 2;
+            let parse_int: Function = fs_named_builtin(new_function(global_scope as Scope, Global_parseInt, null), data!("parseInt"), 2);
             declare_variable(global_scope as Scope, data!("parseInt"), parse_int, VARIABLE_VAR);
-            set_property(number_constructor, data!("parseInt"), create_property(parse_int));
+            set_property(number_constructor, data!("parseInt"), Property { value: parse_int, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let parse_float: Function = fs_named_builtin(new_function(global_scope as Scope, Global_parseFloat, null), data!("parseFloat"), 1);
             declare_variable(global_scope as Scope, data!("parseFloat"), parse_float, VARIABLE_VAR);
             set_property(number_constructor, data!("parseFloat"), Property { value: parse_float, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
