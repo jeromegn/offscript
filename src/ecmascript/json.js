@@ -149,6 +149,7 @@ JSON.stringify = (function () {
   var stringCharCodeAt = String.prototype.charCodeAt;
   var floor = Math.floor;
   var isBoxedString = __es.json_is_boxed_string, isBoxedNumber = __es.json_is_boxed_number;
+  var isRawJSONRecord = __es.json_is_raw_json;
   var isBoxedBoolean = __es.json_is_boxed_boolean, isBoxedBigInt = __es.json_is_boxed_bigint;
   var unboxBoolean = __es.json_unbox_boolean, unboxBigInt = __es.json_unbox_bigint;
   var toString = __es.to_string, toNumber = __es.to_number;
@@ -228,6 +229,8 @@ JSON.stringify = (function () {
     }
     if (typeof replacer === 'function') v = invoke(replacer, holder, key, v);
     if (v !== null && typeof v === 'object') {
+      // JSON.rawJSON objects serialize as their raw text, unquoted.
+      if (isRawJSONRecord(v)) return v.rawJSON;
       if (isBoxedString(v)) v = toString(v);
       else if (isBoxedNumber(v)) v = toNumber(v);
       else if (isBoxedBoolean(v)) v = unboxBoolean(v);
@@ -260,6 +263,38 @@ JSON.stringify = (function () {
   return encode(wrapper, '');
   }}).stringify;
 })();
+
+// rawJSON and isRawJSON. The rawJSON objects are branded in Wasm; the parser
+// used to validate the text is captured so later changes to JSON.parse do not
+// affect it.
+(function () {
+  var parseJSON = JSON.parse, isRawJSONRecord = __es.json_is_raw_json;
+  var markRawJSON = __es.json_raw_json_mark;
+  var rawJSON = ({ rawJSON(text) {
+    'use strict';
+    var jsonString = __es.to_string(text);
+    var length = jsonString.length;
+    if (length === 0) throw new SyntaxError('JSON.rawJSON: empty text');
+    var first = jsonString[0], last = jsonString[length - 1];
+    if (first === '\t' || first === '\n' || first === '\r' || first === ' ' ||
+        last === '\t' || last === '\n' || last === '\r' || last === ' ') {
+      throw new SyntaxError('JSON.rawJSON: leading or trailing whitespace');
+    }
+    var parsed = parseJSON(jsonString);
+    if (parsed !== null && typeof parsed === 'object') throw new SyntaxError('JSON.rawJSON: value must be a primitive');
+    var raw = Object.create(null);
+    Object.defineProperty(raw, 'rawJSON', {value: jsonString, writable: false, enumerable: true, configurable: false});
+    markRawJSON(raw);
+    Object.preventExtensions(raw);
+    return raw;
+  }}).rawJSON;
+  var isRawJSON = ({ isRawJSON(value) {
+    'use strict';
+    return isRawJSONRecord(value);
+  }}).isRawJSON;
+  Object.defineProperty(JSON, 'rawJSON', {value: rawJSON, writable: true, enumerable: false, configurable: true});
+  Object.defineProperty(JSON, 'isRawJSON', {value: isRawJSON, writable: true, enumerable: false, configurable: true});
+}());
 
 // The methods above are non-constructors with spec names; the properties are
 // non-enumerable, and JSON carries @@toStringTag.

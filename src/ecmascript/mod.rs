@@ -59,6 +59,15 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             },
         ]),
     );
+    // Brand for JSON.rawJSON objects, stored in the object's value slot.
+    m.add_type(
+        "$RawJSONRecord",
+        T::Struct(vec![StructField {
+            name: Some("$brand_tag".into()),
+            ty: T::I32,
+            mutable: false,
+        }]),
+    );
     numbers::install(m);
     strings::install(m);
     json_strings::install(m);
@@ -233,6 +242,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "json_is_boxed_bigint",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $BigInt) else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_raw_json_mark",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) i32.const 0 struct.new $RawJSONRecord struct.set $Object $value ref.null any",
+        ),
+        (
+            "json_is_raw_json",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $RawJSONRecord) else i32.const 0 end call $new_boolean",
         ),
         (
             "json_unbox_boolean",
