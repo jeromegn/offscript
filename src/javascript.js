@@ -354,6 +354,22 @@ var Date = (function () {
     'use strict';
     return setHoursValue(this, hour, minute, second, millisecond, arguments.length);
   }}).setUTCHours;
+  // Annex B.2.3.2: a two-digit year maps into the 1900s, and an invalid saved
+  // time is replaced by +0 after the year argument is coerced.
+  var setYearMethod = ({setYear(year) {
+    'use strict';
+    var receiver = this, time = thisTimeValue(receiver);
+    var fullYear = +year;
+    if (time !== time) time = 0;
+    if (fullYear === fullYear) {
+      var truncated = toIntegerOrInfinity(fullYear);
+      if (truncated >= 0 && truncated <= 99) fullYear = 1900 + truncated;
+    }
+    var timeWithinDay = time - floor(time / 86400000) * 86400000;
+    var clipped = makeDateFromParts(fullYear, timeField(time, 1), timeField(time, 2), timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }}).setYear;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -478,6 +494,9 @@ var Date = (function () {
   defineProperty(Date.prototype, 'toJSON', {value: toJSONMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, symbolToPrimitive, {value: toPrimitiveMethod, writable: false, configurable: true});
   defineProperty(Date.prototype, 'toUTCString', {value: toUTCStringMethod, writable: true, configurable: true});
+  // Annex B.2.3.3 requires toGMTString to be the same function object.
+  defineProperty(Date.prototype, 'toGMTString', {value: toUTCStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setYear', {value: setYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {
     var time = thisTimeValue(this);
