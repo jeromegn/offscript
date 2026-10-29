@@ -2711,9 +2711,9 @@ pub fn generate_module() -> WatModule {
             while i < length {
                 // Each Get occurs after separator coercion and observes live
                 // indexed properties, while the iteration bound stays fixed.
-                let dense: i32 = 0;
-                if ref_test!(target, Array) { dense = ref_test!((target as Array).properties, null); }
-                if dense {
+                // get_array_element reads dense elements even when named properties
+                // exist, and falls back to the generic indexed Get for holes.
+                if ref_test!(target, Array) {
                     element = get_array_element(target, i);
                 } else {
                     element = get_property_value_str(target, NumberToString(new_number(i as f64), 10));
