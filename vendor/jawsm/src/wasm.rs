@@ -2881,13 +2881,55 @@ pub fn generate_module() -> WatModule {
         // and BigInt primitives are accepted, strings are parsed, while Number
         // and Symbol primitives are rejected after object-to-primitive.
         fn fs_to_bigint_abstract(target: anyref) -> BigInt {
-            let primitive: anyref = ToPrimitive(target, TO_PRIMITIVE_NUMBER);
+            return fs_to_bigint_primitive(ToPrimitive(target, TO_PRIMITIVE_NUMBER));
+        }
+
+        // The primitive half of ToBigInt, for callers that already applied
+        // ToPrimitive. Only booleans are tested as booleans, so undefined and
+        // null reach the TypeError rather than converting to 0n.
+        fn fs_to_bigint_primitive(primitive: anyref) -> BigInt {
             if ref_test!(primitive, BigInt) { return primitive as BigInt; }
-            if is_true(primitive) { return fs_one_bigint; }
-            if is_false(primitive) { return fs_zero_bigint; }
+            if is_boolean(primitive) {
+                if is_true(primitive) { return fs_one_bigint; }
+                return fs_zero_bigint;
+            }
             if is_string(primitive) { return ToBigInt(primitive); }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot convert value to a BigInt")));
             return fs_zero_bigint;
+        }
+
+        // NumberToBigInt for the BigInt() function. Only integral finite values
+        // convert, and the result is the exact integer value of the Number, not
+        // its shortest decimal form. A magnitude of at least 2^63 is halved
+        // until it fits in i64; halving a double is exact, and a halved value
+        // of at least 2^62 is an integer.
+        fn fs_number_to_bigint(number: Number) -> BigInt {
+            let value: f64 = number.value;
+            if value - value != 0.0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("The number is not an integer and cannot be converted to a BigInt")));
+            }
+            let magnitude: f64 = value;
+            if magnitude < 0.0 { magnitude = 0.0 - magnitude; }
+            // Nested rather than `&&`: the cast traps above the i64 range.
+            if magnitude < 9.007199254740992e15 {
+                if ((magnitude as i64) as f64) != magnitude {
+                    throw!(JSException, create_error(data!("RangeError"), create_string_from_array("The number is not an integer and cannot be converted to a BigInt")));
+                }
+            }
+            let shift: i64 = 0 as i64;
+            while magnitude >= 9.223372036854775808e18 {
+                magnitude = magnitude / 2.0;
+                shift = shift + (1 as i64);
+            }
+            let result: BigInt = fs_bigint_from_64_bits(magnitude as i64, 0);
+            if shift != (0 as i64) {
+                result = fs_bigint_shift(result, fs_bigint_from_64_bits(shift, 0), 1);
+            }
+            let digits: I32Array = result.digits;
+            if value < 0.0 && len!(digits) != 0 {
+                result = BigInt { negative: 1, digits: digits };
+            }
+            return result;
         }
 
         fn fs_bigint_bit_length(value: BigInt) -> i64 {
@@ -10239,11 +10281,17 @@ pub fn generate_module() -> WatModule {
         }
 
         fn BigInt_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // TODO: Handle calling this as a constructor
+            // BigInt has [[Construct]] so that it is a constructor, but `new`
+            // always throws, after the constructor check and before coercion.
+            if is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("BigInt is not a constructor")));
+            }
             let arg: anyref = first_argument_or_null(arguments);
             // BigInt first uses the number hint; wrapper overrides and abrupt
             // coercion must be observed before converting the primitive.
-            return ToBigInt(ToPrimitive(arg, TO_PRIMITIVE_NUMBER));
+            let primitive: anyref = ToPrimitive(arg, TO_PRIMITIVE_NUMBER);
+            if ref_test!(primitive, Number) { return fs_number_to_bigint(primitive as Number); }
+            return fs_to_bigint_primitive(primitive);
         }
 
         fn fs_box_boolean(value: anyref, prototype: anyref) -> Object {
@@ -21474,6 +21522,8 @@ pub fn generate_module() -> WatModule {
                 key: 0
             });
             set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
