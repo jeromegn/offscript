@@ -12661,12 +12661,14 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
+            // The search string is converted before the replacement, as in
+            // String.prototype.replace steps 3-6.
             let input: anyref = ToString(this);
+            let search: anyref = ToString(search_value);
             let replacement_arg: anyref = second_argument_or_null(arguments);
             let replacement_function: i32 = ref_test!(replacement_arg, Function);
             let replacement_string: anyref = null;
             if !replacement_function { replacement_string = ToString(replacement_arg); }
-            let search: anyref = ToString(search_value);
             let match_start: i32 = fs_string_index_of(input, search, 0);
             if match_start < 0 { return input; }
             let search_length: i32 = fs_regex_string_length(search);
