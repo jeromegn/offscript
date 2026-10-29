@@ -38,11 +38,13 @@ impl<'a> GeneratorFunctionsTransformer<'a> {
                 let constructor_local =
                     func.add_local("$constructor", WasmType::ref_null("$Function"));
                 let locals = func.locals.clone();
+                let asynchronous = self.translator.async_generator_functions.contains(&name);
                 let function = transform_generator_function(
                     constructor_local,
                     locals,
                     &mut cursor,
                     self.translator,
+                    asynchronous,
                 );
                 let name = function.name.clone();
                 cursor.add_function(function);
@@ -81,6 +83,7 @@ fn transform_generator_function(
     locals: IndexMap<String, WasmType>,
     cursor: &mut InstructionsCursor,
     translator: &mut WasmTranslator,
+    asynchronous: bool,
 ) -> WatFunction {
     // TODO: I really need to change the implementation to always use $ prefixed names
     let callback_name = translator.gen_function_name(Some("generator-callback".to_string()));
@@ -123,7 +126,13 @@ fn transform_generator_function(
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
-        W::call("$create_generator_from_current_function"),
+        // An async generator wraps the same coroutine in an AsyncGenerator
+        // object whose request queue is driven by the shared promise runtime.
+        W::call(if asynchronous {
+            "$fs_create_async_generator"
+        } else {
+            "$create_generator_from_current_function"
+        }),
     ];
 
     let old_body = cursor

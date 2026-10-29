@@ -193,7 +193,6 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod argument_forwarding;
-pub mod async_generator_functions_transformer;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
@@ -1228,6 +1227,7 @@ pub struct WasmTranslator {
     pub generator_functions: Vec<String>,
     pub async_generator_functions: Vec<String>,
     pub has_async_iteration: bool,
+    pub has_async_yield_delegation: bool,
     pub legacy_timers: bool,
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
@@ -1317,6 +1317,7 @@ impl WasmTranslator {
             generator_functions: Default::default(),
             async_generator_functions: Default::default(),
             has_async_iteration: false,
+            has_async_yield_delegation: false,
             legacy_timers: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
@@ -1604,6 +1605,24 @@ impl WasmTranslator {
             W::ref_null_any()
         } else {
             W::local_get("$new_target")
+        }
+    }
+
+    /// Async generator bodies run as synchronous generator coroutines, so
+    /// their awaits are suspensions which the async generator driver settles.
+    fn in_async_generator(&self) -> bool {
+        self.function_stack
+            .last()
+            .is_some_and(|function| self.async_generator_functions.contains(&function.name))
+    }
+
+    /// The marker for an await in the current function body.
+    fn await_marker(&self, used: bool) -> W {
+        match (self.in_async_generator(), used) {
+            (true, true) => W::call("$__yield_await__"),
+            (true, false) => W::call("$__yield_await_drop__"),
+            (false, true) => W::call("$__await__"),
+            (false, false) => W::call("$__await_drop__"),
         }
     }
 
@@ -2019,6 +2038,11 @@ impl WasmTranslator {
         let mut instructions = Vec::new();
         if let Some(target) = ret.target() {
             instructions.append(&mut self.translate_expression(target, true));
+            // An explicit async generator return awaits its operand inside
+            // the body (13.10.1), so a rejection is catchable at the return.
+            if self.in_async_generator() {
+                instructions.push(self.await_marker(true));
+            }
         } else {
             instructions.push(W::ref_null_any());
         }
@@ -5801,15 +5825,13 @@ impl WasmTranslator {
             vec![W::ref_null_any()]
         };
 
-        let current_function_name = self.current_function().name.clone();
-        let yield_instr = if self
-            .async_generator_functions
-            .contains(&current_function_name)
-        {
+        // An async generator yield awaits its operand before yielding; the
+        // driver performs both steps for one suspension.
+        let yield_instr = if self.in_async_generator() {
             if will_use_return {
-                W::call("$__async_yield__")
+                W::call("$__yield_async__")
             } else {
-                W::call("$__async_yield_drop__")
+                W::call("$__yield_async_drop__")
             }
         } else if will_use_return {
             W::call("$__yield__")
@@ -5867,14 +5889,10 @@ impl WasmTranslator {
             ),
         ];
 
-        let current_generator_name = self.current_function().name.clone();
-        let yield_call = if self.async_generator_functions.contains(&current_generator_name) {
-            // Async yield* uses AsyncFromSyncIterator/async-iterator awaits;
-            // its result-object path is lowered separately from sync delegation.
-            "$__async_yield__"
-        } else {
-            "$__yield_delegate__"
-        };
+        if self.in_async_generator() {
+            self.has_async_yield_delegation = true;
+        }
+        let yield_call = "$__yield_delegate__";
         let yield_catches = vec![
             (
                 "$JSException".to_string(),
@@ -5952,11 +5970,7 @@ impl WasmTranslator {
         // the promise
         let await_instructions = self.translate_expression(await_expression.target(), true);
 
-        let await_instr = if will_use_return {
-            W::call("$__await__")
-        } else {
-            W::call("$__await_drop__")
-        };
+        let await_instr = self.await_marker(will_use_return);
         vec![..await_instructions, await_instr]
     }
 
@@ -7195,8 +7209,11 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let mut result = self.translate_function_body(name, params, body, false, true, false, false, false);
-        result.push(W::call("$fs_nonconstructible"));
+        let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
+        let added_function_name = self.module.functions().last().unwrap().name.clone();
+        debug_assert!(self.async_generator_functions.contains(&added_function_name));
+        self.generator_functions.push(added_function_name);
+        result.push(W::call("$fs_async_generator_function"));
         result
     }
 

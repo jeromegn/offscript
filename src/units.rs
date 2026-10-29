@@ -8,7 +8,6 @@ use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
-    async_generator_functions_transformer::AsyncGeneratorFunctionsTransformer,
     await_keyword_transformer::AwaitKeywordTransformer,
     generator_functions_transformer::GeneratorFunctionsTransformer,
     hoisting_transformer::HoistingTransformer,
@@ -569,9 +568,11 @@ fn compile_unit(
             .translate_script(script)
             .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
     }
+    // The async generator driver is lowered only into whole programs that
+    // use async iteration, so such scripts are compiled as one module.
     ensure!(
         translator.async_generator_functions.is_empty() && !translator.has_async_iteration,
-        "async generators are not supported by the shared promise runtime"
+        "async iteration is compiled as a whole module"
     );
     finish_unit(translator, runtime, &baseline_globals)
 }
@@ -609,7 +610,6 @@ fn finish_unit(
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended);
     }
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
-    AsyncGeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
     if native_async {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
