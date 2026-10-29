@@ -23223,7 +23223,7 @@ pub fn generate_module() -> WatModule {
                 return new_static_string(data!("number"), 6);
             }
 
-            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) {
+            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) || ref_test!(arg, GlobalThis) {
                 return new_static_string(data!("object"), 6);
             }
 
