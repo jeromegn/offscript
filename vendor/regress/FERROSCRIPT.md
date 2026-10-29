@@ -18,4 +18,6 @@ program (docs/regexp-engine.md). Local changes:
   is parsed as code units (no `u` flag).
 - `unicodetables.rs` is rewritten by `scripts/pack-regress-tables.py`: range
   and emoji-sequence tables are compact byte strings decoded on first use by
-  `src/packed.rs`. Rerun the script after regenerating the tables.
+  `src/packed.rs`, and RGI_Emoji is decoded as the union of the six emoji
+  sequence properties it consists of (the script checks this). Rerun the
+  script after regenerating the tables.

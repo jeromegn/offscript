@@ -65,17 +65,31 @@ impl PackedIntervals {
 
 pub(crate) struct PackedSequences {
     bytes: &'static [u8],
+    /// A table that is the union of other tables stores no sequences itself.
+    parts: &'static [&'static PackedSequences],
     count: usize,
     decoded: AtomicPtr<&'static [u32]>,
 }
 
 impl PackedSequences {
     pub(crate) const fn new(bytes: &'static [u8], count: usize) -> Self {
-        Self { bytes, count, decoded: AtomicPtr::new(ptr::null_mut()) }
+        Self { bytes, parts: &[], count, decoded: AtomicPtr::new(ptr::null_mut()) }
+    }
+
+    pub(crate) const fn union(parts: &'static [&'static PackedSequences], count: usize) -> Self {
+        Self { bytes: &[], parts, count, decoded: AtomicPtr::new(ptr::null_mut()) }
     }
 
     pub(crate) fn get(&'static self) -> &'static [&'static [u32]] {
         let mut pointer = self.decoded.load(Ordering::Acquire);
+        if pointer.is_null() && !self.parts.is_empty() {
+            let mut sequences = Vec::with_capacity(self.count);
+            for part in self.parts {
+                sequences.extend_from_slice(part.get());
+            }
+            debug_assert_eq!(sequences.len(), self.count);
+            pointer = install(&self.decoded, sequences.into_boxed_slice());
+        }
         if pointer.is_null() {
             let mut bounds = Vec::with_capacity(self.count);
             let mut points: Vec<u32> = Vec::new();

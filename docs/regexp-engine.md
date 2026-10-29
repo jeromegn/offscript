@@ -14,7 +14,7 @@ literals at compile time. It builds for `wasm32-unknown-unknown` unchanged:
 
 ```sh
 rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
-scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~290 KB)
+scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~254 KB)
 ```
 
 `crates/regex-engine` is a standalone workspace (its own `Cargo.lock`) whose
@@ -33,7 +33,7 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
   data segments, gives the engine the placeholder memory (multi-memory, which
   Wasmtime enables by default), replaces each stub's body with a direct call
   and drops the marker exports. Every section of the generated module is
-  copied byte for byte; only the engine's ~190 KB of code is re-encoded with
+  copied byte for byte; only the engine's ~170 KB of code is re-encoded with
   shifted function, type, table, global and memory indices (wasm-encoder's
   `Reencode`). This costs a few milliseconds per compile.
 - Tarnik now prints `$memory` first so data segments and unlabeled memory
@@ -75,7 +75,8 @@ object and its `lastIndex` property.
 The Unicode tables are packed (`scripts/pack-regress-tables.py`, decoded by
 `vendor/regress/src/packed.rs`): ranges as LEB128 gaps and lengths, emoji
 sequences front-coded. A table is decoded into the engine heap the first time
-a pattern uses it. This cut the engine's data from 309 KB to 102 KB.
+a pattern uses it. RGI_Emoji, the union of six other emoji properties, is
+decoded from them. This cut the engine's data from 309 KB to 85 KB.
 
 ## Semantics split
 
@@ -97,13 +98,20 @@ carries):
 
 | | before | after | change |
 | --- | ---: | ---: | ---: |
-| Output size | 1,247,099 B | 1,621,528 B | +374,429 B (+30.0%) |
-| of which engine code / data | — | 189,075 / 101,572 B | |
-| of which runtime + prelude code | 496,222 B | 526,225 B | +30,003 B |
+| Output size | 1,247,099 B | 1,593,101 B | +346,002 B (+27.7%) |
+| of which engine code / data | — | 167,725 / 85,404 B | |
+| of which runtime + prelude code | 496,222 B | 529,888 B | +33,666 B |
 | `ferroscript compile` (CPU, noisy host) | 3.6–5.4 s | 4.2–5.8 s | within noise |
 | Wasmtime compile + run of the `.wasm` | 3.19 s | 3.53 s | +0.34 s |
 
+The engine started at 515 KB. Packing the Unicode tables saved 208 KB of
+data, decoding RGI_Emoji from the six emoji properties it is the union of
+saved 16 KB more, and giving the generic parser one iterator type saved 22 KB
+of code. Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
+and IR passes recurse at most 256 levels; matching is iterative) and 85 KB of
+data, which instantiation copies.
+
 The output growth exceeds the 2% gate and needs explicit approval. Wasmtime
-compiles the engine's ~470 functions eagerly for every program; lazy linking
+compiles the engine's ~410 functions eagerly for every program; lazy linking
 (only for programs that can reach `RegExp`) would avoid that but cannot be
 decided statically in general (`globalThis[name]`, `"x".match(s)`).

@@ -152,16 +152,16 @@ pub extern "C" fn fs_regex_compile(units: u32, flags: u32) -> i64 {
         no_opt: false,
     };
     // Without u or v, a pattern is a sequence of code units; surrogate pairs
-    // form one character only in Unicode mode.
-    let compiled = if unicode {
-        Regex::from_unicode(
-            char::decode_utf16(pattern.iter().copied())
-                .map(|unit| unit.map_or_else(|lone| u32::from(lone.unpaired_surrogate()), u32::from)),
-            options,
-        )
+    // form one character only in Unicode mode. One iterator type keeps a
+    // single instance of the generic parser in the module.
+    let points: Vec<u32> = if unicode {
+        char::decode_utf16(pattern.iter().copied())
+            .map(|unit| unit.map_or_else(|lone| u32::from(lone.unpaired_surrogate()), u32::from))
+            .collect()
     } else {
-        Regex::from_unicode(pattern.iter().map(|&unit| u32::from(unit)), options)
+        pattern.iter().map(|&unit| u32::from(unit)).collect()
     };
+    let compiled = Regex::from_unicode(points.iter().copied(), options);
     let regex = match compiled {
         Ok(regex) => regex,
         Err(error) => {

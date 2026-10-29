@@ -94,7 +94,36 @@ def pack_sequences(match):
     return f'static {name}: PackedSequences = PackedSequences::new({literal(out)}, {count});\n'
 
 
-source = sequence_table.sub(pack_sequences, source)
+sequences_by_name = {}
+
+
+def collect_sequences(match):
+    name, body = match.group(1), match.group(3)
+    sequences_by_name[name] = [tuple(int(x) for x in s.split(',') if x.strip())
+                               for s in sequence.findall(body)]
+    return match.group(0)
+
+
+sequence_table.sub(collect_sequences, source)
+# RGI_Emoji is the union of the other emoji sequence properties; decode it
+# from them instead of storing every sequence twice.
+UNION = 'RGI_EMOJI'
+union_parts = [name for name in sequences_by_name if name != UNION]
+if UNION in sequences_by_name:
+    combined = sorted(sequence for name in union_parts for sequence in sequences_by_name[name])
+    assert combined == sorted(sequences_by_name[UNION]), 'RGI_Emoji is not the union of its parts'
+
+
+def pack_union_or_sequences(match):
+    name, count = match.group(1), int(match.group(2))
+    if name != UNION:
+        return pack_sequences(match)
+    sequence_names.append(name)
+    parts = ', '.join(f'&{part}' for part in union_parts)
+    return f'static {name}: PackedSequences = PackedSequences::union(&[{parts}], {count});\n'
+
+
+source = sequence_table.sub(pack_union_or_sequences, source)
 
 for name in names:
     source, replaced = re.subn(rf'&{name}\b', f'{name}.get()', source)
