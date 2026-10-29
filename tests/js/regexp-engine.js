@@ -56,6 +56,33 @@ class Sub extends RegExp { exec(s) { this.seen = s; return super.exec(s); } }
 var sub = new Sub('b');
 check(sub.test('abc') && sub.seen === 'abc' && sub instanceof RegExp, 'subclass exec is used by test');
 
+// The native loops for pristine RegExps agree with the specification path,
+// which an own exec forces.
+function slow(pattern, flags) {
+  var regexp = new RegExp(pattern, flags);
+  regexp.exec = function (s) { return RegExp.prototype.exec.call(this, s); };
+  return regexp;
+}
+var cases = [
+  ['a|(b)', 'g', 'xaybz', '[$1]{$&}($`)<$\'>$$$0$2$01$10'],
+  ['(?<n>\\d)(?<m>x)?', 'gd', 'a1b2x3', '<$<n>|$<m>|$<zz>|$<n'],
+  ['(?:)', 'gu', '\ud83d\ude00a', '-'],
+  ['b', 'gy', 'bbab', '_'],
+  ['', 'g', '', '!'],
+  ['\\b', 'gi', 'one two', '|'],
+];
+for (var c = 0; c < cases.length; c++) {
+  var k = cases[c];
+  var subject = JSON.parse('"' + k[2] + '"');
+  var fast = new RegExp(k[0], k[1]);
+  check(subject.replace(fast, k[3]) === subject.replace(slow(k[0], k[1]), k[3]) && fast.lastIndex === 0, 'native replace ' + c);
+  check(JSON.stringify(subject.match(new RegExp(k[0], k[1]))) === JSON.stringify(subject.match(slow(k[0], k[1]))), 'native match ' + c);
+  check(JSON.stringify(subject.split(new RegExp(k[0], k[1]))) === JSON.stringify(subject.split(slow(k[0], k[1]))), 'native split ' + c);
+  check(JSON.stringify(subject.split(new RegExp(k[0], k[1]), 2)) === JSON.stringify(subject.split(slow(k[0], k[1]), 2)), 'native split limit ' + c);
+  var t1 = new RegExp(k[0], k[1]), t2 = slow(k[0], k[1]);
+  for (var n = 0; n < 4; n++) check(t1.test(subject) === t2.test(subject) && t1.lastIndex === t2.lastIndex, 'native test ' + c);
+}
+
 // More distinct patterns than the engine caches: evicted programs recompile.
 var patterns = [];
 for (var n = 0; n < 200; n++) patterns.push(new RegExp('^v' + n + '$'));

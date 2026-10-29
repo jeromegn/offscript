@@ -100,6 +100,11 @@ pub fn generate_module() -> WatModule {
             groups: i32,
             names: anyref,
         }
+        // A growable UTF-16 buffer for strings built by native RegExp loops.
+        struct RegexBuilder {
+            data: mut I32Array,
+            length: mut i32,
+        }
 
         struct StringIteratorRecord {
             target: mut anyref,
@@ -12567,6 +12572,7 @@ pub fn generate_module() -> WatModule {
         // %RegExp.prototype% and %RegExp%, registered by the RegExp prelude.
         static mut fs_regexp_prototype: anyref = null;
         static mut fs_regexp_constructor: anyref = null;
+        static mut fs_regexp_exec: anyref = null;
         // The subject string last copied into the engine. Matching the same
         // string again, as global matching, replace and split do, skips the
         // copy. Literal subjects are identified by their static offset.
@@ -12723,9 +12729,271 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
-        fn fs_regexp_register(constructor: anyref, prototype: anyref) {
+        fn fs_regexp_register(constructor: anyref, prototype: anyref, exec: anyref) {
             fs_regexp_constructor = constructor;
             fs_regexp_prototype = prototype;
+            fs_regexp_exec = exec;
+        }
+
+        // Whether RegExpExec(value, S) calls %RegExp.prototype.exec% without
+        // running guest code: value is a RegExp without an own exec whose
+        // prototype is %RegExp.prototype% with the original exec method.
+        fn fs_regexp_exec_is_builtin(value: anyref) -> i32 {
+            if ref_test!(fs_regexp_record_of(value), null) { return 0; }
+            let object: Object = value as Object;
+            if !ref_test!(propertymap_get(object.properties, data!("exec")), null) { return 0; }
+            if !ref_test!(object.own_prototype, Object) || !ref_test!(fs_regexp_prototype, Object) { return 0; }
+            let prototype: Object = object.own_prototype as Object;
+            let intrinsic: Object = fs_regexp_prototype as Object;
+            if !(prototype == intrinsic) { return 0; }
+            let property: Nullable<Property> = propertymap_get(prototype.properties, data!("exec"));
+            if ref_test!(property, null) { return 0; }
+            let found: Property = property as Property;
+            if (found.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+            if !ref_test!(found.value, Function) || !ref_test!(fs_regexp_exec, Function) { return 0; }
+            let method: Function = found.value as Function;
+            let original: Function = fs_regexp_exec as Function;
+            return method == original;
+        }
+
+        fn fs_regex_advance(text: anyref, index: i32, unicode: i32) -> i32 {
+            let length: i32 = fs_regex_string_length(text);
+            if unicode == 0 || index + 1 >= length { return index + 1; }
+            let lead: i32 = fs_regex_string_code(text, index);
+            if lead < 55296 || lead > 56319 { return index + 1; }
+            let trail: i32 = fs_regex_string_code(text, index + 1);
+            if trail >= 56320 && trail <= 57343 { return index + 2; }
+            return index + 1;
+        }
+
+        fn fs_regex_builder_append(builder: RegexBuilder, text: anyref, start: i32, end: i32) {
+            let count: i32 = end - start;
+            if count <= 0 { return; }
+            let length: i32 = builder.length;
+            if length > 2147483647 - count { fs_generated_string_limit(); }
+            let data: I32Array = builder.data;
+            if length + count > len!(data) {
+                let capacity: i32 = len!(data);
+                if capacity > 1073741823 { capacity = 2147483647; } else { capacity = capacity * 2; }
+                if capacity < length + count { capacity = length + count; }
+                let grown: I32Array = [0; capacity];
+                array_copy(I32Array, I32Array, grown, 0, data, 0, length);
+                builder.data = grown;
+                data = grown;
+            }
+            if ref_test!(text, String) {
+                let source: String = text as String;
+                array_copy(I32Array, I32Array, data, length, source.data, start, count);
+            } else {
+                let i: i32 = 0;
+                while i < count {
+                    data[length + i] = fs_regex_string_code(text, start + i);
+                    i += 1;
+                }
+            }
+            builder.length = length + count;
+        }
+
+        fn fs_regex_builder_string(builder: RegexBuilder) -> String {
+            let length: i32 = builder.length;
+            let data: I32Array = builder.data;
+            if len!(data) == length { return String { data: data, length: length }; }
+            let exact: I32Array = [0; length];
+            array_copy(I32Array, I32Array, exact, 0, data, 0, length);
+            return String { data: exact, length: length };
+        }
+
+        fn fs_regex_append_capture(builder: RegexBuilder, text: anyref, group: i32) {
+            let start: i32 = fs_regex_capture(group * 2);
+            if start >= 0 { fs_regex_builder_append(builder, text, start, fs_regex_capture(group * 2 + 1)); }
+        }
+
+        // GetSubstitution for the last successful run, appending to builder.
+        // A named reference reads the groups object the match array would
+        // have: the participating group of that name, or nothing.
+        fn fs_regex_substitute(builder: RegexBuilder, record: RegExpRecord, text: anyref, size: i32, template: anyref) {
+            let length: i32 = fs_regex_string_length(template);
+            let groups: i32 = record.groups;
+            let i: i32 = 0;
+            let literal: i32 = 0;
+            while i + 1 < length {
+                if fs_regex_string_code(template, i) != 36 { i += 1; continue; }
+                let next: i32 = fs_regex_string_code(template, i + 1);
+                if next == 36 {
+                    fs_regex_builder_append(builder, template, literal, i + 1);
+                    i += 2;
+                    literal = i;
+                } else if next == 38 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    fs_regex_append_capture(builder, text, 0);
+                    i += 2;
+                    literal = i;
+                } else if next == 96 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    fs_regex_builder_append(builder, text, 0, fs_regex_capture(0));
+                    i += 2;
+                    literal = i;
+                } else if next == 39 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    fs_regex_builder_append(builder, text, fs_regex_capture(1), size);
+                    i += 2;
+                    literal = i;
+                } else if next >= 48 && next <= 57 {
+                    let index: i32 = next - 48;
+                    let digits: i32 = 1;
+                    if i + 2 < length {
+                        let second: i32 = fs_regex_string_code(template, i + 2);
+                        if second >= 48 && second <= 57 {
+                            digits = 2;
+                            index = index * 10 + second - 48;
+                        }
+                    }
+                    if digits == 2 && index > groups {
+                        digits = 1;
+                        index = next - 48;
+                    }
+                    if index >= 1 && index <= groups {
+                        fs_regex_builder_append(builder, template, literal, i);
+                        fs_regex_append_capture(builder, text, index);
+                        literal = i + 1 + digits;
+                    }
+                    i += 1 + digits;
+                } else if next == 60 && !ref_test!(record.names, null) {
+                    let close: i32 = i + 2;
+                    while close < length && fs_regex_string_code(template, close) != 62 { close += 1; }
+                    if close >= length {
+                        i += 2;
+                    } else {
+                        fs_regex_builder_append(builder, template, literal, i);
+                        let names: AnyrefArray = record.names as AnyrefArray;
+                        let group: i32 = 1;
+                        while group <= groups {
+                            let name: anyref = names[group];
+                            if !ref_test!(name, null) && fs_regex_capture(group * 2) >= 0 &&
+                               fs_regex_same_units(name, template, i + 2, close) {
+                                fs_regex_append_capture(builder, text, group);
+                            }
+                            group += 1;
+                        }
+                        i = close + 1;
+                        literal = i;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            fs_regex_builder_append(builder, template, literal, length);
+        }
+
+        fn fs_regex_same_units(name: anyref, text: anyref, start: i32, end: i32) -> i32 {
+            let length: i32 = fs_regex_string_length(name);
+            if length != end - start { return 0; }
+            let i: i32 = 0;
+            while i < length {
+                if fs_regex_string_code(name, i) != fs_regex_string_code(text, start + i) { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
+        // RegExp.prototype[@@replace] for a RegExp with the internal g flag
+        // whose exec is the builtin, and a string replacement. No guest code
+        // can run, so the matches are substituted as they are found;
+        // lastIndex starts and ends at 0, as the caller sets it. `unicode`
+        // is fullUnicode from the observable flags string.
+        fn fs_regexp_replace_global(regexp: anyref, text: anyref, template: anyref, unicode: i32) -> String {
+            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+            let size: i32 = fs_regex_string_length(text);
+            let sticky: i32 = (record.bits & 128) != 0;
+            let builder: RegexBuilder = RegexBuilder { data: [0; size + 16], length: 0 };
+            let last_index: i32 = 0;
+            let next_source: i32 = 0;
+            while last_index <= size {
+                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
+                let start: i32 = fs_regex_capture(0);
+                let end: i32 = fs_regex_capture(1);
+                fs_regex_builder_append(builder, text, next_source, start);
+                fs_regex_substitute(builder, record, text, size, template);
+                next_source = end;
+                if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                else { last_index = end; }
+            }
+            fs_regex_builder_append(builder, text, next_source, size);
+            return fs_regex_builder_string(builder);
+        }
+
+        // RegExp.prototype[@@match] under the same conditions: the matched
+        // substrings, or null.
+        fn fs_regexp_match_global(regexp: anyref, text: anyref, unicode: i32) -> anyref {
+            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+            let size: i32 = fs_regex_string_length(text);
+            let sticky: i32 = (record.bits & 128) != 0;
+            let result: Array = create_array(0);
+            let count: i32 = 0;
+            let last_index: i32 = 0;
+            while last_index <= size {
+                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
+                let start: i32 = fs_regex_capture(0);
+                let end: i32 = fs_regex_capture(1);
+                fs_create_array_data_property(result, count, fs_indexed_slice(text, start, end, size));
+                count += 1;
+                if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                else { last_index = end; }
+            }
+            if count == 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
+            return result;
+        }
+
+        // The matcher step of RegExpBuiltinExec when only success matters.
+        fn fs_regexp_test_at(regexp: anyref, text: anyref, start: i32, sticky: i32) -> i32 {
+            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+            let length: i32 = fs_regex_string_length(text);
+            if start > length { return 0; }
+            if (record.bits & 96) != 0 && start > 0 && start < length {
+                let trail: i32 = fs_regex_string_code(text, start);
+                let lead: i32 = fs_regex_string_code(text, start - 1);
+                if trail >= 56320 && trail <= 57343 && lead >= 55296 && lead <= 56319 { start = start - 1; }
+            }
+            return fs_regex_run(record, text, start, sticky);
+        }
+
+        // The loop of RegExp.prototype[@@split] for a splitter that no guest
+        // code can observe: a fresh %RegExp% whose exec is the builtin. One
+        // leftmost search from q replaces the sticky attempts at q, q + 1,
+        // ..., which fail until the position the search finds.
+        fn fs_regexp_split(splitter: anyref, text: anyref, limit_value: anyref) -> Array {
+            let record: RegExpRecord = fs_regexp_record_of(splitter) as RegExpRecord;
+            let limit: f64 = (limit_value as Number).value;
+            let size: i32 = fs_regex_string_length(text);
+            let unicode: i32 = (record.bits & 96) != 0;
+            let result: Array = create_array(0);
+            let count: i32 = 0;
+            let p: i32 = 0;
+            let q: i32 = 0;
+            while q < size {
+                if fs_regex_run(record, text, q, 0) == 0 { break; }
+                let start: i32 = fs_regex_capture(0);
+                if start >= size { break; }
+                let end: i32 = fs_regex_capture(1);
+                if end == p {
+                    q = fs_regex_advance(text, start, unicode);
+                } else {
+                    fs_create_array_data_property(result, count, fs_indexed_slice(text, p, start, size));
+                    count += 1;
+                    if (count as f64) == limit { return result; }
+                    p = end;
+                    let group: i32 = 1;
+                    while group <= record.groups {
+                        fs_create_array_data_property(result, count, fs_regex_capture_value(text, size, group));
+                        count += 1;
+                        if (count as f64) == limit { return result; }
+                        group += 1;
+                    }
+                    q = p;
+                }
+            }
+            fs_create_array_data_property(result, count, fs_indexed_slice(text, p, size, size));
+            return result;
         }
 
         // RegExpAlloc's own lastIndex property for a constructed receiver.

@@ -377,8 +377,33 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         // RegExp internal slots and the embedded matcher (regexp.js).
         (
             "regexp_register",
-            vec![T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 call $fs_regexp_register ref.null any",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_register ref.null any",
+        ),
+        (
+            "regexp_exec_is_builtin",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_regexp_exec_is_builtin call $new_boolean",
+        ),
+        (
+            "regexp_replace_global",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_replace_global",
+        ),
+        (
+            "regexp_match_global",
+            vec![T::Anyref, T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_match_global",
+        ),
+        (
+            "regexp_test_at",
+            vec![T::Anyref, T::Anyref, T::I32, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_test_at call $new_boolean",
+        ),
+        (
+            "regexp_split",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_split",
         ),
         (
             "regexp_alloc",
