@@ -130,6 +130,15 @@ var Date = (function () {
     if (timestamp === 0) timestamp = 0;
     return formatDateString(timestamp, false);
   }
+  // DateString and TimeString for a valid time value, in this runtime's UTC time.
+  function formatDatePart(timestamp) {
+    return weekdayNames[timeField(timestamp, 3)] + ' ' + monthNames[timeField(timestamp, 1)] + ' ' +
+      twoDigits(timeField(timestamp, 2)) + ' ' + yearString(timeField(timestamp, 0));
+  }
+  function formatTimePart(timestamp) {
+    return twoDigits(timeField(timestamp, 4)) + ':' + twoDigits(timeField(timestamp, 5)) + ':' +
+      twoDigits(timeField(timestamp, 6));
+  }
   function isPrimitive(value) {
     return value === null || (typeof value !== 'object' && typeof value !== 'function');
   }
@@ -332,6 +341,44 @@ var Date = (function () {
     'use strict';
     return setSecondsValue(this, seconds, milliseconds, arguments.length);
   }}).setUTCSeconds;
+  function setHoursValue(receiver, hourArg, minuteArg, secondArg, millisecondArg, argumentCount) {
+    var time = thisTimeValue(receiver);
+    var hours = +hourArg;
+    var minutes = argumentCount < 2 ? timeField(time, 5) : +minuteArg;
+    var seconds = argumentCount < 3 ? timeField(time, 6) : +secondArg;
+    var milliseconds = argumentCount < 4 ? timeField(time, 7) : +millisecondArg;
+    // Coerce every supplied argument before honoring an invalid saved time.
+    if (time !== time) return NaN;
+    var timeWithinDay = ((toIntegerOrInfinity(hours) * 3600000 + toIntegerOrInfinity(minutes) * 60000) +
+      toIntegerOrInfinity(seconds) * 1000) + toIntegerOrInfinity(milliseconds);
+    var clipped = timeClip(floor(time / 86400000) * 86400000 + timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }
+  var setHoursMethod = ({setHours(hour, minute, second, millisecond) {
+    'use strict';
+    return setHoursValue(this, hour, minute, second, millisecond, arguments.length);
+  }}).setHours;
+  var setUTCHoursMethod = ({setUTCHours(hour, minute, second, millisecond) {
+    'use strict';
+    return setHoursValue(this, hour, minute, second, millisecond, arguments.length);
+  }}).setUTCHours;
+  // Annex B.2.3.2: a two-digit year maps into the 1900s, and an invalid saved
+  // time is replaced by +0 after the year argument is coerced.
+  var setYearMethod = ({setYear(year) {
+    'use strict';
+    var receiver = this, time = thisTimeValue(receiver);
+    var fullYear = +year;
+    if (time !== time) time = 0;
+    if (fullYear === fullYear) {
+      var truncated = toIntegerOrInfinity(fullYear);
+      if (truncated >= 0 && truncated <= 99) fullYear = 1900 + truncated;
+    }
+    var timeWithinDay = time - floor(time / 86400000) * 86400000;
+    var clipped = makeDateFromParts(fullYear, timeField(time, 1), timeField(time, 2), timeWithinDay);
+    updateDateRecord(receiver, clipped);
+    return clipped;
+  }}).setYear;
   var getUTCFullYearMethod = ({getUTCFullYear() { return dateField(this, 0); }}).getUTCFullYear;
   var getUTCMonthMethod = ({getUTCMonth() { return dateField(this, 1); }}).getUTCMonth;
   var getUTCDateMethod = ({getUTCDate() { return dateField(this, 2); }}).getUTCDate;
@@ -422,6 +469,8 @@ var Date = (function () {
   defineProperty(Date.prototype, 'setUTCMinutes', {value: setUTCMinutesMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setSeconds', {value: setSecondsMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setUTCSeconds', {value: setUTCSecondsMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setHours', {value: setHoursMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setUTCHours', {value: setUTCHoursMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCFullYear', {value: getUTCFullYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCMonth', {value: getUTCMonthMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'getUTCDate', {value: getUTCDateMethod, writable: true, configurable: true});
@@ -454,7 +503,29 @@ var Date = (function () {
   defineProperty(Date.prototype, 'toJSON', {value: toJSONMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, symbolToPrimitive, {value: toPrimitiveMethod, writable: false, configurable: true});
   defineProperty(Date.prototype, 'toUTCString', {value: toUTCStringMethod, writable: true, configurable: true});
+  // Annex B.2.3.3 requires toGMTString to be the same function object.
+  defineProperty(Date.prototype, 'toGMTString', {value: toUTCStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'setYear', {value: setYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
+  var toDateStringMethod = ({toDateString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatDatePart(time);
+  }}).toDateString;
+  var toTimeStringMethod = ({toTimeString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatTimePart(time) + ' GMT+0000 (UTC)';
+  }}).toTimeString;
+  // The locale methods are implementation-defined; this runtime has no locale
+  // data, so they use the same forms as the non-locale methods.
+  var toLocaleStringMethod = ({toLocaleString() { return formatDateString(thisTimeValue(this), false); }}).toLocaleString;
+  var toLocaleDateStringMethod = ({toLocaleDateString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatDatePart(time);
+  }}).toLocaleDateString;
+  var toLocaleTimeStringMethod = ({toLocaleTimeString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatTimePart(time);
+  }}).toLocaleTimeString;
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {
     var time = thisTimeValue(this);
     // This runtime interprets Date calendar operations in UTC, so the local
@@ -462,6 +533,11 @@ var Date = (function () {
     return time === time ? 0 : NaN;
   }}).getTimezoneOffset;
   defineProperty(Date.prototype, 'getTimezoneOffset', {value: getTimezoneOffsetMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toDateString', {value: toDateStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toTimeString', {value: toTimeStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleString', {value: toLocaleStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleDateString', {value: toLocaleDateStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleTimeString', {value: toLocaleTimeStringMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
 // Date time range. Keep the calendar arithmetic in JS so this helper does not
 // add a host crossing for each argument or date field.
