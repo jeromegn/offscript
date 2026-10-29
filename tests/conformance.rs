@@ -331,3 +331,27 @@ fn bare_global_var_does_not_set_an_existing_accessor() {
     );
     assert_eq!(result.status, "pass", "{result:?}");
 }
+
+#[test]
+fn bootstrap_detaching_an_array_buffer_twice_is_a_noop() {
+    let bootstrap = include_str!("../scripts/test262-bootstrap.js");
+    let result = run(
+        r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        var buffer = new ArrayBuffer(8);
+        $262.detachArrayBuffer(buffer);
+        check(buffer.detached && buffer.byteLength === 0, 'detached');
+        $262.detachArrayBuffer(buffer);
+        check(buffer.detached, 'detaching again is a no-op');
+        var threw = false;
+        try { $262.detachArrayBuffer(new ArrayBuffer(1), 'key'); } catch (error) { threw = error instanceof TypeError; }
+        check(threw, 'detach keys stay unsupported');
+        "#,
+        bootstrap,
+    );
+    assert_eq!(
+        (result.status.as_str(), result.message.as_deref()),
+        ("pass", None),
+        "{result:?}"
+    );
+}
