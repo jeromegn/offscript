@@ -135,6 +135,9 @@ def merge(args):
                 except Rejected as reason:
                     git('reset', '--hard', head)
                     record.update(result='rejected', reason=str(reason))
+                except BaseException:
+                    git('reset', '--hard', head)  # Never leave an ungated merge on the trunk.
+                    raise
                 else:
                     data = json.loads(STATUSES.read_text())
                     data['statuses'].update(statuses)
