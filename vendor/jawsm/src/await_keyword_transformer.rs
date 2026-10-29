@@ -45,9 +45,341 @@ fn transform<'a>(cursor: &mut InstructionsCursor<'a>, keys: Vec<FunctionKey>) {
 
 fn transform_inner<'a>(cursor: &mut InstructionsCursor<'a>, key: FunctionKey) {
     if uses_await_or_yield(cursor, Some(key)) {
+        // Before the state type captures the function's locals.
+        spill_block_operands(cursor.module_mut(), key);
         let mut transformer = FunctionTranformer::new(cursor, key);
         transformer.transform(key);
     }
+}
+
+/// Splitting turns every block and loop of a coroutine into functions that
+/// start with an empty operand stack, so operands live beneath a block (as
+/// with `yield*` in an initializer or argument) would be lost. Move them into
+/// locals around such a block; the state record then preserves them across
+/// suspensions. Only operand stacks whose shape is known exactly are moved.
+fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
+    struct Spill {
+        list: Rc<RefCell<InstructionsList>>,
+        index: usize,
+        stack: Vec<WasmType>,
+        result: Option<WasmType>,
+    }
+    fn plan(
+        module: &WatModule,
+        function: &WatFunction,
+        list: &Rc<RefCell<InstructionsList>>,
+        entry: Vec<WasmType>,
+        spills: &mut Vec<Spill>,
+    ) {
+        let instructions = list.borrow();
+        let mut stack = Shape::Known(entry);
+        for (index, instruction) in instructions.iter().enumerate() {
+            match instruction {
+                W::Block { instructions: inner, signature, .. } => {
+                    plan(module, function, inner, vec![], spills);
+                    if let Shape::Known(operands) = &stack {
+                        if !operands.is_empty() && signature.params.is_empty() {
+                            spills.push(Spill {
+                                list: list.clone(),
+                                index,
+                                stack: operands.clone(),
+                                result: signature.result.clone(),
+                            });
+                        }
+                    }
+                }
+                W::Loop { instructions: inner, .. } => {
+                    plan(module, function, inner, vec![], spills);
+                    if let Shape::Known(operands) = &stack {
+                        if !operands.is_empty() {
+                            spills.push(Spill {
+                                list: list.clone(),
+                                index,
+                                stack: operands.clone(),
+                                result: None,
+                            });
+                        }
+                    }
+                }
+                W::If { then, r#else } => {
+                    plan(module, function, then, vec![], spills);
+                    if let Some(r#else) = r#else {
+                        plan(module, function, r#else, vec![], spills);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    plan(module, function, try_block, vec![], spills);
+                    // A tagged catch arm starts with the exception payload.
+                    for (_, catch) in catches {
+                        plan(module, function, catch, vec![WasmType::Anyref], spills);
+                    }
+                    if let Some(catch_all) = catch_all {
+                        plan(module, function, catch_all, vec![], spills);
+                    }
+                }
+                _ => {}
+            }
+            if let Shape::Known(operands) = &mut stack {
+                stack = match stack_effect(module, function, instruction, operands) {
+                    Some(true) => stack,
+                    Some(false) => Shape::Unreachable,
+                    None => Shape::Unknown,
+                };
+            }
+        }
+    }
+
+    let function = module.get_function_by_key_unchecked(key);
+    let mut spills = Vec::new();
+    plan(module, function, &function.body.clone(), vec![], &mut spills);
+    if spills.is_empty() {
+        return;
+    }
+    let function = module.get_function_by_key_unchecked_mut(key);
+    // Later positions first, so earlier indexes in the same list stay valid.
+    spills.sort_by(|a, b| b.index.cmp(&a.index));
+    for spill in spills {
+        let locals: Vec<(String, WasmType)> = spill
+            .stack
+            .iter()
+            .map(|ty| (function.add_local("$block_operand", spilled_type(ty)), ty.clone()))
+            .collect();
+        let result = spill
+            .result
+            .as_ref()
+            .map(|ty| (function.add_local("$block_result", spilled_type(ty)), ty.clone()));
+        let mut restore = Vec::new();
+        if let Some((name, _)) = &result {
+            restore.push(W::local_set(name));
+        }
+        for (name, ty) in locals.iter().chain(result.iter()) {
+            restore.push(W::local_get(name));
+            if spilled_type(ty) != *ty {
+                restore.push(W::ref_cast(ty.clone()));
+            }
+        }
+        let save: Vec<W> = locals.iter().rev().map(|(name, _)| W::local_set(name)).collect();
+        let mut list = spill.list.borrow_mut();
+        list.splice(spill.index + 1..spill.index + 1, restore);
+        list.splice(spill.index..spill.index, save);
+    }
+}
+
+enum Shape {
+    Known(Vec<WasmType>),
+    Unreachable,
+    Unknown,
+}
+
+/// Locals cannot start out holding a non-nullable reference.
+fn spilled_type(ty: &WasmType) -> WasmType {
+    match ty {
+        WasmType::Ref(name, Nullable::False) => WasmType::ref_null(name),
+        WasmType::NullRef => WasmType::Anyref,
+        other => other.clone(),
+    }
+}
+
+/// The operands on entry to the cursor's current list: a tagged catch arm
+/// starts with the exception payload.
+fn entry_operands(cursor: &InstructionsCursor) -> Vec<WasmType> {
+    match cursor.current_arm_type() {
+        Some(tarnik_ast::cursor::BlockArmType::Catch(_)) => vec![WasmType::Anyref],
+        _ => vec![],
+    }
+}
+
+/// The net shape of a structured list starting from an empty stack.
+fn list_shape(module: &WatModule, function: &WatFunction, list: &[W]) -> Shape {
+    list_shape_from(module, function, vec![], list)
+}
+
+fn list_shape_from(module: &WatModule, function: &WatFunction, mut stack: Vec<WasmType>, list: &[W]) -> Shape {
+    for instruction in list {
+        match stack_effect(module, function, instruction, &mut stack) {
+            Some(true) => {}
+            Some(false) => return Shape::Unreachable,
+            None => return Shape::Unknown,
+        }
+    }
+    Shape::Known(stack)
+}
+
+/// Apply one instruction's effect. Some(false) means the following code is
+/// unreachable and None that the effect is not known exactly.
+fn stack_effect(
+    module: &WatModule,
+    function: &WatFunction,
+    instruction: &W,
+    stack: &mut Vec<WasmType>,
+) -> Option<bool> {
+    fn pop(stack: &mut Vec<WasmType>, count: usize) -> Option<()> {
+        let length = stack.len().checked_sub(count)?;
+        stack.truncate(length);
+        Some(())
+    }
+    let field = |name: &str, field: &str| -> Option<WasmType> {
+        let Some(WasmType::Struct(fields)) = module.get_type_by_name(name) else { return None };
+        fields
+            .iter()
+            .find(|f| f.name.as_deref().map(|n| n.trim_start_matches('$')) == Some(field.trim_start_matches('$')))
+            .map(|f| f.ty.clone())
+    };
+    match instruction {
+        W::Nop | W::Empty => {}
+        W::I32Const(_) => stack.push(WasmType::I32),
+        W::I64Const(_) => stack.push(WasmType::I64),
+        W::F32Const(_) => stack.push(WasmType::F32),
+        W::F64Const(_) | W::F64Inf | W::F64NegInf | W::F64Nan => stack.push(WasmType::F64),
+        W::LocalGet(name) => {
+            let ty = function.locals.get(name).cloned().or_else(|| {
+                function.params.iter().find(|(n, _)| n.as_deref() == Some(name)).map(|(_, t)| t.clone())
+            })?;
+            stack.push(ty);
+        }
+        W::LocalSet(_) | W::GlobalSet(_) | W::Drop | W::BrIf(_) => pop(stack, 1)?,
+        W::LocalTee(name) => {
+            pop(stack, 1)?;
+            stack.push(function.locals.get(name)?.clone());
+        }
+        W::GlobalGet(name) => stack.push(module.globals.get(name)?.ty.clone()),
+        W::Call(name) => {
+            if is_generator_suspension(name) || name == "$__await__" || name == "$__await_drop__" {
+                pop(stack, 1)?;
+                if generator_suspension_uses_value(name) || name == "$__await__" {
+                    stack.push(WasmType::Anyref);
+                }
+            } else {
+                let callee = module.get_function(name)?;
+                pop(stack, callee.params.len())?;
+                stack.extend(callee.results.iter().cloned());
+            }
+        }
+        W::RefNull(ty) => stack.push(match ty {
+            WasmType::Anyref | WasmType::NullRef => WasmType::Anyref,
+            other => spilled_type(other),
+        }),
+        W::RefCast(ty) => {
+            pop(stack, 1)?;
+            stack.push(ty.clone());
+        }
+        W::RefTest(_) | W::I31GetS | W::I31GetU | W::ArrayLen => {
+            pop(stack, 1)?;
+            stack.push(WasmType::I32);
+        }
+        W::RefI31 => {
+            pop(stack, 1)?;
+            stack.push(WasmType::I31Ref);
+        }
+        W::RefEq => {
+            pop(stack, 2)?;
+            stack.push(WasmType::I32);
+        }
+        W::RefFunc(_) => stack.push(WasmType::r#ref("$JSFunc")),
+        W::StructNew(name) => {
+            let Some(WasmType::Struct(fields)) = module.get_type_by_name(name) else { return None };
+            pop(stack, fields.len())?;
+            stack.push(WasmType::r#ref(name));
+        }
+        W::StructGet(name, member) => {
+            pop(stack, 1)?;
+            stack.push(field(name, member)?);
+        }
+        W::StructSet(..) => pop(stack, 2)?,
+        W::ArrayNew(name) => {
+            pop(stack, 2)?;
+            stack.push(WasmType::r#ref(name));
+        }
+        W::ArrayNewFixed(name, count) => {
+            pop(stack, *count as usize)?;
+            stack.push(WasmType::r#ref(name));
+        }
+        W::ArrayGet(name) | W::ArrayGetU(name) => {
+            let Some(WasmType::Array { ty, .. }) = module.get_type_by_name(name) else { return None };
+            pop(stack, 2)?;
+            stack.push(*ty);
+        }
+        W::ArraySet(_) => pop(stack, 3)?,
+        W::Block { signature, .. } => {
+            if !signature.params.is_empty() {
+                return None;
+            }
+            stack.extend(signature.result.clone());
+        }
+        W::Loop { .. } => {}
+        W::If { then, r#else } => {
+            pop(stack, 1)?;
+            let then = list_shape(module, function, &then.borrow());
+            let otherwise = match r#else {
+                Some(r#else) => list_shape(module, function, &r#else.borrow()),
+                None => Shape::Known(vec![]),
+            };
+            match (then, otherwise) {
+                (Shape::Known(a), Shape::Known(b)) if a == b => stack.extend(a),
+                (Shape::Known(a), Shape::Unreachable) | (Shape::Unreachable, Shape::Known(a)) => stack.extend(a),
+                (Shape::Unreachable, Shape::Unreachable) => return Some(false),
+                _ => return None,
+            }
+        }
+        W::Try { try_block, catches, catch_all } => {
+            // A tagged catch arm starts with the exception payload.
+            let mut arms = vec![list_shape(module, function, &try_block.borrow())];
+            arms.extend(catches.iter().map(|(_, arm)| {
+                list_shape_from(module, function, vec![WasmType::Anyref], &arm.borrow())
+            }));
+            arms.extend(catch_all.iter().map(|arm| list_shape(module, function, &arm.borrow())));
+            let mut result: Option<Vec<WasmType>> = None;
+            for arm in arms {
+                match arm {
+                    Shape::Known(values) => match &result {
+                        Some(previous) if *previous != values => return None,
+                        _ => result = Some(values),
+                    },
+                    Shape::Unreachable => {}
+                    Shape::Unknown => return None,
+                }
+            }
+            match result {
+                Some(values) => stack.extend(values),
+                None => return Some(false),
+            }
+        }
+        W::Return | W::ReturnCall(_) | W::Br(_) | W::Throw(_) => return Some(false),
+        other => {
+            // Numeric instructions, classified by their text form.
+            let text = other.to_string();
+            let (ty, operation) = text.trim().split_once('.')?;
+            if operation.contains(char::is_whitespace) {
+                return None;
+            }
+            let ty = match ty {
+                "i32" => WasmType::I32,
+                "i64" => WasmType::I64,
+                "f32" => WasmType::F32,
+                "f64" => WasmType::F64,
+                _ => return None,
+            };
+            let (count, result) = match operation {
+                "eq" | "ne" | "lt" | "lt_s" | "lt_u" | "le" | "le_s" | "le_u" | "gt" | "gt_s"
+                | "gt_u" | "ge" | "ge_s" | "ge_u" => (2, WasmType::I32),
+                "eqz" => (1, WasmType::I32),
+                "add" | "sub" | "mul" | "div" | "div_s" | "div_u" | "rem_s" | "rem_u" | "and"
+                | "or" | "xor" | "shl" | "shr_s" | "shr_u" | "min" | "max" | "copysign" => (2, ty),
+                "neg" | "abs" | "floor" | "ceil" | "trunc" | "nearest" | "sqrt" => (1, ty),
+                operation if operation.starts_with("convert_")
+                    || operation.starts_with("trunc_")
+                    || operation.starts_with("reinterpret_")
+                    || operation.starts_with("extend")
+                    || operation.starts_with("wrap_")
+                    || operation.starts_with("promote_")
+                    || operation.starts_with("demote_") => (1, ty),
+                _ => return None,
+            };
+            pop(stack, count)?;
+            stack.push(result);
+        }
+    }
+    Some(true)
 }
 
 struct FunctionTranformer<'a, 'b> {
@@ -336,6 +668,25 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     additional_keys.push(key);
                 }
                 W::Call(name) if is_generator_suspension(&name) => {
+                    // An earlier split can leave code after a try whose arms
+                    // all transferred control. That code never runs; drop it
+                    // rather than splitting a suspension of unknown operands.
+                    let unreachable = {
+                        let list = self.cursor.current_instructions_list();
+                        let instructions = list.borrow();
+                        let prefix = &instructions[0..self.cursor.current_position()];
+                        let entry = entry_operands(self.cursor);
+                        matches!(
+                            list_shape_from(self.cursor.module(), self.cursor.current_function(), entry, prefix),
+                            Shape::Unreachable
+                        )
+                    };
+                    if unreachable {
+                        // The Wasm validator still treats code after the
+                        // try as reachable, so end it with `unreachable`.
+                        self.cursor.replace_till_the_end_of_the_block(vec![W::Identifier("unreachable".into())]);
+                        continue;
+                    }
                     let function = self.split_at_yield(name);
 
                     let key = self.add_split_function(function);
@@ -577,8 +928,20 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         let mut stack = {
             let instructions_list = self.cursor.current_instructions_list();
             let instructions = instructions_list.borrow();
-            self.cursor
-                .analyze_stack_state(&instructions[0..self.cursor.current_position()])
+            let prefix = &instructions[0..self.cursor.current_position()];
+            // Prefer the exact operand shape; the cursor's approximation
+            // ignores parameters and some GC instruction results.
+            let entry = entry_operands(self.cursor);
+            match list_shape_from(self.cursor.module(), self.cursor.current_function(), entry, prefix) {
+                Shape::Known(types) => {
+                    let mut stack = StackState::new();
+                    for ty in types {
+                        stack.push(ty);
+                    }
+                    stack
+                }
+                _ => self.cursor.analyze_stack_state(prefix),
+            }
         };
 
         let mut stack_instructions = vec![
@@ -601,7 +964,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         stack.pop(); // pop type being the current promise
         let mut i = 0;
         while let Some(ty) = stack.pop() {
-            if ty.is_numeric() {
+            if matches!(ty, WasmType::I32 | WasmType::I64 | WasmType::F32 | WasmType::F64) {
                 // a primitive, first create a heap allocated value
                 let primitive_name = match ty {
                     WasmType::I32 => "$StackI32",

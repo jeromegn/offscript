@@ -641,6 +641,11 @@ impl<'a> InstructionsCursor<'a> {
         self.stack.len()
     }
 
+    /// The arm of the innermost entered block, if any.
+    pub fn current_arm_type(&self) -> Option<BlockArmType> {
+        self.stack.last()?.block_arm.as_ref().map(|arm| arm.arm_type.clone())
+    }
+
     /// Active try arms from outermost to innermost. This is useful when a
     /// continuation is split out of the cursor and must be re-entered at the same
     /// lexical handler position. A catch arm is not protected by its own try,
