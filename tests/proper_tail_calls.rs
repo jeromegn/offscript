@@ -211,6 +211,121 @@ fn self_tail_calls_keep_exception_and_cleanup_boundaries() {
 }
 
 #[test]
+fn self_tail_calls_in_catch_and_finally_complete_after_their_handlers() {
+    let source = r#"
+      'use strict';
+      function check(value, message) { if (!value) throw new Error(message); }
+
+      var catchCount = 0;
+      (function caught(n) {
+        if (n === 0) { catchCount++; return; }
+        try { throw null; }
+        catch (error) { return caught(n - 1); }
+      })(100000);
+      check(catchCount === 1, 'catch handler tail calls replace the active frame');
+
+      var finallyCount = 0;
+      var finallyValue = (function finalized(n) {
+        if (n === 0) { finallyCount++; return 'finally-base'; }
+        try { return 'overridden'; }
+        finally { return finalized(n - 1); }
+      })(100000);
+      check(finallyValue === 'finally-base' && finallyCount === 1,
+        'finally return tail calls override the saved return completion');
+
+      var bothCount = 0;
+      (function caughtAndFinalized(n) {
+        if (n === 0) { bothCount++; return; }
+        try { throw null; }
+        catch (error) { }
+        finally { return caughtAndFinalized(n - 1); }
+      })(100000);
+      check(bothCount === 1, 'finally tail calls work after catch and finally selection');
+
+      var marker = {};
+      var observed;
+      function throwingArgument() { throw marker; }
+      var overridesPendingReturn = (function overridesPendingReturn() {
+        try { return 'pending'; }
+        finally { return overridesPendingReturn(throwingArgument()); }
+      });
+      try { overridesPendingReturn(); } catch (error) { observed = error; }
+      check(observed === marker,
+        'an exception while evaluating a finalizer tail call overrides the pending return');
+
+      var order = [];
+      function nestedFinalizers(n) {
+        try {
+          try { order.push('try-' + n); }
+          finally { order.push('inner-' + n); }
+        } finally { order.push('outer-' + n); }
+        if (n === 0) return 23;
+        return nestedFinalizers(n - 1);
+      }
+      check(nestedFinalizers(2) === 23 && order.join(',') ===
+        'try-2,inner-2,outer-2,try-1,inner-1,outer-1,try-0,inner-0,outer-0',
+        'nested finalizers complete in order around ordinary recursive returns');
+
+      var enclosedFinallyOrder = [];
+      var enclosedFinallyValue = (function enclosedFinally(n) {
+        try {
+          try { }
+          finally {
+            if (n === 0) return 19;
+            return enclosedFinally(n - 1);
+          }
+        } finally { enclosedFinallyOrder.push(n); }
+      })(4);
+      check(enclosedFinallyValue === 19 && enclosedFinallyOrder.join(',') === '0,1,2,3,4',
+        'an enclosing finalizer runs after a return from an inner finalizer');
+
+      var enclosedCatchCount = 0;
+      var enclosedThrow;
+      var thrownFromInnerFinally = {};
+      try {
+        (function enclosedCatch(n) {
+          try {
+            try {
+              if (n === 0) throw thrownFromInnerFinally;
+            } finally {
+              if (n !== 0) return enclosedCatch(n - 1);
+            }
+          } catch (error) {
+            enclosedCatchCount++;
+            throw error;
+          }
+        })(4);
+      } catch (error) { enclosedThrow = error; }
+      check(enclosedThrow === thrownFromInnerFinally && enclosedCatchCount === 5,
+        'an enclosing catch observes throws after inner finalizers run');
+
+      var catchFinalizerCount = 0;
+      var blockedError;
+      try {
+        (function blockedByOuterCatch(n) {
+          try {
+            try { throw null; }
+            catch (error) {
+              if (n === 0) throw marker;
+              return blockedByOuterCatch(n - 1);
+            }
+          } catch (error) {
+            catchFinalizerCount++;
+            throw error;
+          }
+        })(2);
+      } catch (error) { blockedError = error; }
+      check(blockedError === marker && catchFinalizerCount === 3,
+        'an enclosing catch still observes throws from nested catch returns');
+      print('catch and finally tail calls ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "catch and finally tail calls ok\n"
+    );
+}
+
+#[test]
 fn self_tail_call_optimization_rejects_shadowing_and_non_strict_functions() {
     let source = r#"
       function check(value, message) { if (!value) throw new Error(message); }

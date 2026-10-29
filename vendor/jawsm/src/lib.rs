@@ -6680,21 +6680,35 @@ impl WasmTranslator {
 
     fn translate_try(&mut self, r#try: &Try) -> InstructionsList {
         let scope = self.current_function().add_local("$try_scope", WasmType::r#ref("$Scope"));
-        self.tail_call_barrier_depth += 1;
+        let enclosing_tail_barrier_depth = self.tail_call_barrier_depth;
+        self.tail_call_barrier_depth = enclosing_tail_barrier_depth + 1;
         let mut body = self.translate_block(r#try.block());
         if let Some(catch) = r#try.catch() {
             // The thrown value remains on the operand stack while creating the
             // catch environment. Its binding must not overwrite an outer name.
             let mut handler = vec![W::local_get(&scope), W::call("$new_scope"), W::local_set("$scope")];
+            // A handler does not catch throws from its own catch clause. When
+            // there is no finally clause left to run, a return from the catch
+            // can therefore use a tail call, provided no enclosing handler or
+            // cleanup remains active.
+            if r#try.finally().is_none() {
+                self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
+            }
             handler.extend(self.translate_catch(Some(catch), None));
+            self.tail_call_barrier_depth = enclosing_tail_barrier_depth + 1;
             body = vec![W::r#try(body, vec![("$JSException".into(), handler)], None)];
         }
         let mut result = vec![W::local_get("$scope"), W::local_set(&scope)];
         let mut cleanup = vec![W::local_get(&scope), W::local_set("$scope")];
         if let Some(finally) = r#try.finally() {
+            // The current try's protected body and catch have completed before
+            // its finalizer runs. A tail call returned by the finalizer
+            // overrides the saved completion; only enclosing handlers and
+            // cleanups can still observe its result or exception.
+            self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
             cleanup.extend(self.translate_block(finally.block()));
         }
-        self.tail_call_barrier_depth -= 1;
+        self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
         // Restore the lexical environment on abrupt exits from a catch too.
         result.extend(finally::lower(self.current_function(), body, cleanup));
         result

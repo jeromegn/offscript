@@ -2,7 +2,7 @@
 
 Strict named function expressions can now replace the current Wasm frame for a
 direct self call in return position. The binding must be unshadowed. Calls
-inside active exception handlers, `for...of` bodies or resource scopes retain
+inside protected exception-handler bodies, `for...of` bodies or resource scopes retain
 ordinary call behavior so that observable cleanup is preserved. This is a
 limited implementation: mutual recursion and other call targets still need
 proper tail-call support.
@@ -73,3 +73,16 @@ and 820,986 KiB respectively. Differences were within the observed run
 spread, so these results do not establish a performance or memory change. Wall
 time includes CLI startup and Wasmtime compilation. Live Wasm memory and
 allocation traffic were not measured.
+
+Tail calls are also enabled in a `catch` with no corresponding `finally`, and
+in a `finally` body, when no enclosing handler or cleanup must still observe
+the call. Calls in protected try bodies and under enclosing cleanup barriers
+remain ordinary calls. In the same 34-variant selection, the three remaining
+runtime crashes became passes: 27 to 30 passes, with the four unsupported
+variants unchanged. The fixed 559-variant sample stayed at 460 passes with no
+status changes. Seven focused Rust tests passed, including 100,000 nested
+calls, cleanup ordering, overridden completions, argument exceptions, and
+exceptions observed by enclosing handlers. This changes eligibility at compile
+time and uses the existing tail-call path; no new per-call allocation is
+introduced by the barrier change. Runtime memory and performance were not
+independently measured for this extension.
