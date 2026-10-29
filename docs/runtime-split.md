@@ -265,8 +265,17 @@ Shared host, other agents running; CPU time unless noted.
 | Stratified sample, unoptimized | 22.1 s (units off) | 11.9–13.4 s |
 
 The index alone (byte-identical output) took the shipping sample from 145 s
-to 38 s; units took it to 12–20 s. All 559 sample statuses (463 passes)
-matched the baseline in both configurations. A batch process with a warm
+to 38 s; units took it to 11–20 s. All 559 sample statuses (463 passes)
+matched the baseline in both configurations, and after rebasing onto trunk
+`7abb055` all 559 (472 passes) matched the recorded trunk statuses, with
+units and with `FERROSCRIPT_UNITS=0`. Two broader shipping-configuration
+selections also matched the full-suite baseline variant for variant: 4,271
+variants (tagged templates, template literals, `Promise`, `JSON.stringify`,
+async functions and arrows, generators, `Function.prototype`, `for-of`,
+`try`, string literals, Annex B `String`; 3,810 passes) in 60 s, and 13,201
+(`Array.prototype`, `String.prototype`, `Object.defineProperty`, object
+literals, `Date.prototype`; 11,333 passes) in 342 s, both with four
+workers. A batch process with a warm
 cache took 0.15–0.22 s while every unit compilation lowered the preludes
 again; regenerating only what units refer to brought it to 0.13–0.18 s, a
 one-case `test262 compile` to 0.09 s and a 32-case batch to 1.1–1.2 s (3.6 s
