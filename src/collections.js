@@ -617,3 +617,143 @@ __fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries
     value: groupBy, writable: true, enumerable: false, configurable: true
   });
 })();
+
+// WeakMap, WeakSet, WeakRef and FinalizationRegistry use the hidden tables above,
+// so receiver checks and object-key hashes match Map and Set. Wasm GC has no weak
+// references, so these collections keep their targets and keys alive. The spec
+// permits that: deref may always return the target, and cleanup callbacks may
+// never run. A registry therefore keeps only the unregister tokens that
+// unregister must find. Kinds 3-6 stay clear of iterator record kinds 0-2.
+// Shared helpers keep each check to one call, which keeps the prelude small.
+(function () {
+  var TypeErrorConstructor = TypeError, defineProperty = Object.defineProperty;
+  var symbolKeyFor = Symbol.keyFor, call1 = __es.call1, call2 = __es.call2;
+  var WEAK_MAP = 3, WEAK_SET = 4, WEAK_REF = 5, REGISTRY = 6;
+  var INVALID = 'Invalid weak collection value', REQUIRES_NEW = 'Constructor requires new';
+
+  function invalid(message) { throw new TypeErrorConstructor(message); }
+  // CanBeHeldWeakly: objects, and symbols that are not in the global symbol registry.
+  function canBeHeldWeakly(value) {
+    if (value === null) return false;
+    var type = typeof value;
+    return type === 'object' || type === 'function' || (type === 'symbol' && symbolKeyFor(value) === undefined);
+  }
+  // Brand check, then the entry for a holdable key; undefined otherwise.
+  function weakNode(self, kind, key) {
+    var state = __fsCollection(self, kind);
+    return canBeHeldWeakly(key) ? __fsCollectionFind(state, key, __fsCollectionHash(key)) : undefined;
+  }
+  function install(constructor, name, length, methods) {
+    // Function declarations here get an empty name, so set the standard one.
+    defineProperty(constructor, 'name', {value:name, configurable:true});
+    defineProperty(constructor, 'length', {value:length, configurable:true});
+    defineProperty(constructor, 'prototype', {writable:false});
+    var names = Object.keys(methods);
+    for (var i = 0; i < names.length; i++) {
+      defineProperty(constructor.prototype, names[i], {value:methods[names[i]], writable:true, enumerable:false, configurable:true});
+    }
+    defineProperty(constructor.prototype, Symbol.toStringTag, {value:name, configurable:true});
+    defineProperty(globalThis, name, {value:constructor, writable:true, enumerable:false, configurable:true});
+  }
+
+  // WeakMap(iterable) and WeakSet(iterable) share one body; kind selects the entry shape.
+  function weakConstructor(kind, adder, name) {
+    var constructor = function (iterable) {
+      if (!new.target) invalid(REQUIRES_NEW);
+      __fsCollectionNew(this, kind);
+      if (iterable !== undefined && iterable !== null) {
+        var self = this, add = self[adder];
+        if (typeof add !== 'function') invalid(INVALID);
+        __fsEach(iterable, function (item) {
+          if (kind !== WEAK_MAP) { call1(add, self, item); return; }
+          if (!__fsObject(item)) invalid(INVALID);
+          call2(add, self, item[0], item[1]);
+        });
+      }
+    };
+    return constructor;
+  }
+  function hasMethod(kind) {
+    return ({has(key) { return weakNode(this, kind, key) !== undefined; }}).has;
+  }
+  function deleteMethod(kind) {
+    return ({delete(key) {
+      var state = __fsCollection(this, kind);
+      return canBeHeldWeakly(key) && __fsCollectionDelete(state, key);
+    }}).delete;
+  }
+  function setMethod(kind) {
+    return ({set(key, value) {
+      var state = __fsCollection(this, kind);
+      if (!canBeHeldWeakly(key)) invalid(INVALID);
+      __fsCollectionPut(state, key, value);
+      return this;
+    }}).set;
+  }
+  // getOrInsert stores value; getOrInsertComputed calls valueOrCallback(key) for a missing key.
+  function upsert(self, key, valueOrCallback, computed) {
+    var state = __fsCollection(self, WEAK_MAP);
+    if (!canBeHeldWeakly(key)) invalid(INVALID);
+    if (computed && typeof valueOrCallback !== 'function') invalid(INVALID);
+    var node = __fsCollectionFind(state, key, __fsCollectionHash(key));
+    if (node) return node.value;
+    // The callback may insert or replace this key; Put then updates that entry.
+    var value = computed ? call1(valueOrCallback, undefined, key) : valueOrCallback;
+    __fsCollectionPut(state, key, value);
+    return value;
+  }
+
+  install(weakConstructor(WEAK_MAP, 'set', 'WeakMap'), 'WeakMap', 0, {
+    delete: deleteMethod(WEAK_MAP),
+    get(key) { var node = weakNode(this, WEAK_MAP, key); return node ? node.value : undefined; },
+    getOrInsert(key, value) { return upsert(this, key, value, false); },
+    getOrInsertComputed(key, callbackfn) { return upsert(this, key, callbackfn, true); },
+    has: hasMethod(WEAK_MAP),
+    set: setMethod(WEAK_MAP)
+  });
+
+  install(weakConstructor(WEAK_SET, 'add', 'WeakSet'), 'WeakSet', 0, {
+    add(value) {
+      var state = __fsCollection(this, WEAK_SET);
+      if (!canBeHeldWeakly(value)) invalid(INVALID);
+      __fsCollectionPut(state, value, value);
+      return this;
+    },
+    delete: deleteMethod(WEAK_SET),
+    has: hasMethod(WEAK_SET)
+  });
+
+  function WeakRef(target) {
+    if (!new.target) invalid(REQUIRES_NEW);
+    if (!canBeHeldWeakly(target)) invalid(INVALID);
+    __fsCollectionBind(this, {kind:WEAK_REF, target:target});
+  }
+  install(WeakRef, 'WeakRef', 1, {
+    deref() {
+      var record = __fsCollectionState(this);
+      if (!record || record.kind !== WEAK_REF) invalid(INVALID);
+      return record.target;
+    }
+  });
+
+  function FinalizationRegistry(cleanupCallback) {
+    if (!new.target) invalid(REQUIRES_NEW);
+    if (typeof cleanupCallback !== 'function') invalid(INVALID);
+    __fsCollectionNew(this, REGISTRY);
+  }
+  install(FinalizationRegistry, 'FinalizationRegistry', 1, {
+    register(target, heldValue, unregisterToken) {
+      var state = __fsCollection(this, REGISTRY);
+      if (!canBeHeldWeakly(target) || target === heldValue) invalid(INVALID);
+      if (canBeHeldWeakly(unregisterToken)) __fsCollectionPut(state, unregisterToken, true);
+      else if (unregisterToken !== undefined) invalid(INVALID);
+    },
+    unregister(unregisterToken) {
+      var state = __fsCollection(this, REGISTRY);
+      if (!canBeHeldWeakly(unregisterToken)) invalid(INVALID);
+      return __fsCollectionDelete(state, unregisterToken);
+    }
+  });
+  // register declares its optional token as a third parameter; the spec length is 2.
+  defineProperty(FinalizationRegistry.prototype.register, 'length', {value:2, configurable:true});
+})();
