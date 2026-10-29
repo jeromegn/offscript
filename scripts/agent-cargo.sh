@@ -111,8 +111,9 @@ for line in open(sys.argv[1]):
 ' "$artifacts")
 
 # Tests of one binary run in parallel threads, and each compiles a complete
-# module with Wasmtime; the thread default bounds that memory.
-acquire_slot test "${FERROSCRIPT_AGENT_TEST_SLOTS:-4}"
+# module with Wasmtime; the thread default bounds that memory. Test binaries
+# use their own pool so they do not wait behind long Test262 runs.
+acquire_slot unit "${FERROSCRIPT_AGENT_UNIT_SLOTS:-3}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
 failed=0
 for executable in "${executables[@]}"; do

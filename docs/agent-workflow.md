@@ -43,7 +43,7 @@ scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
 `<worktree>/target`. It refuses `cargo test` without a selected target unless
 `FERROSCRIPT_AGENT_ALL_TESTS=1` is set. `test` builds the test binaries with
 `--no-run` under a build slot, then runs them from the worktree root under a
-test slot. Each binary runs in its own scope with the test memory limit and,
+unit-test slot, separate from the Test262 slots. Each binary runs in its own scope with the test memory limit and,
 by default, four test threads: every test compiles a complete module with
 Wasmtime, so one thread per CPU exhausted a 4 GiB limit. Other commands hold
 their build slot until Cargo exits, including while `cargo run` runs the
@@ -67,7 +67,8 @@ earlier report; iterate with it and rerun whole directories before committing.
 | `FERROSCRIPT_AGENT_BUILD_SLOTS` | 4 | concurrent builds on the host |
 | `FERROSCRIPT_AGENT_BUILD_MEMORY_MAX` | 4G | memory limit of each build scope |
 | `CARGO_BUILD_JOBS` | 4 | rustc jobs within a build |
-| `FERROSCRIPT_AGENT_TEST_SLOTS` | 4 | concurrent Test262 runs or test binaries on the host |
+| `FERROSCRIPT_AGENT_TEST_SLOTS` | 4 | concurrent Test262 runs on the host |
+| `FERROSCRIPT_AGENT_UNIT_SLOTS` | 3 | concurrent Rust or JavaScript test binaries on the host |
 | `FERROSCRIPT_AGENT_TEST_JOBS` | 4 | workers within one run |
 | `FERROSCRIPT_AGENT_TEST_MEMORY_MAX` | 8G | memory limit of each Test262 run or test binary |
 | `RUST_TEST_THREADS` | 4 | test threads within one test binary |
