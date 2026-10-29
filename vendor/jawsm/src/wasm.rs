@@ -12922,6 +12922,27 @@ pub fn generate_module() -> WatModule {
             return fs_regex_builder_string(builder);
         }
 
+        // The results list of RegExp.prototype[@@replace] under the same
+        // conditions, for a replacement function: every match array.
+        fn fs_regexp_collect_global(regexp: anyref, text: anyref, unicode: i32) -> Array {
+            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
+            let size: i32 = fs_regex_string_length(text);
+            let sticky: i32 = (record.bits & 128) != 0;
+            let result: Array = create_array(0);
+            let count: i32 = 0;
+            let last_index: i32 = 0;
+            while last_index <= size {
+                if fs_regex_run(record, text, last_index, sticky) == 0 { break; }
+                let start: i32 = fs_regex_capture(0);
+                let end: i32 = fs_regex_capture(1);
+                fs_create_array_data_property(result, count, fs_regex_match_array(record, text));
+                count += 1;
+                if end == start { last_index = fs_regex_advance(text, end, unicode); }
+                else { last_index = end; }
+            }
+            return result;
+        }
+
         // RegExp.prototype[@@match] under the same conditions: the matched
         // substrings, or null.
         fn fs_regexp_match_global(regexp: anyref, text: anyref, unicode: i32) -> anyref {
@@ -12942,19 +12963,6 @@ pub fn generate_module() -> WatModule {
             }
             if count == 0 { let no_match: i31ref = 2 as i31ref; return no_match; }
             return result;
-        }
-
-        // The matcher step of RegExpBuiltinExec when only success matters.
-        fn fs_regexp_test_at(regexp: anyref, text: anyref, start: i32, sticky: i32) -> i32 {
-            let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
-            let length: i32 = fs_regex_string_length(text);
-            if start > length { return 0; }
-            if (record.bits & 96) != 0 && start > 0 && start < length {
-                let trail: i32 = fs_regex_string_code(text, start);
-                let lead: i32 = fs_regex_string_code(text, start - 1);
-                if trail >= 56320 && trail <= 57343 && lead >= 55296 && lead <= 56319 { start = start - 1; }
-            }
-            return fs_regex_run(record, text, start, sticky);
         }
 
         // The loop of RegExp.prototype[@@split] for a splitter that no guest
@@ -13105,25 +13113,49 @@ pub fn generate_module() -> WatModule {
             return groups;
         }
 
-        // The matcher step of RegExpBuiltinExec: null, or the match array.
-        // The caller has performed the observable lastIndex accesses.
-        fn fs_regexp_match_at(regexp: anyref, text: anyref, start: i32, sticky: i32) -> anyref {
+
+        // Set(R, "lastIndex", value, true). lastIndex is a nonconfigurable
+        // own data property of every RegExp, so only writability can fail.
+        fn fs_regexp_set_last_index(regexp: anyref, value: f64) {
+            let object: Object = regexp as Object;
+            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
+            if !ref_test!(property, null) {
+                if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property 'lastIndex'")));
+                }
+            }
+            set_property_value(regexp, data!("lastIndex"), new_number(value));
+        }
+
+        // RegExpBuiltinExec(R, S), or with `test` set only whether it matched
+        // (true, or JS null). The caller has checked R's [[RegExpMatcher]].
+        fn fs_regexp_builtin_exec(regexp: anyref, text: anyref, test: i32) -> anyref {
             let record: RegExpRecord = fs_regexp_record_of(regexp) as RegExpRecord;
             let length: i32 = fs_regex_string_length(text);
+            let last_index: f64 = ToLength(get_property_value(regexp, data!("lastIndex"))).value;
+            let updates: i32 = (record.bits & 130) != 0;
+            let sticky: i32 = (record.bits & 128) != 0;
+            if updates == 0 { last_index = 0.0; }
             let no_match: i31ref = 2 as i31ref;
-            if start > length { return no_match; }
-            // In Unicode mode a lastIndex inside a surrogate pair denotes
-            // the pair's code point.
+            if last_index > (length as f64) {
+                if updates != 0 { fs_regexp_set_last_index(regexp, 0.0); }
+                return no_match;
+            }
+            let start: i32 = last_index as i32;
             if (record.bits & 96) != 0 && start > 0 && start < length {
                 let trail: i32 = fs_regex_string_code(text, start);
                 let lead: i32 = fs_regex_string_code(text, start - 1);
                 if trail >= 56320 && trail <= 57343 && lead >= 55296 && lead <= 56319 { start = start - 1; }
             }
-            if fs_regex_run(record, text, start, sticky) == 0 { return no_match; }
-            return fs_regex_match_array(record, text);
+            if fs_regex_run(record, text, start, sticky) == 0 {
+                if updates != 0 { fs_regexp_set_last_index(regexp, 0.0); }
+                return no_match;
+            }
+            let result: anyref = new_boolean(1);
+            if test == 0 { result = fs_regex_match_array(record, text); }
+            if updates != 0 { fs_regexp_set_last_index(regexp, fs_regex_capture(1) as f64); }
+            return result;
         }
-
-        fn fs_regexp_last_end() -> i32 { return fs_regex_capture(1); }
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
             let i: i32 = checked;

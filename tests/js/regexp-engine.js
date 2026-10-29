@@ -76,6 +76,8 @@ for (var c = 0; c < cases.length; c++) {
   var subject = JSON.parse('"' + k[2] + '"');
   var fast = new RegExp(k[0], k[1]);
   check(subject.replace(fast, k[3]) === subject.replace(slow(k[0], k[1]), k[3]) && fast.lastIndex === 0, 'native replace ' + c);
+  var record = function () { return JSON.stringify(Array.prototype.slice.call(arguments)) + ';'; };
+  check(subject.replace(new RegExp(k[0], k[1]), record) === subject.replace(slow(k[0], k[1]), record), 'native function replace ' + c);
   check(JSON.stringify(subject.match(new RegExp(k[0], k[1]))) === JSON.stringify(subject.match(slow(k[0], k[1]))), 'native match ' + c);
   check(JSON.stringify(subject.split(new RegExp(k[0], k[1]))) === JSON.stringify(subject.split(slow(k[0], k[1]))), 'native split ' + c);
   check(JSON.stringify(subject.split(new RegExp(k[0], k[1]), 2)) === JSON.stringify(subject.split(slow(k[0], k[1]), 2)), 'native split limit ' + c);

@@ -391,14 +391,14 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_replace_global",
         ),
         (
+            "regexp_collect_global",
+            vec![T::Anyref, T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_collect_global",
+        ),
+        (
             "regexp_match_global",
             vec![T::Anyref, T::Anyref, T::I32],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_match_global",
-        ),
-        (
-            "regexp_test_at",
-            vec![T::Anyref, T::Anyref, T::I32, T::I32],
-            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_test_at call $new_boolean",
         ),
         (
             "regexp_split",
@@ -441,14 +441,9 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 call $fs_regexp_record_of ref.cast (ref $RegExpRecord) struct.get $RegExpRecord $bits f64.convert_i32_s call $new_number",
         ),
         (
-            "regexp_match_at",
-            vec![T::Anyref, T::Anyref, T::I32, T::I32],
-            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_regexp_match_at",
-        ),
-        (
-            "regexp_last_end",
-            vec![],
-            "call $fs_regexp_last_end f64.convert_i32_s call $new_number",
+            "regexp_builtin_exec",
+            vec![T::Anyref, T::Anyref, T::I32],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_regexp_builtin_exec",
         ),
         (
             "async_stack_move",

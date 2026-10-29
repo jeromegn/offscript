@@ -16,14 +16,12 @@ var RegExp = (function (es, ObjectIntrinsic, TypeErrorIntrinsic, SymbolIntrinsic
   var originalSource = es.regexp_source;
   var originalFlags = es.regexp_flags;
   var flagBits = es.regexp_flag_bits;
-  var matchAt = es.regexp_match_at;
-  var lastEnd = es.regexp_last_end;
   var register = es.regexp_register;
   var execIsBuiltin = es.regexp_exec_is_builtin;
   var nativeSplit = es.regexp_split;
   var nativeReplaceGlobal = es.regexp_replace_global;
   var nativeMatchGlobal = es.regexp_match_global;
-  var testAt = es.regexp_test_at;
+  var collectGlobal = es.regexp_collect_global;
   var arrayJoin = Array.prototype.join;
   // CreateDataProperty: never an inherited indexed setter.
   var defineIndex = es.define_array_data_property;
@@ -123,39 +121,13 @@ var RegExp = (function (es, ObjectIntrinsic, TypeErrorIntrinsic, SymbolIntrinsic
     return hasSlot(value);
   }
 
-  // RegExpBuiltinExec
+  // RegExpBuiltinExec, and whether it would return non-null.
+  var nativeExec = es.regexp_builtin_exec;
   function builtinExec(regexp, string) {
-    var lastIndex = toLength(regexp.lastIndex);
-    var bits = flagBits(regexp);
-    var global = (bits & 2) !== 0;
-    var sticky = (bits & 128) !== 0;
-    if (!global && !sticky) lastIndex = 0;
-    if (lastIndex > string.length) {
-      if (global || sticky) regexp.lastIndex = 0;
-      return null;
-    }
-    var result = matchAt(regexp, string, lastIndex, sticky);
-    if (result === null) {
-      if (global || sticky) regexp.lastIndex = 0;
-      return null;
-    }
-    if (global || sticky) regexp.lastIndex = lastEnd();
-    return result;
+    return nativeExec(regexp, string, 0);
   }
-
-  // RegExpBuiltinExec(R, S) !== null, without the match array.
   function builtinTest(regexp, string) {
-    var lastIndex = toLength(regexp.lastIndex);
-    var bits = flagBits(regexp);
-    var global = (bits & 2) !== 0;
-    var sticky = (bits & 128) !== 0;
-    if (!global && !sticky) lastIndex = 0;
-    if (lastIndex > string.length || !testAt(regexp, string, lastIndex, sticky)) {
-      if (global || sticky) regexp.lastIndex = 0;
-      return false;
-    }
-    if (global || sticky) regexp.lastIndex = lastEnd();
-    return true;
+    return nativeExec(regexp, string, 1) === true;
   }
 
   // RegExpExec
@@ -341,26 +313,37 @@ var RegExp = (function (es, ObjectIntrinsic, TypeErrorIntrinsic, SymbolIntrinsic
       var flags = toString(rx.flags);
       var global = callFunction(stringIndexOf, flags, 'g') >= 0;
       var fullUnicode = false;
+      var results = null;
       if (global) {
         fullUnicode = callFunction(stringIndexOf, flags, 'u') >= 0 || callFunction(stringIndexOf, flags, 'v') >= 0;
         rx.lastIndex = 0;
-        if (!functionalReplace && execIsBuiltin(rx) && (flagBits(rx) & 2) !== 0) {
-          var replaced = nativeReplaceGlobal(rx, s, replaceValue, fullUnicode);
+        if (execIsBuiltin(rx) && (flagBits(rx) & 2) !== 0) {
+          if (!functionalReplace) {
+            var replaced = nativeReplaceGlobal(rx, s, replaceValue, fullUnicode);
+            rx.lastIndex = 0;
+            return replaced;
+          }
+          // The replacement function runs only after every match is found.
+          results = collectGlobal(rx, s, fullUnicode);
           rx.lastIndex = 0;
-          return replaced;
         }
       }
-      var results = [];
       var count = 0;
-      for (;;) {
-        var result = regExpExec(rx, s);
-        if (result === null) break;
-        defineIndex(results, count++, result);
-        if (!global) break;
-        var matchStr = toString(result[0]);
-        if (matchStr === '') {
-          var thisIndex = toLength(rx.lastIndex);
-          rx.lastIndex = advanceStringIndex(s, thisIndex, fullUnicode);
+      var result;
+      if (results !== null) {
+        count = results.length;
+      } else {
+        results = [];
+        for (;;) {
+          result = regExpExec(rx, s);
+          if (result === null) break;
+          defineIndex(results, count++, result);
+          if (!global) break;
+          var matchStr = toString(result[0]);
+          if (matchStr === '') {
+            var thisIndex = toLength(rx.lastIndex);
+            rx.lastIndex = advanceStringIndex(s, thisIndex, fullUnicode);
+          }
         }
       }
       // Pieces are joined once: repeated concatenation would copy the
@@ -386,7 +369,9 @@ var RegExp = (function (es, ObjectIntrinsic, TypeErrorIntrinsic, SymbolIntrinsic
         }
         var namedCaptures = result.groups;
         var replacement;
-        if (functionalReplace) {
+        if (functionalReplace && captures.length === 0 && namedCaptures === undefined) {
+          replacement = toString(callFunction(replaceValue, undefined, matched, position, s));
+        } else if (functionalReplace) {
           var replacerArgs = [matched];
           for (var c = 0; c < captures.length; c++) defineIndex(replacerArgs, c + 1, captures[c]);
           defineIndex(replacerArgs, captures.length + 1, position);
