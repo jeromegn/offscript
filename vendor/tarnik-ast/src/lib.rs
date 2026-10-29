@@ -1247,6 +1247,9 @@ pub struct WatModule {
     pub imports: Vec<(String, String, WasmType)>,
     functions: SlotMap<FunctionKey, WatFunction>,
     function_keys: Vec<FunctionKey>,
+    /// Name (without `$`) to key. Functions are renamed only before insertion
+    /// or by `WatFunction::replace` with a function of the same name.
+    function_names: HashMap<String, FunctionKey>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
@@ -1272,6 +1275,7 @@ impl WatModule {
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
             function_keys: Default::default(),
+            function_names: HashMap::new(),
         }
     }
 
@@ -1280,8 +1284,10 @@ impl WatModule {
     }
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
+        let name = function.name.clone();
         let key = self.functions.insert(function);
         self.function_keys.push(key);
+        self.function_names.entry(name).or_insert(key);
         key
     }
 
@@ -1304,43 +1310,32 @@ impl WatModule {
         }
     }
 
-    pub fn get_function_key(&self, name: &str) -> Option<FunctionKey> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
+    /// Look up a function by name with or without `$`.
+    fn get_function_key_any(&self, name: &str) -> Option<FunctionKey> {
+        let name = name.strip_prefix('$').unwrap_or(name);
+        if let Some(key) = self.function_names.get(name) {
+            if self.functions.get(*key).is_some_and(|f| f.name == name) {
+                return Some(*key);
+            }
+        }
+        // Absent, or renamed in place: keep the original scan's answer.
+        self.function_keys
+            .iter()
+            .copied()
+            .find(|k| self.functions.get(*k).is_some_and(|f| f.name == name))
+    }
 
-        self.function_keys().into_iter().find(|k| {
-            self.functions
-                .get(*k)
-                .map(|f| format!("${}", f.name) == name)
-                .unwrap_or(false)
-        })
+    pub fn get_function_key(&self, name: &str) -> Option<FunctionKey> {
+        self.get_function_key_any(name)
     }
 
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
-
-        self.functions()
-            .into_iter()
-            .find(|f| format!("${}", f.name) == name)
+        self.get_function_key_any(name).map(|key| &self.functions[key])
     }
 
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
-
-        self.functions_mut()
-            .into_iter()
-            .find(|f| format!("${}", f.name) == name)
+        let key = self.get_function_key_any(name)?;
+        self.functions.get_mut(key)
     }
 
     pub fn add_type(&mut self, name: impl Into<String>, ty: WasmType) {

@@ -325,11 +325,7 @@ impl<'a> InstructionsCursor<'a> {
             | WatInstruction::I32Xor
             | WatInstruction::I64Xor => (2, 1),
             WatInstruction::Call(name) => {
-                if let Some(func) = self
-                    .module
-                    .functions()
-                    .iter()
-                    .find(|f| &format!("${}", f.name) == name)
+                if let Some(func) = self.module.get_function(name)
                 {
                     (
                         func.params.len(),
@@ -355,11 +351,7 @@ impl<'a> InstructionsCursor<'a> {
                 }
             }
             WatInstruction::CallRef(name) => {
-                if let Some(func) = self
-                    .module
-                    .functions()
-                    .iter()
-                    .find(|f| &format!("${}", f.name) == name)
+                if let Some(func) = self.module.get_function(name)
                 {
                     (
                         func.params.len(),
@@ -506,11 +498,7 @@ impl<'a> InstructionsCursor<'a> {
             // TODO: this will break if we allow more than one return types
             WatInstruction::Return => (1, 0),
             WatInstruction::ReturnCall(name) => {
-                if let Some(func) = self
-                    .module
-                    .functions()
-                    .iter()
-                    .find(|f| &format!("${}", f.name) == name)
+                if let Some(func) = self.module.get_function(name)
                 {
                     (
                         func.params.len(),
@@ -973,11 +961,7 @@ impl<'a> InstructionsCursor<'a> {
     ) -> Option<Vec<WatInstruction>> {
         match self.current_instruction() {
             Some(WatInstruction::Call(name)) => {
-                if let Some(func) = self
-                    .module
-                    .functions()
-                    .iter()
-                    .find(|f| format!("${}", f.name) == name)
+                if let Some(func) = self.module.get_function(&name)
                 {
                     let param_count = func.params.len();
                     let mut old_instructions = Vec::new();
