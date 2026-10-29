@@ -160,16 +160,130 @@ var __fsAGThrow = function (exception) {
   return promise;
 };
 
+// %AsyncFromSyncIteratorPrototype% (27.1.6). Its objects are created only by
+// GetIterator(obj, async) for for-await-of and yield*, and are never exposed
+// to scripts; _i is the sync iterator and _n its next method.
+function __fsAFSIsObject(value) {
+  return value !== null && (typeof value === 'object' || typeof value === 'function');
+}
+
+// IteratorClose(syncIteratorRecord, throw completion): the throw wins over
+// any error from closing.
+function __fsAFSCloseQuietly(iterator) {
+  try {
+    var method = iterator.return;
+    if (method !== undefined && method !== null) __es.call0(method, iterator);
+  } catch (ignored) {}
+}
+
+// AsyncFromSyncIteratorContinuation.
+function __fsAFSContinue(result, promise, iterator, closeOnRejection) {
+  var done, value, wrapper;
+  try {
+    done = !!result.done;
+    value = result.value;
+  } catch (error) { __fsSettle(promise, 2, error); return promise; }
+  try {
+    wrapper = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, value);
+  } catch (error) {
+    if (!done && closeOnRejection) __fsAFSCloseQuietly(iterator);
+    __fsSettle(promise, 2, error);
+    return promise;
+  }
+  var unwrap = function (v) { return {value: v, done: done}; };
+  var close = done || !closeOnRejection ? undefined : function (error) {
+    __fsAFSCloseQuietly(iterator);
+    throw error;
+  };
+  __fsAFSThen(wrapper, unwrap, close, promise);
+  return promise;
+}
+
+// PerformPromiseThen(promise, onFulfilled, onRejected, capability) for an
+// intrinsic capability, without consulting the promise species.
+function __fsAFSThen(promise, onFulfilled, onRejected, child) {
+  var reaction = [onFulfilled, onRejected, child, __fsOwner];
+  if (promise._state) __fsReaction(promise, reaction);
+  else {
+    if (!promise._reactions) promise._reactions = [];
+    __es.define_array_data_property(promise._reactions, promise._reactions.length, reaction);
+  }
+}
+
+function __fsAFSReject(promise, message) {
+  __fsSettle(promise, 2, new __fsAGTypeError(message));
+  return promise;
+}
+
+var __fsAFSNext = function next(value) {
+  var promise = __fsNewPromise(), iterator = this._i, result;
+  try {
+    result = arguments.length > 0 ? __es.call1(this._n, iterator, value) : __es.call0(this._n, iterator);
+  } catch (error) { __fsSettle(promise, 2, error); return promise; }
+  if (!__fsAFSIsObject(result)) return __fsAFSReject(promise, 'Iterator result is not an object');
+  return __fsAFSContinue(result, promise, iterator, true);
+};
+
+var __fsAFSReturn = function (value) {
+  var promise = __fsNewPromise(), iterator = this._i, result;
+  try {
+    var method = iterator.return;
+    if (method === undefined || method === null) {
+      __fsAdopt(promise, {value: value, done: true});
+      return promise;
+    }
+    result = arguments.length > 0 ? __es.call1(method, iterator, value) : __es.call0(method, iterator);
+  } catch (error) { __fsSettle(promise, 2, error); return promise; }
+  if (!__fsAFSIsObject(result)) return __fsAFSReject(promise, 'Iterator result is not an object');
+  return __fsAFSContinue(result, promise, iterator, false);
+};
+
+var __fsAFSThrow = function (value) {
+  var promise = __fsNewPromise(), iterator = this._i, result;
+  try {
+    var method = iterator.throw;
+    if (method === undefined || method === null) {
+      // Close the iterator with a normal completion, then report the
+      // protocol violation.
+      var close = iterator.return;
+      if (close !== undefined && close !== null) {
+        var closed = __es.call0(close, iterator);
+        if (!__fsAFSIsObject(closed)) throw new __fsAGTypeError('Iterator result is not an object');
+      }
+      return __fsAFSReject(promise, 'The iterator does not provide a throw method');
+    }
+    result = arguments.length > 0 ? __es.call1(method, iterator, value) : __es.call0(method, iterator);
+  } catch (error) { __fsSettle(promise, 2, error); return promise; }
+  if (!__fsAFSIsObject(result)) return __fsAFSReject(promise, 'Iterator result is not an object');
+  return __fsAFSContinue(result, promise, iterator, true);
+};
+
+var __fsAFSPrototype;
+
+// CreateAsyncFromSyncIterator, after GetIterator obtained the sync iterator.
+function __fsCreateAsyncFromSyncIterator(iterator) {
+  var wrapper = __fsAFSObjectCreate(__fsAFSPrototype);
+  wrapper._i = iterator;
+  wrapper._n = iterator.next;
+  return wrapper;
+}
+
+var __fsAFSObjectCreate = Object.create;
+
 (function () {
   var defineProperty = Object.defineProperty;
   var prototype = Object.getPrototypeOf(async function* () {}).prototype;
-  function method(name, fn) {
+  function method(target, name, fn) {
     __es.promise_static_builtin(fn);
     defineProperty(fn, 'length', {value: 1, configurable: true});
     defineProperty(fn, 'name', {value: name, configurable: true});
-    defineProperty(prototype, name, {value: fn, writable: true, configurable: true});
+    defineProperty(target, name, {value: fn, writable: true, configurable: true});
   }
-  method('next', __fsAGNext);
-  method('return', __fsAGReturn);
-  method('throw', __fsAGThrow);
+  method(prototype, 'next', __fsAGNext);
+  method(prototype, 'return', __fsAGReturn);
+  method(prototype, 'throw', __fsAGThrow);
+  __fsAFSPrototype = __fsAFSObjectCreate(Object.getPrototypeOf(prototype));
+  method(__fsAFSPrototype, 'next', __fsAFSNext);
+  method(__fsAFSPrototype, 'return', __fsAFSReturn);
+  method(__fsAFSPrototype, 'throw', __fsAFSThrow);
 })();

@@ -41,10 +41,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         !translator.has_async_yield_delegation,
         "async generator yield* is not supported by the shared promise runtime"
     );
-    anyhow::ensure!(
-        !translator.has_async_iteration,
-        "for-await-of is not supported by the shared promise runtime"
-    );
     // The async generator driver is compiled only into scripts that use
     // async iteration (see uses_async_iteration), and so are its helpers.
     let async_iteration =

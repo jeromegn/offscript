@@ -6076,6 +6076,61 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // GetIterator(obj, async). A sync iterator is wrapped by the guest
+        // %AsyncFromSyncIteratorPrototype% helper, which exists whenever a
+        // script uses async iteration.
+        fn fs_get_async_iterator(target: anyref) -> anyref {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not async iterable")));
+            }
+            let method: anyref = get_property_value_sym(target, symbol_async_iterator as Symbol);
+            if is_null_or_undefined(method) {
+                let sync_iterator: anyref = get_iterator(target);
+                let wrap: Function = get_variable(global_scope as Scope, data!("__fsCreateAsyncFromSyncIterator")) as Function;
+                return call_function(wrap, null, create_arguments_1(sync_iterator), null);
+            }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async iterator method is not callable")));
+            }
+            let iterator: anyref = call_function(method, target, create_arguments_0(), null);
+            if !is_object(iterator) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async iterator is not an object")));
+            }
+            return iterator;
+        }
+
+        // Async iteration awaits a protocol method's result before checking
+        // that it is an object.
+        fn fs_async_iterator_call(iterator: anyref, method: anyref, arguments: JSArgs) -> anyref {
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
+            }
+            return call_function(method, iterator, arguments, null);
+        }
+
+        fn fs_async_iterator_result(result: anyref) -> anyref {
+            if !is_object(result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+            }
+            return result;
+        }
+
+        // AsyncIteratorClose before its Await: the result of calling return,
+        // or the internal hole marker when there is no return method.
+        fn fs_async_iterator_return(iterator: anyref) -> anyref {
+            let method: anyref = get_property_value(iterator, data!("return"));
+            if is_null_or_undefined(method) { let absent: i31ref = 3 as i31ref; return absent; }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return is not callable")));
+            }
+            return call_function(method, iterator, create_arguments_0(), null);
+        }
+
+        fn fs_async_iterator_has_result(value: anyref) -> i32 {
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 != 3; }
+            return 1;
+        }
+
         fn fs_yield_star_missing_throw() {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator does not provide a throw method")));
         }

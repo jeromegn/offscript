@@ -1,0 +1,44 @@
+sync 1
+sync 2
+sync 3
+A next 0
+async x
+A next 0
+async y
+A next 0
+B next 0
+B body 1
+B next 0
+B return 0
+C next 0
+C return 0
+C next 0
+C body 1
+C next 0
+C body 2
+C next 0
+D next 0
+D return 0
+D caught body failed
+E next 0
+E return 0
+E caught E return failed
+F next 0
+F return 0
+F caught true
+G next 0
+G body 1
+G next 0
+G caught G next failed
+H caught rejected item
+target assigned
+pattern 12
+consumed
+R next 0
+relay {"value":"p!","done":false}
+relay finally p
+R next 0
+relay {"value":"q!","done":false}
+relay finally q
+R return 0
+relay {"value":"stopped","done":true}
