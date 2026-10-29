@@ -1100,6 +1100,16 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            // Object.prototype.__proto__ is a non-enumerable configurable
+            // accessor (ECMAScript B.2.2.1). Literal `__proto__: value` is
+            // compiled separately and does not reach this property.
+            let proto_getter: Function = fs_named_builtin(new_function(global_scope as Scope, Object_prototype_get_proto, null), data!("get __proto__"), 0);
+            let proto_setter: Function = fs_named_builtin(new_function(global_scope as Scope, Object_prototype_set_proto, null), data!("set __proto__"), 1);
+            set_property(object, data!("__proto__"), Property {
+                value: AccessorMethod { get: proto_getter, set: proto_setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             object.own_prototype = null;
             return object;
         }
@@ -1270,11 +1280,15 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_hasOwn, null), data!("hasOwn"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
-            set_property(constructor, data!("create"),
-                create_property_function(global_scope as Scope, Object_create, null));
+            set_property(constructor, data!("create"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_create, null), data!("create"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(constructor, data!("getPrototypeOf"),
-                create_property_function(global_scope as Scope, Object_getPrototypeOf, null));
+            set_property(constructor, data!("getPrototypeOf"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getPrototypeOf, null), data!("getPrototypeOf"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(constructor, data!("preventExtensions"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_preventExtensions, null), data!("preventExtensions"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -1304,11 +1318,15 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(constructor, data!("defineProperty"),
-                create_property_function(global_scope as Scope, Object_defineProperty, null));
+            set_property(constructor, data!("defineProperty"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineProperty, null), data!("defineProperty"), 3),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(constructor, data!("defineProperties"),
-                create_property_function(global_scope as Scope, Object_defineProperties, null));
+            set_property(constructor, data!("defineProperties"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_defineProperties, null), data!("defineProperties"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("getOwnPropertyNames"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyNames, null), data!("getOwnPropertyNames"), 1),
@@ -1323,8 +1341,10 @@ pub fn generate_module() -> WatModule {
                     key: 0
                 });
 
-            set_property(constructor, data!("keys"),
-                create_property_function(global_scope as Scope, Object_keys, null));
+            set_property(constructor, data!("keys"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_keys, null), data!("keys"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("values"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_values, null), data!("values"), 1),
@@ -1349,8 +1369,10 @@ pub fn generate_module() -> WatModule {
                 key: 0
             });
 
-            set_property(constructor, data!("getOwnPropertyDescriptor"),
-                create_property_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null));
+            set_property(constructor, data!("getOwnPropertyDescriptor"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("getOwnPropertyDescriptors"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Object_getOwnPropertyDescriptors, null), data!("getOwnPropertyDescriptors"), 1),
@@ -1535,6 +1557,33 @@ pub fn generate_module() -> WatModule {
                 }
                 index += 1;
             }
+        }
+
+        // Object.prototype.__proto__ getter: O = ToObject(this), then
+        // O.[[GetPrototypeOf]](), with the internal null reference exposed as null.
+        fn Object_prototype_get_proto(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            let prototype: anyref = get_own_prototype(target);
+            if ref_test!(prototype, null) { let null_value: i31ref = 2 as i31ref; return null_value; }
+            return prototype;
+        }
+
+        // Object.prototype.__proto__ setter: RequireObjectCoercible(this), then
+        // non-object, non-null arguments and primitive receivers are ignored.
+        // A failed [[SetPrototypeOf]] throws a TypeError. Returns undefined.
+        fn Object_prototype_set_proto(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.prototype.__proto__ setter called on null or undefined")));
+            }
+            let prototype: anyref = first_argument_or_null(arguments);
+            if !is_null(prototype) && !is_object(prototype) { return null; }
+            if !is_object(this) { return null; }
+            if !fs_set_prototype_checked(this, prototype) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set prototype")));
+            }
+            return null;
         }
 
         fn Object_getPrototypeOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2002,6 +2051,23 @@ pub fn generate_module() -> WatModule {
             return new_boolean(0);
         }
 
+        // IsArray for Object.prototype.toString: a proxy is looked through to
+        // its target (a revoked proxy throws), and the intrinsic Array.prototype
+        // is an array. Array.isArray keeps its own copy of this walk.
+        fn fs_is_array_for_tag(value: anyref) -> i32 {
+            let proxy_value: anyref = value;
+            while !ref_test!(fs_proxy_record(proxy_value), null) {
+                let record: ProxyRecord = fs_proxy_record(proxy_value) as ProxyRecord;
+                fs_proxy_require_active(record);
+                proxy_value = record.target;
+            }
+            if ref_test!(proxy_value, Array) { return 1; }
+            if ref_test!(proxy_value, Object) && !ref_test!(global_array_prototype, null) {
+                if (proxy_value as Object) == (global_array_prototype as Object) { return 1; }
+            }
+            return 0;
+        }
+
         fn Object_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if ref_test!(this, null) { return new_static_string(data!("[object Undefined]"), 18); }
@@ -2009,7 +2075,7 @@ pub fn generate_module() -> WatModule {
                 if this as i31ref as i32 == 2 { return new_static_string(data!("[object Null]"), 13); }
             }
             let builtin: anyref = new_static_string(data!("Object"), 6);
-            if ref_test!(this, Array) { builtin = new_static_string(data!("Array"), 5); }
+            if fs_is_array_for_tag(this) != 0 { builtin = new_static_string(data!("Array"), 5); }
             else if ref_test!(this, Function) { builtin = new_static_string(data!("Function"), 8); }
             else if ref_test!(this, ArgumentsObject) { builtin = new_static_string(data!("Arguments"), 9); }
             else if ref_test!(this, Number) { builtin = new_static_string(data!("Number"), 6); }
@@ -3852,7 +3918,11 @@ pub fn generate_module() -> WatModule {
 
             let properties: anyref = second_argument_or_null(arguments);
 
-            Object_defineProperties(scope, null, create_arguments_2(object, properties), null);
+            // Only an undefined properties argument skips the definitions; null
+            // and other values reach ToObject inside defineProperties.
+            if !ref_test!(properties, null) {
+                Object_defineProperties(scope, null, create_arguments_2(object, properties), null);
+            }
 
             return object;
         }
@@ -4464,6 +4534,65 @@ pub fn generate_module() -> WatModule {
             return FSSavedDescriptor { flags: flags, value: value, getter: getter, setter: setter };
         }
 
+        // A property source whose own keys can all be read from its PropertyMap
+        // string entries: an ordinary object, not a proxy, String wrapper or
+        // typed array, with no symbol keys (the map walk does not visit them).
+        fn fs_defineproperties_is_plain_source(source: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(source), null) { return 0; }
+            if !ref_test!(source, Object) { return 0; }
+            if fs_is_uint8array(source) { return 0; }
+            let inner: anyref = (source as Object).value;
+            if ref_test!(inner, String) || ref_test!(inner, StaticString) { return 0; }
+            let map: Nullable<PropertyMap> = fs_existing_propertymap(source);
+            if ref_test!(map, null) { return 1; }
+            let properties: PropertyMap = map as PropertyMap;
+            if ref_test!(properties.interner, null) { return 1; }
+            return ((properties.interner as Interner).sym_size == 0) as i32;
+        }
+
+        // Object.defineProperties over [[OwnPropertyKeys]] for sources that the
+        // map walk cannot see. Each own key gets [[GetOwnProperty]] to decide
+        // enumerability, then Get and ToPropertyDescriptor. Every descriptor is
+        // converted before the first definition is applied.
+        fn fs_define_properties_from_keys(object: anyref, source: anyref) {
+            let key_list: Array = Reflect_ownKeys(global_scope as Scope, null, create_arguments_1(source), null) as Array;
+            let count: i32 = key_list.length;
+            let key_values: AnyrefArray = key_list.array;
+            let keys: AnyrefArray = [null; count];
+            let descriptors: AnyrefArray = [null; count];
+            let staged: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                let key: anyref = key_values[i];
+                let current: anyref = fs_get_own_property_descriptor(source, key);
+                let enumerable: i32 = 0;
+                if !is_null_or_undefined(current) {
+                    if is_true(ToBoolean(get_property_value(current, data!("enumerable")))) { enumerable = 1; }
+                }
+                if enumerable != 0 {
+                    let value: anyref = fs_reflect_get(source, key, source);
+                    keys[staged] = key;
+                    descriptors[staged] = fs_snapshot_property_descriptor(value);
+                    staged += 1;
+                }
+                i += 1;
+            }
+            i = 0;
+            while i < staged {
+                let descriptor: FSSavedDescriptor = descriptors[i] as FSSavedDescriptor;
+                let flags: i32 = descriptor.flags;
+                if !fs_apply_property_descriptor(
+                    object, keys[i],
+                    flags & 1 != 0, flags & 2 != 0,
+                    flags & 4 != 0, flags & 8 != 0,
+                    flags & 16 != 0, descriptor.value,
+                    flags & 32 != 0, flags & 64 != 0,
+                    flags & 128 != 0, descriptor.getter,
+                    flags & 256 != 0, descriptor.setter) { fs_invalid_descriptor(); }
+                i += 1;
+            }
+        }
+
         fn Object_defineProperties(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let object: anyref = first_argument_or_null(arguments);
             let properties: anyref = second_argument_or_null(arguments);
@@ -4472,7 +4601,14 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.defineProperties called on non-object")));
             }
 
-            let property_map_maybe: Nullable<PropertyMap> = get_propertymap(properties);
+            // ToObject throws for null and undefined before any key is read.
+            let source: anyref = ToObject(properties);
+            if fs_defineproperties_is_plain_source(source) == 0 {
+                fs_define_properties_from_keys(object, source);
+                return object;
+            }
+
+            let property_map_maybe: Nullable<PropertyMap> = get_propertymap(source);
 
             if ref_test!(property_map_maybe, null) {
                 return object;
@@ -5179,24 +5315,15 @@ pub fn generate_module() -> WatModule {
             while i < keys.length {
                 let descriptor: anyref = fs_proxy_get_own_property_descriptor(proxy, values[i]);
                 if !is_null_or_undefined(descriptor) {
+                    // SetIntegrityLevel defines only [[Configurable]] false, and
+                    // [[Writable]] false for a data property when frozen. The
+                    // trap therefore sees no value, get or set field.
+                    let mut accessor: i32 = 0;
+                    if fs_has_named_property(descriptor, data!("get")) { accessor = 1; }
+                    if fs_has_named_property(descriptor, data!("set")) { accessor = 1; }
                     let mut saved_flags: i32 = 4;
-                    let mut saved_value: anyref = null;
-                    let mut saved_getter: anyref = null;
-                    let mut saved_setter: anyref = null;
-                    if fs_has_named_property(descriptor, data!("value")) {
-                        saved_flags = saved_flags | 16;
-                        saved_value = get_property_value(descriptor, data!("value"));
-                        if frozen { saved_flags = saved_flags | 32; }
-                    }
-                    if fs_has_named_property(descriptor, data!("get")) {
-                        saved_flags = saved_flags | 128;
-                        saved_getter = get_property_value(descriptor, data!("get"));
-                    }
-                    if fs_has_named_property(descriptor, data!("set")) {
-                        saved_flags = saved_flags | 256;
-                        saved_setter = get_property_value(descriptor, data!("set"));
-                    }
-                    let saved: FSSavedDescriptor = FSSavedDescriptor { flags: saved_flags, value: saved_value, getter: saved_getter, setter: saved_setter };
+                    if accessor == 0 && frozen { saved_flags = saved_flags | 32; }
+                    let saved: FSSavedDescriptor = FSSavedDescriptor { flags: saved_flags, value: null, getter: null, setter: null };
                     if !fs_proxy_define_property(proxy, values[i], saved) {
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot change property integrity")));
                     }
@@ -16700,11 +16827,21 @@ pub fn generate_module() -> WatModule {
                     if (count as i64) + (extra as i64) + (len!(remainder) as i64) > (2147483647 as i64) {
                         throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many property keys")));
                     }
+                    // OrdinaryOwnPropertyKeys lists every integer key (the string's
+                    // indices, then other index-like keys ascending) before any
+                    // string key. The wrapper's length was created before the
+                    // remaining ordinary keys, so it follows the index keys.
+                    let index_end: i32 = 0;
+                    while index_end < len!(remainder) {
+                        if fs_array_index_key(remainder[index_end] as String) < (0 as i64) { break; }
+                        index_end += 1;
+                    }
                     let names: StringArray = [null; count + extra + len!(remainder)];
                     let i: i32 = 0;
                     while i < count { names[i] = ToString(new_number(i as f64)); i += 1; }
-                    if extra != 0 { names[count] = offset_to_string(data!("length")); }
                     let j: i32 = 0;
+                    while j < index_end { names[count + j] = remainder[j]; j += 1; }
+                    if extra != 0 { names[count + index_end] = offset_to_string(data!("length")); }
                     while j < len!(remainder) { names[count + extra + j] = remainder[j]; j += 1; }
                     return names;
                 }
@@ -21996,7 +22133,11 @@ pub fn generate_module() -> WatModule {
             global_generator_constructor = generator_constructor;
             let async_generator_constructor: Function = new_function(global_scope as Scope, AsyncGenerator_constructor, null);
             global_async_generator_constructor = async_generator_constructor;
-            let object_constructor: Function = new_function(global_scope as Scope, Object_constructor, null);
+            // Object is a constructor, so clear the non-constructible bit that
+            // fs_named_builtin sets; its length and name are materialized in
+            // specification order before prototype.
+            let object_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Object_constructor, null), data!("Object"), 1);
+            object_constructor.builtin = object_constructor.builtin & -3;
             let proxy_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Proxy_call, null), data!("Proxy"), 2);
             proxy_constructor.builtin = proxy_constructor.builtin & -3;
             proxy_constructor.builtin = proxy_constructor.builtin | 8;
