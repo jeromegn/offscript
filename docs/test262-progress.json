@@ -23165,7 +23165,7 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 30,
-    "introducing_commit": null,
+    "introducing_commit": "1b2228df5af71b781735097710b3f148736f4431",
     "source_commit": "a9127d2547de40baec6539c3e915b806bfd190e1"
   },
   {
@@ -23198,7 +23198,7 @@
       "unsupported-compiler": 18
     },
     "files_all_variants_pass": 67,
-    "introducing_commit": null,
+    "introducing_commit": "1b2228df5af71b781735097710b3f148736f4431",
     "source_commit": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4"
   },
   {
@@ -23227,7 +23227,7 @@
       "pass": 6
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
+    "introducing_commit": "1b2228df5af71b781735097710b3f148736f4431",
     "source_commit": "a9127d2547de40baec6539c3e915b806bfd190e1"
   },
   {
@@ -23256,7 +23256,7 @@
       "pass": 6
     },
     "files_all_variants_pass": 8,
-    "introducing_commit": null,
+    "introducing_commit": "1b2228df5af71b781735097710b3f148736f4431",
     "source_commit": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4"
   },
   {
@@ -23295,7 +23295,40 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 239,
-    "introducing_commit": null,
+    "introducing_commit": "1b2228df5af71b781735097710b3f148736f4431",
     "source_commit": "d02ec857daa31e110aee8fc86d6cf4ebe50375f4"
+  },
+  {
+    "id": "7c7e451ac6b4a5b2521ff22529cc6272a5a778baee92283f7d9b8e1a5fe31fbe",
+    "label": "Synchronous using in for-of",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T00:05:47.754170+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "ce7c7f64fd5b459a38c09308e045a5bd6792955f55e2f0089eea91edabda290a",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-using-forof-directory-candidate",
+    "binary_sha256": "4c93b4270b22197581de1a91e06f3f6378f4af437df82035ec021979e0167545",
+    "result_integrity": "sha256",
+    "files": 80,
+    "variants": 154,
+    "statuses": {
+      "unsupported-compiler": 16,
+      "pass": 134,
+      "harness-blocked": 4
+    },
+    "positive": {
+      "harness-blocked": 4,
+      "pass": 77,
+      "unsupported-compiler": 16
+    },
+    "files_all_variants_pass": 68,
+    "introducing_commit": null,
+    "source_commit": null
   }
 ]

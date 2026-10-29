@@ -251,11 +251,16 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
     }
 
     fn visit_for_of_loop(&mut self, loop_node: &'ast ForOfLoop) -> ControlFlow<Self::BreakTy> {
-        if matches!(
-            loop_node.initializer(),
-            boa_ast::statement::iteration::IterableLoopInitializer::Using(_)
-        ) {
-            return ControlFlow::Break(());
+        if let boa_ast::statement::iteration::IterableLoopInitializer::Using(binding) =
+            loop_node.initializer()
+        {
+            // The current lowering gives synchronous `using` a fresh stack
+            // for every synchronous for-of iteration. Async iteration and
+            // malformed, programmatically constructed binding patterns still
+            // need different lowering and must fail before code generation.
+            if loop_node.r#await() || !matches!(binding, boa_ast::declaration::Binding::Identifier(_)) {
+                return ControlFlow::Break(());
+            }
         }
         loop_node.initializer().visit_with(self)?;
         loop_node.iterable().visit_with(self)?;
@@ -652,7 +657,7 @@ impl WasmTranslator {
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
         }
         let resource_stack = if statement_list_has_using(script.statements()) {
-            let stack = self.current_function().add_local("$script_resources", WasmType::ref_null("$Object"));
+            let stack = self.current_function().add_local("$script_resources", WasmType::Anyref);
             self.current_function().add_instructions(vec![
                 W::call("$fs_create_disposable_resources"),
                 W::local_set(&stack),
@@ -681,7 +686,7 @@ impl WasmTranslator {
                             W::local_get(value),
                             W::call("$fs_dispose_resources"),
                         ],
-                        vec![W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack)],
+                        vec![W::ref_null_any(), W::local_set(&resource_stack)],
                     )
                 },
             )
@@ -1753,7 +1758,7 @@ impl WasmTranslator {
 
         let has_using_resources = statement_list_has_using(body.statement_list());
         let resource_stack = if has_using_resources {
-            let stack = self.current_function().add_local("$function_resources", WasmType::ref_null("$Object"));
+            let stack = self.current_function().add_local("$function_resources", WasmType::Anyref);
             self.current_function().add_instructions(vec![
                 W::call("$fs_create_disposable_resources"), W::local_set(&stack),
             ]);
@@ -1794,7 +1799,7 @@ impl WasmTranslator {
                                 W::local_get(value),
                                 W::call("$fs_dispose_resources"),
                             ],
-                            vec![W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack)],
+                            vec![W::ref_null_any(), W::local_set(&resource_stack)],
                         )
                     },
                 );
@@ -5533,9 +5538,13 @@ impl WasmTranslator {
         let lexical = match for_of_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
             IterableLoopInitializer::Const(binding) => Some((binding, VarType::Const)),
-            IterableLoopInitializer::Using(_) => None,
+            IterableLoopInitializer::Using(binding) => Some((binding, VarType::Const)),
             _ => None,
         };
+        let using_resources = matches!(
+            for_of_loop.initializer(),
+            IterableLoopInitializer::Using(_)
+        );
         if let Some((binding, _)) = &lexical {
             self.annex_b_lexical_scopes
                 .push(boa_ast::operations::bound_names(*binding).into_iter().collect());
@@ -5558,6 +5567,10 @@ impl WasmTranslator {
         let next_method = self
             .current_function()
             .add_local("$iterator-next", WasmType::Anyref);
+        let resource_stack = using_resources.then(|| {
+            self.current_function()
+                .add_local("$for_of_resources", WasmType::Anyref)
+        });
 
         let initializer = match for_of_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
@@ -5629,7 +5642,18 @@ impl WasmTranslator {
                     Some(VarType::Const),
                 ),
             },
-            IterableLoopInitializer::Using(_) => {
+            IterableLoopInitializer::Using(Binding::Identifier(identifier)) => {
+                let offset = self.add_identifier(identifier);
+                let Some(resources) = resource_stack.as_deref() else {
+                    unreachable!("using for-of initializer must have an iteration resource stack");
+                };
+                vec![
+                    W::local_get("$scope"), W::i32_const(offset),
+                    W::local_get(resources), W::local_get(&current),
+                    W::call("$fs_declare_using"),
+                ]
+            }
+            IterableLoopInitializer::Using(Binding::Pattern(_)) => {
                 vec![W::call("$fs_unsupported_resource_management")]
             }
             IterableLoopInitializer::Pattern(pattern) => self.translate_pattern(
@@ -5649,13 +5673,21 @@ impl WasmTranslator {
             W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
             W::i32_const(1), W::local_set(&close_needed),
         ];
+        let mut iteration_instructions = Vec::new();
         if lexical.is_some() {
-            block_instructions.extend([
+            iteration_instructions.extend([
                 W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ]);
-            block_instructions.extend(predeclared.clone());
+            iteration_instructions.extend(predeclared.clone());
         }
-        block_instructions.extend(initializer);
+        if let Some(resources) = &resource_stack {
+            iteration_instructions.extend([
+                W::call("$fs_create_disposable_resources"),
+                W::local_set(resources),
+            ]);
+            self.resource_stack_locals.push(resources.clone());
+        }
+        iteration_instructions.extend(initializer);
         self.pending_loop_labels = pending_loop_labels;
         let label_start = self.begin_iteration_body(
             &current_loop_break_name,
@@ -5663,9 +5695,31 @@ impl WasmTranslator {
         );
         let body = self.translate_statement(for_of_loop.body());
         self.end_iteration_body(label_start);
-        block_instructions.push(W::block(
+        iteration_instructions.push(W::block(
             &current_continue_block_name, Signature::default(), body,
         ));
+        if let Some(resources) = &resource_stack {
+            self.resource_stack_locals.pop();
+            iteration_instructions = finally::lower_with_completion_and_value(
+                self.current_function(),
+                iteration_instructions,
+                |function, kind, value| {
+                    finally::lower(
+                        function,
+                        vec![
+                            W::local_get(resources), W::local_get(kind), W::local_get(value),
+                            W::call("$fs_dispose_resources"),
+                        ],
+                        vec![
+                            W::local_get(&outer), W::local_set("$scope"),
+                            W::ref_null_any(),
+                            W::local_set(resources),
+                        ],
+                    )
+                },
+            );
+        }
+        block_instructions.extend(iteration_instructions);
         block_instructions.extend([
             W::i32_const(0), W::local_set(&close_needed),
             W::local_get(&outer), W::local_set("$scope"), W::br(&current_loop_name),
@@ -6570,7 +6624,7 @@ impl WasmTranslator {
         }
         let mut entry = vec![];
         let resource_stack = if has_using_resources {
-            Some(self.current_function().add_local("$block_resources", WasmType::ref_null("$Object")))
+            Some(self.current_function().add_local("$block_resources", WasmType::Anyref))
         } else {
             None
         };
@@ -6634,7 +6688,7 @@ impl WasmTranslator {
                         ],
                         vec![
                             W::local_get(&outer), W::local_set("$scope"),
-                            W::ref_null(WasmType::ref_null("$Object")), W::local_set(&resource_stack),
+                            W::ref_null_any(), W::local_set(&resource_stack),
                         ],
                     )
                 },

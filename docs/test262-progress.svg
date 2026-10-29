@@ -3508,7 +3508,7 @@
 <circle cx="972.5" cy="76598.79248658319" r="5" fill="#34d399"><title>AsyncDisposableStack coalescing integrated sample: 448/559; introducing commit 808fda840b; measured checkpoint</title></circle>
 <text x="972.5" y="76586.79248658319" font-size="13" text-anchor="middle">448</text>
 <text x="972.5" y="76740" font-size="12" text-anchor="middle">AsyncDisposableStack coalescing integrated sample</text>
-<circle cx="1000.0" cy="76597.23613595706" r="5" fill="#34d399"><title>Synchronous using integrated fixed sample: 454/559; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="76597.23613595706" r="5" fill="#34d399"><title>Synchronous using integrated fixed sample: 454/559; introducing commit 1b2228df5a; measured checkpoint</title></circle>
 <text x="1000.0" y="76585.23613595706" font-size="13" text-anchor="middle">454</text>
 <text x="1000.0" y="76740" font-size="12" text-anchor="middle">Synchronous using integrated fixed sample</text>
 <polyline points="120.0,76606.05545617173 147.5,76606.05545617173 175.0,76605.79606440071 202.5,76605.27728085867 230.0,76605.27728085867 257.5,76605.79606440071 285.0,76605.79606440071 312.5,76605.79606440071 340.0,76605.79606440071 367.5,76605.79606440071 395.0,76605.79606440071 422.5,76605.27728085867 450.0,76604.75849731664 477.5,76604.2397137746 505.0,76604.2397137746 532.5,76604.2397137746 560.0,76603.72093023256 587.5,76603.20214669051 615.0,76602.68336314848 642.5,76602.16457960644 670.0,76601.6457960644 697.5,76601.12701252237 725.0,76600.08944543828 752.5,76600.08944543828 780.0,76600.08944543828 807.5,76600.08944543828 835.0,76600.08944543828 862.5,76600.08944543828 890.0,76599.83005366726 917.5,76599.31127012522 945.0,76598.79248658319 972.5,76598.79248658319 1000.0,76597.23613595706" fill="none" stroke="#34d399" stroke-width="2"/>
@@ -3889,21 +3889,24 @@
 <path d="M 90 85930 V 86075 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="86079.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="85934.0" font-size="12" text-anchor="end">154</text>
-<circle cx="120.0" cy="86020.38961038961" r="5" fill="#34d399"><title>Synchronous using directory baseline: 58/154; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="86020.38961038961" r="5" fill="#34d399"><title>Synchronous using directory baseline: 58/154; introducing commit 1b2228df5a; measured checkpoint</title></circle>
 <text x="120.0" y="86008.38961038961" font-size="13" text-anchor="middle">58</text>
 <text x="120.0" y="86100" font-size="12" text-anchor="middle">Synchronous using directory baseline</text>
-<circle cx="1000.0" cy="85950.71428571429" r="5" fill="#34d399"><title>Synchronous using directory candidate: 132/154; introducing commit working tr; measured checkpoint</title></circle>
-<text x="1000.0" y="85938.71428571429" font-size="13" text-anchor="middle">132</text>
-<text x="1000.0" y="86100" font-size="12" text-anchor="middle">Synchronous using directory candidate</text>
-<polyline points="120.0,86020.38961038961 1000.0,85950.71428571429" fill="none" stroke="#34d399" stroke-width="2"/>
+<circle cx="560.0" cy="85950.71428571429" r="5" fill="#34d399"><title>Synchronous using directory candidate: 132/154; introducing commit 1b2228df5a; measured checkpoint</title></circle>
+<text x="560.0" y="85938.71428571429" font-size="13" text-anchor="middle">132</text>
+<text x="560.0" y="86100" font-size="12" text-anchor="middle">Synchronous using directory candidate</text>
+<circle cx="1000.0" cy="85948.83116883117" r="5" fill="#34d399"><title>Synchronous using in for-of: 134/154; introducing commit working tr; measured checkpoint</title></circle>
+<text x="1000.0" y="85936.83116883117" font-size="13" text-anchor="middle">134</text>
+<text x="1000.0" y="86100" font-size="12" text-anchor="middle">Synchronous using in for-of</text>
+<polyline points="120.0,86020.38961038961 560.0,85950.71428571429 1000.0,85948.83116883117" fill="none" stroke="#34d399" stroke-width="2"/>
 <text x="35" y="86165" font-size="16">14 variants · structured · timeout 90.0s</text>
 <path d="M 90 86190 V 86335 H 1040" fill="none" stroke="#64748b"/>
 <text x="80" y="86339.0" font-size="12" text-anchor="end">0</text>
 <text x="80" y="86194.0" font-size="12" text-anchor="end">14</text>
-<circle cx="120.0" cy="86190.0" r="5" fill="#34d399"><title>Ordinary for-of parser baseline: 14/14; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="120.0" cy="86190.0" r="5" fill="#34d399"><title>Ordinary for-of parser baseline: 14/14; introducing commit 1b2228df5a; measured checkpoint</title></circle>
 <text x="120.0" y="86178.0" font-size="13" text-anchor="middle">14</text>
 <text x="120.0" y="86360" font-size="12" text-anchor="middle">Ordinary for-of parser baseline</text>
-<circle cx="1000.0" cy="86190.0" r="5" fill="#34d399"><title>Ordinary for-of parser with using: 14/14; introducing commit working tr; measured checkpoint</title></circle>
+<circle cx="1000.0" cy="86190.0" r="5" fill="#34d399"><title>Ordinary for-of parser with using: 14/14; introducing commit 1b2228df5a; measured checkpoint</title></circle>
 <text x="1000.0" y="86178.0" font-size="13" text-anchor="middle">14</text>
 <text x="1000.0" y="86360" font-size="12" text-anchor="middle">Ordinary for-of parser with using</text>
 <polyline points="120.0,86190.0 1000.0,86190.0" fill="none" stroke="#34d399" stroke-width="2"/>

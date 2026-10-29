@@ -86,10 +86,201 @@ fn unsupported_using_contexts_fail_compilation() {
         "async function f(){ await using x = null; }",
         "switch (0) { case 0: using x = null; }",
         "for (using x = null; false;) {}",
-        "for (using x of []) {}",
+        "async function f(){ for await (using x of []) {} }",
     ] {
         assert!(compile_javascript(source).is_err(), "accepted unsupported source: {source}");
     }
+}
+
+#[test]
+fn using_for_of_disposes_each_iteration_before_next_and_captures_fresh_bindings() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], closures = [];
+      var iterable = [0, 1, 2].map(function (id) {
+        return { id: id, [Symbol.dispose]: function () { trace.push('dispose' + this.id); } };
+      });
+      var index = 0;
+      var iterableWithTrace = {
+        [Symbol.iterator]: function () {
+          return {
+            next: function () {
+              trace.push('next' + index);
+              return index < iterable.length
+                ? { value: iterable[index++], done: false }
+                : { value: undefined, done: true };
+            }
+          };
+        }
+      };
+      for (using resource of iterableWithTrace) {
+        closures.push(function () { return resource.id; });
+        trace.push('body' + resource.id);
+      }
+      check(trace.join(',') === 'next0,body0,dispose0,next1,body1,dispose1,next2,body2,dispose2,next3',
+        'each resource is disposed at its iteration boundary: ' + trace.join(','));
+      check(closures.map(function (get) { return get(); }).join(',') === '0,1,2',
+        'each closure captures its own iteration binding');
+      print('using for-of iteration scopes ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "using for-of iteration scopes ok\n"
+    );
+}
+
+#[test]
+fn using_for_of_disposes_on_continue_break_and_return() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [];
+      function makeIterable() {
+        var index = 0;
+        return {
+          [Symbol.iterator]: function () {
+            return {
+              next: function () {
+                trace.push('next' + index);
+                return index < 3
+                  ? { value: { id: index++, [Symbol.dispose]: function () { trace.push('dispose' + this.id); } }, done: false }
+                  : { value: undefined, done: true };
+              },
+              return: function () { trace.push('return'); return {}; }
+            };
+          }
+        };
+      }
+      for (using resource of makeIterable()) {
+        trace.push('body' + resource.id);
+        if (resource.id === 0) continue;
+        break;
+      }
+      check(trace.join(',') === 'next0,body0,dispose0,next1,body1,dispose1,return',
+        'continue and break dispose before advancing/closing: ' + trace.join(','));
+      trace.length = 0;
+      function returnFromLoop() {
+        for (using resource of makeIterable()) {
+          trace.push('body' + resource.id);
+          return 42;
+        }
+      }
+      check(returnFromLoop() === 42, 'return value survives loop disposal');
+      check(trace.join(',') === 'next0,body0,dispose0,return',
+        'return disposes before IteratorClose: ' + trace.join(','));
+      print('using for-of abrupt completions ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "using for-of abrupt completions ok\n"
+    );
+}
+
+#[test]
+fn using_for_of_disposes_before_iterator_close_and_suppresses_abrupt_completion() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], bodyError = new Error('body'), disposeError = new Error('dispose');
+      var closeError = new Error('close');
+      var iterable = {
+        [Symbol.iterator]: function () {
+          return {
+            next: function () {
+              trace.push('next');
+              return { value: { [Symbol.dispose]: function () { trace.push('dispose'); throw disposeError; } }, done: false };
+            },
+            return: function () { trace.push('return'); throw closeError; }
+          };
+        }
+      };
+      var caught;
+      try {
+        for (using resource of iterable) {
+          trace.push('body');
+          throw bodyError;
+        }
+      } catch (error) { caught = error; }
+      check(trace.join(',') === 'next,body,dispose,return',
+        'dispose precedes IteratorClose: ' + trace.join(','));
+      check(caught instanceof SuppressedError && caught.error === disposeError &&
+        caught.suppressed === bodyError,
+        'disposer error suppresses body throw and wins over iterator return error');
+      print('using for-of abrupt ordering ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "using for-of abrupt ordering ok\n"
+    );
+}
+
+#[test]
+fn using_for_of_labeled_exits_dispose_nested_scopes_inside_out() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [];
+      var index = 0;
+      var iterable = {
+        [Symbol.iterator]: function () {
+          return {
+            next: function () {
+              trace.push('next' + index);
+              return index < 2
+                ? { value: { id: index++, [Symbol.dispose]: function () { trace.push('outer' + this.id); } }, done: false }
+                : { value: undefined, done: true };
+            },
+            return: function () { trace.push('return'); return {}; }
+          };
+        }
+      };
+      outerLoop: for (using outer of iterable) {
+        {
+          using inner = { id: outer.id, [Symbol.dispose]: function () { trace.push('inner' + this.id); } };
+          trace.push('body' + outer.id);
+          if (outer.id === 0) continue outerLoop;
+          break outerLoop;
+        }
+      }
+      check(trace.join(',') === 'next0,body0,inner0,outer0,next1,body1,inner1,outer1,return',
+        'nested scopes dispose inside out before labeled control flow: ' + trace.join(','));
+      print('using for-of labeled exits ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "using for-of labeled exits ok\n"
+    );
+}
+
+#[test]
+fn using_for_of_registration_failure_disposes_prior_items_before_iterator_close() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], index = 0;
+      var iterable = {
+        [Symbol.iterator]: function () {
+          return {
+            next: function () {
+              trace.push('next' + index);
+              if (index++ === 0) {
+                return { value: { [Symbol.dispose]: function () { trace.push('dispose0'); } }, done: false };
+              }
+              return { value: 1, done: false };
+            },
+            return: function () { trace.push('return'); return {}; }
+          };
+        }
+      };
+      var caught;
+      try {
+        for (using resource of iterable) trace.push('body');
+      } catch (error) { caught = error; }
+      check(caught instanceof TypeError, 'non-object iteration value is rejected');
+      check(trace.join(',') === 'next0,body,dispose0,next1,return',
+        'registered items dispose before closing after registration failure: ' + trace.join(','));
+      print('using for-of registration failure ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "using for-of registration failure ok\n"
+    );
 }
 
 #[test]

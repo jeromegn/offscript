@@ -8747,6 +8747,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_disposable_stack_record(receiver: anyref) -> DisposableStackRecord {
+            // Compiler-generated resource scopes keep the record directly as
+            // an internal Wasm reference. User-visible DisposableStack
+            // instances still pass through the ordinary object-brand check.
+            if ref_test!(receiver, DisposableStackRecord) {
+                return receiver as DisposableStackRecord;
+            }
             if !ref_test!(receiver, Object) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DisposableStack method called on incompatible receiver")));
             }
@@ -14541,8 +14547,10 @@ pub fn generate_module() -> WatModule {
 
         // Compiler-generated using scopes use the same linked resource records
         // as DisposableStack without exposing their stack object to JavaScript.
-        fn fs_create_disposable_resources() -> Object {
-            return fs_new_disposable_stack(null);
+        fn fs_create_disposable_resources() -> DisposableStackRecord {
+            // These stacks are never exposed to JavaScript, so avoid wrapping
+            // the record in a separate Object for every using scope/iteration.
+            return DisposableStackRecord { disposed: 0, resources: null };
         }
 
         fn fs_unsupported_resource_management() {

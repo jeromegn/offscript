@@ -10,9 +10,10 @@ primitives are rejected before any disposal-method lookup.
 The parser enforces Script-top-level and direct switch-clause early errors and
 retains contextual `using` as an identifier where appropriate. Valid forms
 that do not yet have disposal lowering, including `await using` and resource
-declarations in loop heads, remain rejected rather than running without
-cleanup. The Test262 module harness and some nested/async-generator contexts
-also remain unsupported.
+declarations in classic loop heads, remain rejected rather than running without
+cleanup. Synchronous `for...of using` was implemented subsequently; see
+[its validation report](test262-using-forof.md). The Test262 module harness and
+some nested/async-generator contexts also remain unsupported.
 
 The matched pinned `language/statements/using` selection covered 80 files and
 154 variants. Baseline had 58 passes, 88 syntax rejections, four compiler
@@ -32,10 +33,11 @@ are in a file named `await-using-allows-undefined-initializer.js`; its actual
 source uses synchronous `using` inside an async function, so they do not
 establish `await using` support.
 
-Only scopes containing `using` create an internal stack object and stack
-record. Each non-nullish resource adds a linked record. Disposer calls use an
-empty argument frame: the default JavaScript compilation path shares one
-immutable frame per module, while compilation modes that disable the
+Only scopes containing `using` create an internal resource stack. The original
+implementation created an object and stack record; the subsequent for-of work
+uses the record directly. Each non-nullish resource adds a linked record.
+Disposer calls use an empty argument frame: the default JavaScript compilation
+path shares one immutable frame per module, while compilation modes that disable the
 empty-arguments optimization allocate a frame for each call. Records reuse
 the synchronous DisposableStack disposal machinery.
 Runtime RSS, allocation traffic and throughput were not measured. For 18
