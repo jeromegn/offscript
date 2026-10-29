@@ -671,6 +671,16 @@ pub fn generate_module() -> WatModule {
         // A false-positive-only filter lets cached object bindings avoid a
         // reverse scan when no global lexical binding can share their name.
         static mut fs_global_lexical_filter: i64 = 0;
+        // Open-addressed key -> slot+1 index of the global scope, which holds
+        // every prelude and script global. It reflects the scope's first
+        // fs_global_slot_count entries; any other size rebuilds it.
+        static mut fs_global_slot_table: I32Array = [];
+        static mut fs_global_slot_count: i32 = -1;
+        // Validated key -> entry index hints for the global object's property
+        // map. A stale or missing hint only costs one scan of that map.
+        static mut fs_global_property_table: I32Array = [];
+        static mut fs_global_property_map: Nullable<PropertyMap> = null;
+        static mut fs_global_property_hints: i32 = 0;
         static mut symbols: SymbolsMap = SymbolsMap {
             entries: [],
             length: 0
@@ -16056,9 +16066,84 @@ pub fn generate_module() -> WatModule {
             return fs_binding_flags(entries[slot * 2]);
         }
 
+        // [[GetOwnProperty]] of the global object. It is never a Proxy or an
+        // exotic object, so this is the generic lookup without type dispatch.
+        // Callers fall back to get_property for inherited global properties.
+        fn fs_global_own_property(name: i32) -> Nullable<Property> {
+            let map: PropertyMap = (global_this as GlobalThis).properties;
+            if name == 0 || !ref_test!(map.shape, null) { return propertymap_get(map, name); }
+            let entries: PropertyEntriesArray = map.entries;
+            let size: i32 = map.size;
+            // The shared slot cache answers most reads without any probing.
+            let cache_slot: i32 = (name ^ (name >> 9)) & 511;
+            if fs_lookup_cache_enabled {
+                let cached: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
+                if cached < size {
+                    let hit: Property = entries[cached] as Property;
+                    if hit.key == name { return hit; }
+                }
+            }
+            // Conditions are not short-circuiting: test for null before casting.
+            let reset: i32 = ref_test!(fs_global_property_map, null);
+            if !reset { reset = !((fs_global_property_map as PropertyMap) == map); }
+            if reset || fs_global_property_hints * 2 >= len!(fs_global_property_table) {
+                let capacity: i32 = 64;
+                while capacity < map.size * 4 { capacity = capacity * 2; }
+                fs_global_property_table = [0; capacity];
+                fs_global_property_map = map;
+                fs_global_property_hints = 0;
+            }
+            let table: I32Array = fs_global_property_table;
+            let mask: i32 = len!(table) - 1;
+            let at: i32 = fs_global_slot_hash(name) & mask;
+            while table[at] != 0 {
+                // Each hint names an entry index; validate its key, since
+                // entries move when an earlier property is deleted.
+                let index: i32 = table[at] - 1;
+                if index < size {
+                    let candidate: Property = entries[index] as Property;
+                    if candidate.key == name {
+                        if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = index; }
+                        return candidate;
+                    }
+                }
+                at = (at + 1) & mask;
+            }
+            let i: i32 = 0;
+            while i < size {
+                let entry: Property = entries[i] as Property;
+                if entry.key == name {
+                    table[at] = i + 1;
+                    fs_global_property_hints += 1;
+                    if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
+                    return entry;
+                }
+                i += 1;
+            }
+            return null;
+        }
+
+        // The own global-object property backing a var/function binding of
+        // the global scope, or null when the general path must decide (no
+        // such own property, a TDZ marker, or a declarative binding).
+        fn fs_global_binding_property(scope: Scope, slot: i32, name: i32) -> Nullable<Property> {
+            let entries: EntriesArray = scope.entries;
+            let flags: i32 = fs_binding_flags(entries[slot * 2]);
+            if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) == 0 { return null; }
+            // `ref.test i31ref` accepts null; only a non-null i31 can be the TDZ marker.
+            let stored: anyref = entries[slot * 2 + 1];
+            if !ref_test!(stored, null) {
+                if ref_test!(stored, i31ref) {
+                    if (stored as i31ref) == (4 as i31ref) { return null; }
+                }
+            }
+            return fs_global_own_property(name);
+        }
+
         fn fs_binding_present(scope: Scope, slot: i32, name: i32) -> i32 {
             if scope == (global_scope as Scope) && fs_scope_flags(scope, slot) & VARIABLE_GLOBAL_OBJECT != 0 {
                 if ref_test!(global_this, null) { return 0; }
+                if !ref_test!(fs_global_own_property(name), null) { return 1; }
                 return !ref_test!(get_property(global_this, name), null);
             }
             return 1;
@@ -16080,7 +16165,8 @@ pub fn generate_module() -> WatModule {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    let property: Nullable<Property> = get_property(global_this, name);
+                    let property: Nullable<Property> = fs_global_own_property(name);
+                    if ref_test!(property, null) { property = get_property(global_this, name); }
                     if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
                 }
             }
@@ -16198,7 +16284,20 @@ pub fn generate_module() -> WatModule {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    if !ref_test!(get_property(global_this, name), null) {
+                    // An own writable data property is the common var binding;
+                    // accessors, read-only and inherited properties use [[Set]].
+                    let own: Nullable<Property> = fs_global_own_property(name);
+                    if !ref_test!(own, null) {
+                        let property: Property = own as Property;
+                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0
+                            && property.flags & PROPERTY_WRITABLE != 0
+                            && !ref_test!(property.value, AccessorMethod)
+                        {
+                            property.value = value;
+                            return;
+                        }
+                    }
+                    if !ref_test!(own, null) || !ref_test!(get_property(global_this, name), null) {
                         set_property_value(global_this, name, value);
                         return;
                     }
@@ -16315,6 +16414,75 @@ pub fn generate_module() -> WatModule {
             entries[size * 2] = metadata;
             entries[size * 2 + 1] = value;
             map.size = size + 1;
+            if !ref_test!(global_scope, null) {
+                if map == (global_scope as Scope) {
+                    // Keep the index exact while it fits; otherwise the next
+                    // lookup rebuilds it at a larger capacity.
+                    if fs_global_slot_count == size && (size + 1) * 2 <= len!(fs_global_slot_table) {
+                        fs_global_slot_insert(fs_global_slot_table, entries, size);
+                        fs_global_slot_count = size + 1;
+                    } else {
+                        fs_global_slot_count = -1;
+                    }
+                }
+            }
+        }
+
+        // Interned names are nearby data offsets: mix every bit (the murmur3
+        // finalizer) so linear probing sees no clustering by address.
+        fn fs_global_slot_hash(key: i32) -> i32 {
+            let hash: i32 = key ^ ((key >> 16) & 65535);
+            hash = hash * -2048144789;
+            hash = hash ^ ((hash >> 13) & 524287);
+            hash = hash * -1028477387;
+            return hash ^ ((hash >> 16) & 65535);
+        }
+
+        // A later binding of the same name (a global lexical shadowing an
+        // object-backed binding) replaces the earlier slot, as a scan from
+        // the end of the scope would find it.
+        fn fs_global_slot_insert(table: I32Array, entries: EntriesArray, slot: i32) {
+            let mask: i32 = len!(table) - 1;
+            let key: i32 = fs_binding_key(entries[slot * 2]);
+            let at: i32 = fs_global_slot_hash(key) & mask;
+            while 1 {
+                let cell: i32 = table[at];
+                if cell == 0 { table[at] = slot + 1; return; }
+                if fs_binding_key(entries[(cell - 1) * 2]) == key { table[at] = slot + 1; return; }
+                at = (at + 1) & mask;
+            }
+        }
+
+        fn fs_global_slot_rebuild(scope: Scope) {
+            let size: i32 = scope.size;
+            let capacity: i32 = 64;
+            while capacity < size * 4 { capacity = capacity * 2; }
+            let table: I32Array = [0; capacity];
+            let entries: EntriesArray = scope.entries;
+            let i: i32 = 0;
+            while i < size {
+                fs_global_slot_insert(table, entries, i);
+                i += 1;
+            }
+            fs_global_slot_table = table;
+            fs_global_slot_count = size;
+        }
+
+        // The latest global-scope binding named `key`, in constant expected
+        // time independent of the number of globals.
+        fn fs_global_slot(scope: Scope, key: i32) -> i32 {
+            if fs_global_slot_count != scope.size { fs_global_slot_rebuild(scope); }
+            let table: I32Array = fs_global_slot_table;
+            let entries: EntriesArray = scope.entries;
+            let mask: i32 = len!(table) - 1;
+            let at: i32 = fs_global_slot_hash(key) & mask;
+            while 1 {
+                let cell: i32 = table[at];
+                if cell == 0 { return -1; }
+                if fs_binding_key(entries[(cell - 1) * 2]) == key { return cell - 1; }
+                at = (at + 1) & mask;
+            }
+            return -1;
         }
 
         fn variablemap_delete(map: Scope, key: i32) {
@@ -16333,6 +16501,10 @@ pub fn generate_module() -> WatModule {
                     entries[(size - 1) * 2] = null;
                     entries[(size - 1) * 2 + 1] = null;
                     map.size = size - 1;
+                    // Later slots moved down; rebuild the global index lazily.
+                    if !ref_test!(global_scope, null) {
+                        if map == (global_scope as Scope) { fs_global_slot_count = -1; }
+                    }
                     return;
                 }
                 i += 1;
@@ -16374,11 +16546,22 @@ pub fn generate_module() -> WatModule {
 
             while 1 {
                 slot = variablemap_get(current_scope as Scope, name);
+                // A var/function binding of the global scope is an own property
+                // of the global object: read it with one own lookup. Inherited
+                // properties, absent bindings and TDZ checks use the general path.
+                if slot >= 0 && !ref_test!(global_this, null) && !ref_test!(global_scope, null) {
+                    if (current_scope as Scope) == (global_scope as Scope) {
+                        let own: Nullable<Property> = fs_global_binding_property(current_scope as Scope, slot, name);
+                        if !ref_test!(own, null) { return get_value_of_property(own, global_this); }
+                    }
+                }
                 if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
                         if !ref_test!(global_this, null) {
+                            let global_property: Nullable<Property> = fs_global_own_property(name);
+                            if !ref_test!(global_property, null) { return get_value_of_property(global_property, global_this); }
                             if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
                         }
                         throw!(JSException, create_reference_error(name));
@@ -19502,7 +19685,9 @@ pub fn generate_module() -> WatModule {
 
             if map == (global_scope as Scope) {
                 // Object and declarative global bindings may share a name.
-                // The lexical record, appended later, must take precedence.
+                // The lexical record, appended later, must take precedence;
+                // the index keeps it, and the slot cache only short-cuts names
+                // that cannot be shadowed.
                 if fs_lookup_cache_enabled {
                     cache_slot = (key ^ (key >> 9)) & 511;
                     i = memory::<i32>[fs_variable_slots_offset + cache_slot * 4];
@@ -19514,15 +19699,9 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
-                i = map.size;
-                while i > 0 {
-                    i -= 1;
-                    if fs_binding_key(entries[i * 2]) == key {
-                        if fs_lookup_cache_enabled { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
-                        return i;
-                    }
-                }
-                return -1;
+                i = fs_global_slot(map, key);
+                if fs_lookup_cache_enabled && i >= 0 { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
+                return i;
             }
             if fs_lookup_cache_enabled {
                 cache_slot = (key ^ (key >> 9)) & 511;
