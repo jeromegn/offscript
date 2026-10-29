@@ -355,3 +355,62 @@ fn bootstrap_detaching_an_array_buffer_twice_is_a_noop() {
         "{result:?}"
     );
 }
+
+#[test]
+fn html_dda_object_is_only_in_structured_modules_and_follows_annex_b() {
+    let source = r#"
+        var dda = __fs_test262_html_dda;
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        check(typeof dda === 'undefined' && typeof dda !== 'object' && typeof dda !== 'function', 'typeof');
+        check(!dda && !Boolean(dda) && (dda ? false : true) && !(dda && true), 'ToBoolean');
+        check(dda == null && dda == undefined && null == dda && undefined == dda, 'loose nullish equality');
+        check(!(dda != null) && !(undefined != dda) && dda == dda, 'loose inequality');
+        check(dda != 0 && dda != '' && dda != false && dda != 'undefined' && dda != {}, 'other loose operands');
+        check(dda !== null && dda !== undefined && dda === dda, 'strict equality');
+        check((dda ?? 1) === dda && dda?.x === undefined, 'not nullish');
+        check(dda() === null && dda('') === null && dda(undefined) === undefined, 'call results');
+        var constructed = false;
+        try { new dda(); constructed = true; } catch (error) { check(error instanceof TypeError, 'new TypeError'); }
+        check(!constructed, 'not a constructor');
+        dda.x = 1;
+        check(dda.x === 1 && Object.getOwnPropertyDescriptor(dda, 'prototype') === undefined, 'ordinary properties');
+        var bound = Function.prototype.bind.call(dda);
+        check(typeof bound === 'function' && bound() === null && !!bound && bound != null, 'a bound function is ordinary');
+        check(typeof function() {} === 'function' && !!function() {} && function() {} != null, 'functions unchanged');
+        check(typeof (() => {}) === 'function' && !!(() => {}) && (() => {}) != null, 'arrow functions unchanged');
+        check(typeof {} === 'object' && !!{} && {} != null && typeof Math.max === 'function', 'objects unchanged');
+        check(Object.getOwnPropertyNames(globalThis).indexOf('__fs_test262_html_dda') < 0, 'not a global property');
+    "#;
+    let result = run(source, "");
+    assert_eq!(
+        (result.status.as_str(), result.message.as_deref()),
+        ("pass", None),
+        "{result:?}"
+    );
+
+    // Ordinary modules have no way to name or create such an object.
+    let artifact = ferroscript::compile_javascript(
+        "if (typeof __fs_test262_html_dda !== 'undefined') throw new Error('leaked');",
+    )
+    .unwrap();
+    ferroscript::execute_javascript(&artifact.wasm).unwrap();
+}
+
+#[test]
+fn bootstrap_exposes_the_html_dda_object_as_a_host_hook() {
+    let bootstrap = include_str!("../scripts/test262-bootstrap.js");
+    let result = run(
+        r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        var dda = $262.IsHTMLDDA;
+        check(typeof dda === 'undefined' && dda !== undefined && !dda && dda == null, 'host object');
+        check(dda() === null && dda('') === null, 'call');
+        "#,
+        bootstrap,
+    );
+    assert_eq!(
+        (result.status.as_str(), result.message.as_deref()),
+        ("pass", None),
+        "{result:?}"
+    );
+}

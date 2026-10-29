@@ -303,6 +303,11 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x)', 'ferro'))
         self.assertIsNotNone(r.adapter_blocker(entry(), '', '$262.detachArrayBuffer(x, key)', 'ferro'))
 
+    def test_html_dda_is_available_only_to_the_structured_executor(self):
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'ferro'))
+        self.assertIsNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA', '', 'ferro', structured=True))
+        self.assertIsNotNone(r.adapter_blocker(entry(), '$262.IsHTMLDDA; $262.agent', '', 'ferro', structured=True))
+
     def test_negative_runtime_not_guessed_from_error_message(self):
         e = entry(); e['negative'] = {'phase': 'runtime', 'type': 'TypeError'}
         self.assertIsNotNone(r.adapter_blocker(e, 'throw new TypeError()', '', 'ferro'))
