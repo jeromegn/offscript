@@ -17675,7 +17675,33 @@ pub fn generate_module() -> WatModule {
         // Frontend literal reads can take the common own-data path without
         // entering the prototype walker and generic descriptor extractor.
         // This is an index hint only: validate the live entry and its flags.
+        // A compact own property found through the slot cache: small enough
+        // for the engine to inline at each read. Everything else, including
+        // prototype lookups, takes the complete path below.
         fn fs_read_named_property(target: anyref, name: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            let slot: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_slow(target, name);
+        }
+
+        fn fs_read_named_property_slow(target: anyref, name: i32) -> anyref {
             // Ordinary Objects are the common receivers: no Proxy dispatch or
             // primitive checks are needed before the walk's own lookup.
             if ref_test!(target, Object) {
