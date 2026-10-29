@@ -4362,6 +4362,21 @@ impl WasmTranslator {
                     }
                 }
             }
+            Expression::PropertyAccess(PropertyAccess::Private(access)) => {
+                let (depth, slot) = self
+                    .resolve_private_name(access.field().description())
+                    .expect("private access has a lexically validated declaration");
+                instructions.extend(self.translate_expression(access.target(), true));
+                instructions.push(W::local_tee(&receiver));
+                instructions.extend(self.private_environment_instructions(depth));
+                instructions.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
+            }
+            Expression::PropertyAccess(super_access @ PropertyAccess::Super(_)) => {
+                // super.method?.() calls the method with the current this.
+                instructions.extend(self.derived_this_access_value());
+                instructions.push(W::local_set(&receiver));
+                instructions.extend(self.translate_property_access(super_access, None));
+            }
             Expression::Optional(inner) => instructions.extend(self.translate_optional(inner, Some(&receiver), false)),
             _ => instructions.extend(self.translate_expression(target, true)),
         }
@@ -4439,7 +4454,14 @@ impl WasmTranslator {
                         W::ref_null_any(), W::local_set(&receiver),
                     ]);
                 }
-                OptionalOperationKind::PrivatePropertyAccess { .. } => unreachable!("private optional chains are rejected before lowering"),
+                OptionalOperationKind::PrivatePropertyAccess { field } => {
+                    let (depth, slot) = self
+                        .resolve_private_name(field.description())
+                        .expect("private access has a lexically validated declaration");
+                    step.extend([W::local_get(&value), W::local_tee(&receiver)]);
+                    step.extend(self.private_environment_instructions(depth));
+                    step.extend([W::i32_const(slot), W::call("$fs_get_private_field"), W::local_set(&value)]);
+                }
             }
             if operation.shorted() {
                 let short_value = if deleting { vec![W::i32_const(1), W::ref_i31()] } else { vec![W::ref_null_any()] };

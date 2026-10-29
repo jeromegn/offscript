@@ -79,19 +79,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                     while let Expression::Parenthesized(inner) = target {
                         target = inner.expression();
                     }
-                    if optional.chain().iter().any(|op| {
-                        matches!(
-                            op.kind(),
-                            OptionalOperationKind::PrivatePropertyAccess { .. }
-                        )
-                    }) || matches!(
-                        target,
-                        Expression::PropertyAccess(
-                            PropertyAccess::Private(_) | PropertyAccess::Super(_)
-                        )
-                    ) {
-                        Some("optional private or super references")
-                    } else if target.to_interned_string(self.interner) == "eval" {
+                    if target.to_interned_string(self.interner) == "eval" {
                         Some("eval")
                     } else {
                         None
