@@ -380,6 +380,168 @@ fn lexical_names_in_statement_list(statements: &boa_ast::StatementList) -> HashS
         .collect()
 }
 
+/// Conservatively rejects a named-function-expression self-tail-call
+/// optimization if any binding in the function body could shadow its name.
+/// The detector skips nested function and class bodies because their bindings
+/// are not visible in the containing function.
+struct TailNameShadowDetector {
+    name: Sym,
+    found: bool,
+}
+
+impl TailNameShadowDetector {
+    fn observe(&mut self, names: impl IntoIterator<Item = Identifier>) {
+        self.found |= names.into_iter().any(|name| name.sym() == self.name);
+    }
+}
+
+impl<'ast> Visitor<'ast> for TailNameShadowDetector {
+    type BreakTy = ();
+
+    fn visit_declaration(&mut self, declaration: &'ast Declaration) -> ControlFlow<()> {
+        self.observe(boa_ast::operations::bound_names(declaration));
+        if self.found {
+            return ControlFlow::Continue(());
+        }
+        declaration.visit_with(self)
+    }
+
+    fn visit_var_declaration(&mut self, declaration: &'ast VarDeclaration) -> ControlFlow<()> {
+        self.observe(boa_ast::operations::bound_names(declaration));
+        if self.found {
+            return ControlFlow::Continue(());
+        }
+        declaration.visit_with(self)
+    }
+
+    fn visit_lexical_declaration(
+        &mut self,
+        declaration: &'ast LexicalDeclaration,
+    ) -> ControlFlow<()> {
+        self.observe(boa_ast::operations::bound_names(declaration));
+        if self.found {
+            return ControlFlow::Continue(());
+        }
+        declaration.visit_with(self)
+    }
+
+    fn visit_catch(&mut self, catch: &'ast Catch) -> ControlFlow<()> {
+        if let Some(parameter) = catch.parameter() {
+            self.observe(boa_ast::operations::bound_names(parameter));
+        }
+        if self.found {
+            ControlFlow::Continue(())
+        } else {
+            catch.block().visit_with(self)
+        }
+    }
+
+    fn visit_function_declaration(
+        &mut self,
+        declaration: &'ast boa_ast::function::FunctionDeclaration,
+    ) -> ControlFlow<()> {
+        self.observe(boa_ast::operations::bound_names(declaration));
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_declaration(
+        &mut self,
+        declaration: &'ast boa_ast::function::ClassDeclaration,
+    ) -> ControlFlow<()> {
+        self.observe(boa_ast::operations::bound_names(declaration));
+        ControlFlow::Continue(())
+    }
+
+    fn visit_for_in_loop(
+        &mut self,
+        loop_statement: &'ast boa_ast::statement::iteration::ForInLoop,
+    ) -> ControlFlow<()> {
+        use boa_ast::statement::iteration::IterableLoopInitializer;
+        if matches!(
+            loop_statement.initializer(),
+            IterableLoopInitializer::Let(_) | IterableLoopInitializer::Const(_)
+        ) {
+            self.observe(boa_ast::operations::bound_names(loop_statement.initializer()));
+        }
+        if self.found {
+            ControlFlow::Continue(())
+        } else {
+            loop_statement.visit_with(self)
+        }
+    }
+
+    fn visit_for_of_loop(
+        &mut self,
+        loop_statement: &'ast boa_ast::statement::iteration::ForOfLoop,
+    ) -> ControlFlow<()> {
+        use boa_ast::statement::iteration::IterableLoopInitializer;
+        if matches!(
+            loop_statement.initializer(),
+            IterableLoopInitializer::Let(_) | IterableLoopInitializer::Const(_)
+        ) {
+            self.observe(boa_ast::operations::bound_names(loop_statement.initializer()));
+        }
+        if self.found {
+            ControlFlow::Continue(())
+        } else {
+            loop_statement.visit_with(self)
+        }
+    }
+
+    fn visit_function_expression(&mut self, _: &'ast FunctionExpression) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_expression(&mut self, _: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_expression(&mut self, _: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_expression(&mut self, _: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_arrow_function(&mut self, _: &'ast ArrowFunction) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_arrow_function(&mut self, _: &'ast AsyncArrowFunction) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_expression(&mut self, _: &'ast boa_ast::function::ClassExpression) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+}
+
+fn shadows_tail_name(name: Identifier, params: &FormalParameterList, body: &FunctionBody) -> bool {
+    if boa_ast::operations::bound_names(params)
+        .iter()
+        .any(|candidate| candidate.sym() == name.sym())
+        || boa_ast::operations::var_declared_names(body)
+            .iter()
+            .any(|candidate| candidate.sym() == name.sym())
+    {
+        return true;
+    }
+    let mut detector = TailNameShadowDetector {
+        name: name.sym(),
+        found: false,
+    };
+    let _ = body.visit_with(&mut detector);
+    detector.found
+}
+
+#[derive(Clone)]
+struct TailSelfTarget {
+    name: Sym,
+    function: String,
+    resource_depth: usize,
+}
+
 #[derive(Clone)]
 pub enum VarType {
     Const,
@@ -500,6 +662,12 @@ pub struct WasmTranslator {
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
     /// Resource-stack locals for the lexical scopes currently being lowered.
     resource_stack_locals: Vec<String>,
+    /// A named function-expression binding that is statically safe to use for
+    /// a direct strict self-tail call in the current function.
+    tail_self_targets: Vec<Option<TailSelfTarget>>,
+    /// Returns inside a try/catch/finally region must use normal calls so the
+    /// active exception and cleanup handlers remain on the Wasm stack.
+    tail_call_barrier_depth: usize,
 }
 
 impl WasmTranslator {
@@ -546,6 +714,8 @@ impl WasmTranslator {
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
+            tail_self_targets: Vec::new(),
+            tail_call_barrier_depth: 0,
         }
     }
 
@@ -919,7 +1089,70 @@ impl WasmTranslator {
         vec![W::block(&break_target, Signature::default(), body)]
     }
 
+    fn translate_self_tail_call(&mut self, call: &Call, function: &str) -> InstructionsList {
+        let arguments = self
+            .current_function()
+            .add_local("$tail_call_arguments", WasmType::Ref("$JSArgs".into(), Nullable::True));
+        let mut instructions = Vec::new();
+        if call.args().iter().any(|argument| matches!(argument, Expression::Spread(_))) {
+            instructions.extend(self.translate_spread_arguments(call.args(), &arguments));
+        } else {
+            instructions.extend([
+                W::ref_null_any(),
+                W::i32_const(call.args().len() as i32),
+                W::array_new("$JSArgs"),
+                W::local_set(&arguments),
+            ]);
+            for (index, argument) in call.args().iter().enumerate() {
+                let value = self.current_function().add_local("$tail_call_argument", WasmType::Anyref);
+                instructions.extend(self.translate_expression(argument, true));
+                instructions.extend([
+                    W::local_set(&value),
+                    W::local_get(&arguments),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(index as i32),
+                    W::local_get(&value),
+                    W::array_set("$JSArgs"),
+                ]);
+            }
+        }
+        instructions.extend([
+            // The named function-expression binding is immutable, and this
+            // identifier call has undefined `this` in strict mode. Entering
+            // its body creates a fresh scope and arguments binding.
+            W::local_get("$parentScope"),
+            W::ref_null_any(),
+            W::local_get(&arguments),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::ref_null_any(),
+            W::ReturnCall(format!("${function}")),
+        ]);
+        instructions
+    }
+
     fn translate_return(&mut self, ret: &Return) -> InstructionsList {
+        if self.tail_call_barrier_depth == 0 {
+            if let (Some(target), Some(context)) = (
+                ret.target(),
+                self.tail_self_targets.last().and_then(|target| target.clone()),
+            ) {
+                if self.resource_stack_locals.len() == context.resource_depth {
+                    let mut candidate = target;
+                    while let Expression::Parenthesized(parenthesized) = candidate {
+                        candidate = parenthesized.expression();
+                    }
+                    if let Expression::Call(call) = candidate {
+                        let mut callee = call.function();
+                        while let Expression::Parenthesized(parenthesized) = callee {
+                            callee = parenthesized.expression();
+                        }
+                        if matches!(callee, Expression::Identifier(identifier) if identifier.sym() == context.name) {
+                            return self.translate_self_tail_call(call, &context.function);
+                        }
+                    }
+                }
+            }
+        }
         let mut instructions = Vec::new();
         if let Some(target) = ret.target() {
             instructions.append(&mut self.translate_expression(target, true));
@@ -1552,8 +1785,9 @@ impl WasmTranslator {
         name: Option<Identifier>,
         params: &FormalParameterList,
         body: &FunctionBody,
+        named_expression: bool,
     ) -> InstructionsList {
-        self.translate_function_body(name, params, body, true, true, false, false)
+        self.translate_function_body(name, params, body, true, true, false, false, named_expression)
     }
 
     fn translate_function_body(
@@ -1565,6 +1799,7 @@ impl WasmTranslator {
         own_arguments: bool,
         async_boundary: bool,
         generator_boundary: bool,
+        named_expression: bool,
     ) -> InstructionsList {
         // ExpectedArgumentCount ends before the first default or rest
         // parameter. Destructuring without a default counts as one parameter.
@@ -1576,8 +1811,27 @@ impl WasmTranslator {
         let enclosing_strict = self.strict;
         self.strict = enclosing_strict || body.strict();
         let strict = i32::from(self.strict);
+        let enclosing_tail_barrier_depth = self.tail_call_barrier_depth;
+        self.tail_call_barrier_depth = 0;
+        let resource_depth = self.resource_stack_locals.len();
         let function_name =
-            self.gen_function_name(name.map(|i| i.to_interned_string(&self.interner)));
+            self.gen_function_name(name.clone().map(|i| i.to_interned_string(&self.interner)));
+        let self_tail_target = name
+            .filter(|name| {
+                named_expression
+                    && ordinary
+                    && own_arguments
+                    && !async_boundary
+                    && !generator_boundary
+                    && strict != 0
+                    && !shadows_tail_name(*name, params, body)
+            })
+            .map(|name| TailSelfTarget {
+                name: name.sym(),
+                function: function_name.clone(),
+                resource_depth,
+            });
+        self.tail_self_targets.push(self_tail_target);
         self.translated_functions.push(function_name.clone());
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
@@ -1817,6 +2071,8 @@ impl WasmTranslator {
 
         self.suspending_function_stack.pop();
         self.exit_function();
+        self.tail_self_targets.pop();
+        self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
         self.annex_b_lexical_scopes = outer_annex_b_lexical_scopes;
         self.strict = enclosing_strict;
 
@@ -1833,7 +2089,7 @@ impl WasmTranslator {
     }
 
     fn translate_function(&mut self, fun: &FunctionExpression) -> InstructionsList {
-        self.translate_function_generic(fun.name(), fun.parameters(), fun.body())
+        self.translate_function_generic(fun.name(), fun.parameters(), fun.body(), true)
     }
 
     fn translate_named_function_expression(
@@ -1907,7 +2163,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let mut result = self.translate_function_generic(name, params, body);
+        let mut result = self.translate_function_generic(name, params, body, false);
         result.push(W::call("$fs_nonconstructible_without_prototype"));
         result
     }
@@ -3104,7 +3360,7 @@ impl WasmTranslator {
             constructor
         {
             let mut function_instructions =
-                self.translate_function_generic(name, constructor.parameters(), constructor.body());
+                self.translate_function_generic(name, constructor.parameters(), constructor.body(), false);
 
             // At the moment `translate_function_generic` doesn't allow to easily get the last
             // function. Here we rely on an implementation detail, ie. that the last function is
@@ -3131,6 +3387,7 @@ impl WasmTranslator {
                 name,
                 &FormalParameterList::default(),
                 &FunctionBody::default(),
+                false,
             );
             let function_name = self
                 .module
@@ -4197,7 +4454,7 @@ impl WasmTranslator {
         body: &FunctionBody,
         own_arguments: bool,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false);
+        let mut result = self.translate_function_body(name, params, body, false, own_arguments, true, false, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.async_functions.push(added_function_name);
         result.push(W::call("$fs_async_function"));
@@ -4764,6 +5021,7 @@ impl WasmTranslator {
                 function.name(),
                 function.parameters(),
                 function.body(),
+                false,
                 false,
                 false,
                 false,
@@ -5387,7 +5645,7 @@ impl WasmTranslator {
         params: &FormalParameterList,
         body: &FunctionBody,
     ) -> InstructionsList {
-        let mut result = self.translate_function_body(name, params, body, false, true, false, true);
+        let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
         let added_function_name = self.module.functions().last().unwrap().name.clone();
         self.generator_functions.push(added_function_name);
         result.push(W::call("$fs_generator_function"));
@@ -5402,7 +5660,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let mut result = self.translate_function_body(name, params, body, false, true, false, false);
+        let mut result = self.translate_function_body(name, params, body, false, true, false, false, false);
         result.push(W::call("$fs_nonconstructible"));
         result
     }
@@ -5418,6 +5676,7 @@ impl WasmTranslator {
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
+                    false,
                 );
                 // function declaration still needs to be added to the scope if function has a name
                 // TODO: declared functions need to be hoisted
@@ -5693,7 +5952,11 @@ impl WasmTranslator {
             &current_loop_break_name,
             &current_continue_block_name,
         );
+        // A return from a for-of body performs IteratorClose. Keeping the
+        // ordinary call frame preserves that completion before returning.
+        self.tail_call_barrier_depth += 1;
         let body = self.translate_statement(for_of_loop.body());
+        self.tail_call_barrier_depth -= 1;
         self.end_iteration_body(label_start);
         iteration_instructions.push(W::block(
             &current_continue_block_name, Signature::default(), body,
@@ -6244,6 +6507,7 @@ impl WasmTranslator {
 
     fn translate_try(&mut self, r#try: &Try) -> InstructionsList {
         let scope = self.current_function().add_local("$try_scope", WasmType::r#ref("$Scope"));
+        self.tail_call_barrier_depth += 1;
         let mut body = self.translate_block(r#try.block());
         if let Some(catch) = r#try.catch() {
             // The thrown value remains on the operand stack while creating the
@@ -6257,6 +6521,7 @@ impl WasmTranslator {
         if let Some(finally) = r#try.finally() {
             cleanup.extend(self.translate_block(finally.block()));
         }
+        self.tail_call_barrier_depth -= 1;
         // Restore the lexical environment on abrupt exits from a catch too.
         result.extend(finally::lower(self.current_function(), body, cleanup));
         result

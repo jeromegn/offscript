@@ -225,6 +225,35 @@ fn change_params(function: &mut WatFunction, code: bool) {
     }
 }
 
+fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
+    body.iter().any(|instruction| match instruction {
+        W::ReturnCall(target) => target == function_name,
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+            contains_self_return_call(&instructions.borrow(), function_name)
+        }
+        W::If { then, r#else } => {
+            contains_self_return_call(&then.borrow(), function_name)
+                || r#else.as_ref().is_some_and(|body| {
+                    contains_self_return_call(&body.borrow(), function_name)
+                })
+        }
+        W::Try {
+            try_block,
+            catches,
+            catch_all,
+        } => {
+            contains_self_return_call(&try_block.borrow(), function_name)
+                || catches.iter().any(|(_, body)| {
+                    contains_self_return_call(&body.borrow(), function_name)
+                })
+                || catch_all.as_ref().is_some_and(|body| {
+                    contains_self_return_call(&body.borrow(), function_name)
+                })
+        }
+        _ => false,
+    })
+}
+
 pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     let entries = module
         .function_tables
@@ -240,6 +269,18 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     let mut stats = Stats::default();
     for name in &entries {
         let function = module.get_function(name).unwrap();
+        // Direct self-tail calls require the function's generic JSFunc ABI so
+        // return_call replaces the current frame instead of entering an
+        // adapter that adds another call frame.
+        if contains_self_return_call(&function.body.borrow(), name) {
+            candidates.push((
+                name.clone(),
+                function.params[2].0.clone().unwrap(),
+                None,
+                0,
+            ));
+            continue;
+        }
         let parameter = function.params[2].0.clone().unwrap();
         let reserved = [
             COUNT.to_owned(),
