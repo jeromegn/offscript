@@ -23367,7 +23367,75 @@
       "unsupported-compiler": 49
     },
     "files_all_variants_pass": 239,
+    "introducing_commit": "63b31a988fd166eae18812bc9ae4bd265dc4ecdc",
+    "source_commit": "8304ee0f9b6aadc06ec317d02126fd07c1579540"
+  },
+  {
+    "id": "864b54adf9d39f6e71a26f7974f8f73b864cc77f58cd5d37c6fc8ce8a2602cd4",
+    "label": "Array.fromAsync baseline",
+    "reference_only": false,
+    "source_revision": "8304ee0f9b6aadc06ec317d02126fd07c1579540",
+    "recorded_utc": "2026-10-29T00:40:12.967363+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "99c8836e16e893994a9eba2acca520ef991cc7366eb11dd9fbd6fa8284ab9ac5",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-arrayfromasync-baseline-resumed-20261028",
+    "binary_sha256": "4c93b4270b22197581de1a91e06f3f6378f4af437df82035ec021979e0167545",
+    "result_integrity": "sha256",
+    "files": 95,
+    "variants": 186,
+    "statuses": {
+      "unsupported-compiler": 28,
+      "pass": 154,
+      "runtime-failure": 2,
+      "fail-async": 2
+    },
+    "positive": {
+      "fail-async": 2,
+      "pass": 154,
+      "runtime-failure": 2,
+      "unsupported-compiler": 28
+    },
+    "files_all_variants_pass": 79,
     "introducing_commit": null,
     "source_commit": "8304ee0f9b6aadc06ec317d02126fd07c1579540"
+  },
+  {
+    "id": "ef89b3d17f97dacc689a45eed124f444075a6cede913a1a519e3d1855297029c",
+    "label": "Array.fromAsync metadata",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T00:40:13.009982+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "99c8836e16e893994a9eba2acca520ef991cc7366eb11dd9fbd6fa8284ab9ac5",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 20,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/test262-arrayfromasync-candidate-20261028",
+    "binary_sha256": "f628d5096d37f586c4915d01ce73317918a9e6766a7818cd22e340e87434b55f",
+    "result_integrity": "sha256",
+    "files": 95,
+    "variants": 186,
+    "statuses": {
+      "unsupported-compiler": 28,
+      "pass": 156,
+      "fail-async": 2
+    },
+    "positive": {
+      "fail-async": 2,
+      "pass": 156,
+      "unsupported-compiler": 28
+    },
+    "files_all_variants_pass": 80,
+    "introducing_commit": null,
+    "source_commit": null
   }
 ]

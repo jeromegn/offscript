@@ -71,7 +71,7 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         (
             "builtin",
             vec![T::Anyref],
-            "local.get $a0 ref.cast (ref $Function) i32.const 3 struct.set $Function $builtin ref.null any",
+            "local.get $a0 ref.cast (ref $Function) i32.const 11 struct.set $Function $builtin ref.null any",
         ),
         (
             "uppercase_scalar",
@@ -404,4 +404,37 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         .context("shared builtin initialization")?
         .add_instruction(W::call("$fs_es_install"));
     Ok(())
+}
+
+#[cfg(test)]
+mod array_from_async_tests {
+    #[test]
+    fn from_async_is_a_nonconstructible_builtin_without_a_prototype_property() {
+        let source = r#"
+            var method = Array.fromAsync;
+            var name = Object.getOwnPropertyDescriptor(method, 'name');
+            var length = Object.getOwnPropertyDescriptor(method, 'length');
+            if (name.value !== 'fromAsync' || name.writable || name.enumerable || !name.configurable) {
+              throw new Error('Array.fromAsync name descriptor');
+            }
+            if (length.value !== 1 || length.writable || length.enumerable || !length.configurable) {
+              throw new Error('Array.fromAsync length descriptor');
+            }
+            if (Object.getOwnPropertyDescriptor(method, 'prototype') !== undefined) {
+              throw new Error('Array.fromAsync must not have an own prototype property');
+            }
+            if (Object.getPrototypeOf(method) !== Function.prototype) {
+              throw new Error('Array.fromAsync must inherit from Function.prototype');
+            }
+            var rejected = false;
+            try { new (Array.fromAsync)(); }
+            catch (error) {
+              if (!(error instanceof TypeError)) throw error;
+              rejected = true;
+            }
+            if (!rejected) throw new Error('Array.fromAsync must not be a constructor');
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        crate::execute_javascript(&artifact.wasm).unwrap();
+    }
 }
