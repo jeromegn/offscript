@@ -3868,7 +3868,11 @@ pub fn generate_module() -> WatModule {
 
             let properties: anyref = second_argument_or_null(arguments);
 
-            Object_defineProperties(scope, null, create_arguments_2(object, properties), null);
+            // Only an undefined properties argument skips the definitions; null
+            // and other values reach ToObject inside defineProperties.
+            if !ref_test!(properties, null) {
+                Object_defineProperties(scope, null, create_arguments_2(object, properties), null);
+            }
 
             return object;
         }
@@ -4480,6 +4484,65 @@ pub fn generate_module() -> WatModule {
             return FSSavedDescriptor { flags: flags, value: value, getter: getter, setter: setter };
         }
 
+        // A property source whose own keys can all be read from its PropertyMap
+        // string entries: an ordinary object, not a proxy, String wrapper or
+        // typed array, with no symbol keys (the map walk does not visit them).
+        fn fs_defineproperties_is_plain_source(source: anyref) -> i32 {
+            if !ref_test!(fs_proxy_record(source), null) { return 0; }
+            if !ref_test!(source, Object) { return 0; }
+            if fs_is_uint8array(source) { return 0; }
+            let inner: anyref = (source as Object).value;
+            if ref_test!(inner, String) || ref_test!(inner, StaticString) { return 0; }
+            let map: Nullable<PropertyMap> = fs_existing_propertymap(source);
+            if ref_test!(map, null) { return 1; }
+            let properties: PropertyMap = map as PropertyMap;
+            if ref_test!(properties.interner, null) { return 1; }
+            return ((properties.interner as Interner).sym_size == 0) as i32;
+        }
+
+        // Object.defineProperties over [[OwnPropertyKeys]] for sources that the
+        // map walk cannot see. Each own key gets [[GetOwnProperty]] to decide
+        // enumerability, then Get and ToPropertyDescriptor. Every descriptor is
+        // converted before the first definition is applied.
+        fn fs_define_properties_from_keys(object: anyref, source: anyref) {
+            let key_list: Array = Reflect_ownKeys(global_scope as Scope, null, create_arguments_1(source), null) as Array;
+            let count: i32 = key_list.length;
+            let key_values: AnyrefArray = key_list.array;
+            let keys: AnyrefArray = [null; count];
+            let descriptors: AnyrefArray = [null; count];
+            let staged: i32 = 0;
+            let i: i32 = 0;
+            while i < count {
+                let key: anyref = key_values[i];
+                let current: anyref = fs_get_own_property_descriptor(source, key);
+                let enumerable: i32 = 0;
+                if !is_null_or_undefined(current) {
+                    if is_true(ToBoolean(get_property_value(current, data!("enumerable")))) { enumerable = 1; }
+                }
+                if enumerable != 0 {
+                    let value: anyref = fs_reflect_get(source, key, source);
+                    keys[staged] = key;
+                    descriptors[staged] = fs_snapshot_property_descriptor(value);
+                    staged += 1;
+                }
+                i += 1;
+            }
+            i = 0;
+            while i < staged {
+                let descriptor: FSSavedDescriptor = descriptors[i] as FSSavedDescriptor;
+                let flags: i32 = descriptor.flags;
+                if !fs_apply_property_descriptor(
+                    object, keys[i],
+                    flags & 1 != 0, flags & 2 != 0,
+                    flags & 4 != 0, flags & 8 != 0,
+                    flags & 16 != 0, descriptor.value,
+                    flags & 32 != 0, flags & 64 != 0,
+                    flags & 128 != 0, descriptor.getter,
+                    flags & 256 != 0, descriptor.setter) { fs_invalid_descriptor(); }
+                i += 1;
+            }
+        }
+
         fn Object_defineProperties(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let object: anyref = first_argument_or_null(arguments);
             let properties: anyref = second_argument_or_null(arguments);
@@ -4488,7 +4551,14 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Object.defineProperties called on non-object")));
             }
 
-            let property_map_maybe: Nullable<PropertyMap> = get_propertymap(properties);
+            // ToObject throws for null and undefined before any key is read.
+            let source: anyref = ToObject(properties);
+            if fs_defineproperties_is_plain_source(source) == 0 {
+                fs_define_properties_from_keys(object, source);
+                return object;
+            }
+
+            let property_map_maybe: Nullable<PropertyMap> = get_propertymap(source);
 
             if ref_test!(property_map_maybe, null) {
                 return object;
