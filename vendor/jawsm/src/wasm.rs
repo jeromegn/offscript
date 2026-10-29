@@ -17667,6 +17667,13 @@ pub fn generate_module() -> WatModule {
         // entering the prototype walker and generic descriptor extractor.
         // This is an index hint only: validate the live entry and its flags.
         fn fs_read_named_property(target: anyref, name: i32) -> anyref {
+            // Ordinary Objects are the common receivers: no Proxy dispatch or
+            // primitive checks are needed before the walk's own lookup.
+            if ref_test!(target, Object) {
+                if fs_plain_object_value((target as Object).value) {
+                    return fs_get_property_value_walk(target, name);
+                }
+            }
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
@@ -17728,6 +17735,15 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_value_walk(target, offset);
         }
 
+        // An Object with this internal value has ordinary own properties: no
+        // Proxy traps, string-wrapper indices or Uint8Array elements, and its
+        // stored prototype is its [[GetPrototypeOf]] result.
+        fn fs_plain_object_value(inner: anyref) -> i32 {
+            if ref_test!(inner, null) { return 1; }
+            if ref_test!(inner, ProxyRecord) || ref_test!(inner, Uint8ArrayRecord) { return 0; }
+            return !ref_test!(inner, String) && !ref_test!(inner, StaticString);
+        }
+
         // Named ordinary reads can use compact slots at each object in the
         // chain. If a Proxy appears, dispatch [[Get]] with the original
         // receiver; convert the integer key only on that uncommon path.
@@ -17763,6 +17779,26 @@ pub fn generate_module() -> WatModule {
                             return values[slot];
                         }
                         current = object.own_prototype;
+                        continue;
+                    }
+                    // Without a typed-array or Proxy record, an Object's own
+                    // properties are exactly its map (string wrappers were
+                    // checked above), and its prototype is the stored one.
+                    if fs_plain_object_value(inner) {
+                        let own: Nullable<Property> = propertymap_get(map, name);
+                        if !ref_test!(own, null) { return get_value_of_property(own, target); }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                } else if ref_test!(current, Function) && name != data!("name") {
+                    // Methods such as call/apply are inherited by functions.
+                    // Apart from a lazily stored name, a non-Proxy function's
+                    // own properties are its map.
+                    let function: Function = current as Function;
+                    if !ref_test!(function.home_object, ProxyRecord) {
+                        let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
+                        if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        current = function.own_prototype;
                         continue;
                     }
                 }
@@ -19057,6 +19093,22 @@ pub fn generate_module() -> WatModule {
             let current: anyref = get_own_prototype(target);
             let inherited: Nullable<Property> = null;
             while !ref_test!(current, null) {
+                // Ordinary Objects need only their own map. A compact map holds
+                // only writable data properties, which allow the assignment.
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    if fs_plain_object_value(object.value) {
+                        let map: PropertyMap = object.properties;
+                        if !ref_test!(map.shape, null) {
+                            if fs_compact_slot(map, name) >= 0 { break; }
+                        } else {
+                            inherited = propertymap_get(map, name);
+                            if !ref_test!(inherited, null) { break; }
+                        }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                }
                 let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
                 if !ref_test!(proxy, null) {
                     let key: anyref = null;
@@ -19101,7 +19153,11 @@ pub fn generate_module() -> WatModule {
                     return;
                 }
             }
-            if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            // A compact map belongs to the non-Proxy Object target, so its
+            // identity flag is that target's [[Extensible]] state.
+            if ref_test!(compact_map, null) {
+                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            }
             if !ref_test!(compact_map, null) {
                 let map: PropertyMap = compact_map as PropertyMap;
                 if map.identity < 0 { fs_assignment_rejected(); return; }
