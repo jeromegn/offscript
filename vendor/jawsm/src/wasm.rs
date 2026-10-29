@@ -19861,8 +19861,9 @@ pub fn generate_module() -> WatModule {
                    && ((function.strict & 1) == 0) {
                 if is_null_or_undefined(current_this) {
                     current_this = global_this;
-                } else if !is_object(current_this) {
-                    current_this = ToObject(current_this);
+                } else if !ref_test!(current_this, Object) {
+                    // Most receivers are ordinary Objects; test them inline.
+                    if !is_object(current_this) { current_this = ToObject(current_this); }
                 }
             }
             let previous_strict: i32 = global_strict_mode;
