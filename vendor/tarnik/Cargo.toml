@@ -24,4 +24,14 @@ utf16string = "0.2.0"
 [lib]
 proc-macro = true
 
+[dev-dependencies]
+wasmtime = { version = "=50.0.0", default-features = false, features = [
+  "std",
+  "runtime",
+  "cranelift",
+  "gc",
+  "gc-copying",
+  "wat",
+] }
+
 [features]

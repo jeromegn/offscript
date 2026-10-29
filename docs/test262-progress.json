@@ -23608,8 +23608,8 @@
       "unsupported-compiler": 4
     },
     "files_all_variants_pass": 24,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "148d7ae7e69a3762b676e9b243e8e8b26323c534",
+    "source_commit": "148d7ae7e69a3762b676e9b243e8e8b26323c534"
   },
   {
     "id": "f996cbc62571ea9f9506587a9da6523af8a99dfb7e203ca06a495cfb39d87bc3",
@@ -23627,6 +23627,43 @@
     },
     "report": "/data/test262-tailcall-fixed-sample-expression-82618ac",
     "binary_sha256": "177397ee48573fd0142895a4af4d3d5f86d8c4da967117cdd6855ea4e8ec6fce",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 2,
+      "pass": 456,
+      "runtime-failure": 32
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 293,
+      "runtime-failure": 32,
+      "syntax-rejected": 2,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 241,
+    "introducing_commit": "148d7ae7e69a3762b676e9b243e8e8b26323c534",
+    "source_commit": "148d7ae7e69a3762b676e9b243e8e8b26323c534"
+  },
+  {
+    "id": "260614855595f52d94037f9ad35991ee78d9a05d1195ea5276d8373e2da79bc2",
+    "label": "Tarnik loop control fixed sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T01:25:01.470197+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-tarnik-loop-control-sample-559",
+    "binary_sha256": "1ff63fb201e0138c419cbecc8ddefe5bb68eba2e8d266d19fd14de171ee95feb",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

@@ -2,6 +2,7 @@ use anyhow::anyhow;
 use indexmap::IndexMap;
 use proc_macro::TokenStream;
 use regex::bytes;
+use std::cell::Cell;
 use std::{ops::Deref, str::FromStr};
 use syn::{
     bracketed,
@@ -27,6 +28,41 @@ use tarnik_ast::{
     Global, InstructionsList, Signature, StructField, TypeDefinition, WasmType, WatFunction,
     WatInstruction, WatModule,
 };
+
+// Loop control is resolved while translating a loop body. Keeping this stack
+// thread-local avoids threading a parameter through every expression helper,
+// while still isolating concurrent procedural-macro expansions. The guard
+// makes nested loops and translation errors restore the prior context.
+#[derive(Clone, Copy)]
+struct LoopLabels {
+    break_label: &'static str,
+    continue_label: &'static str,
+}
+
+thread_local! {
+    static LOOP_LABELS: Cell<Option<LoopLabels>> = const { Cell::new(None) };
+}
+
+struct LoopLabelsGuard {
+    previous: Option<LoopLabels>,
+}
+
+impl LoopLabelsGuard {
+    fn push(labels: LoopLabels) -> Self {
+        let previous = LOOP_LABELS.with(|current| current.replace(Some(labels)));
+        Self { previous }
+    }
+}
+
+impl Drop for LoopLabelsGuard {
+    fn drop(&mut self) {
+        LOOP_LABELS.with(|current| current.set(self.previous));
+    }
+}
+
+fn current_loop_labels() -> Option<LoopLabels> {
+    LOOP_LABELS.with(Cell::get)
+}
 
 #[derive(Debug, Clone)]
 enum BodyElement {
@@ -1728,13 +1764,18 @@ fn translate_while_loop(
     instructions.push(WatInstruction::i32_eqz());
     instructions.push(WatInstruction::br_if("$block-label"));
 
-    for stmt in body {
-        translate_body_element(module, function, &mut instructions, stmt)?;
+    {
+        let _loop_labels = LoopLabelsGuard::push(LoopLabels {
+            break_label: "$block-label",
+            continue_label: "$loop-label",
+        });
+        for stmt in body {
+            translate_body_element(module, function, &mut instructions, stmt)?;
+        }
     }
 
     instructions.push(WatInstruction::br("$loop-label"));
 
-    // TODO: unique loop labels
     let loop_instr = WatInstruction::r#loop("$loop-label", instructions);
     let block_instr = WatInstruction::block("$block-label", Signature::default(), vec![loop_instr]);
 
@@ -1763,7 +1804,6 @@ fn translate_for_loop(
         WatInstruction::local_get(&i_local),
         WatInstruction::local_get(&length_local),
         WatInstruction::I32GeS,
-        WatInstruction::I32Eqz,
         WatInstruction::br_if("$block-label"),
     ];
 
@@ -1794,9 +1834,24 @@ fn translate_for_loop(
     //   (array.get $PollablesArray (global.get $pollables) (local.get $i))
     //   (local.set $current)
     //
-    for stmt in &for_loop_expr.body.stmts {
-        translate_statement(module, function, &mut instructions, stmt)?;
+    let mut for_body = Vec::new();
+    {
+        let _loop_labels = LoopLabelsGuard::push(LoopLabels {
+            break_label: "$block-label",
+            // A continue exits this block, then executes the for-loop's index
+            // increment before branching back to the loop header.
+            continue_label: "$continue-label",
+        });
+        for stmt in &for_loop_expr.body.stmts {
+            translate_statement(module, function, &mut for_body, stmt)?;
+        }
     }
+
+    instructions.push(WatInstruction::block(
+        "$continue-label",
+        Signature::default(),
+        for_body,
+    ));
 
     instructions.push(WatInstruction::local_get(&i_local));
     instructions.push(WatInstruction::i32_const(1));
@@ -1805,10 +1860,13 @@ fn translate_for_loop(
 
     instructions.push(WatInstruction::br("$loop-label"));
 
-    // // TODO: unique loop labels
     let loop_instr = WatInstruction::r#loop("$loop-label", instructions);
     let block_instr = WatInstruction::block("$block-label", Signature::default(), vec![loop_instr]);
 
+    // Function locals are initialized only once. A for loop can be re-entered
+    // (for example, from an enclosing loop), so reset its index at each entry.
+    block.push(WatInstruction::i32_const(0));
+    block.push(WatInstruction::local_set(&i_local));
     block.push(block_instr);
     //wat_function.body = instructions.into_iter().map(|i| Box::new(i)).collect();
 
@@ -2278,7 +2336,27 @@ fn translate_expression(
                 translate_statement(module, function, current_block, stmt)?;
             }
         }
-        Expr::Break(_) => current_block.push(WatInstruction::Br("2".to_string())),
+        Expr::Break(expr_break) => {
+            if expr_break.label.is_some() {
+                return Err(syn::Error::new_spanned(
+                    expr_break,
+                    "labeled break is not supported",
+                ));
+            }
+            if expr_break.expr.is_some() {
+                return Err(syn::Error::new_spanned(
+                    expr_break,
+                    "break with a value is not supported",
+                ));
+            }
+            let Some(labels) = current_loop_labels() else {
+                return Err(syn::Error::new_spanned(
+                    expr_break,
+                    "break is only supported inside a loop",
+                ));
+            };
+            current_block.push(WatInstruction::Br(labels.break_label.to_string()));
+        }
         Expr::Call(expr_call) => {
             if let Expr::Path(syn::ExprPath { path, .. }) = expr_call.func.deref() {
                 let func_name = path.segments[0].ident.to_string();
@@ -2663,7 +2741,21 @@ fn translate_expression(
         }
         Expr::Closure(_) => todo!("translate_expression: Expr::Closure(_) "),
         Expr::Const(_) => todo!("translate_expression: Expr::Const(_) "),
-        Expr::Continue(_) => current_block.push(WatInstruction::Br("0".to_string())),
+        Expr::Continue(expr_continue) => {
+            if expr_continue.label.is_some() {
+                return Err(syn::Error::new_spanned(
+                    expr_continue,
+                    "labeled continue is not supported",
+                ));
+            }
+            let Some(labels) = current_loop_labels() else {
+                return Err(syn::Error::new_spanned(
+                    expr_continue,
+                    "continue is only supported inside a loop",
+                ));
+            };
+            current_block.push(WatInstruction::Br(labels.continue_label.to_string()));
+        }
         Expr::Field(expr_field) => {
             translate_expression(
                 module,
