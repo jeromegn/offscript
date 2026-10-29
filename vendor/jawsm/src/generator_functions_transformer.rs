@@ -95,12 +95,13 @@ fn transform_generator_function(
     function.add_result(WasmType::Anyref);
 
     // The source function's prologue is not part of the generator callback body
-    // copied below. Seed its per-try scope locals in the callback itself, since a
-    // yield before entering a later try snapshots every local.
+    // copied below. A yield snapshots every local, including the non-nullable
+    // scope locals of a try, loop, switch or class that has not been entered
+    // yet, so seed them all in the callback itself.
     let try_scope_locals: Vec<String> = locals
-        .keys()
-        .filter(|name| name.starts_with("$try_scope"))
-        .cloned()
+        .iter()
+        .filter(|(name, ty)| *name != "$scope" && **ty == WasmType::r#ref("$Scope"))
+        .map(|(name, _)| name.clone())
         .collect();
     function.locals = locals;
 

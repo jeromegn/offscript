@@ -59,6 +59,10 @@ struct FunctionTranformer<'a, 'b> {
     counter: usize,
     replaced_await: bool,
     label_to_func: HashMap<String, String>,
+    // Branch targets visible in each split function. Sibling blocks and
+    // loops reuse labels, so a continuation must not see the mapping of a
+    // later sibling that happened to be split first.
+    inherited_labels: HashMap<FunctionKey, HashMap<String, String>>,
     // This is a simplification. If this converter was to work on the most general case
     // it would have to handle multiple catch arms and catch_all. So far we always
     // use only one cactch block with a label
@@ -99,12 +103,16 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
             counter: 0,
             replaced_await: false,
             label_to_func: Default::default(),
+            inherited_labels: Default::default(),
             try_blocks_stack: Default::default(),
         }
     }
 
     fn transform(&mut self, key: FunctionKey) {
         self.cursor.set_current_function_by_key(key).unwrap();
+        if let Some(labels) = self.inherited_labels.remove(&key) {
+            self.label_to_func = labels;
+        }
 
         // Block-scope locals restore `$scope` when leaving lexical blocks.
         // They are assigned at block entry, but the first loop split can
@@ -324,13 +332,13 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                 W::Call(name) if name == "$__await__" || name == "$__await_drop__" => {
                     let function = self.split_at_await(name);
 
-                    let key = self.cursor.module_mut().add_function(function);
+                    let key = self.add_split_function(function);
                     additional_keys.push(key);
                 }
                 W::Call(name) if is_generator_suspension(&name) => {
                     let function = self.split_at_yield(name);
 
-                    let key = self.cursor.module_mut().add_function(function);
+                    let key = self.add_split_function(function);
                     additional_keys.push(key);
                 }
                 _ => {}
@@ -367,20 +375,19 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     label,
                     instructions,
                 } => {
-                    self.label_to_func
-                        .insert(label.clone(), loop_start_name(&self.func_name, &label));
-                    self.split_loop(label, instructions, &mut additional_keys);
+                    let start = self.split_name(loop_start_name(&self.func_name, &label));
+                    let end = self.split_name(loop_end_name(&self.func_name, &label));
+                    self.label_to_func.insert(label.clone(), start.clone());
+                    self.split_loop(label, instructions, start, end, &mut additional_keys);
                 }
                 W::Block {
                     signature: _,
                     label: block_label,
                     instructions: block_instructions,
                 } => {
-                    self.label_to_func.insert(
-                        block_label.clone(),
-                        block_end_name(&self.func_name, &block_label),
-                    );
-                    self.split_block(block_label, block_instructions, &mut additional_keys);
+                    let end = self.split_name(block_end_name(&self.func_name, &block_label));
+                    self.label_to_func.insert(block_label.clone(), end.clone());
+                    self.split_block(block_label, block_instructions, end, &mut additional_keys);
                 }
                 _ => {}
             }
@@ -389,15 +396,29 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         additional_keys
     }
 
+    fn add_split_function(&mut self, function: WatFunction) -> FunctionKey {
+        let key = self.cursor.module_mut().add_function(function);
+        self.inherited_labels.insert(key, self.label_to_func.clone());
+        key
+    }
+
     fn get_func_name(&mut self) -> String {
         self.counter += 1;
         format!("fc-{}-{}", self.func_name, self.counter)
+    }
+
+    /// Labels are reused by sibling blocks and loops, which can be split in
+    /// the same coroutine (for example two loops after one suspension).
+    fn split_name(&mut self, base: String) -> String {
+        self.counter += 1;
+        format!("{base}-{}", self.counter)
     }
 
     fn split_block(
         &mut self,
         block_label: String,
         instructions: Rc<RefCell<InstructionsList>>,
+        block_end_name: String,
         mut additional_keys: &mut Vec<FunctionKey>,
     ) {
         // We're splitting a block here, so we need to put a split point at the *end* of the block
@@ -405,11 +426,15 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         // much about the beginning of the block. So in essence we want to replace the block body
         // and everything that came before the block with straight code (like the block haven't
         // happened) and create a new function that will lead to the code after the block
-        let block_end_name = block_end_name(&self.func_name, &block_label);
         let func = self.cursor.current_function().clone();
         let mut block_end_func = self.create_block_func(&func, without_dollar(&block_end_name));
 
-        let block_instructions = instructions.borrow().clone();
+        let mut block_instructions = instructions.borrow().clone();
+        if block_instructions.is_empty() {
+            // An empty block (such as an empty loop body) still needs one
+            // instruction in its place for the cursor to replace.
+            block_instructions.push(W::Nop);
+        }
 
         let old_position = self.cursor.current_position();
 
@@ -462,7 +487,7 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         }
 
         // we will need to transform the newly added function, so pass it to additional_keys
-        let key = self.cursor.module_mut().add_function(block_end_func);
+        let key = self.add_split_function(block_end_func);
         additional_keys.push(key);
     }
 
@@ -470,15 +495,14 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         &mut self,
         label: String,
         instructions: Rc<RefCell<InstructionsList>>,
+        loop_start_name: String,
+        loop_end_name: String,
         additional_keys: &mut Vec<FunctionKey>,
     ) {
         // We split the loop in two places - beginning and the end of the loop. I *think* it would
         // be enough to split only in the beginning cause this is where any of the jumps would go,
         // but I was unable to remove the "end of the loop" split without breaking the code
         // TODO: try to remove the end of the loop function
-        let loop_start_name = loop_start_name(&self.func_name, &label);
-        let loop_end_name = loop_end_name(&self.func_name, &label);
-
         let func = self.cursor.current_function().clone();
 
         let mut loop_start_func = self.create_block_func(&func, without_dollar(&loop_start_name));
@@ -530,9 +554,9 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
         self.cursor.set_position(old_position);
 
         // Add both functions to module
-        let start_key = self.cursor.module_mut().add_function(loop_start_func);
+        let start_key = self.add_split_function(loop_start_func);
         additional_keys.push(start_key);
-        let end_key = self.cursor.module_mut().add_function(loop_end_func);
+        let end_key = self.add_split_function(loop_end_func);
         additional_keys.push(end_key);
     }
 
