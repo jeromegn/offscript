@@ -130,6 +130,15 @@ var Date = (function () {
     if (timestamp === 0) timestamp = 0;
     return formatDateString(timestamp, false);
   }
+  // DateString and TimeString for a valid time value, in this runtime's UTC time.
+  function formatDatePart(timestamp) {
+    return weekdayNames[timeField(timestamp, 3)] + ' ' + monthNames[timeField(timestamp, 1)] + ' ' +
+      twoDigits(timeField(timestamp, 2)) + ' ' + yearString(timeField(timestamp, 0));
+  }
+  function formatTimePart(timestamp) {
+    return twoDigits(timeField(timestamp, 4)) + ':' + twoDigits(timeField(timestamp, 5)) + ':' +
+      twoDigits(timeField(timestamp, 6));
+  }
   function isPrimitive(value) {
     return value === null || (typeof value !== 'object' && typeof value !== 'function');
   }
@@ -498,6 +507,25 @@ var Date = (function () {
   defineProperty(Date.prototype, 'toGMTString', {value: toUTCStringMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'setYear', {value: setYearMethod, writable: true, configurable: true});
   defineProperty(Date.prototype, 'toString', {value: toStringMethod, writable: true, configurable: true});
+  var toDateStringMethod = ({toDateString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatDatePart(time);
+  }}).toDateString;
+  var toTimeStringMethod = ({toTimeString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatTimePart(time) + ' GMT+0000 (UTC)';
+  }}).toTimeString;
+  // The locale methods are implementation-defined; this runtime has no locale
+  // data, so they use the same forms as the non-locale methods.
+  var toLocaleStringMethod = ({toLocaleString() { return formatDateString(thisTimeValue(this), false); }}).toLocaleString;
+  var toLocaleDateStringMethod = ({toLocaleDateString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatDatePart(time);
+  }}).toLocaleDateString;
+  var toLocaleTimeStringMethod = ({toLocaleTimeString() {
+    var time = thisTimeValue(this);
+    return time !== time ? 'Invalid Date' : formatTimePart(time);
+  }}).toLocaleTimeString;
   var getTimezoneOffsetMethod = ({getTimezoneOffset() {
     var time = thisTimeValue(this);
     // This runtime interprets Date calendar operations in UTC, so the local
@@ -505,6 +533,11 @@ var Date = (function () {
     return time === time ? 0 : NaN;
   }}).getTimezoneOffset;
   defineProperty(Date.prototype, 'getTimezoneOffset', {value: getTimezoneOffsetMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toDateString', {value: toDateStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toTimeString', {value: toTimeStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleString', {value: toLocaleStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleDateString', {value: toLocaleDateStringMethod, writable: true, configurable: true});
+  defineProperty(Date.prototype, 'toLocaleTimeString', {value: toLocaleTimeStringMethod, writable: true, configurable: true});
 // Date.UTC uses the proleptic Gregorian calendar and clips the result to the
 // Date time range. Keep the calendar arithmetic in JS so this helper does not
 // add a host crossing for each argument or date field.

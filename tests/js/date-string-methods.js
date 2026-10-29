@@ -1,0 +1,29 @@
+function check(value, label) { if (!value) throw new Error(label); }
+
+var names = ['toDateString', 'toTimeString', 'toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'];
+for (var i = 0; i < names.length; i++) {
+  var descriptor = Object.getOwnPropertyDescriptor(Date.prototype, names[i]);
+  check(descriptor !== undefined, names[i] + ' exists');
+  check(descriptor.writable === true && descriptor.enumerable === false && descriptor.configurable === true,
+    names[i] + ' descriptor');
+  check(Date.prototype[names[i]].length === 0, names[i] + ' length');
+  check(Date.prototype[names[i]].name === names[i], names[i] + ' name');
+}
+
+var invalid = new Date(NaN);
+check(invalid.toDateString() === 'Invalid Date', 'toDateString invalid');
+check(invalid.toTimeString() === 'Invalid Date', 'toTimeString invalid');
+check(invalid.toLocaleString() === 'Invalid Date', 'toLocaleString invalid');
+check(invalid.toLocaleDateString() === 'Invalid Date', 'toLocaleDateString invalid');
+check(invalid.toLocaleTimeString() === 'Invalid Date', 'toLocaleTimeString invalid');
+
+var date = new Date(0);
+check(date.toDateString() === 'Thu Jan 01 1970', 'toDateString format');
+check(date.toTimeString() === '00:00:00 GMT+0000 (UTC)', 'toTimeString format');
+check(date.toLocaleDateString() === 'Thu Jan 01 1970', 'toLocaleDateString format');
+check(date.toLocaleTimeString() === '00:00:00', 'toLocaleTimeString format');
+check(date.toLocaleString() === date.toString(), 'toLocaleString matches toString');
+
+// Negative years keep the sign and pad the magnitude to four digits.
+check(new Date(Date.UTC(-1, 6, 1)).toDateString().split(' ')[3] === '-0001', 'year -1 padded');
+check(new Date(Date.UTC(-1234, 6, 1)).toDateString().split(' ')[3] === '-1234', 'year -1234');
