@@ -8082,6 +8082,45 @@ pub fn generate_module() -> WatModule {
             return fs_iterator_result(null, 1);
         }
 
+        // Helpers created by __es.iterator_helper advance through a JavaScript
+        // step closure that returns the iterator result itself, so this path
+        // only tracks completion and the running flag.
+        fn fs_iterator_js_helper_next(record: IteratorHelperRecord) -> anyref {
+            let mut result: anyref = null;
+            try {
+                result = call_function(record.callback as Function, null, create_arguments_0(), null);
+            } catch(JSException, error: anyref) {
+                record.completed = 1;
+                record.running = 0;
+                fs_iterator_helper_release(record);
+                throw!(JSException, error);
+            }
+            record.running = 0;
+            if is_true(ToBoolean(get_property_value(result, data!("done")))) {
+                record.completed = 1;
+                fs_iterator_helper_release(record);
+            }
+            return result;
+        }
+
+        // Creates an %IteratorHelperPrototype% object whose next and return
+        // operations run the given JavaScript closures (kind 4).
+        fn fs_iterator_js_helper_create(step: anyref, close: anyref) -> anyref {
+            let helper: Object = create_object();
+            helper.own_prototype = global_iterator_helper_prototype;
+            helper.value = IteratorHelperRecord {
+                iterator: close,
+                next_method: null,
+                callback: step,
+                index: 0,
+                kind: 4,
+                started: 0,
+                completed: 0,
+                running: 0,
+            };
+            return helper;
+        }
+
         fn IteratorHelper_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: IteratorHelperRecord = fs_iterator_helper_record(this);
@@ -8091,6 +8130,7 @@ pub fn generate_module() -> WatModule {
             if record.completed != 0 { return fs_iterator_result(null, 1); }
             record.running = 1;
             record.started = 1;
+            if record.kind == 4 { return fs_iterator_js_helper_next(record); }
             if record.kind >= 2 { return fs_iterator_take_drop_next(record); }
             let mut callback_started: i32 = 0;
             try {
@@ -8157,7 +8197,13 @@ pub fn generate_module() -> WatModule {
                 record.running = 1;
             }
             try {
-                fs_iterator_close(record.iterator, 0);
+                if record.kind == 4 {
+                    // JavaScript-driven helpers keep their close logic in the
+                    // closure stored in the iterator slot.
+                    call_function(record.iterator as Function, null, create_arguments_0(), null);
+                } else {
+                    fs_iterator_close(record.iterator, 0);
+                }
             } catch(JSException, error: anyref) {
                 record.completed = 1;
                 record.running = 0;

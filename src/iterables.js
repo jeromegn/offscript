@@ -287,6 +287,174 @@ function __fsIterator(next) {
     value: includes, writable: true, enumerable: false, configurable: true
   });
 
+  // Helper-returning methods. __es.iterator_helper creates an
+  // %IteratorHelperPrototype% object whose next runs `step` (which returns an
+  // iterator result) and whose return runs `close`.
+  function consumerHelper(step, close) { return __es.iterator_helper(step, close); }
+  // Copies a window without Array.prototype.slice: the compatibility shim in
+  // vendor/jawsm/prepend.js assigns undeclared globals (`result`, `n`).
+  function consumerCopy(values) {
+    var copy = [];
+    for (var i = 0; i < values.length; i++) copy.push(values[i]);
+    return copy;
+  }
+  function consumerLimit(iterator, value, max) {
+    var error;
+    if (typeof value !== 'number' || value !== value || value === Infinity || value === -Infinity || value % 1 !== 0) {
+      error = new TypeErrorConstructor('Iterator size must be an integer');
+    } else if (value < 1 || value > max) {
+      error = new RangeErrorConstructor('Iterator size is out of range');
+    }
+    if (error !== undefined) {
+      close(iterator, true);
+      throw error;
+    }
+    return value;
+  }
+  function consumerRemainder(iterator, value) {
+    if (value === undefined || value === 'only-full') return false;
+    if (value === 'allow-partial') return true;
+    close(iterator, true);
+    throw new TypeErrorConstructor('Iterator remainder must be "only-full" or "allow-partial"');
+  }
+  // GetIteratorFlattenable(value, reject-primitives). The caller reads `next`.
+  function consumerFlattenable(value) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
+      throw new TypeErrorConstructor('Iterator.prototype.flatMap mapper must return an object');
+    }
+    var method = value[Symbol.iterator];
+    if (method === undefined || method === null) return value;
+    if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator method is not callable');
+    var iterator = call0(method, value);
+    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+      throw new TypeErrorConstructor('Iterator is not an object');
+    }
+    return iterator;
+  }
+
+  var flatMap = ({ flatMap(mapper) {
+    'use strict';
+    var iterator = this;
+    consumerRequireObject(iterator);
+    if (typeof mapper !== 'function') throw consumerCallbackError(iterator);
+    var next = iterator.next;
+    var counter = 0;
+    var inner = null;
+    var innerNext;
+    // Errors from the mapper, the inner protocol and GetIteratorFlattenable
+    // close the outer iterator; errors from the outer next method do not.
+    var closeOnError = false;
+    return consumerHelper(function () {
+      try {
+        while (true) {
+          if (inner !== null) {
+            closeOnError = true;
+            var innerStep = call0(innerNext, inner);
+            if (innerStep === null || (typeof innerStep !== 'object' && typeof innerStep !== 'function')) {
+              throw new TypeErrorConstructor('Iterator result is not an object');
+            }
+            if (!innerStep.done) {
+              var innerValue = innerStep.value;
+              closeOnError = false;
+              return { value: innerValue, done: false };
+            }
+            inner = null;
+          }
+          closeOnError = false;
+          var value = consumerStep(iterator, next);
+          if (value === consumerDone) return { value: undefined, done: true };
+          closeOnError = true;
+          var mapped = mapper(value, counter);
+          counter++;
+          inner = consumerFlattenable(mapped);
+          innerNext = inner.next;
+        }
+      } catch (error) {
+        if (closeOnError) close(iterator, true);
+        throw error;
+      }
+    }, function () {
+      if (inner !== null) {
+        var current = inner;
+        inner = null;
+        try { close(current, false); }
+        catch (error) { close(iterator, true); throw error; }
+      }
+      close(iterator, false);
+    });
+  }}).flatMap;
+  defineProperty(iteratorPrototype, 'flatMap', {
+    value: flatMap, writable: true, enumerable: false, configurable: true
+  });
+
+  var chunks = ({ chunks(size) {
+    'use strict';
+    var iterator = this;
+    consumerRequireObject(iterator);
+    var limit = consumerLimit(iterator, size, 4294967295);
+    var next = iterator.next;
+    var chunk = [];
+    var exhausted = false;
+    return consumerHelper(function () {
+      while (!exhausted) {
+        var value = consumerStep(iterator, next);
+        if (value === consumerDone) {
+          exhausted = true;
+          break;
+        }
+        chunk.push(value);
+        if (chunk.length === limit) {
+          var full = chunk;
+          chunk = [];
+          return { value: full, done: false };
+        }
+      }
+      if (chunk.length > 0) {
+        var rest = chunk;
+        chunk = [];
+        return { value: rest, done: false };
+      }
+      return { value: undefined, done: true };
+    }, function () { close(iterator, false); });
+  }}).chunks;
+  defineProperty(iteratorPrototype, 'chunks', {
+    value: chunks, writable: true, enumerable: false, configurable: true
+  });
+
+  var windows = ({ windows(size) {
+    'use strict';
+    var iterator = this;
+    consumerRequireObject(iterator);
+    var limit = consumerLimit(iterator, size, 4294967295);
+    var partial = consumerRemainder(iterator, arguments[1]);
+    var next = iterator.next;
+    var buffer = [];
+    var count = 0;
+    var exhausted = false;
+    return consumerHelper(function () {
+      while (!exhausted) {
+        var value = consumerStep(iterator, next);
+        if (value === consumerDone) {
+          exhausted = true;
+          break;
+        }
+        count++;
+        buffer.push(value);
+        if (buffer.length > limit) buffer.shift();
+        if (buffer.length === limit) return { value: consumerCopy(buffer), done: false };
+      }
+      // Fewer values than the window size: "allow-partial" yields them once.
+      if (partial && count > 0 && count < limit) {
+        partial = false;
+        return { value: consumerCopy(buffer), done: false };
+      }
+      return { value: undefined, done: true };
+    }, function () { close(iterator, false); });
+  }}).windows;
+  defineProperty(iteratorPrototype, 'windows', {
+    value: windows, writable: true, enumerable: false, configurable: true
+  });
+
   // The engine installs the Iterator intrinsic before this runtime script.
   // Keep the fallback for embedders which load this file without that setup,
   // but never replace the host constructor (which owns Iterator.from and the
