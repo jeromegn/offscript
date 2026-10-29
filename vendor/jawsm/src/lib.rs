@@ -1128,6 +1128,10 @@ pub struct WasmTranslator {
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
     derived_constructor_frames: Vec<bool>,
+    /// Lexical arrows with a derived-this or new.target capture share a
+    /// context cell. Ordinary functions deliberately start a new context.
+    pending_derived_arrow_context: bool,
+    derived_lexical_context_frames: Vec<bool>,
 }
 
 impl WasmTranslator {
@@ -1180,6 +1184,8 @@ impl WasmTranslator {
             tail_call_barrier_depth: 0,
             pending_derived_constructor: false,
             derived_constructor_frames: Vec::new(),
+            pending_derived_arrow_context: false,
+            derived_lexical_context_frames: Vec::new(),
         }
     }
 
@@ -1409,6 +1415,18 @@ impl WasmTranslator {
         self.function_stack.last_mut().unwrap()
     }
 
+    fn uses_derived_lexical_this_cell(&self) -> bool {
+        self.derived_lexical_context_frames
+            .last()
+            .copied()
+            .unwrap_or(false)
+            && !self
+                .derived_constructor_frames
+                .last()
+                .copied()
+                .unwrap_or(false)
+    }
+
     fn derived_this_access_guard(&self) -> InstructionsList {
         if self
             .derived_constructor_frames
@@ -1423,6 +1441,59 @@ impl WasmTranslator {
         } else {
             Vec::new()
         }
+    }
+
+    fn derived_this_value(&self) -> InstructionsList {
+        if self
+            .derived_lexical_context_frames
+            .last()
+            .copied()
+            .unwrap_or(false)
+            && !self
+                .derived_constructor_frames
+                .last()
+                .copied()
+                .unwrap_or(false)
+        {
+            vec![
+                W::local_get("$this"),
+                W::call("$fs_derived_this_from_cell"),
+            ]
+        } else {
+            vec![W::local_get("$this")]
+        }
+    }
+
+    fn derived_this_access_value(&self) -> InstructionsList {
+        if self.uses_derived_lexical_this_cell() {
+            self.derived_this_value()
+        } else {
+            [self.derived_this_access_guard(), vec![W::local_get("$this")]].concat()
+        }
+    }
+
+    fn lexical_arrow_captured_this(&mut self) -> W {
+        let has_this_param = self
+            .current_function()
+            .params
+            .iter()
+            .any(|(maybe_name, _)| maybe_name.as_ref().is_some_and(|n| n == "$this"));
+        let is_static_init = self.current_function().name == "init" && self.in_static_initialization;
+        if has_this_param || is_static_init {
+            W::local_get("$this")
+        } else {
+            W::global_get("$global_this")
+        }
+    }
+
+    fn arrow_contains_lexical_context<N: VisitWith>(node: &N) -> bool {
+        [
+            boa_ast::operations::ContainsSymbol::This,
+            boa_ast::operations::ContainsSymbol::Super,
+            boa_ast::operations::ContainsSymbol::NewTarget,
+        ]
+        .iter()
+        .any(|symbol| boa_ast::operations::contains(node, *symbol))
     }
 
     fn translate_expression_in_function(
@@ -1875,8 +1946,10 @@ impl WasmTranslator {
         use boa_ast::expression::access::PropertyAccessField;
         let base = self.current_function().add_local("$pattern_target", WasmType::Anyref);
         let value = self.current_function().add_local("$pattern_assigned", WasmType::Anyref);
+        let receiver = self.current_function().add_local("$pattern_super_receiver", WasmType::Anyref);
         roots.push(base.clone());
         roots.push(value.clone());
+        roots.push(receiver.clone());
         match access {
             PropertyAccess::Simple(simple) => {
                 let target = self.translate_expression(simple.target(), true);
@@ -1929,22 +2002,40 @@ impl WasmTranslator {
             PropertyAccess::Super(super_access) => match super_access.field() {
                 PropertyAccessField::Const(sym) => {
                     let offset = self.add_symbol(*sym);
-                    vec![
-                        ..self.derived_this_access_guard(),
+                    let mut instructions = if self.uses_derived_lexical_this_cell() {
+                        vec![
+                            ..self.derived_this_value(),
+                            W::local_set(&receiver),
+                        ]
+                    } else {
+                        self.derived_this_access_guard()
+                    };
+                    instructions.extend([
                         W::call("$get_super"),
                         W::local_set(&base),
-                        ..assign,
+                    ]);
+                    instructions.extend(assign);
+                    instructions.extend([
                         W::local_set(&value),
                         W::local_get(&base),
                         W::i32_const(offset),
-                        W::local_get("$this"),
+                    ]);
+                    if self.uses_derived_lexical_this_cell() {
+                        instructions.push(W::local_get(&receiver));
+                    } else {
+                        instructions.push(W::local_get("$this"));
+                    }
+                    instructions.extend([
                         W::local_get(&value),
                         W::call("$fs_set_named_super_property"),
                         W::ref_null_any(),
                         W::local_set(&base),
                         W::ref_null_any(),
+                        W::local_set(&receiver),
+                        W::ref_null_any(),
                         W::local_set(&value),
-                    ]
+                    ]);
+                    instructions
                 }
                 PropertyAccessField::Expr(_) => {
                     self.translate_property_access(access, Some(assign))
@@ -2447,15 +2538,26 @@ impl WasmTranslator {
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
         let is_derived_constructor = std::mem::take(&mut self.pending_derived_constructor);
+        let is_derived_arrow_context = std::mem::take(&mut self.pending_derived_arrow_context);
         self.derived_constructor_frames.push(is_derived_constructor);
+        self.derived_lexical_context_frames
+            .push(is_derived_constructor || is_derived_arrow_context);
         if is_derived_constructor {
             self.current_function()
                 .add_local_exact("$__fs_derived_this_initialized", WasmType::I32);
+            self.current_function().add_local_exact(
+                "$__fs_derived_this_cell",
+                WasmType::Ref("$JSArgs".into(), Nullable::True),
+            );
             self.current_function()
                 .add_local_exact("$__fs_derived_return_value", WasmType::Anyref);
             self.current_function().add_instruction(W::i32_const(0));
             self.current_function()
                 .add_instruction(W::local_set("$__fs_derived_this_initialized"));
+            self.current_function().add_instructions(vec![
+                W::ref_null(WasmType::ref_null("$JSArgs")),
+                W::local_set("$__fs_derived_this_cell"),
+            ]);
         }
         if generator_boundary {
             // Marker consumed by completion-aware finally lowering. Keeping it
@@ -2526,6 +2628,32 @@ impl WasmTranslator {
             W::call("$new_scope"),
             W::local_set("$scope"),
         ]);
+        // Capture new.target before evaluating parameter defaults. A lexical
+        // arrow context stores the value separately from call/construct
+        // metadata so calling an async arrow doesn't look like construction.
+        if is_derived_arrow_context && !is_derived_constructor {
+            self.current_function().add_instructions(vec![
+                W::local_get("$this"),
+                W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::i32_const(1),
+                W::array_get("$JSArgs"),
+                W::local_set("$new_target"),
+            ]);
+        } else {
+            self.current_function().add_instructions(vec![
+                W::local_get("$meta"),
+                W::RefTest(WasmType::NullRef),
+                W::r#if(
+                    vec![W::ref_null_any(), W::local_set("$new_target")],
+                    Some(vec![
+                        W::local_get("$meta"),
+                        W::RefCast(WasmType::r#ref("$FunctionMetadata")),
+                        W::struct_get("$FunctionMetadata", "$new_target"),
+                        W::local_set("$new_target"),
+                    ]),
+                ),
+            ]);
+        }
         // Arrows receive a JSArgs frame for formal binding but inherit the
         // `arguments` identifier through their parent scope.
         // An arguments-named parameter suppresses the implicit arguments
@@ -2574,20 +2702,6 @@ impl WasmTranslator {
             );
             self.current_function().add_instructions(instructions);
         }
-
-        self.current_function().add_instructions(vec![
-            W::local_get("$meta"),
-            W::RefTest(WasmType::NullRef),
-            W::r#if(
-                vec![W::ref_null_any(), W::local_set("$new_target")],
-                Some(vec![
-                    W::local_get("$meta"),
-                    W::RefCast(WasmType::r#ref("$FunctionMetadata")),
-                    W::struct_get("$FunctionMetadata", "$new_target"),
-                    W::local_set("$new_target"),
-                ]),
-            ),
-        ]);
 
         if separate_body_environment {
             // Default-parameter closures retain the parameter scope and must
@@ -2718,6 +2832,7 @@ impl WasmTranslator {
 
         self.suspending_function_stack.pop();
         self.derived_constructor_frames.pop();
+        self.derived_lexical_context_frames.pop();
         self.async_function_scopes.pop();
         self.exit_function();
         self.tail_self_targets.pop();
@@ -3058,6 +3173,24 @@ impl WasmTranslator {
             W::local_set(&returned),
             W::i32_const(1),
             W::local_set(initialized),
+            W::local_get("$__fs_derived_this_cell"),
+            W::RefTest(WasmType::NullRef),
+            W::I32Eqz,
+            W::r#if(
+                vec![
+                    W::local_get("$__fs_derived_this_cell"),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(0),
+                    W::local_get("$this"),
+                    W::array_set("$JSArgs"),
+                    W::local_get("$__fs_derived_this_cell"),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(2),
+                    W::global_get("$global_this"),
+                    W::array_set("$JSArgs"),
+                ],
+                None,
+            ),
             W::call("$fs_derived_field_init_marker"),
             W::local_get("$this"),
         ]);
@@ -3193,7 +3326,26 @@ impl WasmTranslator {
                         call_this = W::local_get(&receiver);
                     } else if let Expression::PropertyAccess(PropertyAccess::Super(_)) = callee {
                         instructions.extend(self.translate_expression(call.function(), true));
-                        call_this = W::local_get("$this");
+                        if self
+                            .derived_lexical_context_frames
+                            .last()
+                            .copied()
+                            .unwrap_or(false)
+                            && !self
+                                .derived_constructor_frames
+                                .last()
+                                .copied()
+                                .unwrap_or(false)
+                        {
+                            let receiver = self
+                                .current_function()
+                                .add_local("$super_call_receiver", WasmType::Anyref);
+                            instructions.extend(self.derived_this_value());
+                            instructions.push(W::local_set(&receiver));
+                            call_this = W::local_get(&receiver);
+                        } else {
+                            call_this = W::local_get("$this");
+                        }
                     } else {
                         instructions.extend(self.translate_expression(call.function(), true));
                     }
@@ -3755,23 +3907,41 @@ impl WasmTranslator {
             PropertyAccess::Super(super_property_access) => match super_property_access.field() {
                 PropertyAccessField::Const(sym) => {
                     let offset = self.add_symbol(*sym);
-                    if let Some(assign_instructions) = assign {
-                        vec![
-                            ..self.derived_this_access_guard(),
-                            W::call("$get_super"),
-                            W::I32Const(offset),
-                            W::local_get("$this"),
-                            ..assign_instructions,
-                            W::call("$fs_set_named_super_property"),
-                        ]
+                    if self.uses_derived_lexical_this_cell() {
+                        let receiver = self
+                            .current_function()
+                            .add_local("$super_receiver", WasmType::Anyref);
+                        if let Some(assign_instructions) = assign {
+                            vec![
+                                ..self.derived_this_value(),
+                                W::local_set(&receiver),
+                                W::call("$get_super"),
+                                W::I32Const(offset),
+                                W::local_get(&receiver),
+                                ..assign_instructions,
+                                W::call("$fs_set_named_super_property"),
+                            ]
+                        } else {
+                            vec![
+                                ..self.derived_this_value(),
+                                W::local_set(&receiver),
+                                W::call("$get_super"),
+                                W::i32_const(offset),
+                                W::local_get(&receiver),
+                                W::call("$fs_get_named_property_with_receiver"),
+                            ]
+                        }
                     } else {
-                        vec![
-                            ..self.derived_this_access_guard(),
-                            W::call("$get_super"),
-                            W::i32_const(offset),
-                            W::local_get("$this"),
-                            W::call("$fs_get_named_property_with_receiver"),
-                        ]
+                        let mut instructions = self.derived_this_access_guard();
+                        instructions.extend([W::call("$get_super"), W::i32_const(offset)]);
+                        instructions.push(W::local_get("$this"));
+                        if let Some(assign_instructions) = assign {
+                            instructions.extend(assign_instructions);
+                            instructions.push(W::call("$fs_set_named_super_property"));
+                        } else {
+                            instructions.push(W::call("$fs_get_named_property_with_receiver"));
+                        }
+                        instructions
                     }
                 }
                 PropertyAccessField::Expr(expression) => {
@@ -3784,15 +3954,24 @@ impl WasmTranslator {
                     let key = self
                         .current_function()
                         .add_local("$super_key", WasmType::Anyref);
-                    let mut instructions = vec![
-                        ..self.derived_this_access_guard(),
-                        W::local_get("$this"),
-                        W::local_tee(&receiver),
-                        ..self.translate_expression(expression, true),
+                    let mut instructions = if self.uses_derived_lexical_this_cell() {
+                        vec![
+                            ..self.derived_this_value(),
+                            W::local_tee(&receiver),
+                        ]
+                    } else {
+                        vec![
+                            ..self.derived_this_access_guard(),
+                            W::local_get("$this"),
+                            W::local_tee(&receiver),
+                        ]
+                    };
+                    instructions.extend(self.translate_expression(expression, true));
+                    instructions.extend([
                         W::local_set(&key),
                         W::call("$get_super"),
                         W::local_set(&base),
-                    ];
+                    ]);
                     if let Some(assign_instructions) = assign {
                         let value = self
                             .current_function()
@@ -3828,17 +4007,53 @@ impl WasmTranslator {
 
     // TODO: this is almot the same as regular arrow function, refactor
     fn translate_aync_arrow_function(&mut self, f: &AsyncArrowFunction) -> InstructionsList {
-        let bind_instructions = if self
-            .current_function()
-            .params
-            .iter()
-            .any(|(maybe_name, _)| maybe_name.as_ref().map(|n| n == "$this").unwrap_or(false))
-            || (self.current_function().name == "init" && self.in_static_initialization)
-        {
-            vec![W::local_get("$this"), W::call("$bind_this")]
+        let captures_lexical_context = Self::arrow_contains_lexical_context(f.parameters())
+            || Self::arrow_contains_lexical_context(f.body());
+        let captures_new_target = boa_ast::operations::contains(
+            f.parameters(),
+            boa_ast::operations::ContainsSymbol::NewTarget,
+        ) || boa_ast::operations::contains(
+            f.body(),
+            boa_ast::operations::ContainsSymbol::NewTarget,
+        );
+        let in_derived_constructor = self
+            .derived_constructor_frames
+            .last()
+            .copied()
+            .unwrap_or(false);
+        let in_lexical_cell = self
+            .derived_lexical_context_frames
+            .last()
+            .copied()
+            .unwrap_or(false);
+        let capture_derived_context = captures_lexical_context
+            && (in_derived_constructor || in_lexical_cell || captures_new_target);
+        let bind_instructions = if in_derived_constructor && captures_lexical_context {
+            vec![
+                W::local_get("$__fs_derived_this_cell"),
+                W::local_get("$this"),
+                W::local_get("$__fs_derived_this_initialized"),
+                W::local_get("$new_target"),
+                W::call("$fs_ensure_derived_this_cell"),
+                W::local_set("$__fs_derived_this_cell"),
+                W::local_get("$__fs_derived_this_cell"),
+                W::call("$bind_derived_this_cell"),
+            ]
+        } else if in_lexical_cell && captures_lexical_context {
+            vec![W::local_get("$this"), W::call("$bind_derived_this_cell")]
+        } else if captures_new_target {
+            vec![
+                self.lexical_arrow_captured_this(),
+                W::local_get("$new_target"),
+                W::call("$fs_create_lexical_arrow_context"),
+                W::call("$bind_derived_this_cell"),
+            ]
+        } else if !captures_lexical_context && (in_derived_constructor || in_lexical_cell) {
+            Vec::new()
         } else {
-            vec![W::global_get("$global_this"), W::call("$bind_this")]
+            vec![self.lexical_arrow_captured_this(), W::call("$bind_this")]
         };
+        self.pending_derived_arrow_context = capture_derived_context;
         vec![
             ..self.translate_async_function(f.name(), f.parameters(), f.body(), false),
             W::global_get("$current_home_object"),
@@ -3886,6 +4101,18 @@ impl WasmTranslator {
                     W::local_get("$__fs_derived_this_initialized"),
                     W::call("$fs_require_derived_this"),
                     W::local_get("$this"),
+                ]
+            }
+            Expression::This
+                if self
+                    .derived_lexical_context_frames
+                    .last()
+                    .copied()
+                    .unwrap_or(false) =>
+            {
+                vec![
+                    W::local_get("$this"),
+                    W::call("$fs_derived_this_from_cell"),
                 ]
             }
             Expression::This => vec![W::local_get("$this")],
@@ -5905,17 +6132,53 @@ impl WasmTranslator {
     }
 
     fn translate_arrow_function(&mut self, function: &ArrowFunction) -> InstructionsList {
-        let bind_instructions = if self
-            .current_function()
-            .params
-            .iter()
-            .any(|(maybe_name, _)| maybe_name.as_ref().map(|n| n == "$this").unwrap_or(false))
-            || (self.current_function().name == "init" && self.in_static_initialization)
-        {
-            vec![W::local_get("$this"), W::call("$bind_this")]
+        let captures_lexical_context = Self::arrow_contains_lexical_context(function.parameters())
+            || Self::arrow_contains_lexical_context(function.body());
+        let captures_new_target = boa_ast::operations::contains(
+            function.parameters(),
+            boa_ast::operations::ContainsSymbol::NewTarget,
+        ) || boa_ast::operations::contains(
+            function.body(),
+            boa_ast::operations::ContainsSymbol::NewTarget,
+        );
+        let in_derived_constructor = self
+            .derived_constructor_frames
+            .last()
+            .copied()
+            .unwrap_or(false);
+        let in_lexical_cell = self
+            .derived_lexical_context_frames
+            .last()
+            .copied()
+            .unwrap_or(false);
+        let capture_derived_context = captures_lexical_context
+            && (in_derived_constructor || in_lexical_cell || captures_new_target);
+        let bind_instructions = if in_derived_constructor && captures_lexical_context {
+            vec![
+                W::local_get("$__fs_derived_this_cell"),
+                W::local_get("$this"),
+                W::local_get("$__fs_derived_this_initialized"),
+                W::local_get("$new_target"),
+                W::call("$fs_ensure_derived_this_cell"),
+                W::local_set("$__fs_derived_this_cell"),
+                W::local_get("$__fs_derived_this_cell"),
+                W::call("$bind_derived_this_cell"),
+            ]
+        } else if in_lexical_cell && captures_lexical_context {
+            vec![W::local_get("$this"), W::call("$bind_derived_this_cell")]
+        } else if captures_new_target {
+            vec![
+                self.lexical_arrow_captured_this(),
+                W::local_get("$new_target"),
+                W::call("$fs_create_lexical_arrow_context"),
+                W::call("$bind_derived_this_cell"),
+            ]
+        } else if !captures_lexical_context && (in_derived_constructor || in_lexical_cell) {
+            Vec::new()
         } else {
-            vec![W::global_get("$global_this"), W::call("$bind_this")]
+            vec![self.lexical_arrow_captured_this(), W::call("$bind_this")]
         };
+        self.pending_derived_arrow_context = capture_derived_context;
         vec![
             ..self.translate_function_body(
                 function.name(),
@@ -6026,8 +6289,7 @@ impl WasmTranslator {
                     .current_function()
                     .add_local("$super_base", WasmType::Anyref);
                 let mut prefix = vec![
-                    ..self.derived_this_access_guard(),
-                    W::local_get("$this"),
+                    ..self.derived_this_access_value(),
                     W::local_tee(&receiver),
                 ];
                 match access.field() {

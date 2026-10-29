@@ -751,6 +751,38 @@ pub fn generate_module() -> WatModule {
                return;
            }
 
+           fn fs_ensure_derived_this_cell(existing: anyref, receiver: anyref, initialized: i32, new_target: anyref) -> JSArgs {
+               if !ref_test!(existing, null) { return existing as JSArgs; }
+               let mut cell: JSArgs = [null; 3];
+               if initialized != 0 {
+                   cell[0] = receiver;
+                   cell[2] = global_this;
+               }
+               cell[1] = new_target;
+               return cell;
+           }
+
+           fn fs_create_lexical_arrow_context(receiver: anyref, new_target: anyref) -> JSArgs {
+               let mut cell: JSArgs = [null; 3];
+               cell[0] = receiver;
+               cell[1] = new_target;
+               // Lexical undefined is initialized; only derived-this TDZ uses null here.
+               cell[2] = global_this;
+               return cell;
+           }
+
+           // Lexical arrows that need constructor state share this small
+           // private cell. Index 0 is the receiver, index 1 is new.target,
+           // and index 2 distinguishes lexical undefined from uninitialized this.
+           fn fs_derived_this_from_cell(value: anyref) -> anyref {
+               let cell: JSArgs = value as JSArgs;
+               let receiver: anyref = cell[0];
+               if ref_test!(cell[2], null) {
+                   throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Must call super constructor before accessing 'this'")));
+               }
+               return receiver;
+           }
+
            fn fs_derived_super_twice_error() {
                throw!(JSException, create_error(data!("ReferenceError"), create_string_from_array("Super constructor may only be called once")));
            }
@@ -17425,7 +17457,9 @@ pub fn generate_module() -> WatModule {
                 previous_generator_function = current_generator_function;
                 current_generator_function = function;
             }
-            if function.builtin & (1 << 31) != 0 { current_this = function.this; }
+            if function.builtin & (1 << 31) != 0 {
+                current_this = function.this;
+            }
             let js_func: JSFunc = function.func;
             // Builtins perform their own receiver checks. Arrows retain their
             // captured receiver, while ordinary sloppy functions substitute
@@ -18283,6 +18317,15 @@ pub fn generate_module() -> WatModule {
             // Arrows use their creation-time receiver for every call. Keep the
             // marker in an unused Function.builtin bit so arrow creation does
             // not allocate a property map or enlarge every Function object.
+            function.builtin = function.builtin | (1 << 31);
+            return function;
+        }
+
+        fn bind_derived_this_cell(function: Function, cell: anyref) -> Function {
+            function.this = cell;
+            // Arrows use the shared cell as their bound receiver. The cell
+            // stores a lexical receiver and the lexical new.target value;
+            // invocation metadata remains that of the actual call.
             function.builtin = function.builtin | (1 << 31);
             return function;
         }

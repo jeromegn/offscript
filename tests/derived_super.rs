@@ -1,35 +1,316 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
-fn unsupported_derived_constructor_arrow_capture_is_rejected_explicitly() {
-    let source = "class Base {} class Derived extends Base { constructor() { const capture = () => this; super(); capture(); } }";
-    assert!(compile_javascript(source).is_err());
+fn derived_constructor_arrows_share_the_uninitialized_lexical_context() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      class Base { receiver() { return this; } }
+      class Derived extends Base {
+        #fieldArrow = () => this;
+        fieldArrow = () => this;
+        fieldAtInit = (() => this)();
+        constructor() {
+          const receiver = () => this;
+          const superReceiver = () => super.receiver();
+          const nestedReceiver = () => () => this;
+          const nestedSuperReceiver = () => () => super.receiver();
+          const target = () => new.target;
+          const targetDefault = (value = new.target) => value;
+          let earlyThis = false;
+          let earlySuper = false;
+          try { receiver(); } catch (error) { earlyThis = error instanceof ReferenceError; }
+          try { superReceiver(); } catch (error) { earlySuper = error instanceof ReferenceError; }
+          check(earlyThis && earlySuper, 'captured this and super receiver stay uninitialized before super');
+          check(target() === new.target, 'new.target is captured before super');
+          super();
+          this.receiver = receiver;
+          this.superReceiver = superReceiver;
+          this.nestedReceiver = nestedReceiver;
+          this.nestedSuperReceiver = nestedSuperReceiver;
+          this.target = target;
+          this.targetDefault = targetDefault;
+        }
+        privateFieldArrow() { return this.#fieldArrow(); }
+      }
+      class AlternateTarget {}
+      const ordinary = new Derived();
+      const alternate = Reflect.construct(Derived, [], AlternateTarget);
+      check(ordinary.receiver() === ordinary && ordinary.superReceiver() === ordinary,
+        'arrows created before super observe initialized this and lexical super');
+      check(ordinary.nestedReceiver()() === ordinary,
+        'nested arrows share the same later-initialized receiver');
+      check(ordinary.nestedSuperReceiver()() === ordinary,
+        'nested arrows preserve lexical super and the initialized receiver');
+      check(ordinary.target() === Derived && alternate.target() === AlternateTarget,
+        'captured new.target follows Reflect.construct');
+      check(ordinary.targetDefault() === Derived && alternate.targetDefault() === AlternateTarget,
+        'captured new.target is available in arrow parameter defaults');
+      check(ordinary.fieldArrow() === ordinary && ordinary.privateFieldArrow() === ordinary,
+        'field and private-field initializer arrows receive the initialized instance');
+      check(ordinary.fieldAtInit === ordinary,
+        'an immediately invoked field-initializer arrow sees the constructed receiver');
+
+      let probeArrow, thisDuringProbeField, thisDuringProbeConstructor;
+      class ProbeBase {
+        constructor(probe) {
+          let threw = false;
+          try { probe(); } catch (error) { threw = error instanceof ReferenceError; }
+          check(threw, 'base construction cannot access derived this before BindThisValue');
+        }
+      }
+      class ProbeDerived extends ProbeBase {
+        field = (thisDuringProbeField = this, probeArrow());
+        constructor() {
+          probeArrow = () => this;
+          super(probeArrow);
+          thisDuringProbeConstructor = this;
+        }
+      }
+      const probeInstance = new ProbeDerived();
+      check(thisDuringProbeField === probeInstance && probeArrow() === probeInstance &&
+        thisDuringProbeConstructor === probeInstance,
+        'the same early-created arrow observes this after super and during field initialization');
+
+      class ParameterDerived extends Base {
+        constructor(capture = () => [this, new.target]) {
+          super();
+          this.capture = capture;
+        }
+      }
+      const parameterInstance = new ParameterDerived();
+      const parameterCapture = parameterInstance.capture();
+      check(parameterCapture[0] === parameterInstance && parameterCapture[1] === ParameterDerived,
+        'arrow defaults created before super capture lexical state');
+      print('derived lexical arrows ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "derived lexical arrows ok\n"
+    );
 }
 
 #[test]
-fn unsupported_nested_derived_arrow_capture_is_rejected_explicitly() {
-    let source = "class Base {} class Derived extends Base { constructor() { const capture = () => () => this; super(); capture()(); } }";
-    assert!(compile_javascript(source).is_err());
+fn ordinary_functions_inside_derived_arrows_keep_their_own_context() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      class Base {}
+      class Derived extends Base {
+        constructor() {
+          const arrow = () => function () { return this; };
+          super();
+          this.makeOrdinary = arrow;
+        }
+      }
+      const instance = new Derived();
+      const ordinary = instance.makeOrdinary()();
+      check(ordinary === undefined, 'nested ordinary function gets its own this binding');
+      print('derived ordinary nested context ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "derived ordinary nested context ok\n"
+    );
+}
+
+#[test]
+fn ordinary_function_arrows_keep_lexical_new_target() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      function F() {
+        const capture = () => () => new.target;
+        return capture()();
+      }
+      check(F() === undefined && new F() === F,
+        'new.target remains lexical through nested arrows in ordinary functions');
+      print('ordinary arrow new.target ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "ordinary arrow new.target ok\n"
+    );
+}
+
+#[test]
+fn strict_function_arrow_preserves_undefined_lexical_receiver_and_new_target() {
+    let source = r#"
+      'use strict';
+      function f() { return () => [this, new.target]; }
+      const result = f()();
+      if (result[0] !== undefined || result[1] !== undefined) {
+        throw new Error('strict lexical undefined was treated as derived-this TDZ');
+      }
+      print('strict lexical undefined ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "strict lexical undefined ok\n"
+    );
+}
+
+#[test]
+fn strict_async_function_arrow_preserves_undefined_lexical_receiver_and_new_target() {
+    let source = r#"
+      'use strict';
+      function f() {
+        return async () => {
+          await Promise.resolve();
+          return [this, new.target];
+        };
+      }
+      f()().then(value => {
+        if (value[0] !== undefined || value[1] !== undefined) {
+          throw new Error('strict async lexical undefined was treated as derived-this TDZ');
+        }
+        print('strict async lexical undefined ok');
+      }, error => { throw error; });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "strict async lexical undefined ok\n"
+    );
+}
+
+#[test]
+fn async_derived_arrows_retain_lexical_context_after_await() {
+    let source = r#"
+      function check(value, message) { if (!value) throw new Error(message); }
+      class Base {}
+      class Derived extends Base {
+        constructor() {
+          const capture = async () => {
+            await Promise.resolve(1);
+            return [this, new.target];
+          };
+          const nestedCapture = () => async () => {
+            await Promise.resolve(2);
+            return [this, new.target];
+          };
+          super();
+          this.capture = capture;
+          this.captured = capture.call({ ignored: true });
+          this.nestedCaptured = nestedCapture()();
+        }
+      }
+      class AlternateTarget {}
+      const ordinary = new Derived();
+      const alternate = Reflect.construct(Derived, [], AlternateTarget);
+      let rejectedConstruction = false;
+      try { new ordinary.capture(); } catch (error) { rejectedConstruction = error instanceof TypeError; }
+      check(rejectedConstruction, 'captured async arrow remains non-constructible');
+      Promise.all([ordinary.captured, alternate.captured, ordinary.nestedCaptured, alternate.nestedCaptured]).then(function(values) {
+        check(values[0][0] === ordinary && values[0][1] === Derived,
+          'async arrow retains this and new.target across await and .call');
+        check(values[1][0] === alternate && values[1][1] === AlternateTarget,
+          'async arrow retains alternate new.target across await');
+        check(values[2][0] === ordinary && values[2][1] === Derived &&
+          values[3][0] === alternate && values[3][1] === AlternateTarget,
+          'nested async callback arrows preserve lexical constructor state');
+        print('async derived lexical arrow ok');
+      }, function(error) { throw error; });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "async derived lexical arrow ok\n"
+    );
+}
+
+#[test]
+fn super_constructor_calls_inside_arrows_remain_explicitly_unsupported() {
+    let source = "class Base {} class Derived extends Base { constructor() { const call = () => super(); call(); } }";
+    let error = match compile_javascript(source) {
+        Ok(_) => panic!("super() inside an arrow unexpectedly compiled"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("super constructor calls outside supported derived constructors"),
+        "unexpected diagnostic: {error}"
+    );
 }
 
 #[test]
 fn derived_constructor_allows_arrows_without_lexical_receiver_capture() {
     let source = r#"
-      class Base {}
+      class Base {
+        constructor(probe) {
+          if (probe() !== 42) throw new Error('no-capture arrow used an early receiver');
+        }
+      }
       class Derived extends Base {
-        capture = () => this;
         constructor() {
           const value = () => 42;
-          super();
+          const makeOrdinary = () => function () { return this; };
+          super(value);
           this.value = value();
+          this.makeOrdinary = makeOrdinary;
         }
       }
       var instance = new Derived();
-      print(instance.value + ':' + (instance.capture() === instance ? 'true' : 'false'));
+      var receiver = {};
+      if (instance.makeOrdinary().call(receiver) !== receiver) {
+        throw new Error('ordinary function boundary did not preserve its own receiver');
+      }
+      print(instance.value + ':true');
+    "#;
+    let artifact = compile_javascript(source).unwrap();
+    assert_eq!(
+        artifact.wat.matches("call $fs_ensure_derived_this_cell").count(),
+        0,
+        "arrows with no lexical constructor captures do not allocate a context cell"
+    );
+    assert_eq!(
+        execute_javascript(&artifact.wasm).unwrap(),
+        "42:true\n"
+    );
+}
+
+#[test]
+fn nested_derived_arrows_share_one_captured_context_cell() {
+    let source = r#"
+      class Base {}
+      class Derived extends Base {
+        constructor() {
+          const capture = () => () => this;
+          super();
+          this.capture = capture;
+        }
+      }
+      const instance = new Derived();
+      if (instance.capture()() !== instance) throw new Error('nested lexical this capture');
+      print('nested derived capture ok');
+    "#;
+    let artifact = compile_javascript(source).unwrap();
+    assert_eq!(
+        artifact.wat.matches("call $fs_ensure_derived_this_cell").count(),
+        1,
+        "the outer nested arrow creates one shared context cell"
+    );
+    assert_eq!(
+        execute_javascript(&artifact.wasm).unwrap(),
+        "nested derived capture ok\n"
+    );
+}
+
+#[test]
+fn derived_arrow_super_assignment_uses_the_lexical_receiver_once() {
+    let source = r#"
+      class Base {
+        set value(value) { this.assigned = value; }
+      }
+      class Derived extends Base {
+        constructor() {
+          const assign = value => super[('value')]=value;
+          super();
+          this.assign = assign;
+        }
+      }
+      const instance = new Derived();
+      instance.assign(17);
+      if (instance.assigned !== 17) throw new Error('super setter did not receive derived this');
+      print('derived super assignment ok');
     "#;
     assert_eq!(
         execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
-        "42:true\n"
+        "derived super assignment ok\n"
     );
 }
 

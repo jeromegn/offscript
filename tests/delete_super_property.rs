@@ -44,6 +44,7 @@ fn delete_super_in_derived_constructor_is_rejected_until_this_binding_is_tracked
     for source in [
         r#"class Base {} class Derived extends Base { constructor() { delete super[(globalThis.sideEffect = 1)]; } }"#,
         r#"class Base {} class Derived extends Base { constructor() { let closure = () => delete super[(globalThis.sideEffect = 1)]; } }"#,
+        r#"class Base {} class Derived extends Base { constructor() { let closure = () => () => delete super[(globalThis.sideEffect = 1)]; } }"#,
         r#"class Base {} let Derived = class extends Base { constructor() { delete super[(globalThis.sideEffect = 1)]; } };"#,
         r#"class Base {} let Derived = class extends Base { constructor() { let closure = () => delete super[(globalThis.sideEffect = 1)]; } };"#,
         r#"class Base {} class Derived extends Base { constructor() { class Inner { [delete super[(globalThis.sideEffect = 1)]]() {} } } }"#,
@@ -57,6 +58,39 @@ fn delete_super_in_derived_constructor_is_rejected_until_this_binding_is_tracked
             "{error}"
         );
     }
+}
+
+#[test]
+fn delete_super_in_nested_class_methods_keeps_its_own_home_object_context() {
+    let source = r#"
+        function check(value, message) { if (!value) throw new Error(message); }
+        var keyEvaluations = 0;
+        class Base {}
+        class Derived extends Base {
+          constructor() {
+            const invoke = () => {
+              class Local extends Base {
+                method() {
+                  try { delete super[(keyEvaluations++, 'value')]; }
+                  catch (error) { return error instanceof ReferenceError; }
+                  return false;
+                }
+              }
+              return new Local().method();
+            };
+            super();
+            this.result = invoke();
+          }
+        }
+        const instance = new Derived();
+        check(instance.result && keyEvaluations === 1,
+          'nested class method retains its own super delete order');
+        print('nested class super delete ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "nested class super delete ok\n"
+    );
 }
 
 #[test]
