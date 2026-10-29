@@ -18256,6 +18256,8 @@ pub fn generate_module() -> WatModule {
         // String, Number, Boolean, Symbol and BigInt primitives are receivers
         // that cannot gain own properties.
         fn fs_is_primitive_receiver(target: anyref) -> i32 {
+            // Ordinary objects are the common receiver: test them first.
+            if ref_test!(target, Object) { return 0; }
             if is_boolean(target) != 0 { return 1; }
             if ref_test!(target, String) || ref_test!(target, StaticString) || ref_test!(target, Number) || ref_test!(target, Symbol) || ref_test!(target, BigInt) { return 1; }
             return 0;
