@@ -188,17 +188,23 @@ hash.
   preludes and dispatcher) would follow the CLI's `compile` path; servers
   compile once and run long, so the gain is compile time only.
 
-The runtime's Wasm, manifest and Wasmtime-compiled native code are kept only
-in the runner's private cache directory (`FERROSCRIPT_TEST262_CACHE_DIR`,
-mode 0700, verified as for the function cache), named by variant, options and
-the executable's path, size, modification time and inode; native code is
-also keyed by the runtime's hash and the engine's compatibility hash, and
-Wasmtime rejects incompatible artifacts. Files are written to a temporary
-name and renamed, read only if they are regular, unlinked elsewhere, mode 0600
-and owned by the user, and at most 48 are kept, oldest first. Any failure is a
-miss. Without that directory, each process builds its runtime once (about
-0.6 s of Ferro compilation plus Wasmtime's), which is no more than the whole
-module it replaces, and the CLI has no cache yet.
+The runtime's Wasm, manifest and Wasmtime-compiled native code are kept in
+the runner's private cache directory (`FERROSCRIPT_TEST262_CACHE_DIR`,
+verified as for the function cache) when the runner provides one; a runner
+that asks for its own cache never falls back to another. Otherwise they are
+kept in `runtimes/` under `$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript`
+or `~/.cache/ferroscript`, which must be a 0700 directory owned by the user
+(`src/runtime_cache.rs`, Linux only; `rustix` is now an ordinary Linux
+dependency). Entries are named by variant, options and the executable's path,
+size, modification time and inode; native code is also keyed by the runtime's
+hash and the engine's compatibility hash, and Wasmtime rejects incompatible
+artifacts. Files are written to a temporary name and renamed, read only if
+they are regular, unlinked elsewhere, mode 0600 and owned by the user, and at
+most 48 are kept, oldest first. Any failure is a miss, and a process then
+builds its runtime once (about 0.6 s of Ferro compilation plus Wasmtime's),
+no more than the whole module it replaces. With a warm cache,
+`compile --link runtime print(1)` takes 0.02 s and running the result 0.02 s
+(a whole module: 0.65–0.9 s and about 2–3 s).
 
 ## Compiling more code into a running instance
 
@@ -234,9 +240,9 @@ The same mechanism is the foundation for code that appears at run time:
    `call_arguments::lower` take the runtime tables' entries or length; string
    pools are named by value; numeric analysis sees frozen signatures. The
    executor in the shipping configuration; `compile --link runtime`. Done.
-4. Remaining: a CLI cache in a private user directory; a static linker for
-   `compile`; the `http` runtime variant; more than one unit per store (the
-   registry above) for eval, `Function()` and modules.
+4. The CLI cache in a private user directory. Done. Remaining: a static
+   linker for `compile`; the `http` runtime variant; more than one unit per
+   store (the registry above) for eval, `Function()` and modules.
 
 Each stage keeps every Test262 status, both `js_regressions` configurations
 and the performance gate.
@@ -249,7 +255,8 @@ Shared host, other agents running; CPU time unless noted.
 | --- | ---: | ---: |
 | `compile print(1)` | 4.3–4.9 s, 1,247,060 bytes | 0.65–0.90 s, 1,250,274 bytes |
 | `compile` Zoo workloads | 3.8–6.8 s | 0.56–0.93 s |
-| `compile --link runtime print(1)`, no cache | — | 0.73 s, 6,748 bytes |
+| `compile --link runtime print(1)`: no cache / warm cache | — | 0.61–0.73 s / 0.02 s, 6,748 bytes |
+| `run` that unit: no cache / warm cache | — | 3.2–3.4 s / 0.02 s wall |
 | One-file `agent-test262.sh`, unoptimized: wall / batch process | 2.7 s / 1.67 s | 1.0–1.1 s / 0.17–0.23 s |
 | The same, shipping configuration | 8.2 s / 7.07 s | 1.0–1.1 s / 0.16–0.24 s |
 | `test262 compile` + `test262 run`, one case, warm cache | 0.52 s + 1.17 s | 0.11 s + 0.04 s |

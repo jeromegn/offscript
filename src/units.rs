@@ -1007,13 +1007,13 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
     Ok(runtime)
 }
 
-#[cfg(all(feature = "test262-cache", target_os = "linux"))]
-use crate::test262_cache::FileStore;
+#[cfg(target_os = "linux")]
+use crate::runtime_cache::FileStore;
 
-/// Without the conformance cache there is no shared storage.
-#[cfg(not(all(feature = "test262-cache", target_os = "linux")))]
+/// Elsewhere there is no runtime cache.
+#[cfg(not(target_os = "linux"))]
 struct FileStore;
-#[cfg(not(all(feature = "test262-cache", target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 impl FileStore {
     fn open() -> Option<Self> {
         None

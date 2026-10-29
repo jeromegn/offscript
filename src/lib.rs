@@ -44,6 +44,8 @@ mod string_lengths;
 mod syntax_support;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
 mod test262_cache;
+#[cfg(target_os = "linux")]
+mod runtime_cache;
 pub mod units;
 
 pub use benchmark::profile_workload;

@@ -415,102 +415,15 @@ fn configure_at(config: &mut Config, directory: &Path, parent: &Path) -> Option<
     Some(cache)
 }
 
-/// Whole files kept beside the function cache in the same verified private
-/// directory: the separately compiled runtime's Wasm, manifest and native code
-/// (docs/runtime-split.md). Every failure is a miss; writes are atomic.
-pub(crate) struct FileStore {
-    directory: OwnedFd,
-}
-
-/// At most this many stored files remain after a write, oldest removed first.
-const STORED_FILES: usize = 48;
-const STORED_PREFIX: &str = "runtime-";
-
-impl FileStore {
-    pub(crate) fn open() -> Option<Self> {
-        let directory = std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR")?;
-        let parent = std::env::var_os("FERROSCRIPT_TEST262_CACHE_PARENT")?;
-        if std::env::var_os("FERROSCRIPT_TEST262_CACHE_FAILURE").is_some() || directory.is_empty() {
-            return None;
-        }
-        let directory = open_private_directory(Path::new(&directory), Path::new(&parent)).ok()?;
-        Some(Self { directory })
+/// The runner's private cache directory, verified as for the function
+/// cache; separately compiled runtimes are stored there too.
+pub(crate) fn private_directory() -> Option<OwnedFd> {
+    let directory = std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR")?;
+    let parent = std::env::var_os("FERROSCRIPT_TEST262_CACHE_PARENT")?;
+    if std::env::var_os("FERROSCRIPT_TEST262_CACHE_FAILURE").is_some() || directory.is_empty() {
+        return None;
     }
-
-    pub(crate) fn read(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
-        debug_assert!(name.starts_with(STORED_PREFIX) && !name.contains('/'));
-        let fd = openat(
-            &self.directory,
-            name,
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .ok()?;
-        let stat = fstat(&fd).ok()?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-            || stat.st_uid != rustix::process::geteuid().as_raw()
-            || stat.st_nlink != 1
-            || stat.st_mode & 0o777 != 0o600
-            || stat.st_size as u64 > limit
-        {
-            return None;
-        }
-        let mut bytes = Vec::with_capacity(stat.st_size as usize);
-        File::from(fd).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
-    }
-
-    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(name.starts_with(STORED_PREFIX) && !name.contains('/'), "invalid stored name");
-        let temporary = format!(".{name}.{}.tmp", std::process::id());
-        let fd = openat(
-            &self.directory,
-            &temporary,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::RUSR | Mode::WUSR,
-        )
-        .context("create stored runtime file")?;
-        let written = File::from(fd).write_all(bytes);
-        let renamed = written
-            .map_err(anyhow::Error::from)
-            .and_then(|()| {
-                rustix::fs::renameat(&self.directory, &temporary, &self.directory, name)
-                    .map_err(anyhow::Error::from)
-            });
-        if renamed.is_err() {
-            let _ = rustix::fs::unlinkat(&self.directory, &temporary, rustix::fs::AtFlags::empty());
-        }
-        renamed?;
-        self.evict();
-        Ok(())
-    }
-
-    fn evict(&self) {
-        let Ok(directory) = rustix::fs::Dir::read_from(&self.directory) else {
-            return;
-        };
-        let mut files = Vec::new();
-        for entry in directory.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(STORED_PREFIX) {
-                continue;
-            }
-            if let Ok(stat) = rustix::fs::statat(
-                &self.directory,
-                name.as_str(),
-                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
-            ) {
-                files.push(((stat.st_mtime, stat.st_mtime_nsec), name));
-            }
-        }
-        if files.len() <= STORED_FILES {
-            return;
-        }
-        files.sort();
-        for (_, name) in &files[..files.len() - STORED_FILES] {
-            let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), rustix::fs::AtFlags::empty());
-        }
-    }
+    open_private_directory(Path::new(&directory), Path::new(&parent)).ok()
 }
 
 #[cfg(test)]
