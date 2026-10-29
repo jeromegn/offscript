@@ -6818,6 +6818,114 @@ pub fn generate_module() -> WatModule {
             set_property(result, data!("written"), create_property(new_number(decoded.written as f64)));
             return result;
         }
+        fn fs_uint8array_hex_nibble(text: anyref, index: i32) -> i32 {
+            let code: i32 = fs_regex_string_code(text, index);
+            if code >= 48 && code <= 57 { return code - 48; }
+            if code >= 65 && code <= 70 { return code - 55; }
+            if code >= 97 && code <= 102 { return code - 87; }
+            return -1;
+        }
+        fn fs_uint8array_hex_byte(text: anyref, index: i32) -> i32 {
+            let high: i32 = fs_uint8array_hex_nibble(text, index);
+            if high < 0 { return -1; }
+            let low: i32 = fs_uint8array_hex_nibble(text, index + 1);
+            if low < 0 { return -1; }
+            return high * 16 + low;
+        }
+        fn Uint8Array_fromHex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = first_argument_or_null(arguments);
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array.fromHex requires a string")));
+            }
+            let string_length: i32 = fs_regex_string_length(text);
+            if string_length & 1 != 0 {
+                throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
+            }
+            // FromHex validates the complete input before allocating the
+            // result, so malformed oversized strings still throw SyntaxError.
+            let mut index: i32 = 0;
+            while index < string_length {
+                if fs_uint8array_hex_byte(text, index) < 0 {
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
+                }
+                index += 2;
+            }
+            let byte_length: i32 = string_length / 2;
+            let buffer: Object = fs_uint8array_new_buffer(byte_length);
+            let result: Object = fs_uint8array_wrap(buffer, 0, byte_length, 0, global_uint8array_prototype);
+            let bytes: ArrayBufferBytes = fs_arraybuffer_record(buffer).bytes;
+            index = 0;
+            while index < string_length {
+                bytes[index / 2] = fs_uint8array_hex_byte(text, index);
+                index += 2;
+            }
+            return result;
+        }
+        fn Uint8Array_setFromHex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: Uint8ArrayRecord = fs_uint8array_record(this);
+            if target.length_tracking & 1022 != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
+            }
+            let target_length: i32 = fs_uint8array_length(target);
+            if target_length < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is detached or out of bounds")));
+            }
+            let text: anyref = first_argument_or_null(arguments);
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array.prototype.setFromHex requires a string")));
+            }
+            let string_length: i32 = fs_regex_string_length(text);
+            if string_length & 1 != 0 {
+                throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
+            }
+            let mut capacity: i32 = target_length;
+            let byte_count: i32 = string_length / 2;
+            if byte_count < capacity { capacity = byte_count; }
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let mut written: i32 = 0;
+            while written < capacity {
+                let value: i32 = fs_uint8array_hex_byte(text, written * 2);
+                if value < 0 {
+                    throw!(JSException, create_error(data!("SyntaxError"), create_string_from_array("Invalid hexadecimal input")));
+                }
+                bytes[target.byte_offset + written] = value;
+                written += 1;
+            }
+            let result: Object = create_object();
+            set_property(result, data!("read"), create_property(new_number((written * 2) as f64)));
+            set_property(result, data!("written"), create_property(new_number(written as f64)));
+            return result;
+        }
+        fn Uint8Array_toHex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            if view.length_tracking & 1022 != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
+            }
+            let byte_length: i32 = fs_uint8array_length(view);
+            if byte_length < 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is detached or out of bounds")));
+            }
+            if byte_length > 1073741823 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let string_length: i32 = byte_length * 2;
+            let output: I32Array = [0; string_length];
+            let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+            let bytes: ArrayBufferBytes = buffer.bytes;
+            let alphabet_offset: i32 = data!("0123456789abcdef");
+            let mut index: i32 = 0;
+            while index < byte_length {
+                let value: i32 = (bytes[view.byte_offset + index] as i32) & 255;
+                output[index * 2] = memory::<u16>[alphabet_offset + ((value >> 4) * 2)];
+                output[index * 2 + 1] = memory::<u16>[alphabet_offset + ((value & 15) * 2)];
+                index += 1;
+            }
+            return String { data: output, length: string_length };
+        }
         // The view record remains shared by integer typed-array constructors.
         // Bits 4-7 encode element width and floating-point formats; low bits
         // retain tracking, signedness, clamped-byte behavior, and DataView kind.
@@ -8812,6 +8920,9 @@ pub fn generate_module() -> WatModule {
             set_property(uint8array_prototype, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(1)));
             set_property(uint8array_prototype, data!("constructor"), Property { value: uint8array, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(uint8array_prototype, data!("setFromBase64"), Property { value: fs_named_builtin(new_function(global_scope as Scope, Uint8Array_setFromBase64, null), data!("setFromBase64"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uint8array, data!("fromHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_fromHex, null), data!("fromHex"), 1)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uint8array_prototype, data!("setFromHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_setFromHex, null), data!("setFromHex"), 1)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(uint8array_prototype, data!("toHex"), Property { value: fs_nonconstructible_without_prototype(fs_named_builtin(new_function(global_scope as Scope, Uint8Array_toHex, null), data!("toHex"), 0)), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("Uint8Array"), uint8array, VARIABLE_VAR);
 
             let int8array: Function = fs_named_builtin(new_function(global_scope as Scope, Int8Array_constructor, null), data!("Int8Array"), 3);
