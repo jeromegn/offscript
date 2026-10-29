@@ -9093,6 +9093,56 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
+        // %TypedArray%.prototype.join. ValidateTypedArray and the length
+        // snapshot come before separator conversion; element reads stay live,
+        // so a separator or element conversion may shrink or detach the view.
+        fn TypedArray_join(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            let maybe_separator: anyref = first_argument_or_null(arguments);
+            let separator: String = create_string_from_array(",");
+            if !ref_test!(maybe_separator, null) {
+                separator = ToString(maybe_separator);
+            }
+            let separator_length: i32 = separator.length;
+            let strings: StringArray = [null; length];
+            let total: i64 = 0 as i64;
+            let i: i32 = 0;
+            while i < length {
+                let element: anyref = fs_uint8array_get_index(view, i as f64);
+                let rendered: String = create_empty_string();
+                if !is_null_or_undefined(element) {
+                    rendered = ToString(element);
+                }
+                strings[i] = rendered;
+                total = total + rendered.length as i64;
+                i += 1;
+            }
+            if length > 0 {
+                total = total + (length - 1) as i64 * separator_length as i64;
+            }
+            if total > 2147483647 as i64 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let result_length: i32 = total as i32;
+            let output: I32Array = [0; result_length];
+            let cursor: i32 = 0;
+            i = 0;
+            while i < length {
+                if i > 0 {
+                    array_copy(I32Array, I32Array, output, cursor, separator.data, 0, separator_length);
+                    cursor += separator_length;
+                }
+                let rendered: String = strings[i] as String;
+                array_copy(I32Array, I32Array, output, cursor, rendered.data, 0, rendered.length);
+                cursor += rendered.length;
+                strings[i] = null;
+                i += 1;
+            }
+            return String { data: output, length: result_length };
+        }
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
@@ -9296,6 +9346,7 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray_prototype, data!("findLastIndex"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_findLastIndex, null), data!("findLastIndex"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("map"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_map, null), data!("map"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray_prototype, data!("filter"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_filter, null), data!("filter"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray_prototype, data!("join"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_join, null), data!("join"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
