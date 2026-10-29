@@ -7,7 +7,37 @@
 # runs. Later arguments override the defaults, e.g. --batch-size 1.
 #
 #   scripts/agent-test262.sh --path built-ins/Iterator/prototype/toArray
+#   scripts/agent-test262.sh --failing-from target/test262-agent/RUN   # rerun only its failures
 set -euo pipefail
+
+# --failing-from REPORT selects the files with a non-passing variant in an
+# earlier report, so iteration reruns failures rather than whole directories.
+arguments=()
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --failing-from ]; then
+        mapfile -t failing < <(python3 -I -c '
+import json, sys
+seen = set()
+for line in open(sys.argv[1] + "/results.jsonl"):
+    row = json.loads(line)
+    if row["status"] != "pass" and row["path"] not in seen:
+        seen.add(row["path"])
+        print(row["path"])
+' "$2")
+        if [ "${#failing[@]}" -eq 0 ]; then
+            printf 'agent-test262: no failing variants in %s\n' "$2" >&2
+            exit 0
+        fi
+        for path in "${failing[@]}"; do
+            arguments+=(--path "$path")
+        done
+        shift 2
+    else
+        arguments+=("$1")
+        shift
+    fi
+done
+set -- "${arguments[@]}"
 
 toplevel="$(git rev-parse --show-toplevel)"
 binary="$toplevel/target/test262/ferroscript"

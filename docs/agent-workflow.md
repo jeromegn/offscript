@@ -59,6 +59,8 @@ without the optional optimization passes (`--unoptimized`). Such reports
 cannot be reused with, or recorded as, shipping-configuration results.
 `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1` restores the shipping configuration. Later
 arguments override the defaults, so `--batch-size 1` isolates a case.
+`--failing-from REPORT` reruns only the files with a failing variant in an
+earlier report; iterate with it and rerun whole directories before committing.
 
 | Variable | Default | Meaning |
 | --- | ---: | --- |
