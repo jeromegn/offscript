@@ -6827,7 +6827,15 @@ impl WasmTranslator {
                 // A SuperReference is never deletable. Evaluate the computed
                 // property expression as part of evaluating the reference,
                 // but do not convert it to a property key or read the base.
+                // Evaluating the reference first reads the `this` binding,
+                // which throws in a derived constructor before super() returns.
                 let mut instructions = Vec::new();
+                if self.derived_constructor_frames.last().copied().unwrap_or(false)
+                    || self.uses_derived_lexical_this_cell()
+                {
+                    instructions.extend(self.derived_this_access_value());
+                    instructions.push(W::Drop);
+                }
                 if let PropertyAccessField::Expr(expression) = access.field() {
                     instructions.extend(self.translate_expression(expression, true));
                     instructions.push(W::Drop);

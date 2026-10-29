@@ -2,7 +2,7 @@
 //! This is capability reporting, never a substitute for frontend syntax errors.
 use boa_ast::{
     expression::{
-        access::PropertyAccess, operator::unary::UnaryOp, Call, Expression, OptionalOperationKind,
+        access::PropertyAccess, Call, Expression, OptionalOperationKind,
     },
     function::ClassElement,
     try_break,
@@ -16,7 +16,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
     struct Check<'i> {
         interner: &'i Interner,
         derived_constructor: bool,
-        derived_constructor_context: bool,
         private_names: Vec<Vec<Sym>>,
     }
     impl Check<'_> {
@@ -73,19 +72,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 Expression::Spread(_) => Some("spread expressions outside supported positions"),
                 Expression::SuperCall(_) if !self.derived_constructor => {
                     Some("super constructor calls outside supported derived constructors")
-                }
-                Expression::Unary(unary)
-                    if unary.op() == UnaryOp::Delete && self.derived_constructor_context =>
-                {
-                    let mut target = unary.target();
-                    while let Expression::Parenthesized(inner) = target {
-                        target = inner.expression();
-                    }
-                    if matches!(target, Expression::PropertyAccess(PropertyAccess::Super(_))) {
-                        Some("delete super in derived constructors")
-                    } else {
-                        None
-                    }
                 }
                 Expression::ImportCall(_) => Some("dynamic import()"),
                 Expression::Optional(optional) => {
@@ -151,28 +137,23 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::ClassDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
-            let outer_constructor_context = self.derived_constructor_context;
             try_break!(self.visit_identifier(&value.name()));
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             if let Some(super_ref) = value.super_ref() {
                 try_break!(self.visit_expression(super_ref));
             }
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
-                self.derived_constructor_context = self.derived_constructor;
                 try_break!(constructor.parameters().visit_with(self));
                 try_break!(constructor.body().visit_with(self));
             }
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
             }
             self.private_names.pop();
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             let result = ControlFlow::Continue(());
             result
         }
@@ -181,36 +162,30 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::ClassExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
-            let outer_constructor_context = self.derived_constructor_context;
             if let Some(name) = value.name() {
                 try_break!(self.visit_identifier(&name));
             }
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             if let Some(super_ref) = value.super_ref() {
                 try_break!(self.visit_expression(super_ref));
             }
             self.push_class_private_names(value.elements());
             if let Some(constructor) = value.constructor() {
                 self.derived_constructor = value.super_ref().is_some();
-                self.derived_constructor_context = self.derived_constructor;
                 try_break!(constructor.parameters().visit_with(self));
                 try_break!(constructor.body().visit_with(self));
             }
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             for element in value.elements() {
                 try_break!(self.visit_class_element(element));
             }
             self.private_names.pop();
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             let result = ControlFlow::Continue(());
             result
         }
         fn visit_class_element(&mut self, value: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
             let outer_constructor = self.derived_constructor;
-            let outer_constructor_context = self.derived_constructor_context;
             let result = match value {
                 ClassElement::MethodDefinition(method) => {
                     match method.name() {
@@ -222,7 +197,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                         }
                     }
                     self.derived_constructor = false;
-                    self.derived_constructor_context = false;
                     try_break!(method.parameters().visit_with(self));
                     method.body().visit_with(self)
                 }
@@ -230,7 +204,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 | ClassElement::StaticFieldDefinition(field) => {
                     try_break!(field.name().visit_with(self));
                     self.derived_constructor = false;
-                    self.derived_constructor_context = false;
                     if let Some(initializer) = field.field() {
                         self.visit_expression(initializer)
                     } else {
@@ -240,7 +213,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 ClassElement::PrivateFieldDefinition(field) => {
                     try_break!(self.visit_private_name(field.name()));
                     self.derived_constructor = false;
-                    self.derived_constructor_context = false;
                     if let Some(initializer) = field.field() {
                         self.visit_expression(initializer)
                     } else {
@@ -250,7 +222,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 ClassElement::PrivateStaticFieldDefinition(name, initializer) => {
                     try_break!(self.visit_private_name(name));
                     self.derived_constructor = false;
-                    self.derived_constructor_context = false;
                     if let Some(initializer) = initializer {
                         self.visit_expression(initializer)
                     } else {
@@ -259,12 +230,10 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 }
                 ClassElement::StaticBlock(body) => {
                     self.derived_constructor = false;
-                    self.derived_constructor_context = false;
                     self.visit_function_body(body.statements())
                 }
             };
             self.derived_constructor = outer_constructor;
-            self.derived_constructor_context = outer_constructor_context;
             result
         }
         fn visit_statement(&mut self, value: &'ast Statement) -> ControlFlow<Self::BreakTy> {
@@ -278,10 +247,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::FunctionExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_arrow_function(
@@ -310,10 +277,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::FunctionDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_generator_expression(
@@ -321,10 +286,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::GeneratorExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_generator_declaration(
@@ -332,10 +295,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::GeneratorDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_async_function_expression(
@@ -343,10 +304,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::AsyncFunctionExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_async_function_declaration(
@@ -354,10 +313,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::AsyncFunctionDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_async_generator_expression(
@@ -365,10 +322,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::AsyncGeneratorExpression,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_async_generator_declaration(
@@ -376,10 +331,8 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             value: &'ast boa_ast::function::AsyncGeneratorDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             let outer = std::mem::replace(&mut self.derived_constructor, false);
-            let outer_context = std::mem::replace(&mut self.derived_constructor_context, false);
             let result = value.visit_with(self);
             self.derived_constructor = outer;
-            self.derived_constructor_context = outer_context;
             result
         }
         fn visit_call(&mut self, value: &'ast Call) -> ControlFlow<Self::BreakTy> {
@@ -432,7 +385,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
     if let ControlFlow::Break(feature) = script.visit_with(&mut Check {
         interner,
         derived_constructor: false,
-        derived_constructor_context: false,
         private_names: Vec::new(),
     }) {
         anyhow::bail!("unsupported JavaScript lowering: {feature}");
