@@ -14818,6 +14818,14 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(function.properties, PropertyMap) {
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
+        // GetCapabilitiesExecutor: a built-in with length 2, an empty name, and
+        // no [[Construct]] or prototype. The arity lives in the lazy arity field,
+        // which takes precedence over the length-1 marker of resolving functions.
+        fn fs_promise_capability_executor(function: Function) {
+            function.properties = null;
+            function.builtin = 2 | 8 | 32 | (2 << 6);
+        }
+
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 16777215;
@@ -21514,6 +21522,8 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("get"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_get, null), data!("get"), 2),
+            // BigInt is a constructor object; BigInt_constructor rejects `new`.
+            bigint_constructor.builtin = bigint_constructor.builtin & -3;
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
@@ -21522,8 +21532,6 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
-            // BigInt is a constructor object; BigInt_constructor rejects `new`.
-            bigint_constructor.builtin = bigint_constructor.builtin & -3;
             set_property(reflect, data!("getOwnPropertyDescriptor"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_getOwnPropertyDescriptor, null), data!("getOwnPropertyDescriptor"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
@@ -21536,6 +21544,10 @@ pub fn generate_module() -> WatModule {
             });
             set_property(reflect, data!("has"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_has, null), data!("has"), 2),
+            range_error_constructor.own_prototype = error_constructor;
+            syntax_error_constructor.own_prototype = error_constructor;
+            reference_error_constructor.own_prototype = error_constructor;
+            type_error_constructor.own_prototype = error_constructor;
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
                 key: 0
             });
@@ -21543,23 +21555,19 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_deleteProperty, null), data!("deleteProperty"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            // Symbol.toStringTag exists only after the known symbols are created.
+            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Math"), 4),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
             set_property(reflect, data!("preventExtensions"), Property {
-            range_error_constructor.own_prototype = error_constructor;
-            syntax_error_constructor.own_prototype = error_constructor;
-            reference_error_constructor.own_prototype = error_constructor;
-            type_error_constructor.own_prototype = error_constructor;
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_preventExtensions, null), data!("preventExtensions"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             set_property(reflect, data!("isExtensible"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_isExtensible, null), data!("isExtensible"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
-            });
-            // Symbol.toStringTag exists only after the known symbols are created.
-            set_property_sym(get_variable(global_scope as Scope, data!("Math")) as Object, symbol_to_string_tag as Symbol, Property {
-                value: new_static_string(data!("Math"), 4),
-                flags: PROPERTY_CONFIGURABLE,
-                key: 0,
             });
             set_property(reflect, data!("setPrototypeOf"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Reflect_setPrototypeOf, null), data!("setPrototypeOf"), 2),

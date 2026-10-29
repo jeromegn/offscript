@@ -213,11 +213,14 @@ Object.defineProperty(Promise, 'resolve', {writable: true, configurable: true, v
 // Resolve and reject are captured once, just as NewPromiseCapability does.
 function __fsPromiseCapability(C) {
   var resolve, reject;
-  var promise = new C(function (accept, fail) {
+  var executor = function (accept, fail) {
     if (resolve !== undefined || reject !== undefined)
       throw new TypeError('Promise capability executor called twice');
     resolve = accept; reject = fail;
-  });
+  };
+  // GetCapabilitiesExecutor: length 2, empty name, no [[Construct]] or prototype.
+  __es.promise_capability_executor(executor);
+  var promise = new C(executor);
   if (typeof resolve !== 'function' || typeof reject !== 'function')
     throw new TypeError('Promise capability requires callable resolvers');
   return {promise: promise, resolve: resolve, reject: reject};
@@ -304,11 +307,14 @@ Object.defineProperty(Promise, 'all', {writable: true, configurable: true,
         var i = index++, called = false;
         __es.define_array_data_property(result, i, undefined); remaining++;
         var next = __es.call1(resolve, C, value);
-        next.then(function (v) {
+        var onFulfilled = function (v) {
           if (called) return;
           called = true; __es.define_array_data_property(result, i, v);
           if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
-        }, capability.reject);
+        };
+        // Resolve element functions are built-ins: length 1, empty name, no [[Construct]].
+        __es.promise_resolver(onFulfilled);
+        next.then(onFulfilled, capability.reject);
       }
       __fsEach(iterable, watch);
       if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
@@ -397,13 +403,13 @@ Object.defineProperty(Promise.any, 'length', {value: 1, configurable: true});
 Object.defineProperty(Promise.any, 'name', {value: 'any', configurable: true});
 __es.promise_static_builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
+Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', configurable: true});
 
 // Compiler continuations use the same guest microtask queue as explicit chains.
 // Registering reactions here captures the incoming request's owner, including
 // when a different request later settles the awaited promise.
 function __fsAsyncStart(executor, constructing) {
   if (constructing) throw new TypeError('Async functions are not constructors');
-Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', configurable: true});
   var p = __fsNewPromise();
   try { executor(p); } catch (e) { __fsSettle(p, 2, e); }
   return p;
