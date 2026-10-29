@@ -23328,7 +23328,46 @@
       "unsupported-compiler": 16
     },
     "files_all_variants_pass": 68,
+    "introducing_commit": "8304ee0f9b6aadc06ec317d02126fd07c1579540",
+    "source_commit": "8304ee0f9b6aadc06ec317d02126fd07c1579540"
+  },
+  {
+    "id": "9ef10f9f73f05189c758a9e5d5dd23e9b3efe54b038529e292f63820b162dd50",
+    "label": "Synchronous using for-of fixed sample",
+    "reference_only": false,
+    "source_revision": "8304ee0f9b6aadc06ec317d02126fd07c1579540",
+    "recorded_utc": "2026-10-29T00:10:53.677315+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-using-forof-sample-559-clean",
+    "binary_sha256": "4c93b4270b22197581de1a91e06f3f6378f4af437df82035ec021979e0167545",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 50,
+      "syntax-rejected": 2,
+      "pass": 454,
+      "runtime-failure": 32,
+      "runtime-crash": 2
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 291,
+      "runtime-crash": 2,
+      "runtime-failure": 32,
+      "syntax-rejected": 2,
+      "unsupported-compiler": 49
+    },
+    "files_all_variants_pass": 239,
     "introducing_commit": null,
-    "source_commit": null
+    "source_commit": "8304ee0f9b6aadc06ec317d02126fd07c1579540"
   }
 ]

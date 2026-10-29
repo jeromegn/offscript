@@ -15,6 +15,10 @@ asynchronous disposable-stack tests, and one parser early-error test. The
 runtime tests include per-iteration closure capture, disposal order, nested
 and labeled exits, iterator closing and error suppression.
 
+The fixed 559-variant sample remained at 454 passes, with every status matching
+the preceding baseline. It is a regression sample, not a full-suite
+conformance percentage.
+
 Compiler-owned resource scopes now keep their internal Wasm GC
 `DisposableStackRecord` directly, avoiding one unobservable object wrapper
 per scope or iteration. Each non-nullish resource still allocates a linked
