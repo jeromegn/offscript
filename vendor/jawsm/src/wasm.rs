@@ -2211,7 +2211,7 @@ pub fn generate_module() -> WatModule {
             let array: Array = object as Array;
             if ref_test!(global_array_prototype, null) { return 0; }
             if !ref_test!(array.own_prototype, Object) { return 0; }
-            if (array.own_prototype as Object) != (global_array_prototype as Object) { return 0; }
+            if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
             // Arrays without a property map have no own "constructor" to observe.
             if !ref_test!(array.properties, null) && !ref_test!(get_own_property(object, data!("constructor")), null) { return 0; }
 
@@ -2219,7 +2219,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(prototype_constructor, null) { return 0; }
             let constructor_value: anyref = (prototype_constructor as Property).value;
             if !ref_test!(constructor_value, Function) { return 0; }
-            if (constructor_value as Function) != (fs_array_constructor as Function) { return 0; }
+            if !((constructor_value as Function) == (fs_array_constructor as Function)) { return 0; }
 
             let species: Nullable<Property> = get_own_property_sym(fs_array_constructor as Function, symbol_species as Symbol);
             if ref_test!(species, null) { return 0; }
@@ -2232,6 +2232,15 @@ pub fn generate_module() -> WatModule {
 
         fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return new_boolean(fs_array_species_is_default(first_argument_or_null(arguments)));
+        }
+
+        // 1 when ArraySpeciesCreate would return a fresh intrinsic Array (see
+        // fs_array_species_is_default). The element writes then use the define path, which
+        // never consults the prototype chain, so they stay correct when a callback changes
+        // an intrinsic prototype between elements.
+        fn JAWSM_ArraySpeciesDirect(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let object: anyref = first_argument_or_null(arguments);
+            return new_boolean(fs_array_species_is_default(object));
         }
 
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -22607,6 +22616,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_TrySetArrayLength, null));
             set_property(JAWSM, data!("ArraySpeciesIsDefault"),
                 create_property_function(global_scope as Scope, JAWSM_ArraySpeciesIsDefault, null));
+            set_property(JAWSM, data!("ArraySpeciesDirect"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDirect, null));
             set_property(JAWSM, data!("DoesNotExceedSafeInteger"),
                 create_property_function(global_scope as Scope, JAWSM_DoesNotExceedSafeInteger, null));
             set_property(JAWSM, data!("ToAbsoluteIndex"),

@@ -36,6 +36,7 @@
   const reflectSet = Reflect.set;
   const isConstructorValue = __es.is_constructor;
   const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
+  const arraySpeciesDirect = JAWSM.ArraySpeciesDirect;
   const arraySpeciesConstructor = function (originalArray) {
     // The runtime re-reads the intrinsic state with no user code; when it still resolves to
     // the intrinsic Array, the observable lookups below would return the same result.
@@ -201,11 +202,12 @@
       var write = createDataProperty;
       var toIndex = 0;
       if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
-        var C = arraySpeciesConstructor(O);
+        // arraySpeciesDirect is read once, before any callback runs, as ArraySpeciesCreate is.
+        var C = arraySpeciesDirect(O) ? undefined : arraySpeciesConstructor(O);
         var ordinary = C === undefined;
         var targetLength = IS_MAP ? length : 0;
         target = ordinary ? new $Array(targetLength) : new C(targetLength);
-        write = ordinary && $defineArrayDataProperty !== undefined && length < 2147483647 ? $defineArrayDataProperty : createDataProperty;
+        write = resultWriter(ordinary, length);
       }
       var value, result;
       for (;length > index; index++) {
@@ -739,11 +741,12 @@
       var k = toAbsoluteIndex(start, length);
       var fin = toAbsoluteIndex(end === undefined ? length : end, length);
       var count = max(fin - k, 0);
-      var C = arraySpeciesConstructor(O);
+      var C = arraySpeciesDirect(O) ? undefined : arraySpeciesConstructor(O);
       var ordinary = C === undefined;
       var result = ordinary ? new $Array(count) : new C(count);
+      var write = resultWriter(ordinary, count);
       var n = 0;
-      for (; k < fin; k++, n++) if (k in O) createResultProperty(result, n, O[k], ordinary);
+      for (; k < fin; k++, n++) if (k in O) write(result, n, O[k]);
       setResultLength(result, n, ordinary);
       return result;
     } }).slice
