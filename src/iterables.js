@@ -96,6 +96,156 @@ function __fsIterator(next) {
     value: every, writable: true, enumerable: false, configurable: true
   });
 
+  // Consuming methods share one protocol: IteratorStepValue errors propagate
+  // without closing, while errors from the callback close the iterator. The
+  // callback check runs before `next` is read, so an invalid callback only
+  // closes the receiver. `calling` marks the callback window in the loop.
+  var consumerDone = {};
+  function consumerRequireObject(receiver) {
+    if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+      throw new TypeErrorConstructor('Iterator.prototype method called on a non-object');
+    }
+  }
+  function consumerCallbackError(iterator) {
+    close(iterator, true);
+    return new TypeErrorConstructor('Iterator callback is not callable');
+  }
+  function consumerStep(iterator, next) {
+    var step = call0(next, iterator);
+    if (step === null || (typeof step !== 'object' && typeof step !== 'function')) {
+      throw new TypeErrorConstructor('Iterator result is not an object');
+    }
+    return step.done ? consumerDone : step.value;
+  }
+
+  var consumers = {
+    reduce(reducer) {
+      'use strict';
+      var iterator = this;
+      consumerRequireObject(iterator);
+      if (typeof reducer !== 'function') throw consumerCallbackError(iterator);
+      var next = iterator.next;
+      var accumulator;
+      var counter = 0;
+      if (arguments.length < 2) {
+        accumulator = consumerStep(iterator, next);
+        if (accumulator === consumerDone) {
+          throw new TypeErrorConstructor('Reduce of an empty iterator needs an initial value');
+        }
+        counter = 1;
+      } else {
+        accumulator = arguments[1];
+      }
+      var calling = false;
+      try {
+        while (true) {
+          var value = consumerStep(iterator, next);
+          if (value === consumerDone) return accumulator;
+          calling = true;
+          accumulator = reducer(accumulator, value, counter);
+          calling = false;
+          counter++;
+        }
+      } catch (error) {
+        if (calling) close(iterator, true);
+        throw error;
+      }
+    },
+    forEach(callback) {
+      'use strict';
+      var iterator = this;
+      consumerRequireObject(iterator);
+      if (typeof callback !== 'function') throw consumerCallbackError(iterator);
+      var next = iterator.next;
+      var index = 0;
+      var calling = false;
+      try {
+        while (true) {
+          var value = consumerStep(iterator, next);
+          if (value === consumerDone) return undefined;
+          calling = true;
+          callback(value, index);
+          calling = false;
+          index++;
+        }
+      } catch (error) {
+        if (calling) close(iterator, true);
+        throw error;
+      }
+    },
+    some(predicate) {
+      'use strict';
+      var iterator = this;
+      consumerRequireObject(iterator);
+      if (typeof predicate !== 'function') throw consumerCallbackError(iterator);
+      var next = iterator.next;
+      var index = 0;
+      var calling = false;
+      try {
+        while (true) {
+          var value = consumerStep(iterator, next);
+          if (value === consumerDone) return false;
+          calling = true;
+          var selected = predicate(value, index);
+          calling = false;
+          if (selected) {
+            close(iterator, false);
+            return true;
+          }
+          index++;
+        }
+      } catch (error) {
+        if (calling) close(iterator, true);
+        throw error;
+      }
+    },
+    find(predicate) {
+      'use strict';
+      var iterator = this;
+      consumerRequireObject(iterator);
+      if (typeof predicate !== 'function') throw consumerCallbackError(iterator);
+      var next = iterator.next;
+      var index = 0;
+      var calling = false;
+      try {
+        while (true) {
+          var value = consumerStep(iterator, next);
+          if (value === consumerDone) return undefined;
+          calling = true;
+          var selected = predicate(value, index);
+          calling = false;
+          if (selected) {
+            close(iterator, false);
+            return value;
+          }
+          index++;
+        }
+      } catch (error) {
+        if (calling) close(iterator, true);
+        throw error;
+      }
+    }
+  };
+  for (var consumerName of ['reduce', 'forEach', 'some', 'find']) {
+    defineProperty(iteratorPrototype, consumerName, {
+      value: consumers[consumerName], writable: true, enumerable: false, configurable: true
+    });
+  }
+
+  // %IteratorPrototype%[@@dispose]: GetMethod(return) and call it. Unlike
+  // IteratorClose, the return result is not checked.
+  var dispose = ({ [Symbol.dispose]() {
+    'use strict';
+    var method = this.return;
+    if (method === undefined || method === null) return undefined;
+    if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator return is not callable');
+    call0(method, this);
+    return undefined;
+  }})[Symbol.dispose];
+  defineProperty(iteratorPrototype, Symbol.dispose, {
+    value: dispose, writable: true, enumerable: false, configurable: true
+  });
+
   // The engine installs the Iterator intrinsic before this runtime script.
   // Keep the fallback for embedders which load this file without that setup,
   // but never replace the host constructor (which owns Iterator.from and the
