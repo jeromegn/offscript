@@ -404,7 +404,8 @@ pub(crate) fn finish_with_partition(
         },
     );
     if let Some(index) = name_index {
-        crate::lookups::install(&mut module, index, small_indices.unwrap())?;
+        let units = matches!(partition, Partition::Runtime(_));
+        crate::lookups::install(&mut module, index, small_indices.unwrap(), units)?;
     }
     crate::scope_storage::install_decoder(&mut module);
     module

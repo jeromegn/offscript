@@ -136,8 +136,9 @@ hash.
   after a miss in R's, or by offset range; R's own search loops are
   unchanged. In a whole module these globals are immutable zeros that
   `lookups::specialize_configuration` folds, leaving dead branches and two
-  unused helpers (+3,214 bytes for `print(1)`, 0.26%, including pooled
-  strings now named by value).
+  unused helpers; the optimized reverse lookup, emitted as raw text that the
+  folding cannot reach, has the unit branch only in a runtime (+3,160 bytes
+  for `print(1)`, 0.25%, including pooled strings now named by value).
 - **Code tables.** A unit's JS functions take indices from R's table length
   `N`. Its entry checks `table.size == N`, grows each table by its own count
   and copies its passive element segments in, so indices remain compile-time
@@ -253,7 +254,7 @@ Shared host, other agents running; CPU time unless noted.
 
 | Measurement | `6b53c67` | After |
 | --- | ---: | ---: |
-| `compile print(1)` | 4.3–4.9 s, 1,247,060 bytes | 0.65–0.90 s, 1,250,274 bytes |
+| `compile print(1)` | 4.3–4.9 s, 1,247,060 bytes | 0.65–0.90 s, 1,250,220 bytes |
 | `compile` Zoo workloads | 3.8–6.8 s | 0.56–0.93 s |
 | `compile --link runtime print(1)`: no cache / warm cache | — | 0.61–0.73 s / 0.02 s, 6,748 bytes |
 | `run` that unit: no cache / warm cache | — | 3.2–3.4 s / 0.02 s wall |

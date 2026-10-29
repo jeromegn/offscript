@@ -18,7 +18,8 @@ pub(crate) fn ordered_names(data: &[(usize, Vec<u8>)]) -> Result<Vec<u8>> {
     Ok(table)
 }
 
-fn reverse_lookup(module: &mut WatModule) -> Result<()> {
+/// `units`: a separately compiled runtime also searches a linked unit's names.
+fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
     // Two-way cache, private to this module/instance. Only
     // compiled names <=64 UTF-16 units are retained; arbitrary dynamic names
     // never enter. At most 128 strings plus two 128-entry arrays remain rooted.
@@ -60,7 +61,16 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
     }
     f.add_local_exact("$fs_cached", WasmType::Anyref);
     f.body.borrow_mut().clear();
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
+    let unit_table = if units {
+        "global.get $fs_unit_names
+        if
+            local.get $target_offset global.get $fs_unit_data_start i32.ge_u
+            if global.get $fs_unit_names local.set $fs_table end
+        end"
+    } else {
+        ""
+    };
+    f.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(r#"
         local.get $target_offset i32.const 2 i32.shr_u
         local.get $target_offset i32.const 10 i32.shr_u i32.xor
         i32.const 63 i32.and i32.const 1 i32.shl local.set $fs_slot
@@ -90,11 +100,7 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
             end
         end
         global.get $data_offsets_offset local.set $fs_table
-        global.get $fs_unit_names
-        if
-            local.get $target_offset global.get $fs_unit_data_start i32.ge_u
-            if global.get $fs_unit_names local.set $fs_table end
-        end
+        {unit_table}
         local.get $fs_table i32.load local.set $fs_high
         block $found loop $search
             local.get $fs_low local.get $fs_high i32.ge_u br_if $found
@@ -138,7 +144,7 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
             global.get $fs_name_cache_values local.get $fs_slot local.get $result array.set $AnyrefArray
         end
         local.get $result
-    "#)));
+    "#))));
     Ok(())
 }
 
@@ -211,8 +217,9 @@ pub(crate) fn install(
     module: &mut WatModule,
     index: Vec<u8>,
     small_indices: Vec<u8>,
+    units: bool,
 ) -> Result<()> {
-    reverse_lookup(module)?;
+    reverse_lookup(module, units)?;
     let mask = i32::try_from(index.len() / 8 - 1)?;
     let (offset, _) = module.add_data(index);
     constant(module, "$fs_string_index_offset", i32::try_from(offset)?);
