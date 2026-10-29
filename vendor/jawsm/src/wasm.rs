@@ -535,6 +535,13 @@ pub fn generate_module() -> WatModule {
         static fs_string_concat_enabled: i32 = 0;
         static fs_property_slots_offset: i32 = 0;
         static fs_variable_slots_offset: i32 = 0;
+        // Names of a separately compiled script unit (docs/runtime-split.md):
+        // its sorted offset/length table, its hash index and its first data
+        // offset. A whole module keeps these zero and Ferroscript folds them.
+        static fs_unit_names: i32 = 0;
+        static fs_unit_data_start: i32 = 0;
+        static fs_unit_index_offset: i32 = 0;
+        static fs_unit_index_mask: i32 = 0;
         // Zero-length storage cannot be mutated. Each map allocates its own
         // symbol entries on the first insertion.
         static fs_empty_symbol_entries: SymPropertyEntriesArray = [];
@@ -21781,6 +21788,11 @@ pub fn generate_module() -> WatModule {
 
         fn offset_to_string(target_offset: i32) -> Nullable<String> {
             let mut offset: i32 = data_offsets_offset;
+            if fs_unit_names != 0 {
+                if target_offset >= fs_unit_data_start {
+                    offset = fs_unit_names;
+                }
+            }
             let mut current_offset: i32;
             let mut current_length: i32;
             let length: i32 = memory[offset];
@@ -21823,14 +21835,27 @@ pub fn generate_module() -> WatModule {
             let str_length: i32 = str.length;
             let mut current_offset: i32;
             let mut current_length: i32;
-            let length: i32 = memory[offset];
+            let mut length: i32 = memory[offset];
             let mut i: i32 = 0;
             let mut j: i32;
             let mut found: i32 = 0;
+            let mut unit: i32 = 0;
 
             offset += 4;
 
-            while i < length {
+            while i <= length {
+                if i == length {
+                    // Then search a script unit's names, if one is linked.
+                    if unit != 0 || fs_unit_names == 0 {
+                        return 0;
+                    }
+                    unit = 1;
+                    offset = fs_unit_names;
+                    length = memory[offset];
+                    offset += 4;
+                    i = 0;
+                    continue;
+                }
                 current_offset = memory[offset];
                 current_length = memory[offset + 4];
 
@@ -21864,17 +21889,30 @@ pub fn generate_module() -> WatModule {
                 return fs_find_static_string(str);
             }
             let mut offset: i32 = data_offsets_offset;
-            let length: i32 = memory[offset];
+            let mut length: i32 = memory[offset];
             let mut i: i32 = 0;
             let mut str_offset: i32;
             let mut str_length: i32;
             let mut target_length: i32 = len!(str);
             let mut j: i32;
             let mut found: i32 = 0;
+            let mut unit: i32 = 0;
 
             offset += 4;
 
-            while i < length {
+            while i <= length {
+                if i == length {
+                    // Then search a script unit's names, if one is linked.
+                    if unit != 0 || fs_unit_names == 0 {
+                        return 0;
+                    }
+                    unit = 1;
+                    offset = fs_unit_names;
+                    length = memory[offset];
+                    offset += 4;
+                    i = 0;
+                    continue;
+                }
                 str_offset = memory[offset];
                 str_length = memory[offset + 4];
 
@@ -21918,7 +21956,12 @@ pub fn generate_module() -> WatModule {
             while 1 {
                 address = fs_string_index_offset + slot * 8;
                 offset = memory[address];
-                if offset == 0 { return 0; }
+                if offset == 0 {
+                    if fs_unit_index_mask != 0 {
+                        return fs_find_unit_string(str, hash);
+                    }
+                    return 0;
+                }
                 if memory[address + 4] == length {
                     i = 0;
                     found = 1;
@@ -21932,6 +21975,35 @@ pub fn generate_module() -> WatModule {
                     if found { return offset; }
                 }
                 slot = (slot + 1) & fs_string_index_mask;
+            }
+            return 0;
+        }
+
+        // The same probe over a linked script unit's own name index.
+        fn fs_find_unit_string(str: I32Array, hash: i32) -> i32 {
+            let length: i32 = len!(str);
+            let mut slot: i32 = hash & fs_unit_index_mask;
+            let mut address: i32;
+            let mut offset: i32;
+            let mut found: i32;
+            let mut i: i32;
+            while 1 {
+                address = fs_unit_index_offset + slot * 8;
+                offset = memory[address];
+                if offset == 0 { return 0; }
+                if memory[address + 4] == length {
+                    i = 0;
+                    found = 1;
+                    while i < length {
+                        if memory::<u16>[offset + i * 2] != str[i] {
+                            found = 0;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if found { return offset; }
+                }
+                slot = (slot + 1) & fs_unit_index_mask;
             }
             return 0;
         }

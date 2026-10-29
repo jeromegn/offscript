@@ -1250,6 +1250,10 @@ pub struct WatModule {
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
     function_names: HashMap<String, FunctionKey>,
+    /// The first `frozen` functions belong to a separately compiled unit: they
+    /// can be inspected by name, but are neither walked nor emitted.
+    frozen: usize,
+    frozen_keys: std::collections::HashSet<FunctionKey>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
@@ -1276,11 +1280,14 @@ impl WatModule {
             function_tables: IndexMap::new(),
             function_keys: Default::default(),
             function_names: HashMap::new(),
+            frozen: 0,
+            frozen_keys: Default::default(),
         }
     }
 
+    /// Keys of the functions this module defines, in insertion order.
     pub fn function_keys(&self) -> Vec<FunctionKey> {
-        self.function_keys.clone()
+        self.function_keys[self.frozen..].to_vec()
     }
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
@@ -1291,12 +1298,41 @@ impl WatModule {
         key
     }
 
+    /// Functions this module defines, excluding frozen ones.
     pub fn functions_mut(&mut self) -> Vec<&mut WatFunction> {
-        self.functions.values_mut().collect()
+        let frozen = &self.frozen_keys;
+        self.functions
+            .iter_mut()
+            .filter(|(key, _)| !frozen.contains(key))
+            .map(|(_, f)| f)
+            .collect()
     }
 
+    /// Functions this module defines, excluding frozen ones.
     pub fn functions(&self) -> Vec<&WatFunction> {
+        if self.frozen == 0 {
+            return self.functions.values().collect();
+        }
+        self.function_keys[self.frozen..]
+            .iter()
+            .map(|key| &self.functions[*key])
+            .collect()
+    }
+
+    /// Every function, including frozen ones, in insertion order.
+    pub fn all_functions(&self) -> Vec<&WatFunction> {
         self.functions.values().collect()
+    }
+
+    /// Freeze every current function: later passes see them only by name.
+    pub fn freeze_functions(&mut self) {
+        self.frozen = self.function_keys.len();
+        self.frozen_keys = self.function_keys.iter().copied().collect();
+    }
+
+    pub fn is_frozen(&self, name: &str) -> bool {
+        self.get_function_key_any(name)
+            .is_some_and(|key| self.frozen_keys.contains(&key))
     }
 
     pub fn get_function_by_key_unchecked(&self, key: FunctionKey) -> &WatFunction {
@@ -1325,14 +1361,18 @@ impl WatModule {
             .find(|k| self.functions.get(*k).is_some_and(|f| f.name == name))
     }
 
+    /// The key of a function this module defines (not a frozen one).
     pub fn get_function_key(&self, name: &str) -> Option<FunctionKey> {
-        self.get_function_key_any(name)
+        let key = self.get_function_key_any(name)?;
+        (!self.frozen_keys.contains(&key)).then_some(key)
     }
 
+    /// Any function by name, including frozen ones.
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
         self.get_function_key_any(name).map(|key| &self.functions[key])
     }
 
+    /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
         let key = self.get_function_key_any(name)?;
         self.functions.get_mut(key)

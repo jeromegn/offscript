@@ -428,7 +428,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     Ok(stats)
 }
 
-fn detach(body: &[W]) -> Vec<W> {
+pub(crate) fn detach(body: &[W]) -> Vec<W> {
     use std::{cell::RefCell, rc::Rc};
     let copy =
         |body: &tarnik_ast::InstructionsListWrapped| Rc::new(RefCell::new(detach(&body.borrow())));

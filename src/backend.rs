@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
@@ -287,8 +287,25 @@ pub fn finish_javascript(
 }
 
 pub(crate) fn finish_with_module(
+    translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+) -> Result<crate::Artifact> {
+    finish_with_partition(translator, options, Partition::Whole, finish)
+}
+
+/// A whole program, or a runtime that script units link against
+/// (docs/runtime-split.md).
+pub(crate) enum Partition<'a> {
+    Whole,
+    /// Receives the runtime's name table, which units extend.
+    Runtime(&'a mut Vec<(usize, Vec<u8>)>),
+}
+
+pub(crate) fn finish_with_partition(
     mut translator: WasmTranslator,
     options: crate::JavascriptOptions,
+    mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
 ) -> Result<crate::Artifact> {
     translator.exit_function();
@@ -355,6 +372,9 @@ pub(crate) fn finish_with_module(
         .optimize_lookups
         .then(|| crate::lookups::small_index_names(&mut module))
         .transpose()?;
+    if let Partition::Runtime(names) = &mut partition {
+        **names = module.data.clone();
+    }
     let data = if options.optimize_lookups {
         crate::lookups::ordered_names(&module.data)?
     } else {
@@ -389,6 +409,12 @@ pub(crate) fn finish_with_module(
         .unwrap()
         .init = vec![W::I32Const(i32::from(options.optimize_properties))];
     crate::lookups::reserve_scratch(&mut module)?;
+    if let Partition::Runtime(_) = partition {
+        // Each unit registers its own names when it starts.
+        for name in crate::lookups::UNIT_NAMES {
+            module.globals.get_mut(name).context("unit names")?.mutable = true;
+        }
+    }
     crate::lookups::specialize_configuration(&mut module)?;
     let function_table_stats = options
         .optimize_function_tables

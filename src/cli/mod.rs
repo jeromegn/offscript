@@ -338,6 +338,10 @@ pub fn run() -> Result<()> {
             "batch" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 let requests = serde_json::from_slice::<Vec<ferroscript::conformance::Request>>(&fs::read(input)?)?;
+                if let Some(outcomes) = ferroscript::conformance::execute_units(&requests)? {
+                    println!("{}", serde_json::to_string(&outcomes)?);
+                    return Ok(());
+                }
                 let wasm = ferroscript::conformance::compile_batch(&requests).map_err(|error| {
                     eprintln!("FERROSCRIPT_TEST262_BATCH_COMPILE_ERROR");
                     error

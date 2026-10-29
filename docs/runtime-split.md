@@ -1,6 +1,7 @@
 # Separately compiled runtime
 
-Status: design, landing in stages (see the end). Lane S-runtime-split.
+Status: landing in stages (see the end). Lane S-runtime-split. Stage 2 is in:
+the Test262 executor links units in the unoptimized configuration.
 
 ## Problem
 
@@ -22,7 +23,17 @@ helpers installed by `javascript::install` and `ecmascript::install`. At
 | WAT printing, EH conversion, encoding | 0.37 s | 0.37 s |
 
 Lowering the user's program is negligible; nearly all of the cost is
-module-wide passes revisiting the same runtime for every program. Wasmtime
+module-wide passes revisiting the same runtime for every program.
+
+Most of that turned out to be lookup overhead rather than pass work:
+`WatModule::get_function` scanned every function, formatting each name, and
+the cursor did so for every call whose arguments a pass inspected. Indexing
+functions by name (output byte-identical) brought `print(1)` to 0.65–0.78
+CPU-seconds and the Zoo workloads to 0.56–0.93 s. After that, hoisting takes
+about 25 ms and binding optimization about 50 ms; printing, EH conversion and
+encoding the 1.2 MB module (0.37 s) and Wasmtime's compilation of it (about
+1.2 s even with the Test262 function cache, 2 s without) dominate. The split
+removes both from every program but the first. Wasmtime
 then compiles the 1.2 MB module again for each run (about 2 s, less with the
 Test262 function cache), and every Test262 variant or batch repeats both.
 

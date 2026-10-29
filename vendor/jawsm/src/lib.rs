@@ -1263,6 +1263,26 @@ impl WasmTranslator {
         }
     }
 
+    /// Continue after a separately compiled runtime unit, for one script unit
+    /// (docs/runtime-split.md). The runtime's functions are frozen: they stay
+    /// visible by name but are neither rewritten nor emitted. The unit gets its
+    /// own top-level `init` and interner; names, template sites and data
+    /// placement continue from this translator so nothing collides.
+    pub fn fork_unit(&self, interner: Interner) -> Self {
+        let mut module = self.module.clone();
+        module.freeze_functions();
+        let mut unit = Self::new(interner, module);
+        unit.legacy_timers = self.legacy_timers;
+        unit.optimize_argument_forwarding = self.optimize_argument_forwarding;
+        unit.optimize_scalar_arguments = self.optimize_scalar_arguments;
+        unit.function_name_counters = self.function_name_counters.clone();
+        unit.functions = self.functions.clone();
+        unit.tagged_template_namespace = self.tagged_template_namespace.clone();
+        unit.tagged_template_source = self.tagged_template_source;
+        unit.has_async_iteration = false;
+        unit
+    }
+
     fn resolve_private_name(&self, name: Sym) -> Option<(i32, i32)> {
         let mut depth = 0;
         for environment in self.private_name_environments.iter().rev() {

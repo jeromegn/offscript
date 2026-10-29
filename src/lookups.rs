@@ -54,6 +54,7 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
         "$fs_entry",
         "$fs_length",
         "$fs_i",
+        "$fs_table",
     ] {
         f.add_local_exact(name, WasmType::I32);
     }
@@ -88,11 +89,17 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
                 end
             end
         end
-        global.get $data_offsets_offset i32.load local.set $fs_high
+        global.get $data_offsets_offset local.set $fs_table
+        global.get $fs_unit_names
+        if
+            local.get $target_offset global.get $fs_unit_data_start i32.ge_u
+            if global.get $fs_unit_names local.set $fs_table end
+        end
+        local.get $fs_table i32.load local.set $fs_high
         block $found loop $search
             local.get $fs_low local.get $fs_high i32.ge_u br_if $found
             local.get $fs_low local.get $fs_high i32.add i32.const 1 i32.shr_u local.tee $fs_mid
-            i32.const 3 i32.shl global.get $data_offsets_offset i32.add i32.load offset=4
+            i32.const 3 i32.shl local.get $fs_table i32.add i32.load offset=4
             local.get $target_offset i32.lt_u
             if
                 local.get $fs_mid i32.const 1 i32.add local.set $fs_low
@@ -101,9 +108,9 @@ fn reverse_lookup(module: &mut WatModule) -> Result<()> {
             end
             br $search
         end end
-        local.get $fs_low global.get $data_offsets_offset i32.load i32.ge_u
+        local.get $fs_low local.get $fs_table i32.load i32.ge_u
         if ref.null $String return end
-        local.get $fs_low i32.const 3 i32.shl global.get $data_offsets_offset
+        local.get $fs_low i32.const 3 i32.shl local.get $fs_table
         i32.add i32.const 4 i32.add local.tee $fs_entry i32.load
         local.get $target_offset i32.ne if ref.null $String return end
         local.get $fs_entry i32.load offset=4 local.tee $fs_length
@@ -259,6 +266,14 @@ fn specialize(cursor: &mut InstructionsCursor<'_>, constants: &HashMap<String, i
     }
 }
 
+/// Where a linked script unit's names live; see docs/runtime-split.md.
+pub(crate) const UNIT_NAMES: [&str; 4] = [
+    "$fs_unit_names",
+    "$fs_unit_data_start",
+    "$fs_unit_index_offset",
+    "$fs_unit_index_mask",
+];
+
 /// These options are fixed when generating the module. Expose their values to
 /// the engine so it can remove disabled paths and fold index-table addresses.
 pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
@@ -282,6 +297,17 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
             anyhow::bail!("lookup configuration must be a constant");
         };
         constants.insert(name.to_owned(), *value);
+    }
+    // A separately compiled runtime registers its script unit's names at run
+    // time; a whole module has none.
+    for name in UNIT_NAMES {
+        let global = module.globals.get(name).context("missing unit names")?;
+        if !global.mutable {
+            let [W::I32Const(value)] = global.init.as_slice() else {
+                anyhow::bail!("unit names must be a constant");
+            };
+            constants.insert(name.to_owned(), *value);
+        }
     }
     let keys = module.function_keys();
     let mut cursor = module.cursor();
