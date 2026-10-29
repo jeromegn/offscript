@@ -7,12 +7,15 @@ JSON.parse = (function () {
   var stringCharCodeAt = String.prototype.charCodeAt, stringFromCharCode = String.fromCharCode;
   var toString = __es.to_string, defineDataProperty = __es.json_define_data_property;
   var defineArrayDataProperty = __es.define_array_data_property;
+  var objectKeys = Object.keys;
+  var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
+  var objectCreate = Object.create, arrayIsArray = Array.isArray;
+  var floor = Math.floor;
   var parseDecimal = __es.parse_decimal;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
   return function (source, reviver) {
   var text = toString(source), at = 0, depth = 0;
   var scanJSONstring = __es.json_string;
-  if (typeof reviver === 'function') throw new TypeError('JSON reviver unsupported');
   function fail() { throw new SyntaxError('Invalid JSON at ' + at); }
   function ws() { while (at < text.length && (text[at] === ' ' || text[at] === '\n' || text[at] === '\r' || text[at] === '\t')) at++; }
   function hex(c) { var n = invoke(stringCharCodeAt, c, 0); if (n >= 48 && n <= 57) return n - 48; if (n >= 65 && n <= 70) return n - 55; if (n >= 97 && n <= 102) return n - 87; fail(); }
@@ -38,21 +41,29 @@ JSON.parse = (function () {
       return scanned[0];
     };
   }
+  var trackNodes = typeof reviver === 'function', lastNode;
   function value() {
     ws(); if (++depth > 128) throw new RangeError('JSON nesting limit');
-    var c = text[at], result, i;
+    var start = at, c = text[at], result, i;
+    var children = trackNodes ? (c === '[' || c === '{' ? invoke(objectCreate, Object, null) : null) : null;
     if (c === '"') result = string();
     else if (c === '{') {
       at++; result = {}; ws();
       if (text[at] !== '}') while (true) {
         ws(); var key = string(); ws(); if (text[at++] !== ':') fail(); var item = value();
+        var itemNode = lastNode;
         defineDataProperty(result, key, item);
+        if (trackNodes) defineDataProperty(children, key, itemNode);
         ws(); if (text[at] !== ',') break; at++;
       }
       if (text[at++] !== '}') fail();
     } else if (c === '[') {
       at++; result = []; ws();
-      if (text[at] !== ']') while (true) { append(result, value()); ws(); if (text[at] !== ',') break; at++; }
+      if (text[at] !== ']') while (true) {
+        var item = value();
+        if (trackNodes) defineDataProperty(children, '' + (result.length), lastNode);
+        append(result, item); ws(); if (text[at] !== ',') break; at++;
+      }
       if (text[at++] !== ']') fail();
     } else if (c === 't') { for (i = 0; i < 4; i++) if (text[at++] !== 'true'[i]) fail(); result = true; }
     else if (c === 'f') { for (i = 0; i < 5; i++) if (text[at++] !== 'false'[i]) fail(); result = false; }
@@ -69,9 +80,65 @@ JSON.parse = (function () {
       result = token.length <= 15 && invoke(stringIndexOf, token, '.') < 0 && invoke(stringIndexOf, token, 'e') < 0 && invoke(stringIndexOf, token, 'E') < 0
         ? +token : parseDecimal(token);
     }
-    depth--; return result;
+    depth--;
+    if (trackNodes) {
+      var primitive = c !== '{' && c !== '[';
+      lastNode = {value: result, source: primitive ? invoke(stringSlice, text, start, at) : undefined, children: children};
+    }
+    return result;
   }
-  var result = value(); ws(); if (at !== text.length) fail(); return result;
+  var result = value(), rootNode = lastNode; ws(); if (at !== text.length) fail();
+  if (typeof reviver !== 'function') return result;
+
+  // InternalizeJSONProperty walks children before invoking the reviver on
+  // their containing value. Snapshot each object's own enumerable keys and
+  // each array's length before descending, while reading each property only
+  // when its turn is reached so earlier callbacks can mutate later values.
+  function internalize(holder, key, node) {
+    var current = holder[key];
+    var children = node !== undefined && sameValue(current, node.value) ? node.children : undefined;
+    if (current !== null && (typeof current === 'object' || typeof current === 'function')) {
+      if (arrayIsArray(current)) {
+        var length = +current.length;
+        if (length !== length || length <= 0) length = 0;
+        else if (length > 9007199254740991) length = 9007199254740991;
+        else length = floor(length);
+        for (var i = 0; i < length; i++) {
+          var index = '' + i;
+          var child = children === undefined ? undefined : children[i];
+          var replacement = internalize(current, index, child);
+          if (replacement === undefined) {
+            invoke(deleteProperty, null, current, index);
+          } else {
+            invoke(defineProperty, null, current, index, {value: replacement, writable: true, enumerable: true, configurable: true});
+          }
+        }
+      } else {
+        var keys = invoke(objectKeys, Object, current);
+        for (var j = 0; j < keys.length; j++) {
+          var property = keys[j];
+          var child = children === undefined ? undefined : children[property];
+          var replacement = internalize(current, property, child);
+          if (replacement === undefined) {
+            invoke(deleteProperty, null, current, property);
+          } else {
+            invoke(defineProperty, null, current, property, {value: replacement, writable: true, enumerable: true, configurable: true});
+          }
+        }
+      }
+    }
+    var context = {};
+    if (node !== undefined && node.source !== undefined && sameValue(current, node.value)) {
+      defineDataProperty(context, 'source', node.source);
+    }
+    return invoke(reviver, holder, key, current, context);
+  }
+  var root = {'': result};
+  function sameValue(left, right) {
+    if (left === right) return left !== 0 || 1 / left === 1 / right;
+    return left !== left && right !== right;
+  }
+  return internalize(root, '', rootNode);
   };
 })();
 JSON.stringify = (function () {

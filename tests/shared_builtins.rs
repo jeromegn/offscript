@@ -33,6 +33,73 @@ fn function_global_uses_the_actual_callable_prototype() {
 }
 
 #[test]
+fn json_parse_reviver_walks_postorder_and_preserves_source_context() {
+    let source = r#"
+      function check(ok, message) { if (!ok) throw new Error(message); }
+      var seen = [];
+      var parsed = JSON.parse('{"a":1.0,"b":["\\u0061",null],"a":2e+1}', function (key, value, context) {
+        seen.push([key, value, context.source, this]);
+        if (key === 'b') return undefined;
+        if (key === '0') return undefined;
+        return value;
+      });
+      check(parsed.a === 20, 'duplicate key takes final value');
+      check(!Object.prototype.hasOwnProperty.call(parsed, 'b'), 'undefined reviver result deletes object member');
+      check(seen.length === 5, 'postorder callback count');
+      check(seen[0][0] === 'a' && seen[0][2] === '2e+1', 'last duplicate retains exact source lexeme');
+      check(seen[1][0] === '0' && seen[1][2] === '"\\u0061"', 'escaped string source is exact');
+      check(seen[2][0] === '1' && seen[2][2] === 'null', 'null source is exact');
+      check(seen[3][0] === 'b' && seen[3][2] === undefined, 'container context has no source');
+      check(seen[4][0] === '' && seen[4][2] === undefined, 'root context has no source');
+      check(seen[0][3] === parsed, 'reviver this is containing object');
+      var forward = JSON.parse('{"a":1,"b":2}', function (key, value, context) {
+        if (key === 'a') this.b = 9;
+        if (key === 'b') check(context.source === undefined, 'mutated later property has no source');
+        return value;
+      });
+      check(forward.b === 9, 'forward mutation affects later visit');
+      var negativeZero = JSON.parse('{"a":0,"b":0}', function (key, value, context) {
+        if (key === 'a') this.b = -0;
+        if (key === 'b') check(context.source === undefined, 'signed-zero change invalidates source');
+        return value;
+      });
+      check(1 / negativeZero.b === -Infinity, 'forward mutation preserves negative zero');
+      var functionChild = JSON.parse('{"a":0,"b":1}', function (key, value) {
+        if (key === 'a') { var fn = function () {}; fn.x = 4; this.b = fn; }
+        if (key === 'x') check(value === 4, 'callable replacement is recursively visited');
+        return value;
+      });
+      check(typeof functionChild.b === 'function', 'callable replacement survives');
+      var deletion = JSON.parse('{"a":1,"b":2}', function (key, value) {
+        if (key === 'a') Object.defineProperty(this, 'b', {configurable: false});
+        if (key === 'b') return undefined;
+        return value;
+      });
+      check(deletion.b === 2, 'false delete result is ignored');
+      var creation = JSON.parse('{"a":1,"b":2}', function (key, value) {
+        if (key === 'a') Object.defineProperty(this, 'b', {writable: false, configurable: false});
+        if (key === 'b') return 3;
+        return value;
+      });
+      check(creation.b === 2, 'false CreateDataProperty result is ignored');
+      var root = JSON.parse('1.00', function (key, value, context) {
+        check(key === '' && context.source === '1.00', 'root primitive source context');
+        return value;
+      });
+      check(root === 1, 'root primitive result');
+      var called = false;
+      check(JSON.parse('true', null) === true, 'non-callable reviver is ignored');
+      try { JSON.parse('{', function () { called = true; }); } catch (e) {}
+      check(!called, 'parse errors happen before reviver calls');
+      console.log('reviver ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "reviver ok\n"
+    );
+}
+
+#[test]
 fn standalone_json_preserves_numbers_unicode_and_own_proto_key() {
     let source = r#"
       var value = JSON.parse('{"text":"a\\u0000\\ud83d\\ude00","n":1.2345678901234567,"__proto__":{"polluted":true},"list":[null,true,-0]}');
