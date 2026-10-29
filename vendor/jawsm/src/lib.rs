@@ -5006,6 +5006,9 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    // Evaluate the initializer before pushing any operand of the
+                    // defining call: its protected region may be split at a
+                    // suspension point, which does not preserve the operand stack.
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -5016,7 +5019,6 @@ impl WasmTranslator {
                             vec![..assign, W::local_set(&field_value)],
                             vec![W::local_get(&original_this), W::local_set("$this")],
                         ),
-                        W::local_get(&field_value),
                     ];
 
                     let computed_key = match class_field_definition.name() {
@@ -5038,10 +5040,11 @@ impl WasmTranslator {
                         PropertyName::Literal(sym) => {
                             let offset = self.add_symbol(sym.to_owned());
                             vec![
+                                ..assign,
                                 W::local_get(&constructor_local),
                                 W::ref_cast(WasmType::r#ref("$Function")),
                                 W::i32_const(offset),
-                                ..assign,
+                                W::local_get(&field_value),
                                 W::call("$fs_define_class_static_field"),
                             ]
                         }
@@ -5050,10 +5053,11 @@ impl WasmTranslator {
                             finally::lower(
                                 self.current_function(),
                                 vec![
+                                    ..assign,
                                     W::local_get(&constructor_local),
                                     W::ref_cast(WasmType::r#ref("$Function")),
                                     W::local_get(key),
-                                    ..assign,
+                                    W::local_get(&field_value),
                                     W::call("$fs_define_class_static_field_str"),
                                 ],
                                 vec![W::ref_null_any(), W::local_set(key)],
@@ -5091,18 +5095,18 @@ impl WasmTranslator {
                             vec![..assign, W::local_set(&field_value)],
                             vec![W::local_get(&original_this), W::local_set("$this")],
                         ),
-                        W::local_get(&field_value),
                     ];
 
                     let (_, slot) = self
                         .resolve_private_name(private_name.description())
                         .expect("private static field declaration is in the current class environment");
                     let mut instructions = vec![
+                        ..assign,
                         W::local_get(&constructor_local),
                         W::ref_cast(WasmType::r#ref("$Function")),
                         ..self.private_environment_instructions(0),
                         W::i32_const(slot),
-                        ..assign,
+                        W::local_get(&field_value),
                         W::call("$fs_define_private_field"),
                     ];
 
