@@ -25580,7 +25580,7 @@
       "runtime-failure": 20
     },
     "files_all_variants_pass": 0,
-    "introducing_commit": null,
+    "introducing_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190",
     "source_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93"
   },
   {
@@ -25609,8 +25609,8 @@
       "pass": 20
     },
     "files_all_variants_pass": 10,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190",
+    "source_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190"
   },
   {
     "id": "2c3ebf028979fb65d0809b9a6920ab07c6795ddba8b4b1f638e180587f8c545c",
@@ -25646,7 +25646,69 @@
       "unsupported-compiler": 47
     },
     "files_all_variants_pass": 244,
+    "introducing_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190",
+    "source_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190"
+  },
+  {
+    "id": "a03198e2c7d28082d3d5255a67aa3dfcde8168d93183887b46d01f944bd133c0",
+    "label": "Generator loop Iterator.every recheck",
+    "reference_only": false,
+    "source_revision": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190",
+    "recorded_utc": "2026-10-29T11:02:31.805756+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "833760a693180e93bdc1d28a52f20380027ff63463d8f2a5e2be7ee6a2c29a7c",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-iterator-recheck-cc4eaa9",
+    "binary_sha256": "a2d8e092f997ee2aeeac5f2048904a188326e46068b24e5f7aea44ccf9bfe6df",
+    "result_integrity": "sha256",
+    "files": 2,
+    "variants": 4,
+    "statuses": {
+      "pass": 4
+    },
+    "positive": {
+      "pass": 4
+    },
+    "files_all_variants_pass": 2,
     "introducing_commit": null,
-    "source_commit": null
+    "source_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190"
+  },
+  {
+    "id": "4d82741cbfb7b22da451b34aebb0767bfa11ab14743ced77a1d28f2d413a6956",
+    "label": "Generator yield cohort recheck",
+    "reference_only": false,
+    "source_revision": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190",
+    "recorded_utc": "2026-10-29T11:05:45.130799+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "b68400d4f7cde6c4e4c1b546bee44fe0b8a81bf0cb462244027ff45952698bab",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-generator-yield-cohort-current",
+    "binary_sha256": "a2d8e092f997ee2aeeac5f2048904a188326e46068b24e5f7aea44ccf9bfe6df",
+    "result_integrity": "sha256",
+    "files": 63,
+    "variants": 123,
+    "statuses": {
+      "unsupported-compiler": 3,
+      "pass": 119,
+      "runtime-failure": 1
+    },
+    "positive": {
+      "pass": 113,
+      "runtime-failure": 1,
+      "unsupported-compiler": 3
+    },
+    "files_all_variants_pass": 60,
+    "introducing_commit": null,
+    "source_commit": "cc4eaa9d81fc32c02cdec5ea59929a3d891cd190"
   }
 ]

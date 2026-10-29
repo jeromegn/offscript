@@ -1,6 +1,44 @@
 use ferroscript::{compile_javascript, execute_javascript};
 
 #[test]
+fn generator_resumes_inside_nested_for_loops_and_runs_finally_once() {
+    let source = r#"
+      function* values() {
+        var finalized = 0;
+        try {
+          for (var outer = 0; outer < 2; outer++) {
+            for (var inner = 0; inner < 3; inner++) {
+              if (inner === 1) continue;
+              yield outer * 10 + inner;
+              if (outer === 1 && inner === 2) break;
+            }
+          }
+        } finally {
+          finalized++;
+        }
+        yield finalized;
+      }
+      var iterator = values();
+      var first = iterator.next();
+      var second = iterator.next();
+      var third = iterator.next();
+      var fourth = iterator.next();
+      var fifth = iterator.next();
+      var sixth = iterator.next();
+      if (first.value !== 0 || second.value !== 2 || third.value !== 10 ||
+          fourth.value !== 12 || fifth.value !== 1 || fifth.done ||
+          !sixth.done || sixth.value !== undefined) {
+        throw new Error('loop continuation sequence');
+      }
+      console.log('generator loop continuation ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "generator loop continuation ok\n"
+    );
+}
+
+#[test]
 fn generator_can_throw_after_resuming_from_yield() {
     let source = r#"
       function check(value, message) { if (!value) throw new Error(message); }
