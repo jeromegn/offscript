@@ -7686,6 +7686,116 @@ pub fn generate_module() -> WatModule {
         fn TypedArray_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return this;
         }
+        // TypedArrayCreateFromConstructor: the result is built by the receiver
+        // constructor, must be a TypedArray in bounds, and must hold at least
+        // `length` elements.
+        fn fs_typedarray_create_from_constructor(constructor: anyref, length: f64) -> anyref {
+            let result: anyref = fs_array_from_construct(constructor, create_arguments_1(new_number(length)));
+            let view: Uint8ArrayRecord = fs_uint8array_record(result);
+            let current: i32 = fs_uint8array_length(view);
+            if current < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
+            if (current as f64) < length { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray result is too small"))); }
+            return result;
+        }
+        // Iterable sources are drained into a list before the target is
+        // created, as IteratorToList requires; the mapper then runs over the
+        // list. Store-time conversions and detachment go through the ordinary
+        // IntegerIndexedElementSet path.
+        fn fs_typedarray_from_iterable(constructor: anyref, source: anyref, method: anyref, mapper: anyref, mapper_this: anyref) -> anyref {
+            if !ref_test!(method, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.iterator is not callable"))); }
+            let iterator: anyref = call_function(method as Function, source, create_arguments_0(), null);
+            if !is_object(iterator) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object"))); }
+            let next: anyref = get_property_value(iterator, data!("next"));
+            if !ref_test!(next, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable"))); }
+            let values: AnyrefArray = fs_empty_array_elements;
+            let count: i32 = 0;
+            let done: i32 = 0;
+            while !done {
+                let step: anyref = call_function(next as Function, iterator, create_arguments_0(), null);
+                if !is_object(step) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object"))); }
+                done = is_true(ToBoolean(get_property_value(step, data!("done"))));
+                if !done {
+                    let value: anyref = get_property_value(step, data!("value"));
+                    if count == len!(values) {
+                        let old_size: i32 = len!(values);
+                        let capacity: i32 = 4;
+                        if old_size > 0 {
+                            if old_size > 1073741823 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("TypedArray too large"))); }
+                            capacity = old_size * 2;
+                        }
+                        let next_values: AnyrefArray = [null; capacity];
+                        if count != 0 { array_copy(AnyrefArray, AnyrefArray, next_values, 0, values, 0, count); }
+                        values = next_values;
+                    }
+                    values[count] = value;
+                    count += 1;
+                }
+            }
+            let target: anyref = fs_typedarray_create_from_constructor(constructor, count as f64);
+            let view: Uint8ArrayRecord = fs_uint8array_record(target);
+            let index: i32 = 0;
+            while index < count {
+                let value: anyref = values[index];
+                if !ref_test!(mapper, null) {
+                    value = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(index as f64)), null);
+                }
+                fs_uint8array_set_index(view, index as f64, value);
+                index += 1;
+            }
+            return target;
+        }
+        // Array-like sources are read element by element: each Get is followed
+        // by the mapper call and the store, in index order.
+        fn fs_typedarray_from_array_like(constructor: anyref, source: anyref, mapper: anyref, mapper_this: anyref) -> anyref {
+            let array_like: anyref = ToObject(source);
+            let length: Number = LengthOfArrayLike(array_like);
+            let target: anyref = fs_typedarray_create_from_constructor(constructor, length.value);
+            let view: Uint8ArrayRecord = fs_uint8array_record(target);
+            // The target holds at least `length` elements, and a TypedArray
+            // length never exceeds the i32 range, so the loop bound fits in i32.
+            let count: i32 = length.value as i32;
+            let index: i32 = 0;
+            while index < count {
+                let value: anyref = fs_apply_get_index(array_like, index);
+                if !ref_test!(mapper, null) {
+                    value = call_function(mapper as Function, mapper_this, create_arguments_2(value, new_number(index as f64)), null);
+                }
+                fs_uint8array_set_index(view, index as f64, value);
+                index += 1;
+            }
+            return target;
+        }
+        // %TypedArray%.from(source [, mapfn [, thisArg]]). An omitted mapfn is
+        // the undefined value (the Wasm null ref); JS null is not callable.
+        fn TypedArray_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !fs_is_constructor(this) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray.from receiver is not a constructor"))); }
+            let source: anyref = first_argument_or_null(arguments);
+            let mapper: anyref = second_argument_or_null(arguments);
+            if !ref_test!(mapper, null) && !ref_test!(mapper, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray.from mapper must be callable"))); }
+            let mapper_this: anyref = null;
+            if len!(arguments) > 2 { mapper_this = arguments[2]; }
+            if is_null_or_undefined(source) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray.from requires an array-like or iterable object"))); }
+            let method: anyref = get_property_value_sym(source, symbol_iterator as Symbol);
+            if !is_null_or_undefined(method) {
+                return fs_typedarray_from_iterable(this, source, method, mapper, mapper_this);
+            }
+            return fs_typedarray_from_array_like(this, source, mapper, mapper_this);
+        }
+        // %TypedArray%.of(...items)
+        fn TypedArray_of(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !fs_is_constructor(this) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray.of receiver is not a constructor"))); }
+            let length: i32 = len!(arguments);
+            let target: anyref = fs_typedarray_create_from_constructor(this, length as f64);
+            let view: Uint8ArrayRecord = fs_uint8array_record(target);
+            let index: i32 = 0;
+            while index < length {
+                fs_uint8array_set_index(view, index as f64, arguments[index]);
+                index += 1;
+            }
+            return target;
+        }
         fn TypedArray_buffer(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             return fs_uint8array_record(this).buffer;
@@ -9103,6 +9213,8 @@ pub fn generate_module() -> WatModule {
             fs_typedarray_constructor = typedarray;
             typedarray.builtin = 1;
             set_property_sym(typedarray, symbol_species as Symbol, Property { value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, TypedArray_species, null), data!("get [Symbol.species]"), 0), set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray, data!("from"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_from, null), data!("from"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(typedarray, data!("of"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_of, null), data!("of"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             let iterator_prototype: Object = global_iterator_prototype as Object;
             let array_iterator_prototype: Object = create_object();
             array_iterator_prototype.own_prototype = iterator_prototype;
