@@ -6,7 +6,7 @@
   var toString = __es.to_string;
   var localeCompare = ({ localeCompare(that) {
     'use strict';
-    if (this === null || this === undefined) throw new TypeError('String.prototype.localeCompare called on null or undefined');
+    if (this === null || this === undefined) throw new TypeError('localeCompare called on null or undefined');
     var left = toString(this);
     var right = toString(that);
     if (left === right) return 0;

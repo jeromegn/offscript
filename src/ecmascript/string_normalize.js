@@ -12,15 +12,15 @@
   var normalize = ({ normalize() {
     'use strict';
     var form = arguments[0];
-    if (this === null || this === undefined) throw new TypeError('String.prototype.normalize called on null or undefined');
+    if (this === null || this === undefined) throw new TypeError('normalize called on null or undefined');
     var string = toString(this);
     var formName = form === undefined ? 'NFC' : toString(form);
     if (formName !== 'NFC' && formName !== 'NFD' && formName !== 'NFKC' && formName !== 'NFKD') {
-      throw new RangeError('String.prototype.normalize: invalid normalization form');
+      throw new RangeError('invalid normalization form');
     }
     for (var index = 0; index < string.length; index++) {
       if (callFunction(charCodeAt, string, index) > 127) {
-        throw new TypeError('String.prototype.normalize: non-ASCII text needs Unicode normalization data, which is not available');
+        throw new TypeError('normalize: non-ASCII text unsupported');
       }
     }
     return string;

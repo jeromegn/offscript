@@ -274,14 +274,14 @@ JSON.stringify = (function () {
     'use strict';
     var jsonString = __es.to_string(text);
     var length = jsonString.length;
-    if (length === 0) throw new SyntaxError('JSON.rawJSON: empty text');
+    if (length === 0) throw new SyntaxError('Invalid rawJSON text');
     var first = jsonString[0], last = jsonString[length - 1];
     if (first === '\t' || first === '\n' || first === '\r' || first === ' ' ||
         last === '\t' || last === '\n' || last === '\r' || last === ' ') {
-      throw new SyntaxError('JSON.rawJSON: leading or trailing whitespace');
+      throw new SyntaxError('Invalid rawJSON text');
     }
     var parsed = parseJSON(jsonString);
-    if (parsed !== null && typeof parsed === 'object') throw new SyntaxError('JSON.rawJSON: value must be a primitive');
+    if (parsed !== null && typeof parsed === 'object') throw new SyntaxError('Invalid rawJSON text');
     var raw = Object.create(null);
     Object.defineProperty(raw, 'rawJSON', {value: jsonString, writable: false, enumerable: true, configurable: false});
     markRawJSON(raw);
