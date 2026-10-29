@@ -36,6 +36,26 @@ overlapping time ranges: median 2.295 s before and 2.298 s after. Each process
 included Wasmtime compilation, so this does not isolate guest execution or
 establish a runtime change.
 
+A further extension guards non-spread dynamic calls and tagged-template calls
+by exact current-function identity. It captures the callee, receiver and
+arguments before the guard; a different target follows the ordinary call path.
+The existing exception, iterator and resource barriers remain in force. On the
+matched 34-variant selection this raised passes from 24 to 27, with three
+runtime crashes and four compiler-unsupported variants remaining. The fixed
+sample stayed at 460/559 with no status changes. These are targeted
+measurements, not overall conformance. The complete pinned Proxy directory
+(311 files, 607 variants) also retained all baseline statuses, including 508
+passes.
+
+In a six-pair, guest-timed microbenchmark against the Proxy-enabled baseline,
+one million strict non-self return calls took 1–4.5% longer at the median across
+zero to four arguments. The nonmatching scalar-call path retains the scalar
+ABI and does not allocate an argument array for the guard. A separate no-tail
+control showed no measurable slowdown. The hot benchmark's Wasm size decreased
+from 1,197,361 to 1,196,717 bytes; these measurements do not establish general
+application performance or code size. Live Wasm memory and allocation traffic
+were not measured.
+
 The compiler scans candidate function bodies when selecting the scalar call
 ABI. A function with a direct self tail call keeps the generic ABI, allowing
 Wasm `return_call` to discard its previous frame. Each call still creates fresh

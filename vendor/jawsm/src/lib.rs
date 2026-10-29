@@ -537,7 +537,7 @@ fn shadows_tail_name(name: Identifier, params: &FormalParameterList, body: &Func
 
 #[derive(Clone)]
 struct TailSelfTarget {
-    name: Sym,
+    name: Option<Sym>,
     function: String,
     resource_depth: usize,
 }
@@ -1158,6 +1158,19 @@ impl WasmTranslator {
         }
     }
 
+    fn contains_tail_call(expression: &Expression) -> bool {
+        match expression {
+            Expression::Parenthesized(parenthesized) => Self::contains_tail_call(parenthesized.expression()),
+            Expression::Call(_) | Expression::TaggedTemplate(_) => true,
+            Expression::Conditional(conditional) => Self::contains_tail_call(conditional.if_true()) || Self::contains_tail_call(conditional.if_false()),
+            Expression::Binary(binary) => match binary.op() {
+                BinaryOp::Comma | BinaryOp::Logical(_) => Self::contains_tail_call(binary.rhs()),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Lower a return expression with tail position propagated through the
     /// expression forms whose evaluation selects a returned value. Every
     /// non-call path returns the exact expression value, while only a direct
@@ -1172,9 +1185,12 @@ impl WasmTranslator {
             Expression::Parenthesized(parenthesized) => {
                 self.translate_tail_return_expression(parenthesized.expression(), target)
             }
-            Expression::Call(call) if Self::is_direct_self_tail_call(call, target.name) => {
-                self.translate_self_tail_call(call, &target.function)
+            Expression::Call(call) if target.name.is_some_and(|name| Self::is_direct_self_tail_call(call, name)) => self.translate_self_tail_call(call, &target.function),
+            Expression::Call(call) if !call.args().iter().any(|arg| matches!(arg, Expression::Spread(_)))
+                && !matches!(call.function().to_interned_string(&self.interner).as_str(), "eval" | "console.log" | "setTimeout") => {
+                self.translate_call(call, W::ref_null_any(), W::ref_null_any(), None, true, Some(target))
             }
+            Expression::TaggedTemplate(template) => self.translate_tagged_template(template, Some(target)),
             Expression::Conditional(conditional) => {
                 let mut instructions = self.translate_expression(conditional.condition(), true);
                 instructions.extend([W::call("$ToBoolean"), W::I31GetS]);
@@ -1231,7 +1247,7 @@ impl WasmTranslator {
                 self.tail_self_targets.last().and_then(|target| target.as_ref()),
             ) {
                 if self.resource_stack_locals.len() == context.resource_depth
-                    && Self::contains_tail_self_call(target, context.name)
+                    && context.name.map_or_else(|| Self::contains_tail_call(target), |name| Self::contains_tail_self_call(target, name) || Self::contains_tail_call(target))
                 {
                     let context = context.clone();
                     return self.translate_tail_return_expression(target, &context);
@@ -1901,21 +1917,19 @@ impl WasmTranslator {
         let resource_depth = self.resource_stack_locals.len();
         let function_name =
             self.gen_function_name(name.clone().map(|i| i.to_interned_string(&self.interner)));
-        let self_tail_target = name
-            .filter(|name| {
-                named_expression
-                    && ordinary
+        let self_tail_target = if ordinary
                     && own_arguments
                     && !async_boundary
                     && !generator_boundary
-                    && strict != 0
-                    && !shadows_tail_name(*name, params, body)
-            })
-            .map(|name| TailSelfTarget {
-                name: name.sym(),
+                    && strict != 0 {
+            Some(TailSelfTarget {
+                name: name.filter(|name| named_expression && !shadows_tail_name(*name, params, body)).map(|name| name.sym()),
                 function: function_name.clone(),
                 resource_depth,
-            });
+            })
+        } else {
+            None
+        };
         self.tail_self_targets.push(self_tail_target);
         self.translated_functions.push(function_name.clone());
         let wat_function = WatFunction::new(function_name.clone());
@@ -2365,6 +2379,7 @@ impl WasmTranslator {
         new_target: W,
         additional_instructions: Option<InstructionsList>,
         will_use_return: bool,
+        tail_target: Option<&TailSelfTarget>,
     ) -> InstructionsList {
         // println!(
         //     "translate_call {}",
@@ -2505,16 +2520,36 @@ impl WasmTranslator {
                     instructions.push(W::local_set(&local));
                     arguments.push(local);
                 }
-                // Constructors still look up .prototype after arguments run.
-                if let Some(mut additional) = additional_instructions {
-                    instructions.push(W::local_get(&function_local));
-                    instructions.append(&mut additional);
+                if let Some(target) = tail_target.filter(|_| function_name != "eval" && !(function_name == "setTimeout" && self.legacy_timers)) {
+                    // Keep ordinary return calls on the scalar ABI. Allocate
+                    // the generic JSArgs buffer only on the identity-matched
+                    // path that actually tail-calls this function.
+                    let mut tail = vec![
+                        W::ref_null_any(), W::i32_const(arguments.len() as i32),
+                        W::array_new("$JSArgs"),
+                    ];
+                    let args_buffer = self.current_function().add_local("$tail_scalar_arguments", WasmType::ref_null("$JSArgs"));
+                    tail.push(W::local_set(&args_buffer));
+                    for (index, argument) in arguments.iter().enumerate() {
+                        tail.extend([W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::i32_const(index as i32), W::local_get(argument), W::array_set("$JSArgs")]);
+                    }
+                    tail.extend([W::local_get("$parentScope"), call_this.clone(), W::local_get(&args_buffer), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function))]);
+                    let mut fallback = vec![W::local_get(&function_local), call_this.clone()];
+                    for i in 0..4 { fallback.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any)); }
+                    fallback.extend([W::i32_const(arguments.len() as i32), new_target.clone(), W::call("$fs_call_scalar"), W::r#return()]);
+                    instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(tail, Some(fallback))]);
+                } else {
+                    // Constructors still look up .prototype after arguments run.
+                    if let Some(mut additional) = additional_instructions {
+                        instructions.push(W::local_get(&function_local));
+                        instructions.append(&mut additional);
+                    }
+                    instructions.extend([W::local_get(&function_local), call_this]);
+                    for i in 0..4 {
+                        instructions.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
+                    }
+                    instructions.extend([W::i32_const(arguments.len() as i32), new_target, W::call("$fs_call_scalar")]);
                 }
-                instructions.extend([W::local_get(&function_local), call_this]);
-                for i in 0..4 {
-                    instructions.push(arguments.get(i).map(W::local_get).unwrap_or_else(W::ref_null_any));
-                }
-                instructions.extend([W::i32_const(arguments.len() as i32), new_target, W::call("$fs_call_scalar")]);
             } else {
                 // Add a local for arguments to the current function
                 let call_arguments = self.current_function().add_local(
@@ -2577,14 +2612,26 @@ impl WasmTranslator {
                     }
 
                     // Call the function
-                    instructions.append(&mut vec![
-                        W::local_get(&function_local),
-                        call_this,
-                        W::local_get(&call_arguments),
-                        W::ref_cast(WasmType::r#ref("$JSArgs")),
-                        new_target,
-                        W::call("$call_function"),
-                    ]);
+                    if let Some(target) = tail_target.filter(|_| !has_spread && function_name != "eval" && !(function_name == "setTimeout" && self.legacy_timers)) {
+                        let mut same = Vec::new();
+                        let fallback = vec![
+                            W::local_get(&function_local), call_this.clone(),
+                            W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                            new_target.clone(), W::call("$call_function"), W::r#return(),
+                        ];
+                        same.extend([
+                            W::local_get("$parentScope"), call_this.clone(),
+                            W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                            W::ref_null_any(), W::ReturnCall(format!("${}", target.function)),
+                        ]);
+                        instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(same, Some(fallback))]);
+                    } else {
+                        instructions.extend([
+                            W::local_get(&function_local), call_this,
+                            W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                            new_target, W::call("$call_function"),
+                        ]);
+                    }
                 }
                 if has_spread {
                     let result = result.as_ref();
@@ -3197,12 +3244,13 @@ impl WasmTranslator {
                 W::ref_null_any(),
                 None,
                 will_use_return,
+                None,
             ),
             Expression::SuperCall(_super_call) => todo!(),
             Expression::ImportCall(_import_call) => todo!(),
             Expression::Optional(optional) => self.translate_optional(optional, None, false),
             Expression::TaggedTemplate(template) => {
-                drop_if_no_use(self.translate_tagged_template(template), will_use_return)
+                drop_if_no_use(self.translate_tagged_template(template, None), will_use_return)
             },
             Expression::NewTarget => {
                 if will_use_return {
@@ -4207,7 +4255,7 @@ impl WasmTranslator {
         result
     }
 
-    fn translate_tagged_template(&mut self, template: &TaggedTemplate) -> InstructionsList {
+    fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
         use boa_ast::expression::access::PropertyAccessField;
 
         let key = (self.tagged_template_source, template.identifier());
@@ -4304,8 +4352,14 @@ impl WasmTranslator {
             result.extend([W::local_set(&temp), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),
                 W::i32_const((index + 1) as i32), W::local_get(&temp), W::array_set("$JSArgs")]);
         }
-        result.extend([W::local_get(&function), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")),
-            W::ref_null_any(), W::call("$call_function")]);
+        if let Some(target) = tail_target {
+            let fallback = vec![W::local_get(&function), call_this.clone(), W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function"), W::r#return()];
+            let mut same = Vec::new();
+            same.extend([W::local_get("$parentScope"), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::ReturnCall(format!("${}", target.function))]);
+            result.extend([W::local_get(&function), W::call("$fs_is_current_function"), W::r#if(same, Some(fallback))]);
+        } else {
+            result.extend([W::local_get(&function), call_this, W::local_get(&args), W::ref_cast(WasmType::r#ref("$JSArgs")), W::ref_null_any(), W::call("$call_function")]);
+        }
         result
     }
 
@@ -5076,6 +5130,7 @@ impl WasmTranslator {
                 W::local_get(&metadata),
                 Some(prototype_instructions),
                 true,
+                None,
             ),
             W::local_get(&new_instance),
             ..instance_ref_cast,
@@ -7146,7 +7201,7 @@ impl<'a> Visitor<'a> for WasmTranslator {
 
     fn visit_call(&mut self, node: &'a Call) -> ControlFlow<Self::BreakTy> {
         let instructions =
-            self.translate_call(node, W::ref_null_any(), W::ref_null_any(), None, false);
+            self.translate_call(node, W::ref_null_any(), W::ref_null_any(), None, false, None);
         self.current_function().add_instructions(instructions);
         ControlFlow::Continue(())
     }

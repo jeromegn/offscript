@@ -269,3 +269,90 @@ fn self_tail_call_optimization_rejects_shadowing_and_non_strict_functions() {
         "self tail call eligibility ok\n"
     );
 }
+
+#[test]
+fn identity_guarded_dynamic_calls_and_tagged_templates_preserve_fallback_semantics() {
+    let source = r#"
+      'use strict';
+      function check(value, message) { if (!value) throw new Error(message); }
+      var count = 0;
+      (function f(n) {
+        if (n === 0) { count++; return 7; }
+        function getF() { return f; }
+        return getF()(n - 1);
+      })(100000);
+      check(count === 1, 'dynamic alias to the current Function is tail-called');
+
+      var order = [], alternate = function (n) { order.push('alternate:' + n); return 40 + n; };
+      function dynamic(n) {
+        if (n === 0) return 0;
+        var target = alternate;
+        return (order.push('callee'), target)(order.push('arg'), n - 1);
+      }
+      check(dynamic(1) === 42, 'different target uses ordinary fallback');
+      check(order.join(',') === 'callee,arg,alternate:2', 'callee and arguments are evaluated once in order');
+
+      var typeErrorObserved = false;
+      function nonCallableTarget(target) { return target(); }
+      try { nonCallableTarget(17); } catch (error) { typeErrorObserved = error instanceof TypeError; }
+      check(typeErrorObserved, 'non-callable target reaches JavaScript TypeError fallback');
+
+      var selected = function (value) { return 'selected:' + value; };
+      var replacement = function () { return 'replacement'; };
+      function mutateDuringArguments(n) {
+        if (n === 0) return 'base';
+        return selected((selected = replacement, n - 1));
+      }
+      check(mutateDuringArguments(1) === 'selected:0',
+        'callee is captured before argument side effects mutate its binding');
+
+      var receiver = { value: 17, method: null };
+      function member(n) {
+        if (n === 0) return this.value;
+        return receiver.method(n - 1);
+      }
+      receiver.method = member;
+      check(member.call(receiver, 1) === 17, 'member receiver survives identity guard');
+
+      var computedReceiver = { value: 29, method: null };
+      function computedMember(n) {
+        if (n === 0) return this.value;
+        return computedReceiver['method'](n - 1);
+      }
+      computedReceiver.method = computedMember;
+      check(computedMember.call(computedReceiver, 1) === 29,
+        'computed member receiver survives identity guard');
+
+      function parenthesized(n) {
+        if (n === 0) return 31;
+        return (parenthesized)(n - 1);
+      }
+      check(parenthesized(100000) === 31,
+        'parenthesized dynamic callee matches the current Function identity');
+
+      var templateSite;
+      function tag(site, n) {
+        if (site !== null) {
+          if (templateSite === undefined) templateSite = site;
+          else check(templateSite === site, 'template object identity is stable across recursion');
+        }
+        if (+n === 0) return 'done';
+        return tag`${+n - 1}`;
+      }
+      var templateResult = tag(null, 100000);
+      check(templateResult === 'done', 'tagged self call is tail-called');
+
+      var templates = [];
+      function tagged(site, n) {
+        if (+n === 0) return templates.length;
+        return getTag()`${+n - 1}`;
+      }
+      function getTag() { return tagged; }
+      check(tagged(null, 100000) === 0, 'dynamic tagged alias reaches base case');
+      print('identity guarded tail calls ok');
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "identity guarded tail calls ok\n"
+    );
+}

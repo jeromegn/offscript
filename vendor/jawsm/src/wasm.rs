@@ -17241,6 +17241,14 @@ pub fn generate_module() -> WatModule {
             return fs_call_explicit(function, current_this, arguments, meta);
         }
 
+        // Used by generated strict tail-call guards. Compare the Function
+        // object itself, since distinct closures can share the same JSFunc.
+        fn fs_is_current_function(candidate: anyref) -> i32 {
+            if !ref_test!(candidate, Function) { return 0; }
+            if ref_test!(current_function, null) { return 0; }
+            return (candidate as Function) == (current_function as Function);
+        }
+
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
             let previous_function: Nullable<Function> = current_function;
