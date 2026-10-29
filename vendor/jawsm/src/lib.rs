@@ -5008,6 +5008,11 @@ impl WasmTranslator {
                         W::local_set(&super_instance_prototype_local),
                     ],
                     Some(vec![
+                        // ClassDefinitionEvaluation: IsConstructor(superclass)
+                        // is checked before its "prototype" property is read.
+                        W::local_get(&super_prototype_local),
+                        W::call("$fs_require_constructor"),
+                        W::Drop,
                         W::local_get(&super_prototype_local),
                         W::I32Const(self.insert_data_string("prototype").0),
                         W::call("$get_property_value"),
