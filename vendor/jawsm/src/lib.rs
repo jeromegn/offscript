@@ -5314,6 +5314,13 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let assign = [assign, self.field_initializer_naming(
+                        class_field_definition.field(),
+                        match class_field_definition.name() {
+                            PropertyName::Literal(sym) => Some(self.interner.resolve_expect(*sym).to_string()),
+                            PropertyName::Computed(_) => None,
+                        },
+                    )].concat();
 
                     match class_field_definition.name() {
                         PropertyName::Literal(sym) => {
@@ -5366,6 +5373,11 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let private_text = format!("#{}", self.interner.resolve_expect(private_field_definition.name().description()));
+                    let assign = [assign, self.field_initializer_naming(
+                        private_field_definition.field(),
+                        Some(private_text),
+                    )].concat();
 
                     let (depth, slot) = self
                         .resolve_private_name(private_field_definition.name().description())
@@ -5401,6 +5413,13 @@ impl WasmTranslator {
                     // Evaluate the initializer before pushing any operand of the
                     // defining call: its protected region may be split at a
                     // suspension point, which does not preserve the operand stack.
+                    let assign = [assign, self.field_initializer_naming(
+                        class_field_definition.field(),
+                        match class_field_definition.name() {
+                            PropertyName::Literal(sym) => Some(self.interner.resolve_expect(*sym).to_string()),
+                            PropertyName::Computed(_) => None,
+                        },
+                    )].concat();
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -5477,6 +5496,8 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let private_text = format!("#{}", self.interner.resolve_expect(private_name.description()));
+                    let assign = [assign, self.field_initializer_naming(expression.as_ref(), Some(private_text))].concat();
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -7158,6 +7179,25 @@ impl WasmTranslator {
             W::call("$fs_set_function_name"),
         ]);
         result
+    }
+
+    // NamedEvaluation of a field initializer: an anonymous function value takes
+    // the field's name ("#x" for a private field). Computed names are not named
+    // here.
+    fn field_initializer_naming(&mut self, expression: Option<&Expression>, name: Option<String>) -> InstructionsList {
+        let (Some(expression), Some(name)) = (expression, name) else {
+            return Vec::new();
+        };
+        if !(Self::is_anonymous_function_definition(expression) || Self::is_parse_named_arrow(expression)) {
+            return Vec::new();
+        }
+        let (offset, length) = self.insert_data_string(&name);
+        vec![
+            W::i32_const(offset),
+            W::i32_const(length),
+            W::call("$new_static_string"),
+            W::call("$fs_set_function_name"),
+        ]
     }
 
     // A declared function's closure is created without a name; its name is the
