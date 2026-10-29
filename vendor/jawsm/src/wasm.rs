@@ -20159,21 +20159,24 @@ pub fn generate_module() -> WatModule {
             return BigInt { negative: value.negative, digits: digits };
         }
 
-        fn fs_bitwise(left: anyref, right: anyref, operation: i32) -> anyref {
-            left = ToNumeric(left);
-            right = ToNumeric(right);
-            if ref_test!(left, BigInt) && ref_test!(right, BigInt) {
+        // Binary bitwise operators after ToNumeric of both operands. The
+        // numeric-locals pass relies on the result being a Number unless both
+        // converted operands are BigInts (checked by its runtime contract).
+        fn fs_bitwise(arg1: anyref, arg2: anyref, operation: i32) -> anyref {
+            arg1 = ToNumeric(arg1);
+            arg2 = ToNumeric(arg2);
+            if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
                 if operation <= 2 {
-                    return fs_bigint_bitwise(left as BigInt, right as BigInt, operation);
+                    return fs_bigint_bitwise(arg1 as BigInt, arg2 as BigInt, operation);
                 }
-                if operation == 3 { return fs_bigint_shift(left as BigInt, right as BigInt, 1); }
-                if operation == 4 { return fs_bigint_shift(left as BigInt, right as BigInt, 0); }
+                if operation == 3 { return fs_bigint_shift(arg1 as BigInt, arg2 as BigInt, 1); }
+                if operation == 4 { return fs_bigint_shift(arg1 as BigInt, arg2 as BigInt, 0); }
                 let error: anyref = create_error(data!("TypeError"), create_string_from_array("BigInt unsigned right shift is not allowed"));
                 throw!(JSException, error);
             }
-            if ref_test!(left, Number) && ref_test!(right, Number) {
-                let a: i32 = ToInt32(left);
-                let b: i32 = ToInt32(right);
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let a: i32 = ToInt32(arg1);
+                let b: i32 = ToInt32(arg2);
                 let result: i32;
                 if operation == 0 { result = a & b; }
                 else if operation == 1 { result = a | b; }
@@ -20191,6 +20194,51 @@ pub fn generate_module() -> WatModule {
             }
             let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types"));
             throw!(JSException, error);
+        }
+
+        // Compiled binary bitwise operators receive both evaluated operands.
+        // Two Numbers convert without user code; anything else goes through
+        // fs_bitwise, which performs ToNumeric in operand order.
+        fn fs_bit_and(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) & ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 0);
+        }
+
+        fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) | ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 1);
+        }
+
+        fn fs_bit_xor(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) ^ ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 2);
+        }
+
+        fn fs_bit_shl(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) << (ToInt32(arg2) & 31)) as f64); }
+            return fs_bitwise(arg1, arg2, 3);
+        }
+
+        fn fs_bit_shr(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) >> (ToInt32(arg2) & 31)) as f64); }
+            return fs_bitwise(arg1, arg2, 4);
+        }
+
+        fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
+                let unsigned: i64 = (ToInt32(arg1) as i64) & mask;
+                let count: i64 = (ToInt32(arg2) & 31) as i64;
+                return new_number((unsigned >> count) as f64);
+            }
+            return fs_bitwise(arg1, arg2, 5);
+        }
+
+        fn fs_bit_not(arg1: anyref) -> anyref {
+            if ref_test!(arg1, Number) { return new_number((ToInt32(arg1) ^ -1) as f64); }
+            let numeric: anyref = ToNumeric(arg1);
+            if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
+            return new_number((ToInt32(numeric) ^ -1) as f64);
         }
 
         fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {
