@@ -16673,6 +16673,17 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // MakeConstructor for a class: the "prototype" property is not writable,
+        // enumerable or configurable.
+        fn fs_class_prototype_readonly(constructor: anyref) {
+            if !ref_test!(constructor, Function) { return; }
+            let properties: PropertyMap = fs_function_properties(constructor as Function);
+            let prototype: Nullable<Property> = propertymap_get(properties, data!("prototype"));
+            if !ref_test!(prototype, null) {
+                (prototype as Property).flags = 0;
+            }
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
             fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);

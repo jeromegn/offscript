@@ -5106,6 +5106,12 @@ impl WasmTranslator {
                 W::call("$set_own_prototype"),
             ]);
         }
+        // MakeConstructor: a class's "prototype" is non-writable, non-enumerable
+        // and non-configurable. Set after the heritage prototype is installed.
+        constructor_instructions.extend([
+            W::local_get(&constructor_local),
+            W::call("$fs_class_prototype_readonly"),
+        ]);
 
         if has_private_elements {
             constructor_instructions.extend([
