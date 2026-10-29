@@ -5584,7 +5584,25 @@ pub fn generate_module() -> WatModule {
                 if !ref_test!(current_proxy, null) {
                     return fs_proxy_set_with_record(current_proxy as ProxyRecord, key, value, receiver);
                 } else if symbol { descriptor = get_own_property_sym(current, key as Symbol); }
-                else { descriptor = get_own_property_str(current, key); }
+                else {
+                    // An integer-indexed object ends the prototype walk for every
+                    // canonical numeric key (IntegerIndexedElementSet, 10.4.5.5).
+                    // Receiver == view stores through TypedArraySetElement; any
+                    // other receiver succeeds without storing when the index is
+                    // invalid, and otherwise continues with the element descriptor.
+                    let typed_index: i64 = -1 as i64;
+                    if fs_is_uint8array(current) { typed_index = fs_uint8array_index_key(key as String); }
+                    if typed_index != (-1 as i64) {
+                        let same_view: i32 = 0;
+                        if ref_test!(receiver, Object) { same_view = (current as Object) == (receiver as Object); }
+                        if same_view {
+                            fs_uint8array_set_index(fs_uint8array_record(current), typed_index as f64, value);
+                            return 1;
+                        }
+                        if !fs_uint8array_valid_index(fs_uint8array_record(current), typed_index) { return 1; }
+                    }
+                    descriptor = get_own_property_str(current, key);
+                }
                 if !ref_test!(descriptor, null) { found = 1; }
                 else if ref_test!(current, Array) && index >= (0 as i64) && index < (2147483647 as i64) {
                     if is_array_element_available(current as Array, index as i32) { found = 1; }
@@ -18294,6 +18312,21 @@ pub fn generate_module() -> WatModule {
                         fs_assignment_rejected();
                     }
                     return;
+                }
+                // An integer-indexed prototype ends the walk for canonical numeric
+                // keys: an invalid index succeeds without storing (the receiver
+                // is never the view here), and a valid index is an element.
+                if fs_is_uint8array(current) {
+                    let typed_key: Nullable<String> = null;
+                    if name == 0 { typed_key = lookup; }
+                    else { typed_key = offset_to_string(name); }
+                    if !ref_test!(typed_key, null) {
+                        let typed_index: i64 = fs_uint8array_index_key(typed_key as String);
+                        if typed_index != (-1 as i64) && !fs_uint8array_valid_index(fs_uint8array_record(current), typed_index) {
+                            current_string_lookup = lookup;
+                            return;
+                        }
+                    }
                 }
                 inherited = get_own_property(current, name);
                 if !ref_test!(inherited, null) { break; }
