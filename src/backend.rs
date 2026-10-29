@@ -298,8 +298,17 @@ pub(crate) fn finish_with_module(
 /// (docs/runtime-split.md).
 pub(crate) enum Partition<'a> {
     Whole,
-    /// Receives the runtime's name table, which units extend.
-    Runtime(&'a mut Vec<(usize, Vec<u8>)>),
+    Runtime(&'a mut RuntimeState),
+}
+
+/// What units continue from: the runtime's name table, which they extend,
+/// and the translator's naming state after every pass.
+#[derive(Default)]
+pub(crate) struct RuntimeState {
+    pub names: Vec<(usize, Vec<u8>)>,
+    pub counters: std::collections::HashMap<String, u32>,
+    pub template_source: u64,
+    pub template_sites: usize,
 }
 
 pub(crate) fn finish_with_partition(
@@ -372,8 +381,8 @@ pub(crate) fn finish_with_partition(
         .optimize_lookups
         .then(|| crate::lookups::small_index_names(&mut module))
         .transpose()?;
-    if let Partition::Runtime(names) = &mut partition {
-        **names = module.data.clone();
+    if let Partition::Runtime(state) = &mut partition {
+        state.names = module.data.clone();
     }
     let data = if options.optimize_lookups {
         crate::lookups::ordered_names(&module.data)?
@@ -426,6 +435,11 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
+    if let Partition::Runtime(state) = &mut partition {
+        state.counters = translator.function_name_counters.clone();
+        state.template_source = translator.tagged_template_source;
+        state.template_sites = translator.tagged_template_site_count;
+    }
     let legacy_wat = module.to_string();
     let mut wat = crate::exceptions::modernize(&legacy_wat)?;
     wat.insert_str(

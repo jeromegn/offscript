@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -70,8 +70,13 @@ pub struct Manifest {
     pub version: u32,
     pub variant: String,
     pub options: u32,
-    /// The pre-pass state every unit compilation regenerates.
+    /// The runtime state every unit compilation regenerates (`unit_baseline`).
     pub fingerprint: String,
+    /// Function-name counters after the runtime's passes, so unit names
+    /// continue rather than collide.
+    pub counters: BTreeMap<String, u32>,
+    pub template_source: u64,
+    pub template_sites: usize,
     /// Hash of the runtime Wasm; part of every unit's import namespace.
     pub id: String,
     /// Final type definitions in order: the names each defines, and its text.
@@ -213,6 +218,19 @@ fn fingerprint(module: &WatModule) -> String {
     format!("{hash:016x}")
 }
 
+/// Argument forwarding and the scalar call ABI, as the whole-module path
+/// lowers each variant.
+fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, bool) {
+    match variant {
+        // The conformance compiler always lowers with both call options.
+        Variant::Test262 => (true, true),
+        Variant::Script => (
+            options.optimize_forwarding && options.optimize_bindings,
+            options.optimize_call_arguments && options.optimize_function_tables,
+        ),
+    }
+}
+
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
     let sources = [
@@ -221,19 +239,69 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         include_str!("iterables.js"),
         include_str!("collections.js"),
     ];
-    let (forwarding, scalar) = match variant {
-        // The conformance compiler always lowers with both call options.
-        Variant::Test262 => (true, true),
-        Variant::Script => (
-            options.optimize_forwarding && options.optimize_bindings,
-            options.optimize_call_arguments && options.optimize_function_tables,
-        ),
-    };
+    let (forwarding, scalar) = call_options(variant, options);
     let mut translator = crate::backend::start_scripts(&sources, forwarding, scalar, true)?;
-    crate::javascript::install(&mut translator)?;
-    crate::ecmascript::install(&mut translator, false)?;
+    install(&mut translator, variant)?;
+    Ok(translator)
+}
+
+fn install(translator: &mut WasmTranslator, variant: Variant) -> Result<()> {
+    crate::javascript::install(translator)?;
+    crate::ecmascript::install(translator, false)?;
     if variant == Variant::Test262 {
         crate::conformance::instrument(&mut translator.module)?;
+    }
+    Ok(())
+}
+
+/// What a unit is compiled against, without lowering the JavaScript
+/// preludes again: unit code never refers to their functions, only to the
+/// `wasm!` runtime and the installed helpers, which are regenerated here.
+/// Names, data and counters come from the manifest. Must run on a compiler
+/// thread.
+fn unit_baseline(
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    manifest: &Manifest,
+) -> Result<WasmTranslator> {
+    let (forwarding, scalar) = call_options(variant, options);
+    let mut module = jawsm::wasm::generate_module();
+    if scalar {
+        crate::call_arguments::install_stub(&mut module);
+    }
+    let names: Vec<(usize, Vec<u8>)> = manifest
+        .names
+        .iter()
+        .map(|(offset, bytes)| Ok((*offset as usize, unhex(bytes)?)))
+        .collect::<Result<_>>()?;
+    // Literals that the runtime already has keep its canonical offsets,
+    // including the installers' own; new data follows the runtime's.
+    module.data_offsets = names.iter().map(|(o, b)| (b.clone(), *o)).collect();
+    module.data_offset = manifest.data_end as usize;
+    let mut translator = WasmTranslator::new(Interner::default(), module);
+    translator.optimize_argument_forwarding = forwarding;
+    translator.optimize_scalar_arguments = scalar;
+    translator.legacy_timers = true;
+    install(&mut translator, variant)?;
+    let data_end = manifest.data_end as usize;
+    ensure!(
+        translator.module.data.iter().all(|(offset, _)| *offset < data_end),
+        "runtime installers added data the runtime lacks"
+    );
+    translator.module.data = names;
+    translator.function_name_counters =
+        manifest.counters.iter().map(|(name, count)| (name.clone(), *count)).collect();
+    translator.tagged_template_source = manifest.template_source;
+    translator.tagged_template_site_count = manifest.template_sites;
+    // Fold the runtime's final configuration, not the pre-pass values.
+    for (name, global) in &manifest.globals {
+        if let (Some(value), Some(local)) =
+            (global.constant, translator.module.globals.get_mut(name))
+        {
+            if !local.mutable {
+                local.init = vec![W::I32Const(value)];
+            }
+        }
     }
     Ok(translator)
 }
@@ -253,40 +321,39 @@ impl Runtime {
     /// Build the runtime unit with every pass. Like `compile`, this needs a
     /// compiler thread's large stack.
     pub fn build(variant: Variant, options: crate::JavascriptOptions) -> Result<Self> {
-        {
-            let translator = baseline(variant, options)?;
-            let fingerprint = fingerprint(&translator.module);
-            let mut names = Vec::new();
-            let mut manifest = None;
-            let artifact = crate::backend::finish_with_partition(
-                translator,
-                options,
-                crate::backend::Partition::Runtime(&mut names),
-                |module| {
-                    manifest = Some(describe(module, variant, options, &fingerprint)?);
-                    Ok(())
-                },
-            )?;
-            let mut manifest = manifest.context("runtime manifest")?;
-            manifest.id = format!("{:016x}", fnv(&artifact.wasm));
-            manifest.names = names
-                .iter()
-                .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, hex(bytes))))
-                .collect::<Result<_>>()?;
-            let baseline = baseline(variant, options)?;
-            ensure!(
-                self::fingerprint(&baseline.module) == fingerprint,
-                "runtime lowering is not deterministic"
-            );
-            Ok(Self {
-                variant,
-                options,
-                wasm: artifact.wasm,
-                manifest,
-                baseline,
-                fingerprint,
-            })
-        }
+        let translator = baseline(variant, options)?;
+        let mut state = crate::backend::RuntimeState::default();
+        let mut manifest = None;
+        let artifact = crate::backend::finish_with_partition(
+            translator,
+            options,
+            crate::backend::Partition::Runtime(&mut state),
+            |module| {
+                manifest = Some(describe(module, variant, options)?);
+                Ok(())
+            },
+        )?;
+        let mut manifest = manifest.context("runtime manifest")?;
+        manifest.id = format!("{:016x}", fnv(&artifact.wasm));
+        manifest.names = state
+            .names
+            .iter()
+            .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, hex(bytes))))
+            .collect::<Result<_>>()?;
+        manifest.counters = state.counters.into_iter().collect();
+        manifest.template_source = state.template_source;
+        manifest.template_sites = state.template_sites;
+        let baseline = unit_baseline(variant, options, &manifest)?;
+        let fingerprint = fingerprint(&baseline.module);
+        manifest.fingerprint = fingerprint.clone();
+        Ok(Self {
+            variant,
+            options,
+            wasm: artifact.wasm,
+            manifest,
+            baseline,
+            fingerprint,
+        })
     }
 
     /// Compile scripts as one unit against this runtime. `hook` runs before
@@ -306,7 +373,6 @@ fn describe(
     module: &mut WatModule,
     variant: Variant,
     options: crate::JavascriptOptions,
-    fingerprint: &str,
 ) -> Result<Manifest> {
     // Units append to the code tables.
     module.growable_tables = true;
@@ -413,7 +479,10 @@ fn describe(
         version: VERSION,
         variant: variant.name().into(),
         options: option_bits(options),
-        fingerprint: fingerprint.into(),
+        fingerprint: String::new(),
+        counters: BTreeMap::new(),
+        template_source: 0,
+        template_sites: 0,
         id: String::new(),
         types,
         tables,
@@ -484,21 +553,6 @@ fn compile_unit(
                 Vec::new()
             };
             function.set_body(body);
-        }
-        // Literals that the runtime already has keep its canonical offsets.
-        module.data_offsets = manifest
-            .names
-            .iter()
-            .map(|(offset, bytes)| Ok((unhex(bytes)?, *offset as usize)))
-            .collect::<Result<_>>()?;
-        module.data_offset = manifest.data_end as usize;
-        // Fold the runtime's final configuration, not the pre-pass values.
-        for (name, global) in &manifest.globals {
-            if let (Some(value), Some(local)) = (global.constant, module.globals.get_mut(name)) {
-                if !local.mutable {
-                    local.init = vec![W::I32Const(value)];
-                }
-            }
         }
     }
     for (index, script) in scripts.iter().enumerate() {
@@ -775,7 +829,12 @@ fn print_unit(
     for global in globals {
         let text = global_text(global);
         if let Some(existing) = manifest.globals.get(&global.name) {
-            ensure!(existing.hash == hash(&text), "unit global {} conflicts", global.name);
+            // Immutable pooled values may be shared; state never is.
+            ensure!(
+                !global.mutable && existing.hash == hash(&text),
+                "unit global {} conflicts",
+                global.name
+            );
             continue;
         }
         defined_globals.insert(global.name.clone());
@@ -1002,7 +1061,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
     if manifest.version != VERSION || manifest.id != format!("{:016x}", fnv(&wasm)) {
         return None;
     }
-    let baseline = baseline(variant, options).ok()?;
+    let baseline = unit_baseline(variant, options, &manifest).ok()?;
     let fingerprint = fingerprint(&baseline.module);
     (fingerprint == manifest.fingerprint).then_some(Runtime {
         variant,

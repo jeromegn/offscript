@@ -1173,8 +1173,10 @@ pub struct WasmTranslator {
     in_static_initialization: bool,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
-    tagged_template_source: u64,
+    pub tagged_template_source: u64,
     tagged_template_sites: HashMap<(u64, u64), String>,
+    /// Template sites created so far; names a module's site globals.
+    pub tagged_template_site_count: usize,
     /// Lexical private names for the class bodies currently being lowered.
     /// The index in each frame is a class-local private field slot; at runtime
     /// the enclosing class scope captures a fresh environment for each eval.
@@ -1248,6 +1250,7 @@ impl WasmTranslator {
             tagged_template_namespace: "module".to_owned(),
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
+            tagged_template_site_count: 0,
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -1279,6 +1282,7 @@ impl WasmTranslator {
         unit.functions = self.functions.clone();
         unit.tagged_template_namespace = self.tagged_template_namespace.clone();
         unit.tagged_template_source = self.tagged_template_source;
+        unit.tagged_template_site_count = self.tagged_template_site_count;
         unit.has_async_iteration = false;
         unit
     }
@@ -5402,7 +5406,8 @@ impl WasmTranslator {
         let site = if let Some(existing) = self.tagged_template_sites.get(&key) {
             existing.clone()
         } else {
-            let name = format!("$fs_template_site_{}_{}", self.tagged_template_namespace, self.tagged_template_sites.len());
+            let name = format!("$fs_template_site_{}_{}", self.tagged_template_namespace, self.tagged_template_site_count);
+            self.tagged_template_site_count += 1;
             self.module.globals.insert(name.clone(), Global {
                 name: name.clone(), ty: WasmType::Anyref,
                 init: vec![W::ref_null_any()], mutable: true,
