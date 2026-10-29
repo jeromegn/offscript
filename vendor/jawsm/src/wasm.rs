@@ -86,6 +86,14 @@ pub fn generate_module() -> WatModule {
             next_index: mut i32
         }
 
+        // Iterator.from only allocates a wrapper for iterator objects which
+        // do not already inherit from %IteratorPrototype%. Keep the underlying
+        // iterator and its once-observed next method together in that wrapper.
+        struct WrapForValidIteratorRecord {
+            iterator: anyref,
+            next_method: anyref,
+        }
+
         // DisposableStack owns a linked LIFO chain. Each registration costs
         // one resource node; popping releases that node immediately, and move
         // transfers the head without copying the registered resources.
@@ -601,6 +609,9 @@ pub fn generate_module() -> WatModule {
         static mut global_array_values: Nullable<Function> = null;
         static mut global_array_iterator_next: Nullable<Function> = null;
         static mut global_iterator_prototype: Nullable<Object> = null;
+        static mut global_wrap_for_valid_iterator_prototype: Nullable<Object> = null;
+        static mut global_iterator_constructor: Nullable<Function> = null;
+        static mut global_iterator_constructor_key: Nullable<String> = null;
         static mut global_string_iterator_prototype: Nullable<Object> = null;
         static mut global_disposable_stack_prototype: Nullable<Object> = null;
         static mut fs_disposable_stack_constructor: Nullable<Function> = null;
@@ -7301,10 +7312,190 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             return this;
         }
+
+        fn fs_setter_ignores_iterator_prototype_properties(this_value: anyref, home: anyref, key: anyref, value: anyref) {
+            if !is_object(this_value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign Iterator prototype property")));
+            }
+            if ref_test!(this_value, Object) && (this_value as Object) == (home as Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign Iterator prototype property")));
+            }
+            let own_descriptor: anyref = fs_get_own_property_descriptor(this_value, key);
+            if is_null_or_undefined(own_descriptor) {
+                if !ref_test!(fs_proxy_record(this_value), null) {
+                    let saved: FSSavedDescriptor = FSSavedDescriptor {
+                        flags: 1 | 2 | 4 | 8 | 16 | 32 | 64,
+                        value: value,
+                        getter: null,
+                        setter: null,
+                    };
+                    if !fs_proxy_define_property(this_value, key, saved) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define Iterator prototype property")));
+                    }
+                } else {
+                    if !fs_apply_property_descriptor(
+                        this_value, key,
+                        1, 1,
+                        1, 1,
+                        1, value,
+                        1, 1,
+                        0, null,
+                        0, null,
+                    ) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define Iterator prototype property")));
+                    }
+                }
+            } else if !fs_reflect_set(this_value, key, value, this_value) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign Iterator prototype property")));
+            }
+        }
+
+        fn IteratorPrototype_get_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return global_iterator_constructor;
+        }
+
+        fn IteratorPrototype_set_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_setter_ignores_iterator_prototype_properties(this, global_iterator_prototype, global_iterator_constructor_key, first_argument_or_null(arguments));
+            return null;
+        }
+
+        fn IteratorPrototype_get_toStringTag(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_static_string(data!("Iterator"), 8);
+        }
+
+        fn IteratorPrototype_set_toStringTag(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_setter_ignores_iterator_prototype_properties(this, global_iterator_prototype, symbol_to_string_tag, first_argument_or_null(arguments));
+            return null;
+        }
+
+        fn Iterator_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator constructor must be called with new")));
+            }
+            let metadata: FunctionMetadata = meta as FunctionMetadata;
+            if (metadata.new_target as Function) == global_iterator_constructor as Function {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is an abstract class")));
+            }
+            let instance: Object = create_object();
+            let mut prototype: anyref = fs_reflect_new_target_prototype(
+                global_iterator_constructor as Function,
+                metadata.new_target as Function,
+            );
+            if !is_object(prototype) {
+                prototype = fs_intrinsic_default_prototype(global_iterator_constructor as Function);
+            }
+            initialize_instance_prototype(instance, prototype);
+            return instance;
+        }
+
+        fn fs_iterator_has_intrinsic_prototype(iterator: anyref) -> i32 {
+            let mut current: anyref = iterator;
+            while is_object(current) {
+                current = get_own_prototype(current);
+                if ref_test!(current, null) { return 0; }
+                if fs_same_prototype_object(current, global_iterator_prototype as Object) { return 1; }
+            }
+            return 0;
+        }
+
+        fn Iterator_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let mut items: anyref = first_argument_or_null(arguments);
+            let is_string_primitive: i32 = ref_test!(items, String) || ref_test!(items, StaticString);
+            if !is_object(items) && !is_string_primitive {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator.from requires an object or string")));
+            }
+
+            // Strings are the only primitive inputs which GetIteratorFlattenable
+            // accepts. Preserve the primitive as the receiver of @@iterator.
+            let iterator_method: anyref = get_property_value_sym(items, symbol_iterator as Symbol);
+            let mut iterator: anyref;
+            if is_null_or_undefined(iterator_method) {
+                iterator = items;
+            } else {
+                if !ref_test!(iterator_method, Function) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
+                }
+                iterator = call_function(iterator_method, items, create_arguments_0(), null);
+                if !is_object(iterator) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object")));
+                }
+            }
+
+            let next_method: anyref = get_property_value(iterator, data!("next"));
+            // GetIteratorDirect intentionally does not validate callability
+            // here; the deferred error occurs when the wrapper is advanced.
+            if fs_iterator_has_intrinsic_prototype(iterator) { return iterator; }
+
+            let wrapper: Object = create_object();
+            wrapper.own_prototype = global_wrap_for_valid_iterator_prototype;
+            wrapper.value = WrapForValidIteratorRecord { iterator: iterator, next_method: next_method };
+            return wrapper;
+        }
+
+        fn WrapForValidIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator wrapper receiver required")));
+            }
+            if !ref_test!((this as Object).value, WrapForValidIteratorRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator wrapper receiver required")));
+            }
+            let record: WrapForValidIteratorRecord = (this as Object).value as WrapForValidIteratorRecord;
+            if !ref_test!(record.next_method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator next is not callable")));
+            }
+            let result: anyref = call_function(record.next_method, record.iterator, create_arguments_0(), null);
+            return result;
+        }
+
+        fn WrapForValidIterator_return(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator wrapper receiver required")));
+            }
+            if !ref_test!((this as Object).value, WrapForValidIteratorRecord) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator wrapper receiver required")));
+            }
+            let record: WrapForValidIteratorRecord = (this as Object).value as WrapForValidIteratorRecord;
+            let method: anyref = get_property_value(record.iterator, data!("return"));
+            if is_null_or_undefined(method) { return fs_iterator_result(null, 1); }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return is not callable")));
+            }
+            // The wrapper forwards the underlying return result unchanged.
+            return call_function(method, record.iterator, create_arguments_0(), null);
+        }
+
         fn create_iterator_prototype() -> Object {
             let prototype: Object = create_object();
             let identity: Function = fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.iterator]"), 0);
             set_property_sym(prototype, symbol_iterator as Symbol, Property { value: identity, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_get_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
+            let tag_setter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_set_toStringTag, null), data!("set [Symbol.toStringTag]"), 1);
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property {
+                value: AccessorMethod { get: tag_getter, set: tag_setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            return prototype;
+        }
+
+        fn create_wrap_for_valid_iterator_prototype() -> Object {
+            let prototype: Object = create_object();
+            prototype.own_prototype = global_iterator_prototype;
+            set_property(prototype, data!("next"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, WrapForValidIterator_next, null), data!("next"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(prototype, data!("return"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, WrapForValidIterator_return, null), data!("return"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             return prototype;
         }
         fn fs_iterator_result(value: anyref, done: i32) -> Object {
@@ -13377,6 +13568,7 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_boolean_constructor as Function ||
                 constructor == fs_string_constructor as Function ||
                 constructor == fs_promise_constructor as Function ||
+                constructor == global_iterator_constructor as Function ||
                 fs_is_error_constructor(constructor) ||
                 constructor == fs_disposable_stack_constructor as Function ||
                 constructor == fs_arraybuffer_constructor as Function ||
@@ -13411,6 +13603,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_boolean_constructor as Function { return global_boolean_prototype; }
             if constructor == fs_string_constructor as Function { return global_string_prototype; }
             if constructor == fs_promise_constructor as Function { return promise_prototype; }
+            if constructor == global_iterator_constructor as Function { return global_iterator_prototype; }
             if constructor == fs_error_constructor as Function { return fs_error_prototype; }
             if constructor == fs_reference_error_constructor as Function { return fs_reference_error_prototype; }
             if constructor == fs_type_error_constructor as Function { return fs_type_error_prototype; }
@@ -20115,6 +20308,34 @@ pub fn generate_module() -> WatModule {
             // their shared base prototype here so string prototype construction
             // does not depend on the later typed-array setup order.
             global_iterator_prototype = create_iterator_prototype();
+            // SetterThatIgnoresPrototypeProperties eventually uses ordinary
+            // [[Set]], whose named-key path expects a materialized String.
+            // Keep one immutable key instead of allocating it per assignment.
+            global_iterator_constructor_key = create_string_from_array("constructor");
+            let iterator_constructor: Function = fs_named_builtin(
+                new_function(global_scope as Scope, Iterator_constructor, null),
+                data!("Iterator"), 0,
+            );
+            // Iterator is an abstract constructor: `new Iterator()` throws,
+            // but it remains constructible so subclasses can call `super()`.
+            iterator_constructor.builtin = iterator_constructor.builtin & -3;
+            global_iterator_constructor = iterator_constructor;
+            set_property(iterator_constructor, data!("prototype"), Property {
+                value: global_iterator_prototype as Object, flags: 0, key: 0
+            });
+            let constructor_getter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_get_constructor, null), data!("get constructor"), 0);
+            let constructor_setter: Function = fs_named_builtin(new_function(global_scope as Scope, IteratorPrototype_set_constructor, null), data!("set constructor"), 1);
+            set_property(global_iterator_prototype as Object, data!("constructor"), Property {
+                value: AccessorMethod { get: constructor_getter, set: constructor_setter },
+                flags: PROPERTY_IS_GETTER | PROPERTY_IS_SETTER | PROPERTY_CONFIGURABLE,
+                key: 0
+            });
+            global_wrap_for_valid_iterator_prototype = create_wrap_for_valid_iterator_prototype();
+            set_property(iterator_constructor, data!("from"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Iterator_from, null), data!("from"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            declare_variable(global_scope as Scope, data!("Iterator"), iterator_constructor, VARIABLE_VAR);
             generator_prototype.own_prototype = global_iterator_prototype as Object;
             generator_function_prototype = create_generator_function_prototype();
             set_property(generator_constructor, data!("prototype"), Property {

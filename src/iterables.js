@@ -96,60 +96,67 @@ function __fsIterator(next) {
     value: every, writable: true, enumerable: false, configurable: true
   });
 
-  // Iterator is an abstract base constructor: `super()` succeeds for a
-  // derived class, while direct calls and direct construction throw.
-  function Iterator() {
-    if (new.target !== undefined && new.target !== Iterator) return;
-    throw new TypeErrorConstructor('Iterator is an abstract class');
+  // The engine installs the Iterator intrinsic before this runtime script.
+  // Keep the fallback for embedders which load this file without that setup,
+  // but never replace the host constructor (which owns Iterator.from and the
+  // intrinsic constructor semantics).
+  var IteratorConstructor = globalThis.Iterator;
+  if (typeof IteratorConstructor !== 'function') {
+    // `super()` succeeds for derived classes; direct calls and construction
+    // still throw for the abstract base.
+    IteratorConstructor = function Iterator() {
+      if (new.target !== undefined && new.target !== IteratorConstructor) return;
+      throw new TypeErrorConstructor('Iterator is an abstract class');
+    };
+    defineProperty(IteratorConstructor, 'prototype', {
+      value: iteratorPrototype, writable: false, enumerable: false, configurable: false
+    });
+    var constructorAccessors = {
+      get constructor() { return IteratorConstructor; },
+      set constructor(value) {
+        'use strict';
+        var receiver = this;
+        if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+          throw new TypeErrorConstructor('Iterator.prototype.constructor setter called on a non-object');
+        }
+        if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype.constructor');
+        var own = objectGetOwnPropertyDescriptor(receiver, 'constructor');
+        if (own === undefined) {
+          defineProperty(receiver, 'constructor', {value:value, writable:true, enumerable:true, configurable:true});
+        } else {
+          receiver.constructor = value;
+        }
+      }
+    };
+    var constructorDescriptor = objectGetOwnPropertyDescriptor(constructorAccessors, 'constructor');
+    constructorDescriptor.enumerable = false;
+    constructorDescriptor.configurable = true;
+    defineProperty(iteratorPrototype, 'constructor', constructorDescriptor);
+    var tagAccessors = {
+      get [Symbol.toStringTag]() { return 'Iterator'; },
+      set [Symbol.toStringTag](value) {
+        'use strict';
+        var receiver = this;
+        if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
+          throw new TypeErrorConstructor('Iterator.prototype tag setter called on a non-object');
+        }
+        if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype[Symbol.toStringTag]');
+        var own = objectGetOwnPropertyDescriptor(receiver, Symbol.toStringTag);
+        if (own === undefined) {
+          defineProperty(receiver, Symbol.toStringTag, {value:value, writable:true, enumerable:true, configurable:true});
+        } else {
+          receiver[Symbol.toStringTag] = value;
+        }
+      }
+    };
+    var tagDescriptor = objectGetOwnPropertyDescriptor(tagAccessors, Symbol.toStringTag);
+    tagDescriptor.enumerable = false;
+    tagDescriptor.configurable = true;
+    defineProperty(iteratorPrototype, Symbol.toStringTag, tagDescriptor);
+    defineProperty(globalThis, 'Iterator', {
+      value: IteratorConstructor, writable: true, enumerable: false, configurable: true
+    });
   }
-  defineProperty(Iterator, 'prototype', {
-    value: iteratorPrototype, writable: false, enumerable: false, configurable: false
-  });
-  var constructorAccessors = {
-    get constructor() { return Iterator; },
-    set constructor(value) {
-      'use strict';
-      var receiver = this;
-      if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
-        throw new TypeErrorConstructor('Iterator.prototype.constructor setter called on a non-object');
-      }
-      if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype.constructor');
-      var own = objectGetOwnPropertyDescriptor(receiver, 'constructor');
-      if (own === undefined) {
-        defineProperty(receiver, 'constructor', {value:value, writable:true, enumerable:true, configurable:true});
-      } else {
-        receiver.constructor = value;
-      }
-    }
-  };
-  var constructorDescriptor = objectGetOwnPropertyDescriptor(constructorAccessors, 'constructor');
-  constructorDescriptor.enumerable = false;
-  constructorDescriptor.configurable = true;
-  defineProperty(iteratorPrototype, 'constructor', constructorDescriptor);
-  var tagAccessors = {
-    get [Symbol.toStringTag]() { return 'Iterator'; },
-    set [Symbol.toStringTag](value) {
-      'use strict';
-      var receiver = this;
-      if (receiver === null || (typeof receiver !== 'object' && typeof receiver !== 'function')) {
-        throw new TypeErrorConstructor('Iterator.prototype tag setter called on a non-object');
-      }
-      if (receiver === iteratorPrototype) throw new TypeErrorConstructor('Cannot assign to Iterator.prototype[Symbol.toStringTag]');
-      var own = objectGetOwnPropertyDescriptor(receiver, Symbol.toStringTag);
-      if (own === undefined) {
-        defineProperty(receiver, Symbol.toStringTag, {value:value, writable:true, enumerable:true, configurable:true});
-      } else {
-        receiver[Symbol.toStringTag] = value;
-      }
-    }
-  };
-  var tagDescriptor = objectGetOwnPropertyDescriptor(tagAccessors, Symbol.toStringTag);
-  tagDescriptor.enumerable = false;
-  tagDescriptor.configurable = true;
-  defineProperty(iteratorPrototype, Symbol.toStringTag, tagDescriptor);
-  defineProperty(globalThis, 'Iterator', {
-    value: Iterator, writable: true, enumerable: false, configurable: true
-  });
 })();
 
 // Array.prototype.flat. Keep the recursive walk in the guest runtime so each
