@@ -8,9 +8,12 @@ matcher[Symbol.matchAll] = function (text) { seen = { self: this, text: text }; 
 check('abc'.matchAll(matcher) === result, 'custom matcher result returned');
 check(seen.self === matcher && seen.text === 'abc', 'custom matcher receives this and the string');
 
-// Primitive arguments reach their prototype's @@matchAll with the primitive as this.
-Number.prototype[Symbol.matchAll] = function (text) { 'use strict'; return typeof this + ':' + text; };
-check('x'.matchAll(1) === 'number:x', 'primitive matcher keeps its primitive receiver');
+// Primitive arguments are not looked up for @@matchAll on their prototypes.
+var primitiveReads = 0;
+Object.defineProperty(Number.prototype, Symbol.matchAll, { get: function () { primitiveReads++; return undefined; }, configurable: true });
+try { 'x'.matchAll(1); } catch (error) { }
+check(primitiveReads === 0, 'primitive argument does not read its prototype @@matchAll');
+delete Number.prototype[Symbol.matchAll];
 var threw = false;
 try { String.prototype.matchAll.call(undefined, 'a'); } catch (error) { threw = error instanceof TypeError; }
 check(threw, 'undefined receiver throws TypeError');

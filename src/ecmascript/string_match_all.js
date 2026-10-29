@@ -9,28 +9,26 @@
   var RegExpConstructor = typeof RegExp === 'function' ? RegExp : null;
   var matchAll = ({ matchAll(regexp) {
     'use strict';
-    if (this === null || this === undefined) throw new TypeError('String.prototype.matchAll called on null or undefined');
-    if (regexp !== undefined && regexp !== null) {
+    if (this === null || this === undefined) throw new TypeError('matchAll called on null or undefined');
+    // Only objects are looked up for @@matchAll; primitives go straight to
+    // RegExp creation, so their prototypes' @@matchAll is never read.
+    if (typeof regexp === 'object' && regexp !== null || typeof regexp === 'function') {
       // IsRegExp: @@match decides when present; objects without a RegExp
       // brand are not regular expressions.
       var isRegExp = false;
-      if (typeof regexp === 'object' || typeof regexp === 'function') {
-        var matchMethod = regexp[symbolMatch];
-        if (matchMethod !== undefined) isRegExp = !!matchMethod;
-      }
+      var matchMethod = regexp[symbolMatch];
+      if (matchMethod !== undefined) isRegExp = !!matchMethod;
       if (isRegExp) {
         var flags = regexp.flags;
-        if (flags === null || flags === undefined) throw new TypeError('String.prototype.matchAll: flags is null or undefined');
-        if (toString(flags).indexOf('g') < 0) throw new TypeError('String.prototype.matchAll called with a non-global RegExp');
+        if (flags === null || flags === undefined) throw new TypeError('matchAll flags is null or undefined');
+        if (toString(flags).indexOf('g') < 0) throw new TypeError('matchAll requires a global RegExp');
       }
       var matcher = regexp[symbolMatchAll];
-      if (matcher !== undefined && matcher !== null) {
-        if (typeof matcher !== 'function') throw new TypeError('String.prototype.matchAll: @@matchAll is not callable');
-        return callFunction(matcher, regexp, this);
-      }
+      // A non-callable matcher makes the call below throw a TypeError.
+      if (matcher !== undefined && matcher !== null) return callFunction(matcher, regexp, this);
     }
     var string = toString(this);
-    if (RegExpConstructor === null) throw new TypeError('String.prototype.matchAll: RegExp is not available');
+    if (RegExpConstructor === null) throw new TypeError('RegExp unavailable');
     var rx = new RegExpConstructor(regexp, 'g');
     return rx[symbolMatchAll](string);
   }}).matchAll;
