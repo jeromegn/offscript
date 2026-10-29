@@ -83,13 +83,315 @@ fn using_disposal_preserves_return_break_continue_and_suppresses_body_errors() {
 fn unsupported_using_contexts_fail_compilation() {
     for source in [
         "using x = null;",
-        "async function f(){ await using x = null; }",
+        "function f(){ await using x = null; }",
         "switch (0) { case 0: using x = null; }",
         "for (using x = null; false;) {}",
+        "async function f(){ for (await using x of []) {} }",
         "async function f(){ for await (using x of []) {} }",
     ] {
-        assert!(compile_javascript(source).is_err(), "accepted unsupported source: {source}");
+        assert!(
+            compile_javascript(source).is_err(),
+            "accepted unsupported source: {source}"
+        );
     }
+}
+
+#[test]
+fn await_using_awaits_lifo_disposal_and_preserves_return_and_throw_completions() {
+    let source = r#"
+      function check(value, label) { if (!value) throw new Error(label); }
+      var trace = [], asyncReads = 0;
+      async function returned() {
+        await using first = { get [Symbol.asyncDispose]() {
+          asyncReads++;
+          return function () {
+            trace.push('async-start');
+            return Promise.resolve().then(function () { trace.push('async-end'); });
+          };
+        }};
+        using second = { [Symbol.dispose]: function () {
+          trace.push('sync');
+          return { get then() { throw new Error('sync disposer result was observed'); } };
+        }};
+        for (var i = 0; i < 3; i++) {
+          {
+            await using iteration = { [Symbol.asyncDispose]: function () {
+              trace.push('loop' + i); return Promise.resolve();
+            }};
+            if (i === 0) continue;
+            if (i === 1) break;
+            trace.push('unreachable');
+          }
+        }
+        {
+          await using nested = { [Symbol.asyncDispose]: async function () {
+            await Promise.resolve(); trace.push('nested');
+          }};
+          trace.push('body');
+        }
+        check(trace.join(',') === 'loop0,loop1,body,nested',
+          'break, continue and block disposal complete at scope exit: ' + trace.join(','));
+        return 17;
+      }
+      var bodyError = {}, firstError = {}, secondError = {};
+      async function throwing() {
+        await using first = { [Symbol.asyncDispose]: function () { return Promise.reject(firstError); } };
+        await using empty = undefined;
+        using second = { [Symbol.dispose]: function () { throw secondError; } };
+        throw bodyError;
+      }
+      async function nullish() {
+        await using resource = undefined;
+        nullishTrace.push('body');
+      }
+      async function invalidResource() { await using resource = 42; }
+      var getterError = {};
+      async function getterFailure() {
+        await using resource = { get [Symbol.asyncDispose]() { throw getterError; } };
+      }
+      var registrationTrace = [];
+      async function registrationFailure() {
+        await using first = { [Symbol.asyncDispose]: function () {
+          registrationTrace.push('first-disposed');
+        }};
+        await using second = { get [Symbol.asyncDispose]() { throw getterError; } };
+      }
+      var syncOnlyTrace = [], syncOnlyError = {};
+      async function syncOnlyScope() {
+        outer: {
+          using resource = { [Symbol.dispose]: function () { syncOnlyTrace.push('disposed'); } };
+          break outer;
+          await using skipped = undefined;
+        }
+        syncOnlyTrace.push('after-block');
+      }
+      async function syncOnlyThrowingScope() {
+        try {
+          outer: {
+            using resource = { [Symbol.dispose]: function () {
+              syncOnlyTrace.push('throw-disposed'); throw syncOnlyError;
+            }};
+            break outer;
+            await using skipped = undefined;
+          }
+        } catch (error) {
+          check(error === syncOnlyError, 'sync-only disposal error is preserved');
+          syncOnlyTrace.push('caught');
+        }
+        syncOnlyTrace.push('after-catch');
+      }
+      var syncOnlyPromise = syncOnlyScope();
+      syncOnlyTrace.push('after-call');
+      check(syncOnlyTrace.join(',') === 'disposed,after-block,after-call',
+        'unreached await using does not suspend ordinary using cleanup: ' + syncOnlyTrace.join(','));
+      syncOnlyPromise.then(function () { syncOnlyTrace.push('done'); });
+      var syncOnlyThrowPromise = syncOnlyThrowingScope();
+      syncOnlyTrace.push('after-throw-call');
+      check(syncOnlyTrace.join(',') === 'disposed,after-block,after-call,throw-disposed,caught,after-catch,after-throw-call',
+        'sync disposal errors propagate before the async function returns: ' + syncOnlyTrace.join(','));
+      syncOnlyThrowPromise.then(function () { syncOnlyTrace.push('throw-done'); });
+      var syncRegistrationTrace = [];
+      async function syncRegistrationFailure() {
+        using prior = { [Symbol.dispose]: function () { syncRegistrationTrace.push('disposed'); } };
+        await using failing = { get [Symbol.asyncDispose]() { throw getterError; } };
+      }
+      var syncRegistrationPromise = syncRegistrationFailure();
+      syncRegistrationTrace.push('after-call');
+      check(syncRegistrationTrace.join(',') === 'disposed,after-call',
+        'registration failure synchronously disposes prior sync resources');
+      syncRegistrationPromise.then(function () { throw new Error('expected sync registration failure'); }, function (error) {
+        check(error === getterError, 'sync registration failure remains the rejection reason');
+      });
+      var nullishOrderTrace = [];
+      async function syncBeforeNullishAwait() {
+        using sync = { [Symbol.dispose]: function () { nullishOrderTrace.push('sync-after-await'); } };
+        await using empty = undefined;
+        nullishOrderTrace.push('body-a');
+      }
+      async function nullishBeforeSync() {
+        await using empty = undefined;
+        using sync = { [Symbol.dispose]: function () { nullishOrderTrace.push('sync-before-await'); } };
+        nullishOrderTrace.push('body-b');
+      }
+      var orderA = syncBeforeNullishAwait();
+      nullishOrderTrace.push('call-a');
+      check(nullishOrderTrace.join(',') === 'body-a,call-a',
+        'nullish resource awaits before an earlier sync resource: ' + nullishOrderTrace.join(','));
+      orderA.then(function () { nullishOrderTrace.push('done-a'); });
+      var orderB = nullishBeforeSync();
+      nullishOrderTrace.push('call-b');
+      check(nullishOrderTrace.join(',') === 'body-a,call-a,body-b,sync-before-await,call-b',
+        'sync resource remains before a later nullish await: ' + nullishOrderTrace.join(','));
+      orderB.then(function () { nullishOrderTrace.push('done-b'); });
+      var asyncAfterNullishTrace = [];
+      async function asyncAfterNullish() {
+        await using asyncResource = { [Symbol.asyncDispose]: function () {
+          asyncAfterNullishTrace.push('dispose-start');
+          return Promise.resolve().then(function () { asyncAfterNullishTrace.push('dispose-end'); });
+        }};
+        await using empty = undefined;
+        asyncAfterNullishTrace.push('body');
+      }
+      var asyncAfterNullishPromise = asyncAfterNullish();
+      asyncAfterNullishTrace.push('call');
+      check(asyncAfterNullishTrace.join(',') === 'body,dispose-start,call',
+        'nullish marker above an async resource does not delay its invocation: ' + asyncAfterNullishTrace.join(','));
+      asyncAfterNullishPromise.then(function () { asyncAfterNullishTrace.push('done'); });
+      async function multipleNullishAndSync() {
+        await using firstEmpty = undefined;
+        using sync = { [Symbol.dispose]: function () {
+          nullishOrderTrace.push('middle-sync');
+          Promise.resolve().then(function () {
+            Promise.resolve().then(function () { nullishOrderTrace.push('sync-deep-job'); });
+          });
+        }};
+        await using secondEmpty = undefined;
+        nullishOrderTrace.push('body-c');
+      }
+      var multipleEmpty = multipleNullishAndSync();
+      nullishOrderTrace.push('call-c');
+      check(nullishOrderTrace.slice(-2).join(',') === 'body-c,call-c',
+        'multiple nullish resources defer scope completion');
+      multipleEmpty.then(function () { nullishOrderTrace.push('done-c'); });
+      var interleavedTrace = [];
+      async function interleavedResources() {
+        using firstSync = { [Symbol.dispose]: function () { interleavedTrace.push('first-sync'); } };
+        await using firstEmpty = undefined;
+        using secondSync = { [Symbol.dispose]: function () {
+          interleavedTrace.push('second-sync');
+          Promise.resolve().then(function () {
+            Promise.resolve().then(function () { interleavedTrace.push('between-syncs'); });
+          });
+        }};
+        await using secondEmpty = undefined;
+        interleavedTrace.push('body');
+      }
+      var interleavedPromise = interleavedResources();
+      interleavedTrace.push('call');
+      check(interleavedTrace.join(',') === 'body,call',
+        'interleaved nullish resources suspend only at sync boundaries');
+      interleavedPromise.then(function () { interleavedTrace.push('done'); });
+      var nullishTrace = [];
+      var nullishPromise = nullish();
+      nullishTrace.push('after');
+      check(nullishTrace.join(',') === 'body,after',
+        'nullish await using defers completion: ' + nullishTrace.join(','));
+      nullishPromise.then(function () { nullishTrace.push('done'); });
+      returned().then(function (value) {
+        check(value === 17, 'return survives awaited cleanup');
+        check(asyncReads === 1, 'async disposal getter captured once');
+        check(nullishTrace.join(',') === 'body,after,done', 'nullish resource awaits undefined');
+        check(trace.join(',') === 'loop0,loop1,body,nested,sync,async-start,async-end',
+          'mixed resources dispose in reverse order and await each: ' + trace.join(','));
+        check(syncOnlyTrace.join(',') === 'disposed,after-block,after-call,throw-disposed,caught,after-catch,after-throw-call,done,throw-done',
+          'ordinary using scopes finish before later promise jobs: ' + syncOnlyTrace.join(','));
+        check(nullishOrderTrace.slice(0, 5).join(',') ===
+          'body-a,call-a,body-b,sync-before-await,call-b',
+          'nullish and sync resource order remains observable');
+        check(nullishOrderTrace.indexOf('sync-deep-job') < nullishOrderTrace.indexOf('done-c'),
+          'nullish resources separated by a sync resource await at its boundaries');
+        check(interleavedTrace.join(',') ===
+          'body,call,second-sync,first-sync,between-syncs,done',
+          'interleaved nullish resources await separately before sync disposers: ' + interleavedTrace.join(','));
+        check(asyncAfterNullishTrace.join(',') === 'body,dispose-start,call,dispose-end,done',
+          'async disposal follows nullish and completes before function resolution: ' + asyncAfterNullishTrace.join(','));
+        return throwing().then(function () { throw new Error('expected body rejection'); }, function (error) {
+          check(error instanceof SuppressedError && error.error === firstError &&
+            error.suppressed instanceof SuppressedError &&
+            error.suppressed.error === secondError && error.suppressed.suppressed === bodyError,
+            'cleanup rejections suppress prior cleanup and body throw');
+          return invalidResource().then(function () { throw new Error('expected invalid resource rejection'); }, function (error) {
+            check(error instanceof TypeError, 'invalid resource method rejects async function');
+            return getterFailure().then(function () { throw new Error('expected method getter rejection'); }, function (error) {
+              check(error === getterError, 'method getter failure propagates from registration');
+              return registrationFailure().then(function () { throw new Error('expected registration failure'); }, function (error) {
+                check(error === getterError && registrationTrace.join(',') === 'first-disposed',
+                  'prior resources dispose after later registration failure');
+                print('await using runtime ok');
+              });
+            });
+          });
+        });
+      });
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "await using runtime ok\n"
+    );
+}
+
+#[test]
+fn consecutive_nullish_await_using_defers_once_at_scope_exit() {
+    let source = r#"
+      var trace = [];
+      Promise.resolve().then(function () {
+        trace.push('job1');
+        Promise.resolve().then(function () { trace.push('job2'); });
+      });
+      async function run() {
+        {
+          await using first = undefined;
+          await using second = undefined;
+        }
+        trace.push('after-block');
+      }
+      var promise = run();
+      trace.push('call');
+      promise.then(function () {
+        trace.push('done');
+        check(trace.indexOf('after-block') < trace.indexOf('job2'),
+          'consecutive nullish resources coalesce the deferred await: ' + trace.join(','));
+        print(trace.join(','));
+      });
+      function check(value, message) { if (!value) throw new Error(message); }
+    "#;
+    assert_eq!(
+        execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap(),
+        "call,job1,after-block,job2,done\n"
+    );
+}
+
+#[test]
+fn ordinary_and_using_await_job_order_diagnostic() {
+    let source = r#"
+      var ordinary = [], usingTrace = [];
+      Promise.resolve().then(function () {
+        ordinary.push('job1');
+        Promise.resolve().then(function () { ordinary.push('job2'); });
+      });
+      async function ordinaryAwait() {
+        { await undefined; }
+        ordinary.push('after-block');
+      }
+      var ordinaryPromise = ordinaryAwait();
+      ordinary.push('call');
+      ordinaryPromise.then(function () {
+        ordinary.push('done');
+        print('ordinary=' + ordinary.join(','));
+      });
+
+      Promise.resolve().then(function () {
+        usingTrace.push('job1');
+        Promise.resolve().then(function () { usingTrace.push('job2'); });
+      });
+      async function nullishAwaitUsing() {
+        {
+          await using first = undefined;
+          await using second = undefined;
+        }
+        usingTrace.push('after-block');
+      }
+      var usingPromise = nullishAwaitUsing();
+      usingTrace.push('call');
+      usingPromise.then(function () {
+        usingTrace.push('done');
+        print('using=' + usingTrace.join(','));
+      });
+    "#;
+    let output = execute_javascript(&compile_javascript(source).unwrap().wasm).unwrap();
+    println!("{output}");
+    assert!(output.contains("ordinary="));
+    assert!(output.contains("using="));
 }
 
 #[test]

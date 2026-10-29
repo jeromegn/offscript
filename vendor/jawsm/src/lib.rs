@@ -154,10 +154,121 @@ fn has_annex_b_block_function<N: VisitWith>(node: &N) -> bool {
 /// Rejects resource declarations whose owning lexical scope is not yet lowered.
 struct ResourceDeclarationDetector {
     supported_scope: bool,
+    async_scope: bool,
+}
+
+impl ResourceDeclarationDetector {
+    fn visit_function_scope<'ast>(
+        &mut self,
+        body: &'ast FunctionBody,
+        async_scope: bool,
+    ) -> ControlFlow<()> {
+        let previous = (self.supported_scope, self.async_scope);
+        self.supported_scope = true;
+        self.async_scope = async_scope;
+        let mut result = ControlFlow::Continue(());
+        for statement in body.statements() {
+            result = statement.visit_with(self);
+            if result.is_break() { break; }
+        }
+        (self.supported_scope, self.async_scope) = previous;
+        result
+    }
 }
 
 impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
     type BreakTy = ();
+
+    fn visit_function_declaration(&mut self, function: &'ast boa_ast::function::FunctionDeclaration) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_function_expression(&mut self, function: &'ast FunctionExpression) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_generator_declaration(&mut self, function: &'ast GeneratorDeclaration) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_generator_expression(&mut self, function: &'ast boa_ast::function::GeneratorExpression) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_async_function_declaration(&mut self, function: &'ast boa_ast::function::AsyncFunctionDeclaration) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), true)
+    }
+    fn visit_async_function_expression(&mut self, function: &'ast boa_ast::function::AsyncFunctionExpression) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), true)
+    }
+    fn visit_async_generator_declaration(&mut self, function: &'ast boa_ast::function::AsyncGeneratorDeclaration) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_async_generator_expression(&mut self, function: &'ast boa_ast::function::AsyncGeneratorExpression) -> ControlFlow<()> {
+        self.visit_function_scope(function.body(), false)
+    }
+    fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
+        let previous = (self.supported_scope, self.async_scope);
+        self.supported_scope = true;
+        self.async_scope = false;
+        let result = function.body().visit_with(self);
+        (self.supported_scope, self.async_scope) = previous;
+        result
+    }
+    fn visit_async_arrow_function(&mut self, function: &'ast AsyncArrowFunction) -> ControlFlow<()> {
+        let previous = (self.supported_scope, self.async_scope);
+        self.supported_scope = true;
+        self.async_scope = true;
+        let result = function.body().visit_with(self);
+        (self.supported_scope, self.async_scope) = previous;
+        result
+    }
+    fn visit_object_method_definition(&mut self, method: &'ast boa_ast::expression::literal::ObjectMethodDefinition) -> ControlFlow<()> {
+        let is_async = method.kind() == boa_ast::property::MethodDefinitionKind::Async;
+        self.visit_function_scope(method.body(), is_async)
+    }
+    fn visit_class_declaration(&mut self, class: &'ast boa_ast::function::ClassDeclaration) -> ControlFlow<()> {
+        if let Some(parent) = class.super_ref() { parent.visit_with(self)?; }
+        if let Some(constructor) = class.constructor() { self.visit_function_scope(constructor.body(), false)?; }
+        for element in class.elements() {
+            match element {
+                ClassElement::MethodDefinition(method) => {
+                    let is_async = method.kind() == boa_ast::property::MethodDefinitionKind::Async;
+                    self.visit_function_scope(method.body(), is_async)?;
+                }
+                ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
+                    if let Some(value) = field.field() { value.visit_with(self)?; }
+                }
+                ClassElement::PrivateStaticFieldDefinition(_, value) => {
+                    if let Some(value) = value { value.visit_with(self)?; }
+                }
+                ClassElement::PrivateFieldDefinition(field) => {
+                    if let Some(value) = field.field() { value.visit_with(self)?; }
+                }
+                ClassElement::StaticBlock(block) => self.visit_function_scope(block.statements(), false)?,
+            }
+        }
+        ControlFlow::Continue(())
+    }
+    fn visit_class_expression(&mut self, class: &'ast boa_ast::function::ClassExpression) -> ControlFlow<()> {
+        if let Some(parent) = class.super_ref() { parent.visit_with(self)?; }
+        if let Some(constructor) = class.constructor() { self.visit_function_scope(constructor.body(), false)?; }
+        for element in class.elements() {
+            match element {
+                ClassElement::MethodDefinition(method) => {
+                    let is_async = method.kind() == boa_ast::property::MethodDefinitionKind::Async;
+                    self.visit_function_scope(method.body(), is_async)?;
+                }
+                ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
+                    if let Some(value) = field.field() { value.visit_with(self)?; }
+                }
+                ClassElement::PrivateStaticFieldDefinition(_, value) => {
+                    if let Some(value) = value { value.visit_with(self)?; }
+                }
+                ClassElement::PrivateFieldDefinition(field) => {
+                    if let Some(value) = field.field() { value.visit_with(self)?; }
+                }
+                ClassElement::StaticBlock(block) => self.visit_function_scope(block.statements(), false)?,
+            }
+        }
+        ControlFlow::Continue(())
+    }
 
     fn visit_lexical_declaration(
         &mut self,
@@ -171,7 +282,8 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
                         boa_ast::declaration::Binding::Identifier(_)
                     )
             });
-        if declaration.is_await_using()
+        if (declaration.is_await_using()
+            && (!self.supported_scope || !self.async_scope || malformed_using))
             || (declaration.is_using() && (!self.supported_scope || malformed_using))
         {
             ControlFlow::Break(())
@@ -286,7 +398,7 @@ fn has_unsupported_resource_declaration(script: &boa_ast::Script) -> bool {
     // direct Script using declarations are an early error. Blocks and function
     // bodies opt into their own resource scope when visited.
     matches!(
-        script.visit_with(&mut ResourceDeclarationDetector { supported_scope: false }),
+        script.visit_with(&mut ResourceDeclarationDetector { supported_scope: false, async_scope: false }),
         ControlFlow::Break(())
     )
 }
@@ -295,9 +407,240 @@ fn statement_list_has_using(statements: &boa_ast::StatementList) -> bool {
     statements.statements().iter().any(|statement| {
         matches!(
             statement,
-            StatementListItem::Declaration(Declaration::Lexical(LexicalDeclaration::Using(_)))
+            StatementListItem::Declaration(Declaration::Lexical(
+                LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_)
+            ))
         )
     })
+}
+
+fn statement_list_has_await_using(statements: &boa_ast::StatementList) -> bool {
+    statements.statements().iter().any(|statement| {
+        matches!(
+            statement,
+            StatementListItem::Declaration(Declaration::Lexical(LexicalDeclaration::AwaitUsing(_)))
+        )
+    })
+}
+
+fn lower_async_resource_scope_disposal(
+    function: &mut WatFunction,
+    stack: &str,
+    completion_kind: &str,
+    completion_value: &str,
+) -> InstructionsList {
+    let cursor = function.add_local("$async_dispose_cursor", WasmType::Anyref);
+    let done_label = format!("{cursor}_done");
+    let loop_label = format!("{cursor}_loop");
+    let next = function.add_local("$async_dispose_next", WasmType::Anyref);
+    let awaited = function.add_local("$async_dispose_awaited", WasmType::Anyref);
+    let caught = function.add_local("$async_dispose_caught", WasmType::Anyref);
+    let exception = function.add_local("$async_dispose_exception", WasmType::Anyref);
+    let error = function.add_local("$async_dispose_error", WasmType::Anyref);
+    let has_error = function.add_local("$async_dispose_has_error", WasmType::I32);
+    let has_disposal_error = function.add_local("$async_dispose_has_disposal_error", WasmType::I32);
+    let needs_await = function.add_local("$async_dispose_needs_await", WasmType::I32);
+    let has_awaited = function.add_local("$async_dispose_has_awaited", WasmType::I32);
+
+    let record_error = |err: &str| -> InstructionsList {
+        vec![
+            W::local_get(&has_error),
+            W::r#if(
+                vec![
+                    W::local_get(err),
+                    W::local_get(&error),
+                    W::call("$fs_async_resource_scope_suppressed_error"),
+                    W::local_set(&error),
+                ],
+                Some(vec![W::local_get(err), W::local_set(&error)]),
+            ),
+            W::i32_const(1),
+            W::local_set(&has_error),
+            W::i32_const(1),
+            W::local_set(&has_disposal_error),
+        ]
+    };
+
+    // Each resource is processed in the caller's async continuation. The
+    // transformer turns every await below into a continuation split, avoiding
+    // an inner disposal Promise followed by a second await in this function.
+    let mut loop_body = vec![
+        W::local_get(&cursor),
+        W::RefTest(WasmType::NullRef),
+        W::br_if(done_label.as_str()),
+        W::local_get(&cursor),
+        W::call("$fs_async_resource_next"),
+        W::local_set(&next),
+        W::local_get(&cursor),
+        W::call("$fs_async_resource_is_nullish"),
+        W::r#if(
+            vec![
+                W::i32_const(1),
+                W::local_set(&needs_await),
+                W::local_get(&next),
+                W::local_set(&cursor),
+                W::br(loop_label.as_str()),
+            ],
+            None,
+        ),
+    ];
+
+    // A deferred nullish await occurs before the next synchronous resource.
+    // This Await(undefined) is itself in the enclosing function's state
+    // machine; it does not count as an awaited async disposer.
+    let sync_dispose = || -> InstructionsList {
+        vec![
+            W::local_get(&cursor),
+            W::call("$fs_async_resource_call"),
+            W::Drop,
+        ]
+    };
+    let mut sync_action = vec![
+        W::local_get(&cursor),
+        W::call("$fs_async_resource_is_plain_sync"),
+        W::r#if(
+            vec![
+                W::local_get(&needs_await),
+                W::local_get(&has_awaited),
+                W::I32Eqz,
+                W::I32And,
+                W::r#if(
+                    vec![
+                        W::i32_const(0),
+                        W::local_set(&needs_await),
+                        W::ref_null_any(),
+                        W::call("$__await_drop__"),
+                    ],
+                    None,
+                ),
+                W::r#try(
+                    sync_dispose(),
+                    vec![("$JSException".into(), {
+                        let mut body = vec![W::local_set(&exception)];
+                        body.extend(record_error(&exception));
+                        body
+                    })],
+                    None,
+                ),
+                W::local_get(&next),
+                W::local_set(&cursor),
+                W::br(loop_label.as_str()),
+            ],
+            None,
+        ),
+    ];
+
+    // The loop consumes ordinary `using` entries without awaiting. Async
+    // entries and sync-fallback entries invoke synchronously, then suspend on
+    // the returned value in this function.
+    let mut asynchronous_entry = vec![
+        W::local_get(&cursor),
+        W::call("$fs_async_resource_call"),
+        W::local_set(&awaited),
+    ];
+    let await_result = vec![
+        W::i32_const(1),
+        W::local_set(&has_awaited),
+        W::i32_const(0),
+        W::local_set(&needs_await),
+        W::local_get(&awaited),
+        W::call("$__await_drop__"),
+        W::local_get(&next),
+        W::local_set(&cursor),
+        W::br(loop_label.as_str()),
+    ];
+    asynchronous_entry.push(W::r#try(
+        await_result,
+        vec![("$JSException".into(), {
+            let mut caught_error = vec![W::local_set(&caught)];
+            caught_error.extend(record_error(&caught));
+            caught_error.extend([
+                W::local_get(&next),
+                W::local_set(&cursor),
+                W::br(loop_label.as_str()),
+            ]);
+            caught_error
+        })],
+        None,
+    ));
+
+    // If invocation itself throws, async-from-sync fallback converts that
+    // throw into a rejected Promise and awaits it; ordinary async methods
+    // instead record the error and continue synchronously.
+    loop_body.extend(sync_action);
+    loop_body.push(W::r#try(
+        asynchronous_entry,
+        vec![("$JSException".into(), {
+            let mut caught_error = vec![W::local_set(&caught)];
+            caught_error.push(W::local_get(&cursor));
+            caught_error.push(W::call("$fs_async_resource_is_sync"));
+            caught_error.push(W::r#if(
+                vec![
+                    W::local_get(&caught),
+                    W::call("$fs_async_resource_scope_rejected"),
+                    W::local_set(&awaited),
+                    W::r#try(
+                        vec![W::local_get(&awaited), W::call("$__await_drop__")],
+                        vec![("$JSException".into(), {
+                            let mut body = vec![W::local_set(&exception)];
+                            body.extend(record_error(&exception));
+                            body
+                        })],
+                        None,
+                    ),
+                    W::i32_const(1),
+                    W::local_set(&has_awaited),
+                    W::i32_const(0),
+                    W::local_set(&needs_await),
+                    W::local_get(&next),
+                    W::local_set(&cursor),
+                    W::br(loop_label.as_str()),
+                ],
+                Some({
+                    let mut body = record_error(&caught);
+                    body.extend([
+                        W::local_get(&next),
+                        W::local_set(&cursor),
+                        W::br(loop_label.as_str()),
+                    ]);
+                    body
+                }),
+            ));
+            caught_error
+        })],
+        None,
+    ));
+
+    let mut result = vec![
+        W::local_get(stack),
+        W::call("$fs_async_stack_begin"),
+        W::local_set(&cursor),
+        W::local_get(completion_value),
+        W::local_set(&error),
+        W::local_get(completion_kind),
+        W::i32_const(2),
+        W::I32Eq,
+        W::local_set(&has_error),
+        W::i32_const(0),
+        W::local_set(&has_disposal_error),
+        W::i32_const(0),
+        W::local_set(&needs_await),
+        W::i32_const(0),
+        W::local_set(&has_awaited),
+        W::block(
+            done_label.as_str(),
+            Signature::default(),
+            vec![W::r#loop(loop_label.as_str(), loop_body)],
+        ),
+        W::local_get(&needs_await),
+        W::local_get(&has_awaited),
+        W::I32Eqz,
+        W::I32And,
+        W::r#if(vec![W::ref_null_any(), W::call("$__await_drop__")], None),
+        W::local_get(&has_disposal_error),
+        W::r#if(vec![W::local_get(&error), W::throw("$JSException")], None),
+    ];
+    result
 }
 
 #[cfg(test)]
@@ -662,6 +1005,10 @@ pub struct WasmTranslator {
     annex_b_lexical_scopes: Vec<HashSet<Identifier>>,
     /// Resource-stack locals for the lexical scopes currently being lowered.
     resource_stack_locals: Vec<String>,
+    /// Whether each active resource stack must await disposal.
+    resource_stack_async: Vec<bool>,
+    /// Async-function context for the function scopes currently being lowered.
+    async_function_scopes: Vec<bool>,
     /// A named function-expression binding that is statically safe to use for
     /// a direct strict self-tail call in the current function.
     tail_self_targets: Vec<Option<TailSelfTarget>>,
@@ -714,6 +1061,8 @@ impl WasmTranslator {
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
+            resource_stack_async: Vec::new(),
+            async_function_scopes: Vec::new(),
             tail_self_targets: Vec::new(),
             tail_call_barrier_depth: 0,
         }
@@ -1911,6 +2260,7 @@ impl WasmTranslator {
             .expect("function has more than i32::MAX parameters");
         let enclosing_strict = self.strict;
         self.strict = enclosing_strict || body.strict();
+        self.async_function_scopes.push(async_boundary);
         let strict = i32::from(self.strict);
         let enclosing_tail_barrier_depth = self.tail_call_barrier_depth;
         self.tail_call_barrier_depth = 0;
@@ -2110,12 +2460,19 @@ impl WasmTranslator {
             .add_instruction(W::call("$arguments_declared"));
 
         let has_using_resources = statement_list_has_using(body.statement_list());
+        let async_resources = async_boundary && statement_list_has_await_using(body.statement_list());
         let resource_stack = if has_using_resources {
             let stack = self.current_function().add_local("$function_resources", WasmType::Anyref);
             self.current_function().add_instructions(vec![
-                W::call("$fs_create_disposable_resources"), W::local_set(&stack),
+                W::call(if async_resources {
+                    "$fs_async_resource_scope_create"
+                } else {
+                    "$fs_create_disposable_resources"
+                }),
+                W::local_set(&stack),
             ]);
             self.resource_stack_locals.push(stack.clone());
+            self.resource_stack_async.push(async_resources);
             Some(stack)
         } else {
             None
@@ -2140,18 +2497,30 @@ impl WasmTranslator {
             }
             if let Some(resource_stack) = resource_stack {
                 self.resource_stack_locals.pop();
+                let async_resources = self.resource_stack_async.pop().unwrap();
                 let body_instructions = finally::lower_with_completion_and_value(
                     self.current_function(),
                     body_instructions,
                     |function, kind, value| {
-                        finally::lower(
-                            function,
-                            vec![
+                        let mut disposal;
+                        if async_resources {
+                            disposal = lower_async_resource_scope_disposal(
+                                function,
+                                &resource_stack,
+                                kind,
+                                value,
+                            );
+                        } else {
+                            disposal = vec![
                                 W::local_get(&resource_stack),
                                 W::local_get(kind),
                                 W::local_get(value),
-                                W::call("$fs_dispose_resources"),
-                            ],
+                            ];
+                            disposal.push(W::call("$fs_dispose_resources"));
+                        }
+                        finally::lower(
+                            function,
+                            disposal,
                             vec![W::ref_null_any(), W::local_set(&resource_stack)],
                         )
                     },
@@ -2169,6 +2538,7 @@ impl WasmTranslator {
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
 
         self.suspending_function_stack.pop();
+        self.async_function_scopes.pop();
         self.exit_function();
         self.tail_self_targets.pop();
         self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
@@ -2277,9 +2647,7 @@ impl WasmTranslator {
                 self.translate_let_vars(variable_list, VarType::Const)
             }
             LexicalDeclaration::Using(variable_list) => self.translate_using_vars(variable_list),
-            // `translate_script` rejects async disposal until await-suspension
-            // lowering can preserve cleanup across suspension.
-            LexicalDeclaration::AwaitUsing(_) => vec![W::call("$fs_unsupported_resource_management")],
+            LexicalDeclaration::AwaitUsing(variable_list) => self.translate_await_using_vars(variable_list),
             LexicalDeclaration::Let(variable_list) => {
                 self.translate_let_vars(variable_list, VarType::Let)
             }
@@ -2306,13 +2674,62 @@ impl WasmTranslator {
             };
             let offset = self.add_identifier(identifier);
             let name = self.interner.resolve_expect(identifier.sym()).to_string();
+            if self.resource_stack_async.last().copied().unwrap_or(false) {
+                instructions.push(W::local_get(&resources));
+                instructions.extend(self.translate_named_evaluation(initializer, &name));
+                instructions.push(W::call("$fs_async_resource_scope_add_sync"));
+                let value_local = self.current_function().add_local("$using_value", WasmType::Anyref);
+                instructions.extend([
+                    W::local_set(&value_local),
+                    W::local_get("$scope"),
+                    W::i32_const(offset),
+                    W::local_get(&value_local),
+                    W::i32_const(VarType::Const.to_i32()),
+                    W::call("$declare_variable"),
+                ]);
+            } else {
+                instructions.extend([
+                    W::local_get("$scope"),
+                    W::i32_const(offset),
+                    W::local_get(&resources),
+                ]);
+                instructions.extend(self.translate_named_evaluation(initializer, &name));
+                instructions.push(W::call("$fs_declare_using"));
+            }
+        }
+        instructions
+    }
+
+    fn translate_await_using_vars(&mut self, variable_list: &VariableList) -> InstructionsList {
+        use boa_ast::declaration::Binding;
+
+        let Some(resources) = self.resource_stack_locals.last().cloned() else {
+            return vec![W::call("$fs_unsupported_resource_management")];
+        };
+        if !self.resource_stack_async.last().copied().unwrap_or(false) {
+            return vec![W::call("$fs_unsupported_resource_management")];
+        }
+        let mut instructions = Vec::new();
+        for variable in variable_list.as_ref() {
+            let (Binding::Identifier(identifier), Some(initializer)) =
+                (variable.binding(), variable.init())
+            else {
+                return vec![W::call("$fs_unsupported_resource_management")];
+            };
+            let offset = self.add_identifier(identifier);
+            let name = self.interner.resolve_expect(identifier.sym()).to_string();
+            instructions.push(W::local_get(&resources));
+            instructions.extend(self.translate_named_evaluation(initializer, &name));
+            instructions.push(W::call("$fs_async_resource_scope_add_await"));
+            let value_local = self.current_function().add_local("$await_using_value", WasmType::Anyref);
             instructions.extend([
+                W::local_set(&value_local),
                 W::local_get("$scope"),
                 W::i32_const(offset),
-                W::local_get(&resources),
+                W::local_get(&value_local),
+                W::i32_const(VarType::Const.to_i32()),
+                W::call("$declare_variable"),
             ]);
-            instructions.extend(self.translate_named_evaluation(initializer, &name));
-            instructions.push(W::call("$fs_declare_using"));
         }
         instructions
     }
@@ -7033,6 +7450,8 @@ impl WasmTranslator {
 
     fn translate_block(&mut self, block: &Block) -> InstructionsList {
         let has_using_resources = statement_list_has_using(block.statement_list());
+        let async_resources = statement_list_has_await_using(block.statement_list())
+            && self.async_function_scopes.last().copied().unwrap_or(false);
         // Blocks with lexical declarations own an environment captured by
         // closures. Ordinary blocks need no new environment; var/function
         // declarations are handled by the function/script hoisting pass.
@@ -7083,10 +7502,15 @@ impl WasmTranslator {
         let mut instructions = Vec::new();
         if let Some(resource_stack) = &resource_stack {
             instructions.extend([
-                W::call("$fs_create_disposable_resources"),
+                W::call(if async_resources {
+                    "$fs_async_resource_scope_create"
+                } else {
+                    "$fs_create_disposable_resources"
+                }),
                 W::local_set(resource_stack),
             ]);
             self.resource_stack_locals.push(resource_stack.clone());
+            self.resource_stack_async.push(async_resources);
         }
         for statement in block.statement_list().statements() {
             if let StatementListItem::Declaration(declaration @ (
@@ -7124,20 +7548,32 @@ impl WasmTranslator {
         }
         if resource_stack.is_some() {
             self.resource_stack_locals.pop();
+            self.resource_stack_async.pop();
         }
         let body = if let Some(resource_stack) = resource_stack {
             finally::lower_with_completion_and_value(
                 self.current_function(),
                 instructions,
                 |function, kind, value| {
-                    finally::lower(
-                        function,
-                        vec![
+                    let mut disposal;
+                    if async_resources {
+                        disposal = lower_async_resource_scope_disposal(
+                            function,
+                            &resource_stack,
+                            kind,
+                            value,
+                        );
+                    } else {
+                        disposal = vec![
                             W::local_get(&resource_stack),
                             W::local_get(kind),
                             W::local_get(value),
-                            W::call("$fs_dispose_resources"),
-                        ],
+                        ];
+                        disposal.push(W::call("$fs_dispose_resources"));
+                    }
+                    finally::lower(
+                        function,
+                        disposal,
                         vec![
                             W::local_get(&outer), W::local_set("$scope"),
                             W::ref_null_any(), W::local_set(&resource_stack),

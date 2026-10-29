@@ -97,8 +97,8 @@ pub fn generate_module() -> WatModule {
             disposed: mut i32,
             resources: mut anyref,
             // Keep this branded record layout distinct from DisposableStackRecord:
-            // Wasm GC canonicalizes structurally identical structs. Bit 0 also
-            // records the stack-wide deferred Await required by nullish use().
+            // Wasm GC canonicalizes structurally identical structs. Bit 0 caches
+            // whether a nullish async resource was registered.
             flags: mut i32,
         }
         struct DisposableResource {
@@ -9591,6 +9591,13 @@ pub fn generate_module() -> WatModule {
             // Keep this helper harmless if used after disposal nonetheless.
             if state.disposed != 0 { return; }
             state.flags = state.flags | 1;
+            let previous: anyref = state.resources;
+            state.resources = AsyncDisposableResource {
+                method: null,
+                value: null,
+                kind: 5,
+                next: previous,
+            };
         }
 
         fn fs_async_stack_take_needs_await(receiver: anyref) -> i32 {
@@ -9646,6 +9653,16 @@ pub fn generate_module() -> WatModule {
             return ((value as AsyncDisposableResource).kind == 3) as i32;
         }
 
+        fn fs_async_resource_is_plain_sync(value: anyref) -> i32 {
+            if !ref_test!(value, AsyncDisposableResource) { return 0; }
+            return ((value as AsyncDisposableResource).kind == 4) as i32;
+        }
+
+        fn fs_async_resource_is_nullish(value: anyref) -> i32 {
+            if !ref_test!(value, AsyncDisposableResource) { return 0; }
+            return ((value as AsyncDisposableResource).kind == 5) as i32;
+        }
+
         fn fs_async_resource_call(value: anyref) -> anyref {
             if !ref_test!(value, AsyncDisposableResource) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid AsyncDisposableStack resource")));
@@ -9656,10 +9673,14 @@ pub fn generate_module() -> WatModule {
             let kind: i32 = resource.kind;
             resource.method = null;
             resource.value = null;
-            if kind == 0 || kind == 3 {
+            if kind == 5 { return null; }
+            if kind == 0 {
                 let ignored_result: anyref = call_function(method, receiver, [], null);
-                if kind == 3 { return null; }
                 return ignored_result;
+            }
+            if kind == 3 || kind == 4 {
+                let ignored_result: anyref = call_function(method, receiver, [], null);
+                return null;
             }
             if kind == 1 {
                 return fs_call_explicit(method as Function, null, create_arguments_1(receiver), null);

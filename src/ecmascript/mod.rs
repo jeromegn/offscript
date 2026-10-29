@@ -238,16 +238,8 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 ref.cast (ref $Object) struct.get $Object $value",
         ),
-        (
-            "to_string",
-            vec![T::Anyref],
-            "local.get $a0 call $ToString",
-        ),
-        (
-            "to_number",
-            vec![T::Anyref],
-            "local.get $a0 call $ToNumber",
-        ),
+        ("to_string", vec![T::Anyref], "local.get $a0 call $ToString"),
+        ("to_number", vec![T::Anyref], "local.get $a0 call $ToNumber"),
         ("await_jobs", vec![], "call $process_thenables ref.null any"),
         (
             "call0",
@@ -330,6 +322,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 call $fs_async_resource_is_sync call $new_boolean",
         ),
         (
+            "async_resource_is_plain_sync",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_is_plain_sync call $new_boolean",
+        ),
+        (
+            "async_resource_is_nullish",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_async_resource_is_nullish call $new_boolean",
+        ),
+        (
             "async_resource_call",
             vec![T::Anyref],
             "local.get $a0 call $fs_async_resource_call",
@@ -376,6 +378,78 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             W::call("$create_property_function"),
             W::call("$set_property"),
         ]);
+    }
+    // Compiler-only Wasm helpers call operations captured by the private __es
+    // runtime object. They are not guest-visible properties and have direct
+    // signatures for lowering.
+    for (name, helper, parameters) in [
+        (
+            "fs_async_resource_scope_create",
+            "async_resource_scope_create",
+            vec![],
+        ),
+        (
+            "fs_async_resource_scope_add_await",
+            "async_resource_scope_add_await",
+            vec![T::Anyref, T::Anyref],
+        ),
+        (
+            "fs_async_resource_scope_add_sync",
+            "async_resource_scope_add_sync",
+            vec![T::Anyref, T::Anyref],
+        ),
+        (
+            "fs_async_resource_scope_dispose",
+            "async_resource_scope_dispose",
+            vec![T::Anyref, T::I32, T::Anyref],
+        ),
+        (
+            "fs_async_resource_scope_dispose_sync",
+            "async_resource_scope_dispose_sync",
+            vec![T::Anyref, T::I32, T::Anyref],
+        ),
+        (
+            "fs_async_resource_scope_suppressed_error",
+            "async_resource_scope_suppressed_error",
+            vec![T::Anyref, T::Anyref],
+        ),
+        (
+            "fs_async_resource_scope_rejected",
+            "async_resource_scope_rejected",
+            vec![T::Anyref],
+        ),
+    ] {
+        let es_key = m
+            .add_data("__es".encode_utf16().flat_map(u16::to_le_bytes).collect())
+            .0;
+        let helper_key = m
+            .add_data(helper.encode_utf16().flat_map(u16::to_le_bytes).collect())
+            .0;
+        let mut function = WatFunction::new(name);
+        function.add_result(T::Anyref);
+        for (index, ty) in parameters.iter().enumerate() {
+            function.add_param(format!("$a{index}"), ty);
+        }
+        let mut body = format!(
+            "global.get $global_scope ref.cast (ref $Scope) i32.const {es_key} call $get_variable i32.const {helper_key} call $get_property_value ref.cast (ref $Function) ref.null any"
+        );
+        for (index, _) in parameters.iter().enumerate() {
+            if matches!(
+                helper,
+                "async_resource_scope_dispose" | "async_resource_scope_dispose_sync"
+            ) && index == 1
+            {
+                body.push_str(" local.get $a1 f64.convert_i32_s call $new_number");
+            } else {
+                body.push_str(&format!(" local.get $a{index}"));
+            }
+        }
+        let arity = parameters.len();
+        body.push_str(&format!(
+            " call $create_arguments_{arity} ref.null any call $call_function"
+        ));
+        function.add_instruction(W::Identifier(body));
+        m.add_function(function);
     }
     let (promise, _) = m.add_data(
         "Promise"

@@ -128,6 +128,7 @@ where
 pub(in crate::parser) struct UsingDeclaration {
     allow_yield: AllowYield,
     allow_await: AllowAwait,
+    await_using: bool,
     expect_semicolon: bool,
     loop_init: bool,
 }
@@ -141,6 +142,7 @@ impl UsingDeclaration {
         Self {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
+            await_using: false,
             expect_semicolon: true,
             loop_init: false,
         }
@@ -154,8 +156,23 @@ impl UsingDeclaration {
         Self {
             allow_yield: allow_yield.into(),
             allow_await: allow_await.into(),
+            await_using: false,
             expect_semicolon: false,
             loop_init: true,
+        }
+    }
+
+    pub(in crate::parser) fn new_await<Y, A>(allow_yield: Y, allow_await: A) -> Self
+    where
+        Y: Into<AllowYield>,
+        A: Into<AllowAwait>,
+    {
+        Self {
+            allow_yield: allow_yield.into(),
+            allow_await: allow_await.into(),
+            await_using: true,
+            expect_semicolon: true,
+            loop_init: false,
         }
     }
 }
@@ -217,7 +234,11 @@ where
         if self.expect_semicolon {
             cursor.expect_semicolon("using declaration", interner)?;
         }
-        Ok(ast::declaration::LexicalDeclaration::Using(variables))
+        Ok(if self.await_using {
+            ast::declaration::LexicalDeclaration::AwaitUsing(variables)
+        } else {
+            ast::declaration::LexicalDeclaration::Using(variables)
+        })
     }
 }
 

@@ -10,6 +10,7 @@
     if (!new.target) throw new TypeError('AsyncDisposableStack requires new');
     es.async_stack_init(this);
   }
+  var invoke = Function.prototype.call.bind(Function.prototype.call);
 
   var prototype = AsyncDisposableStack.prototype;
   Object.defineProperty(AsyncDisposableStack, 'prototype', {writable: false});
@@ -59,35 +60,38 @@
     return es.async_stack_disposed(this);
   }
 
-  function disposeAsync() {
-    'use strict';
+  function disposeAsyncWithCompletion(stack, completionKind, completionValue) {
     var resolve, reject;
     var promise = new IntrinsicPromise(function (accept, fail) {
       resolve = accept;
       reject = fail;
     });
-    var resource, needsAwait;
+    var resource;
     try {
-      resource = es.async_stack_begin(this);
-      needsAwait = es.async_stack_take_needs_await(this);
+      resource = es.async_stack_begin(stack);
+      es.async_stack_take_needs_await(stack);
     }
     catch (brandError) { reject(brandError); return promise; }
-    var hasError = false;
-    var error;
+    // A body throw seeds the completion chain. Each disposer failure then
+    // becomes the outer error in execution order, matching DisposeResources.
+    var hasError = completionKind === 2;
+    var hasDisposalError = false;
+    var error = completionValue;
     var hasAwaited = false;
+    var needsAwait = false;
 
     function recordError(nextError) {
       if (hasError) error = new IntrinsicSuppressedError(nextError, error);
       else { error = nextError; hasError = true; }
+      hasDisposalError = true;
     }
 
     function finish() {
+      // Nullish async resources defer their await until the stack ends unless
+      // a later async disposer already supplied one.
       if (needsAwait && !hasAwaited) {
-        hasAwaited = true;
         try {
-          asyncAwait(undefined,
-            function () { settle(); },
-            function (reason) { reject(reason); });
+          asyncAwait(undefined, settle, function (reason) { reject(reason); });
         } catch (awaitError) { reject(awaitError); }
         return;
       }
@@ -95,7 +99,7 @@
     }
 
     function settle() {
-      if (hasError) reject(error);
+      if (hasDisposalError) reject(error);
       else resolve(undefined);
     }
 
@@ -111,10 +115,49 @@
       } catch (unexpected) { reject(unexpected); }
     }
 
+    function disposePlainSync(current, next) {
+      try { es.async_resource_call(current); }
+      catch (disposeError) { recordError(disposeError); }
+      continueWith(next);
+    }
+
     function disposeNext(current) {
       while (current !== null && current !== undefined) {
         var next = es.async_resource_next(current);
+        var nullishAwait = es.async_resource_is_nullish(current);
         var syncFallback = es.async_resource_is_sync(current);
+        var plainSync = es.async_resource_is_plain_sync(current);
+        if (nullishAwait) {
+          // Keep the await at this stack position: a following async disposer
+          // must be invoked before the first suspension.
+          needsAwait = true;
+          current = next;
+          continue;
+        }
+        if (plainSync) {
+          if (needsAwait && !hasAwaited) {
+            // Async DisposeResources awaits before a sync disposer when a
+            // prior nullish async entry deferred an await. This does not count
+            // as an awaited async disposer, so a later marker may defer again.
+            needsAwait = false;
+            try {
+              asyncAwait(undefined,
+                function () { disposePlainSync(current, next); },
+                function (reason) {
+                  recordError(reason);
+                  disposePlainSync(current, next);
+                });
+            } catch (awaitError) {
+              recordError(awaitError);
+              disposePlainSync(current, next);
+            }
+            return;
+          }
+          try { es.async_resource_call(current); }
+          catch (disposeError) { recordError(disposeError); }
+          current = next;
+          continue;
+        }
         var result;
         try {
           result = es.async_resource_call(current);
@@ -152,6 +195,65 @@
     catch (unexpected) { reject(unexpected); }
     return promise;
   }
+
+  function disposeSyncWithCompletion(stack, completionKind, completionValue) {
+    var current = es.async_stack_begin(stack);
+    es.async_stack_take_needs_await(stack);
+    var hasError = completionKind === 2;
+    var hasDisposalError = false;
+    var error = completionValue;
+    while (current !== null && current !== undefined) {
+      var next = es.async_resource_next(current);
+      try { es.async_resource_call(current); }
+      catch (disposeError) {
+        if (hasError) error = new IntrinsicSuppressedError(disposeError, error);
+        else { error = disposeError; hasError = true; }
+        hasDisposalError = true;
+      }
+      current = next;
+    }
+    if (hasDisposalError) throw error;
+    return undefined;
+  }
+
+  function disposeAsync() {
+    'use strict';
+    return disposeAsyncWithCompletion(this, 0, undefined);
+  }
+
+  // Compiler-only operations for await-using scopes. They deliberately use
+  // the captured intrinsic constructor and methods, so later mutation of the
+  // public constructor/prototype cannot change compiler-generated cleanup.
+  es.async_resource_scope_create = function () { return new AsyncDisposableStack(); };
+  es.async_resource_scope_add_await = function (stack, value) {
+    invoke(use, stack, value);
+    return value;
+  };
+  es.async_resource_scope_add_sync = function (stack, value) {
+    es.async_stack_validate_active(stack);
+    if (value === null || value === undefined) return value;
+    if ((typeof value !== 'object' && typeof value !== 'function'))
+      throw new TypeError('Disposable resources must be objects');
+    var method = value[disposeSymbol];
+    if (method === null || method === undefined) throw new TypeError('Resource is not disposable');
+    if (typeof method !== 'function') throw new TypeError('Symbol.dispose is not callable');
+    // Kind 4 is an ordinary synchronous `using` entry in an async scope. It
+    // runs synchronously and does not introduce an implicit await.
+    es.async_stack_push(stack, method, value, 4);
+    return value;
+  };
+  es.async_resource_scope_dispose = function (stack, completionKind, completionValue) {
+    return disposeAsyncWithCompletion(stack, completionKind, completionValue);
+  };
+  es.async_resource_scope_dispose_sync = function (stack, completionKind, completionValue) {
+    return disposeSyncWithCompletion(stack, completionKind, completionValue);
+  };
+  es.async_resource_scope_suppressed_error = function (error, suppressed) {
+    return new IntrinsicSuppressedError(error, suppressed);
+  };
+  es.async_resource_scope_rejected = function (error) {
+    return new IntrinsicPromise(function (_, reject) { reject(error); });
+  };
 
   function move() {
     'use strict';

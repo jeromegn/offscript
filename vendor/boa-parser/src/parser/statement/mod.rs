@@ -421,6 +421,30 @@ where
         let tok = cursor.peek(0, interner).or_abrupt()?.clone();
 
         let using_sym = interner.get_or_intern("using");
+        let is_await_using_declaration = if self.allow_await.0
+            && matches!(tok.kind(), TokenKind::Keyword((Keyword::Await, _)))
+        {
+            let using = cursor.peek(1, interner)?.cloned();
+            let binding = cursor.peek(2, interner)?.cloned();
+            using.is_some_and(|using| {
+                matches!(using.kind(), TokenKind::IdentifierName((sym, escaped)) if *sym == using_sym && !escaped.0)
+                    && tok.span().end().line_number() == using.span().start().line_number()
+            }) && binding.is_some_and(|binding| {
+                matches!(binding.kind(), TokenKind::IdentifierName(_) | TokenKind::Keyword(_))
+                    && tok.span().end().line_number() == binding.span().start().line_number()
+            })
+        } else {
+            false
+        };
+        if is_await_using_declaration {
+            cursor.advance(interner);
+            return UsingDeclaration::new_await(self.allow_yield, self.allow_await)
+                .parse(cursor, interner)
+                .map(|declaration| {
+                    ast::StatementListItem::from(ast::Declaration::Lexical(declaration))
+                });
+        }
+
         let is_using_declaration = match tok.kind() {
             TokenKind::IdentifierName((sym, escaped)) if *sym == using_sym && !escaped.0 => {
                 let next = cursor.peek(1, interner)?;
