@@ -12073,24 +12073,45 @@ pub fn generate_module() -> WatModule {
             let key: anyref = ToPropertyKey(key_argument);
             let current: anyref = object;
             while !ref_test!(current, null) {
-                let property: Nullable<Property> = null;
-                if ref_test!(key, Symbol) { property = get_own_property_sym(current, key as Symbol); }
-                else { property = get_own_property_str(current, key); }
-                if !ref_test!(property, null) {
-                    let entry: Property = property as Property;
-                    if entry.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER) != 0 &&
-                        ref_test!(entry.value, AccessorMethod) {
-                        let accessor: AccessorMethod = entry.value as AccessorMethod;
-                        if is_getter { return accessor.get; }
-                        return accessor.set;
+                // Proxy [[GetOwnProperty]] is observable here and can throw.
+                // The ordinary property-map helpers below deliberately bypass
+                // proxies, so route only proxy receivers through the internal
+                // descriptor operation before continuing the prototype walk.
+                if !ref_test!(fs_proxy_record(current), null) {
+                    let descriptor: anyref = fs_proxy_get_own_property_descriptor(current, key);
+                    if !is_null_or_undefined(descriptor) {
+                        let accessor_property: Nullable<Property> = null;
+                        if is_getter { accessor_property = get_own_property(descriptor, data!("get")); }
+                        else { accessor_property = get_own_property(descriptor, data!("set")); }
+                        // Descriptor records have internal [[Get]]/[[Set]]
+                        // fields. The materialized descriptor object represents
+                        // them as own data properties; a missing own field must
+                        // stay undefined even if Object.prototype.get/set is
+                        // polluted with an accessor.
+                        if ref_test!(accessor_property, null) { return null; }
+                        return (accessor_property as Property).value;
                     }
-                    return null;
+                    current = get_own_prototype(current);
+                } else {
+                    let property: Nullable<Property> = null;
+                    if ref_test!(key, Symbol) { property = get_own_property_sym(current, key as Symbol); }
+                    else { property = get_own_property_str(current, key); }
+                    if !ref_test!(property, null) {
+                        let entry: Property = property as Property;
+                        if entry.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER) != 0 &&
+                            ref_test!(entry.value, AccessorMethod) {
+                            let accessor: AccessorMethod = entry.value as AccessorMethod;
+                            if is_getter { return accessor.get; }
+                            return accessor.set;
+                        }
+                        return null;
+                    }
+                    // Dense array elements and binary/string exotic indices are
+                    // not stored in the property map, but still shadow ancestors.
+                    if fs_has_own_key(current, key) { return null; }
+                    if ref_test!(current, Array) { current = (current as Array).own_prototype; }
+                    else { current = get_own_prototype(current); }
                 }
-                // Dense array elements and binary/string exotic indices are
-                // not stored in the property map, but still shadow ancestors.
-                if fs_has_own_key(current, key) { return null; }
-                if ref_test!(current, Array) { current = (current as Array).own_prototype; }
-                else { current = get_own_prototype(current); }
             }
             return null;
         }
@@ -17344,25 +17365,46 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_value_walk(target, name);
         }
 
-        // HasProperty distinguishes undefined from an absent key without
-        // allocating a descriptor or invoking an accessor's getter.
+        // HasProperty for one of the statically known ToPropertyDescriptor
+        // fields. Keep ordinary Objects on the compact/property-map path; only
+        // materialize the string key if a Proxy is reached, where [[HasProperty]]
+        // and any Proxy prototype trap are observable.
         fn fs_has_named_property(target: anyref, name: i32) -> i32 {
             let current: anyref = target;
-            while ref_test!(current, Object) {
-                let object: Object = current as Object;
-                let inner: anyref = object.value;
-                if !ref_test!(inner, null) {
-                    if ref_test!(inner, String) || ref_test!(inner, StaticString) {
-                        if !ref_test!(fs_string_exotic_named_property(object, name), null) { return 1; }
+            while !ref_test!(current, null) {
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    // Ordinary Objects are the common case. Reuse this type
+                    // check and test their existing payload slot directly,
+                    // avoiding the extra type dispatch in fs_proxy_record.
+                    if ref_test!(object.value, ProxyRecord) {
+                        let key: Nullable<String> = offset_to_string(name);
+                        return fs_proxy_has_with_record(object.value as ProxyRecord, key as String);
                     }
+                    let inner: anyref = object.value;
+                    if !ref_test!(inner, null) {
+                        if ref_test!(inner, String) || ref_test!(inner, StaticString) {
+                            if !ref_test!(fs_string_exotic_named_property(object, name), null) { return 1; }
+                        }
+                    }
+                    let map: PropertyMap = object.properties;
+                    if ref_test!(map.shape, null) {
+                        if !ref_test!(propertymap_get(map, name), null) { return 1; }
+                    } else if fs_compact_slot(map, name) >= 0 { return 1; }
+                } else {
+                    // Callable Proxy wrappers store their record in
+                    // Function.home_object rather than Object.value.
+                    let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                    if !ref_test!(proxy, null) {
+                        let key: Nullable<String> = offset_to_string(name);
+                        return fs_proxy_has_with_record(proxy as ProxyRecord, key as String);
+                    }
+                    let property: Nullable<Property> = get_own_property(current, name);
+                    if !ref_test!(property, null) { return 1; }
                 }
-                let map: PropertyMap = object.properties;
-                if ref_test!(map.shape, null) { break; }
-                if fs_compact_slot(map, name) >= 0 { return 1; }
-                current = (current as Object).own_prototype;
+                current = get_own_prototype(current);
             }
-            if ref_test!(current, null) { return 0; }
-            return !ref_test!(get_property(current, name), null);
+            return 0;
         }
 
         fn fs_try_compact_assignment(target: Object, name: i32, value: anyref) -> i32 {
