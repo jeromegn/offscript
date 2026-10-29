@@ -6869,6 +6869,14 @@ impl WasmTranslator {
                         let key = self.current_function().add_local("$key", WasmType::Anyref);
                         prefix.extend(self.translate_expression(expression, true));
                         prefix.push(W::local_set(&key));
+                        if will_read {
+                            prefix.extend([
+                                W::local_get(&receiver),
+                                W::local_get(&key),
+                                W::call("$fs_reference_key"),
+                                W::local_set(&key),
+                            ]);
+                        }
                         (prefix,
                          vec![W::local_get(&receiver), W::local_get(&key), W::call("$get_property_or_array_value")],
                          vec![W::local_get(&receiver), W::local_get(&key), W::local_get(value), W::call("$set_property_or_array_value")])

@@ -10379,6 +10379,18 @@ pub fn generate_module() -> WatModule {
             return ToString(value);
         }
 
+        // A compound assignment or update reads and then writes one reference,
+        // so an object key is converted once, after the base is known to be
+        // object-coercible (ToObject precedes ToPropertyKey). Primitive keys
+        // are left alone: their conversion is unobservable and the array index
+        // path depends on keeping numbers as numbers.
+        fn fs_reference_key(receiver: anyref, key: anyref) -> anyref {
+            if is_primitive(key) != 0 || is_null_or_undefined(receiver) != 0 {
+                return key;
+            }
+            return ToPropertyKey(key);
+        }
+
         fn JAWSM_ToObject(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return ToObject(first_argument_or_null(arguments));
         }
