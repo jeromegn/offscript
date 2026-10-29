@@ -12284,18 +12284,31 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Built-in methods carry their own length and name, and no prototype
+        // (see fs_named_builtin), as ECMAScript requires of built-in functions.
+        // Code references stay out of helper parameters: only new_function and
+        // create_property_function may take one (src/function_tables.rs).
         fn create_function_prototype() -> Function {
             let object: Function = global_function_prototype as Function;
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Function_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("call"),
-                create_property_function(global_scope as Scope, Function_call, null));
+            set_property(object, data!("call"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_call, null), data!("call"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("bind"),
-                create_property_function(global_scope as Scope, Function_bind, null));
-            let apply_property: Property = create_property_function(global_scope as Scope, Function_apply, null);
+            set_property(object, data!("bind"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_bind, null), data!("bind"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
+            let apply_property: Property = Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_apply, null), data!("apply"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            };
             fs_builtin_apply = apply_property.value as Function;
             set_property(object, data!("apply"), apply_property);
 
@@ -12585,6 +12598,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Function_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // Only callable objects (functions, and proxies that wrap them,
+            // which are Function values here) have a source text to report.
+            if !ref_test!(this, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function.prototype.toString requires that 'this' be a Function")));
+            }
             return new_static_string(data!("function () { [native code] }"), 29);
         }
 
