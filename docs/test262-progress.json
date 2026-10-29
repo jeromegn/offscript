@@ -25483,7 +25483,7 @@
       "unsupported-compiler": 28
     },
     "files_all_variants_pass": 81,
-    "introducing_commit": null,
+    "introducing_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93",
     "source_commit": "f991dca929910edc119b120b51d455a28d29d186"
   },
   {
@@ -25514,8 +25514,8 @@
       "unsupported-compiler": 28
     },
     "files_all_variants_pass": 81,
-    "introducing_commit": null,
-    "source_commit": null
+    "introducing_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93",
+    "source_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93"
   },
   {
     "id": "3376c45443c20391dffa2ee5fe7953c5a7dc74f33ad3f4150e6825aab4938262",
@@ -25533,6 +25533,101 @@
     },
     "report": "/data/ferro-array-from-async-fixed559-candidate-f991dca",
     "binary_sha256": "76d390a33109ee429dee5add6cbeb7967e545b88003c0523cb2bce6984bbe661",
+    "result_integrity": "sha256",
+    "files": 302,
+    "variants": 559,
+    "statuses": {
+      "harness-blocked": 19,
+      "unsupported-compiler": 48,
+      "syntax-rejected": 2,
+      "pass": 462,
+      "runtime-failure": 28
+    },
+    "positive": {
+      "harness-blocked": 11,
+      "pass": 299,
+      "runtime-failure": 28,
+      "syntax-rejected": 2,
+      "unsupported-compiler": 47
+    },
+    "files_all_variants_pass": 244,
+    "introducing_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93",
+    "source_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93"
+  },
+  {
+    "id": "d2613092ce180958f6a639b39b5cb1277bd6b712683b4b3cdbabf0d8749f1424",
+    "label": "Math.sumPrecise baseline",
+    "reference_only": false,
+    "source_revision": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93",
+    "recorded_utc": "2026-10-29T10:52:56.537600+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f38856d2753873740b4b840e65e68ff995807d55ded71a2cd2729eb444ae535f",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-math-sum-precise-test262-baseline-5dab7d9",
+    "binary_sha256": "76d390a33109ee429dee5add6cbeb7967e545b88003c0523cb2bce6984bbe661",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "runtime-failure": 20
+    },
+    "positive": {
+      "runtime-failure": 20
+    },
+    "files_all_variants_pass": 0,
+    "introducing_commit": null,
+    "source_commit": "5dab7d91695d189d8bb657a2331a3c1fa3ad0f93"
+  },
+  {
+    "id": "9df03ae6fcc4e5f242291f2fd2fcbe309b7873e9a411024b489b33b40ca0ff9d",
+    "label": "Math.sumPrecise",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T10:52:56.583121+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "f38856d2753873740b4b840e65e68ff995807d55ded71a2cd2729eb444ae535f",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-math-sum-precise-test262-candidate-5dab7d9",
+    "binary_sha256": "a2d8e092f997ee2aeeac5f2048904a188326e46068b24e5f7aea44ccf9bfe6df",
+    "result_integrity": "sha256",
+    "files": 10,
+    "variants": 20,
+    "statuses": {
+      "pass": 20
+    },
+    "positive": {
+      "pass": 20
+    },
+    "files_all_variants_pass": 10,
+    "introducing_commit": null,
+    "source_commit": null
+  },
+  {
+    "id": "2c3ebf028979fb65d0809b9a6920ab07c6795ddba8b4b1f638e180587f8c545c",
+    "label": "Math.sumPrecise sample",
+    "reference_only": false,
+    "source_revision": "introducing-commit",
+    "recorded_utc": "2026-10-29T10:57:18.507765+00:00",
+    "series": {
+      "pin": "d53ebc8b1931d9f1541e43d59650776e4b766248",
+      "selection": "9751fa3f57bc26ce14078667d479e7eeee5d9e91a9f3f86defd3296de568c1a9",
+      "adapter": "de567863e7de9d5aef60d23a5a7775c6043770869af727bc93a6a5c44f96de35",
+      "protocol": "structured",
+      "timeout": 90.0,
+      "harness": "d137917209c2dbb31911f1e08ec5739a1b9bce4ae32d25d9553575ec02ab0023"
+    },
+    "report": "/data/ferro-math-sum-precise-fixed559-5dab7d9",
+    "binary_sha256": "a2d8e092f997ee2aeeac5f2048904a188326e46068b24e5f7aea44ccf9bfe6df",
     "result_integrity": "sha256",
     "files": 302,
     "variants": 559,

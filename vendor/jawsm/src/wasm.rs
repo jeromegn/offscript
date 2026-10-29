@@ -10853,6 +10853,234 @@ pub fn generate_module() -> WatModule {
             return new_number(count as f64);
         }
 
+        // Exact sum accumulator used by Math.sumPrecise. Each finite binary64
+        // is an integer multiple of 2^-1074. A 90-limb base-2^24 magnitude is
+        // enough for the largest finite input plus the spec's 2^53-1 item
+        // limit (at most 2151 significant bits). The storage is allocated
+        // once per call, not once per item.
+        fn fs_sum_term_digit(mantissa: i64, shift: i32, limb: i32) -> i32 {
+            let base: i32 = shift / 24;
+            let offset: i32 = shift % 24;
+            let relative: i32 = limb - base;
+            if relative < 0 || relative > 3 { return 0; }
+            let mut digit: i32 = 0;
+            if relative < 3 {
+                let chunk: i32 = ((mantissa >> (relative * 24)) & 0xffffff) as i32;
+                digit = (chunk << offset) & 0xffffff;
+            }
+            if offset != 0 && relative > 0 {
+                let previous: i32 = ((mantissa >> ((relative - 1) * 24)) & 0xffffff) as i32;
+                digit = digit | (previous >> (24 - offset));
+            }
+            return digit;
+        }
+
+        // Packed return value: low 16 bits are used limb count, bit 16 is sign.
+        fn fs_sum_precise_add(acc: I32Array, packed_state: i32, negative: i32, mantissa: i64, shift: i32) -> i32 {
+            let used: i32 = packed_state & 0xffff;
+            let acc_negative: i32 = (packed_state >> 16) & 1;
+            let top_bit: i32 = 0;
+            let probe: i64 = mantissa;
+            while (probe >> top_bit) != 0 { top_bit += 1; }
+            let term_top: i32 = (shift + top_bit - 1) / 24;
+            let term_low: i32 = shift / 24;
+            let high: i32 = used - 1;
+            if term_top > high { high = term_top; }
+
+            if used == 0 || negative == acc_negative {
+                let limit: i32 = high + 1;
+                let carry: i32 = 0;
+                let i: i32 = term_low;
+                while i < limit {
+                    if i > term_top && carry == 0 { break; }
+                    let mut a: i32 = 0;
+                    if i < used { a = acc[i]; }
+                    let value: i32 = a + fs_sum_term_digit(mantissa, shift, i) + carry;
+                    acc[i] = value & 0xffffff;
+                    carry = value >> 24;
+                    i += 1;
+                }
+                let mut result_used: i32 = used;
+                if term_top + 1 > result_used { result_used = term_top + 1; }
+                if carry != 0 { acc[i] = carry; result_used = i + 1; }
+                let result_sign: i32 = acc_negative;
+                if used == 0 { result_sign = negative; }
+                return result_used | (result_sign << 16);
+            }
+
+            let order: i32 = 0;
+            let compare_at: i32 = high;
+            while compare_at >= 0 {
+                let mut a: i32 = 0;
+                if compare_at < used { a = acc[compare_at]; }
+                let b: i32 = fs_sum_term_digit(mantissa, shift, compare_at);
+                if a < b { order = -1; break; }
+                if a > b { order = 1; break; }
+                compare_at -= 1;
+            }
+            if order == 0 {
+                let clear: i32 = 0;
+                while clear < used { acc[clear] = 0; clear += 1; }
+                return 0;
+            }
+
+            if order > 0 {
+                let borrow: i32 = 0;
+                let i: i32 = 0;
+                while i < used {
+                    let value: i32 = acc[i] - fs_sum_term_digit(mantissa, shift, i) - borrow;
+                    borrow = 0;
+                    if value < 0 { acc[i] = value + 0x1000000; borrow = 1; }
+                    else { acc[i] = value; }
+                    i += 1;
+                }
+                let result_used: i32 = used;
+                while result_used > 0 { if acc[result_used - 1] != 0 { break; } result_used -= 1; }
+                let clear: i32 = result_used;
+                while clear < used { acc[clear] = 0; clear += 1; }
+                return result_used | (acc_negative << 16);
+            }
+
+            let borrow: i32 = 0;
+            let i: i32 = 0;
+            while i <= term_top {
+                let mut prior: i32 = 0;
+                if i < used { prior = acc[i]; }
+                let value: i32 = fs_sum_term_digit(mantissa, shift, i) - prior - borrow;
+                borrow = 0;
+                if value < 0 { acc[i] = value + 0x1000000; borrow = 1; }
+                else { acc[i] = value; }
+                i += 1;
+            }
+            let result_used: i32 = term_top + 1;
+            while result_used > 0 { if acc[result_used - 1] != 0 { break; } result_used -= 1; }
+            return result_used | (negative << 16);
+        }
+
+        fn fs_sum_acc_bit(acc: I32Array, bit: i32) -> i32 {
+            if bit < 0 { return 0; }
+            let limb: i32 = bit / 24;
+            if limb >= 90 { return 0; }
+            return (acc[limb] >> (bit % 24)) & 1;
+        }
+
+        fn fs_sum_acc_any_below(acc: I32Array, bit: i32) -> i32 {
+            let limit: i32 = bit / 24;
+            let i: i32 = 0;
+            while i < limit { if acc[i] != 0 { return 1; } i += 1; }
+            let remainder: i32 = bit % 24;
+            if remainder != 0 && (acc[limit] & ((1 << remainder) - 1)) != 0 { return 1; }
+            return 0;
+        }
+
+        fn fs_sum_acc_round(acc: I32Array, used: i32, negative: i32) -> f64 {
+            if used == 0 { return 0 as f64; }
+            let high_limb: i32 = used - 1;
+            let top: i32 = 0;
+            let mut high_value: i32 = acc[high_limb];
+            while high_value != 0 { high_value = high_value >> 1; top += 1; }
+            let high_bit: i32 = high_limb * 24 + top - 1;
+            let sign: i64 = (negative as i64) << 63;
+            if high_bit < 52 {
+                let mut fraction: i64 = 0;
+                if used > 0 { fraction = acc[0] as i64; }
+                if used > 1 { fraction = fraction | ((acc[1] as i64) << 24); }
+                if used > 2 { fraction = fraction | ((acc[2] as i64) << 48); }
+                let bits: i64 = sign | fraction;
+                return f64_from_bits!(bits);
+            }
+            let shift: i32 = high_bit - 52;
+            let significand: i64 = 0;
+            let bit: i32 = 0;
+            let one_bit: i64 = 1;
+            while bit < 53 {
+                if fs_sum_acc_bit(acc, shift + bit) != 0 {
+                    let bit_mask: i64 = one_bit << bit;
+                    significand = significand | bit_mask;
+                }
+                bit += 1;
+            }
+            if shift > 0 {
+                let guard: i32 = fs_sum_acc_bit(acc, shift - 1);
+                let sticky: i32 = fs_sum_acc_any_below(acc, shift - 1);
+                if guard != 0 && (sticky != 0 || (significand & 1) != 0) { significand += 1; }
+            }
+            let mut unbiased: i32 = high_bit - 1074;
+            let carry_significand: i64 = 9007199254740992;
+            if significand == carry_significand { significand = significand >> 1; unbiased += 1; }
+            if unbiased > 1023 {
+                let infinity_mask: i64 = 9218868437227405312;
+                let infinity_bits: i64 = sign | infinity_mask;
+                return f64_from_bits!(infinity_bits);
+            }
+            let exponent: i64 = (unbiased + 1023) as i64;
+            let implicit_bit: i64 = 4503599627370496;
+            let fraction: i64 = significand - implicit_bit;
+            let bits: i64 = sign | (exponent << 52) | fraction;
+            return f64_from_bits!(bits);
+        }
+
+        fn Math_sumPrecise(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let items: anyref = first_argument_or_null(arguments);
+            let iterator: anyref = get_iterator(items);
+            let next_method: anyref = get_iterator_next_method(iterator);
+            let acc: I32Array = [0; 90];
+            let packed_state: i32 = 0;
+            let state: i32 = 0; // 0: minus-zero, 1: finite, 2: NaN, 3: +Inf, 4: -Inf
+            let count: i64 = 0;
+            let max_count: i64 = 9007199254740991;
+            let implicit_bit: i64 = 4503599627370496;
+            let finished: i32 = 0;
+            while finished == 0 {
+                let step: anyref = get_iterator_next(iterator, next_method);
+                if is_iterator_done(step) != 0 { finished = 1; }
+                if finished != 0 { continue; }
+                let value: anyref = get_iterator_result_value(step);
+                if count >= max_count {
+                    let error: anyref = create_error(data!("RangeError"), create_string_from_array("Math.sumPrecise input is too large"));
+                    fs_iterator_close(iterator, 1);
+                    throw!(JSException, error);
+                }
+                if !ref_test!(value, Number) {
+                    let error: anyref = create_error(data!("TypeError"), create_string_from_array("Math.sumPrecise requires Numbers"));
+                    fs_iterator_close(iterator, 1);
+                    throw!(JSException, error);
+                }
+                count += 1;
+                if state != 2 {
+                    let number: f64 = (value as Number).value;
+                    if number != number { state = 2; }
+                    else if number == (1 as f64 / 0 as f64) { if state == 4 { state = 2; } else { state = 3; } }
+                    else if number == (-1 as f64 / 0 as f64) { if state == 3 { state = 2; } else { state = 4; } }
+                    else if number != 0 as f64 {
+                        if state == 0 || state == 1 {
+                            let bits: i64 = f64_to_bits!(number);
+                            let negative: i32 = (bits >> 63) as i32 & 1;
+                            let exponent: i32 = ((bits >> 52) & 0x7ff) as i32;
+                            let fraction_mask: i64 = 4503599627370495;
+                            let fraction: i64 = bits & fraction_mask;
+                            let mut mantissa: i64 = fraction;
+                            let mut shift: i32 = 0;
+                            if exponent != 0 { mantissa = mantissa | implicit_bit; shift = exponent - 1; }
+                            packed_state = fs_sum_precise_add(acc, packed_state, negative, mantissa, shift);
+                            state = 1;
+                        }
+                    } else if number == 0 as f64 && (1 as f64 / number) > 0 as f64 && state == 0 { state = 1; }
+                }
+            }
+            if state == 2 { return new_number(0 as f64 / 0 as f64); }
+            if state == 3 { return new_number(1 as f64 / 0 as f64); }
+            if state == 4 { return new_number(-1 as f64 / 0 as f64); }
+            if state == 0 {
+                let one: i64 = 1;
+                let sign_bit: i64 = one << 63;
+                let negative_zero_bits: i64 = 0 - sign_bit;
+                return new_number(f64_from_bits!(negative_zero_bits));
+            }
+            return new_number(fs_sum_acc_round(acc, packed_state & 0xffff, (packed_state >> 16) & 1));
+        }
+
         fn Math_abs(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let number: Number = ToNumber(first_argument_or_null(arguments));
@@ -20814,6 +21042,10 @@ pub fn generate_module() -> WatModule {
             });
             set_property(Math, data!("round"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Math_round, null), data!("round"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(Math, data!("sumPrecise"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Math_sumPrecise, null), data!("sumPrecise"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
         }
