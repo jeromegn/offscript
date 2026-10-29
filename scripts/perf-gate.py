@@ -49,8 +49,8 @@ def compile_program(ferro, source, wasm, cpus, timeout):
     return seconds, wasm.stat().st_size
 
 
-def measure(executables, repetitions, cpus, timeout):
-    """Metrics for each executable; their runs alternate in rotating order."""
+def measure(executables, repetitions, cpus, timeout, compiles=3):
+    """Metrics for each executable; compiles and runs alternate in rotating order."""
     env = {k: v for k, v in os.environ.items() if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
     metrics = [{} for _ in executables]
     with tempfile.TemporaryDirectory(prefix='ferroscript-perf-gate-') as directory:
@@ -58,17 +58,27 @@ def measure(executables, repetitions, cpus, timeout):
         minimal = directory / 'minimal.js'
         minimal.write_text(MINIMAL)
         modules = {}
-        for index, ferro in enumerate(executables):
-            seconds, size = compile_program(ferro, minimal, directory / f'minimal-{index}.wasm', cpus, timeout)
-            metrics[index]['minimal'] = {'compile_seconds': seconds, 'wasm_bytes': size}
+        programs = [('minimal', None, minimal)]
         for name, (label, expected) in zoo.BENCHMARKS.items():
             source = ROOT / 'vendor/javascript-zoo/bench' / f'{name}.js'
             if sha(source) != expected:
                 raise ValueError(f'unexpected Zoo source for {name}')
-            for index, ferro in enumerate(executables):
-                modules[index, name] = directory / f'{name}-{index}.wasm'
-                seconds, size = compile_program(ferro, source, modules[index, name], cpus, timeout)
-                metrics[index][name] = {'label': label, 'compile_seconds': seconds, 'wasm_bytes': size, 'scores': []}
+            programs.append((name, label, source))
+        for name, label, source in programs:
+            # Repeated, interleaved compiles: one compile's CPU time on a busy
+            # host varies by tens of percent.
+            seconds = [[] for _ in executables]
+            for _ in range(compiles):
+                for index, ferro in enumerate(executables):
+                    modules[index, name] = directory / f'{name}-{index}.wasm'
+                    cpu, size = compile_program(ferro, source, modules[index, name], cpus, timeout)
+                    seconds[index].append(cpu)
+            for index in range(len(executables)):
+                metrics[index][name] = {'compile_seconds': statistics.median(seconds[index]),
+                                        'wasm_bytes': modules[index, name].stat().st_size,
+                                        'wasm_sha256': sha(modules[index, name])}
+                if label:
+                    metrics[index][name].update(label=label, scores=[])
         order = list(range(len(executables)))
         for repetition in range(repetitions):
             for name in zoo.BENCHMARKS:
@@ -96,7 +106,10 @@ def compare(baseline, candidate, budgets):
             continue
         checks = [('compile_seconds', -1, budgets['compile']), ('wasm_bytes', -1, budgets['size'])]
         if 'score' in entry:
-            checks.insert(0, ('score', 1, budgets['score']))
+            # Identical modules run the same generated code; only the host
+            # runtime could change their speed, so allow more measurement noise.
+            identical = entry.get('wasm_sha256') is not None and entry.get('wasm_sha256') == old.get('wasm_sha256')
+            checks.insert(0, ('score', 1, budgets['identical_score'] if identical else budgets['score']))
         for key, direction, budget in checks:
             change = entry[key] / old[key] - 1
             rows.append((f'{name}.{key}', old[key], entry[key], change, direction * change < -budget))
@@ -110,11 +123,14 @@ def main():
     action.add_argument('--reference', type=Path, help='measure this CLI alongside and compare with it')
     action.add_argument('--baseline', type=Path, help='compare with this recorded baseline')
     action.add_argument('--record', type=Path, help='write a new baseline here')
-    parser.add_argument('--repetitions', type=int, default=3)
+    parser.add_argument('--repetitions', type=int, default=5)
+    parser.add_argument('--compiles', type=int, default=3, help='compiles per program and CLI; the median counts')
     parser.add_argument('--cpus', default='2,3')
     parser.add_argument('--timeout', type=float, default=180)
     parser.add_argument('--score-budget', type=float, default=0.05, help='largest allowed score drop')
-    parser.add_argument('--compile-budget', type=float, default=0.15, help='largest allowed compile-time growth')
+    parser.add_argument('--compile-budget', type=float, default=0.20, help='largest allowed compile-time growth')
+    parser.add_argument('--identical-score-budget', type=float, default=0.15,
+                        help='largest allowed score drop for a workload whose module is byte-identical')
     parser.add_argument('--size-budget', type=float, default=0.02, help='largest allowed output-size growth')
     parser.add_argument('--output', type=Path, help='write the measurements and comparison as JSON')
     args = parser.parse_args()
@@ -122,7 +138,7 @@ def main():
         parser.error('taskset is required')
     ferro = args.ferro.resolve()
     executables = [ferro] + ([args.reference.resolve()] if args.reference else [])
-    measured = measure(executables, args.repetitions, args.cpus, args.timeout)
+    measured = measure(executables, args.repetitions, args.cpus, args.timeout, args.compiles)
     metrics = measured[0]
     result = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'ferro_sha256': sha(ferro),
               'repetitions': args.repetitions, 'cpus': args.cpus, 'metrics': metrics}
@@ -138,7 +154,8 @@ def main():
         result['reference'] = baseline
     else:
         baseline = json.loads(args.baseline.read_text())
-    budgets = {'score': args.score_budget, 'compile': args.compile_budget, 'size': args.size_budget}
+    budgets = {'score': args.score_budget, 'compile': args.compile_budget, 'size': args.size_budget,
+               'identical_score': args.identical_score_budget}
     rows = compare(baseline, metrics, budgets)
     for metric, old, new, change, failed in rows:
         print(f'{"FAIL" if failed else "ok  "} {metric:32} {old:>12,.2f} -> {new:>12,.2f} ({change:+.1%})')

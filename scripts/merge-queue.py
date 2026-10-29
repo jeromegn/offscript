@@ -113,6 +113,9 @@ def merge(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if git('status', '--porcelain', '--untracked-files=no'):
             sys.exit(f'trunk worktree {TRUNK} has uncommitted changes')
+        trunk = git('rev-parse', '--abbrev-ref', 'HEAD')
+        if trunk == 'HEAD':
+            sys.exit(f'trunk worktree {TRUNK} is not on a branch')
         head = git('rev-parse', 'HEAD')
         started = time.time()
         budgets = [arg for name in ('size', 'compile') if getattr(args, f'{name}_budget') is not None
@@ -127,28 +130,36 @@ def merge(args):
             reference = work / 'reference-ferroscript'
             reference.write_bytes((TRUNK / 'target/test262/ferroscript').read_bytes())
             reference.chmod(0o755)
-            merged = subprocess.run(['git', 'merge', '--no-ff', '--no-edit', args.branch], cwd=TRUNK)
-            if merged.returncode:
-                subprocess.run(['git', 'merge', '--abort'], cwd=TRUNK)
-                record.update(result='conflict')
-            else:
-                try:
-                    statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
-                                                  args.allow_protected, args.accept_regression)
-                except Rejected as reason:
-                    git('reset', '--hard', head)
-                    record.update(result='rejected', reason=str(reason))
-                except BaseException:
-                    git('reset', '--hard', head)  # Never leave an ungated merge on the trunk.
-                    raise
+            # Gate the candidate on a detached HEAD: the trunk branch moves only
+            # after every gate passes, so branches rebased meanwhile never see it.
+            git('checkout', '--quiet', '--detach')
+            try:
+                merged = subprocess.run(['git', 'merge', '--no-ff', '--no-edit', '-m',
+                                         f"Merge branch '{args.branch}' into {trunk}", args.branch], cwd=TRUNK)
+                if merged.returncode:
+                    subprocess.run(['git', 'merge', '--abort'], cwd=TRUNK)
+                    record.update(result='conflict')
                 else:
-                    data = json.loads(STATUSES.read_text())
-                    data['statuses'].update(statuses)
-                    data['commit'] = git('rev-parse', 'HEAD')
-                    STATUSES.write_text(json.dumps(data) + '\n')
-                    record.update(result='merged', trunk_after=data['commit'], newly_passing=len(fixed),
-                                  newly_passing_examples=fixed[:10], performance=perf)
-                    subprocess.run([sys.executable, SCRIPTS / 'agents.py', 'golden', '--commit', data['commit']])
+                    try:
+                        statuses, fixed, perf = gates(head, args.path, work, args.skip_perf, budgets, reference,
+                                                      args.allow_protected, args.accept_regression)
+                    except Rejected as reason:
+                        record.update(result='rejected', reason=str(reason))
+                    else:
+                        candidate = git('rev-parse', 'HEAD')
+                        git('checkout', '--quiet', trunk)
+                        git('merge', '--ff-only', '--quiet', candidate)
+            finally:
+                if git('rev-parse', '--abbrev-ref', 'HEAD') != trunk:
+                    git('checkout', '--quiet', '--force', trunk)
+            if record.get('result') is None:
+                data = json.loads(STATUSES.read_text())
+                data['statuses'].update(statuses)
+                data['commit'] = git('rev-parse', 'HEAD')
+                STATUSES.write_text(json.dumps(data) + '\n')
+                record.update(result='merged', trunk_after=data['commit'], newly_passing=len(fixed),
+                              newly_passing_examples=fixed[:10], performance=perf)
+                subprocess.run([sys.executable, SCRIPTS / 'agents.py', 'golden', '--commit', data['commit']])
         record['seconds'] = round(time.time() - started)
         with LOG.open('a') as log:
             log.write(json.dumps(record) + '\n')

@@ -157,7 +157,7 @@ def listing(_args):
         worktree = Path(fields.get('worktree', ''))
         if worktree.parent == AGENT_ROOT / 'agents':
             branch = fields.get('branch', 'detached').removeprefix('refs/heads/')
-            ahead = git('rev-list', '--count', 'main..HEAD', cwd=worktree)
+            ahead = git('rev-list', '--count', 'test262/trunk..HEAD', cwd=worktree)
             print(f'{worktree.name:24} {branch:32} {fields["HEAD"][:12]} +{ahead}')
 
 
@@ -181,7 +181,7 @@ def main():
     verify = commands.add_parser('check', help=check.__doc__)
     verify.add_argument('name', nargs='?')
     verify.add_argument('--path', help='worktree to check instead of an agent name')
-    verify.add_argument('--base', default='main')
+    verify.add_argument('--base', default='test262/trunk')
     verify.set_defaults(run=check)
     commands.add_parser('list').set_defaults(run=listing)
     args = parser.parse_args()
