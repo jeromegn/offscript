@@ -3217,13 +3217,18 @@ impl WasmTranslator {
         let function_value = self
             .current_function()
             .add_local("$named-function-value", WasmType::Anyref);
+        // Const plus the function bit (VARIABLE_CONST | VARIABLE_FUNC): the
+        // self-name binding is immutable, and sloppy-mode writes to it are
+        // ignored by the runtime. The value stays within the compact i31
+        // binding metadata, so no metadata allocation is added.
+        const FUNCTION_NAME_VARIABLE_FLAGS: i32 = 0b0001_0001;
         let body = vec![
             W::local_get("$scope"),
             W::call("$new_scope"),
             W::local_set("$scope"),
             W::local_get("$scope"),
             W::i32_const(binding),
-            W::i32_const(VarType::Const.to_i32()),
+            W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$fs_predeclare_lexical"),
             ..creation,
             W::i32_const(name_data),
@@ -3234,7 +3239,7 @@ impl WasmTranslator {
             W::local_get("$scope"),
             W::i32_const(binding),
             W::local_get(&function_value),
-            W::i32_const(VarType::Const.to_i32()),
+            W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$declare_variable"),
         ];
         let mut result = vec![W::local_get("$scope"), W::local_set(&outer_scope)];

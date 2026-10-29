@@ -17362,6 +17362,12 @@ pub fn generate_module() -> WatModule {
                         throw!(JSException, create_reference_error(name));
                     }
                     if flags & VARIABLE_CONST != 0 {
+                        // A named function expression's own-name binding is
+                        // const and also carries VARIABLE_FUNC. Sloppy-mode
+                        // assignment to it is silently ignored.
+                        if flags & VARIABLE_FUNC != 0 && global_strict_mode == 0 {
+                            return;
+                        }
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
                     }
                     fs_scope_write(current_scope as Scope, slot, value);
