@@ -310,11 +310,15 @@
   };
 
   let includes = createIncludesMethod(true);
-  Object.defineProperty(Array.prototype, "includes", {
-    value: function(el /* , fromIndex = 0 */) {
+  if (typeof Array.prototype.includes !== "function") {
+    const includesMethod = { includes(el /* , fromIndex = 0 */) {
+      "use strict";
       return includes(this, el, arguments.length > 1 ? arguments[1] : undefined);
-    }
-  });
+    }}.includes;
+    Object.defineProperty(Array.prototype, "includes", {
+      writable: true, configurable: true, value: includesMethod
+    });
+  }
 
   let findLast = createIterationFromLastMethod(0);
   const findLastMethod = {

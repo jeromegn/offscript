@@ -313,12 +313,15 @@
   };
 
   let includes = createIncludesMethod(true);
-  Object.defineProperty(Array.prototype, "includes", {
-    writable: true, configurable: true,
-    value: function(el /* , fromIndex = 0 */) {
+  if (typeof Array.prototype.includes !== "function") {
+    const includesMethod = { includes(el /* , fromIndex = 0 */) {
+      "use strict";
       return includes(this, el, arguments.length > 1 ? arguments[1] : undefined);
-    }
-  });
+    }}.includes;
+    Object.defineProperty(Array.prototype, "includes", {
+      writable: true, configurable: true, value: includesMethod
+    });
+  }
 
   // Without ECMA-402, invoke each non-nullish element's toLocaleString with no
   // arguments; this runtime chooses comma as its implementation-defined list separator.

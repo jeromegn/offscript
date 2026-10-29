@@ -1097,6 +1097,10 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_lastIndexOf, null), data!("lastIndexOf"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("includes"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_includes, null), data!("includes"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("toString"),
                 create_property_function(global_scope as Scope, Array_toString, null));
 
@@ -2151,6 +2155,66 @@ pub fn generate_module() -> WatModule {
                 index -= 1 as i64;
             }
             return new_number(-1 as f64);
+        }
+
+        // Array.prototype.includes is generic and performs Get for every
+        // indexed position (unlike indexOf, holes compare as undefined). Keep
+        // dense ordinary arrays on their allocation-free element path; any
+        // array with auxiliary properties, a dirty indexed prototype, or a
+        // non-array receiver uses the observable generic Get path.
+        fn Array_includes(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = ToObject(this);
+            let length: i64 = 0 as i64;
+            if ref_test!(target, Array) { length = (target as Array).length as i64; }
+            else { length = (LengthOfArrayLike(target).value) as i64; }
+            if length == 0 as i64 { return new_boolean(0); }
+
+            let search: anyref = first_argument_or_null(arguments);
+            let mut from_index: f64 = 0 as f64;
+            if len!(arguments) > 1 { from_index = ToIntegerOrInfinity(arguments[1]).value; }
+            if from_index == f64::INFINITY || from_index >= (length as f64) {
+                return new_boolean(0);
+            }
+
+            let mut index: i64 = 0 as i64;
+            if from_index >= 0 as f64 {
+                index = from_index as i64;
+            } else {
+                let relative: f64 = (length as f64) + from_index;
+                if relative > 0 as f64 { index = relative as i64; }
+            }
+
+            while index < length {
+                let value: anyref;
+                let handled: i32 = 0;
+                if ref_test!(target, Array) {
+                    let array: Array = target as Array;
+                    if index < array.length as i64 && index < 2147483647 as i64 && ref_test!(array.properties, null) {
+                        let elements: AnyrefArray = array.array;
+                        let element: anyref = elements[index as i32];
+                        if !is_empty(element) {
+                            value = element;
+                            handled = 1;
+                        } else if fs_array_plain_hole_safe(array) {
+                            // Array holes read as undefined; null is the
+                            // runtime's undefined representation.
+                            value = null;
+                            handled = 1;
+                        }
+                    }
+                }
+                if !handled {
+                    let key: String = NumberToString(new_number(index as f64), 10);
+                    // Use the ordinary [[Get]] path for the original receiver:
+                    // it handles Proxy traps, typed-array integer-indexed
+                    // elements, and inherited accessors consistently.
+                    value = fs_reflect_get(target, key, target);
+                }
+                if fs_same_value_zero(value, search) != 0 { return new_boolean(1); }
+                index += 1 as i64;
+            }
+            return new_boolean(0);
         }
 
         fn Array_from(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
