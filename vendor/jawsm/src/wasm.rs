@@ -16673,6 +16673,13 @@ pub fn generate_module() -> WatModule {
             }
         }
 
+        // OrdinaryCallBindThis for a sloppy function body.
+        fn fs_sloppy_this(this: anyref) -> anyref {
+            if is_null_or_undefined(this) != 0 { return global_this; }
+            if is_object(this) != 0 { return this; }
+            return ToObject(this);
+        }
+
         // MakeConstructor for a class: the "prototype" property is not writable,
         // enumerable or configurable.
         fn fs_class_prototype_readonly(constructor: anyref) {

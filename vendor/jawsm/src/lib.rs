@@ -2906,6 +2906,20 @@ impl WasmTranslator {
             W::call("$new_scope"),
             W::local_set("$scope"),
         ]);
+        // OrdinaryCallBindThis: a sloppy function sees a nullish receiver as the
+        // global object and a primitive as its wrapper. Direct calls skip the
+        // runtime call path that does this, so do it here when `this` can be
+        // observed (a body that names it, including nested arrows).
+        if ordinary && !self.strict
+            && (boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::This)
+                || boa_ast::operations::contains(params, boa_ast::operations::ContainsSymbol::This))
+        {
+            self.current_function().add_instructions(vec![
+                W::local_get("$this"),
+                W::call("$fs_sloppy_this"),
+                W::local_set("$this"),
+            ]);
+        }
         // Capture new.target before evaluating parameter defaults. A lexical
         // arrow context stores the value separately from call/construct
         // metadata so calling an async arrow doesn't look like construction.
