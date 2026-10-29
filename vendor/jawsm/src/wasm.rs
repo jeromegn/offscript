@@ -16680,6 +16680,19 @@ pub fn generate_module() -> WatModule {
             return ToObject(this);
         }
 
+        // CreateDataPropertyOrThrow for an instance field: an own writable,
+        // enumerable, configurable data property on the receiver, so an
+        // inherited setter is not called. A proxy receiver keeps its traps.
+        fn fs_define_field(target: anyref, name: i32, value: anyref) {
+            if !ref_test!(fs_proxy_record(target), null) {
+                set_property_value(target, name, value);
+                return;
+            }
+            set_property(target, name, Property {
+                value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
         // CreateMethodProperty(prototype, "constructor", F): an own writable,
         // configurable, non-enumerable data property. It must not run a setter
         // inherited from the heritage's prototype, so define it directly.

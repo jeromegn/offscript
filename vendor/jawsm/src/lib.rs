@@ -5325,11 +5325,13 @@ impl WasmTranslator {
                     match class_field_definition.name() {
                         PropertyName::Literal(sym) => {
                             let offset = self.add_symbol(sym.to_owned());
+                            // CreateDataPropertyOrThrow: the field is defined on
+                            // the instance, so an inherited setter does not run.
                             let mut instructions = vec![
                                 W::local_get("$this"),
                                 W::i32_const(offset),
                                 ..assign,
-                                W::call("$set_property_value"),
+                                W::call("$fs_define_field"),
                             ];
 
                             additional_constructor_instructions.append(&mut instructions);
