@@ -304,6 +304,7 @@ fn unit_baseline(
             }
         }
     }
+    strip_runtime_bodies(&mut translator.module);
     Ok(translator)
 }
 
@@ -524,23 +525,43 @@ const READ_BODIES: &[&str] = &[
     "fs_bit_not",
 ];
 
-/// Give every frozen runtime function its own empty body, except those whose
-/// contracts the passes read, which get private copies.
-fn drop_runtime_bodies(module: &mut WatModule) {
-    for name in module
-        .all_functions()
-        .iter()
-        .map(|f| f.name.clone())
-        .collect::<Vec<_>>()
-    {
-        let function = module.get_function_mut(&name).unwrap();
-        let body = if READ_BODIES.contains(&name.as_str()) {
-            crate::call_arguments::detach(&function.body.borrow())
-        } else {
-            Vec::new()
-        };
-        function.set_body(body);
+/// A unit's view of the runtime holds only what the passes read: function
+/// signatures, and bodies for `READ_BODIES`. The baseline drops the rest once,
+/// so forking a unit copies no runtime code or locals.
+fn strip_runtime_bodies(module: &mut WatModule) {
+    for function in module.all_functions_mut() {
+        if !READ_BODIES.contains(&function.name.as_str()) {
+            function.set_body(Vec::new());
+            function.locals.clear();
+            function.locals_counters.clear();
+        }
     }
+}
+
+/// Give the unit private copies of the bodies its passes read, so no pass
+/// can rewrite the baseline's.
+fn detach_runtime_bodies(module: &mut WatModule) {
+    for name in READ_BODIES {
+        if let Some(function) = module.get_function_mut(name) {
+            let body = crate::call_arguments::detach(&function.body.borrow());
+            function.set_body(body);
+        }
+    }
+}
+
+/// The stripped runtime bodies are shared with the baseline; a pass that
+/// wrote into one would change later units' view of the runtime.
+fn check_runtime_bodies(module: &WatModule) -> Result<()> {
+    for function in module.all_functions() {
+        ensure!(
+            READ_BODIES.contains(&function.name.as_str())
+                || !module.is_frozen(&function.name)
+                || function.body.borrow().is_empty(),
+            "a unit pass rewrote runtime function {}",
+            function.name
+        );
+    }
+    Ok(())
 }
 
 fn compile_unit(
@@ -568,7 +589,7 @@ fn compile_unit(
     let mut translator = runtime.baseline.fork_unit(interner);
     translator.direct_eval = true;
     let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
-    drop_runtime_bodies(&mut translator.module);
+    detach_runtime_bodies(&mut translator.module);
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
         translator
@@ -597,7 +618,8 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
         W::ref_cast(scope_type),
         W::local_set("$scope"),
     ]);
-    let mut module = translator.module.clone();
+    // The translator's module is not read again; the passes take it.
+    let mut module = std::mem::take(&mut translator.module);
     HoistingTransformer::new(&mut module).transform();
     let native_async = module.get_function("fs_http_async_start").is_some();
     if options.optimize_bindings {
@@ -643,6 +665,7 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
         // The runtime already has these names; this only checks that.
         crate::lookups::small_index_names(&mut module)?;
     }
+    check_runtime_bodies(&module)?;
     Ok(module)
 }
 
@@ -1228,7 +1251,7 @@ fn compile_dynamic_unit(
     let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
     {
         let module = &mut translator.module;
-        drop_runtime_bodies(module);
+        detach_runtime_bodies(module);
         let start = request.data_start as usize;
         ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
         for (offset, bytes) in &request.names {
