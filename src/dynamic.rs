@@ -514,7 +514,15 @@ pub(crate) struct State {
     /// Entries in the relocated hash index, or zero while the program unit's
     /// own index is still in use.
     index_count: u32,
+    /// Entries of units already linked, by kind and source, so a program
+    /// that evaluates the same source again reuses its unit. A unit depends
+    /// only on names that stay canonical, so an entry never goes stale.
+    linked: std::collections::HashMap<(i32, String, String), wasmtime::Func>,
+    linked_order: std::collections::VecDeque<(i32, String, String)>,
 }
+
+/// Bound on reusable units per store; the oldest is forgotten first.
+const LINKED_UNITS: usize = 256;
 
 impl State {
     pub(crate) fn new(
@@ -529,6 +537,8 @@ impl State {
             arena: (0, 0),
             table_capacity: 0,
             index_count: 0,
+            linked: Default::default(),
+            linked_order: Default::default(),
         }
     }
 }
@@ -640,6 +650,7 @@ fn compile(
         let state = caller.data().dynamic.as_ref().context("dynamic state")?;
         (state.runtime, state.variant, state.options)
     };
+    let kind_and_flags = kind;
     let flags = kind >> 8;
     let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
     let memory = runtime
@@ -655,6 +666,10 @@ fn compile(
         // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
         return Err(Failure::Report(UNSUPPORTED));
     };
+    let key = (kind_and_flags, parameters.clone(), body.clone());
+    if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key) {
+        return Ok(*entry);
+    }
     let names = link_names(caller, runtime, memory)?;
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
@@ -723,10 +738,19 @@ fn compile(
         );
     }
     let instance = wasmtime::Instance::new(&mut *caller, &module, &imports).map_err(convert)?;
-    instance
+    let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
-        .map_err(Failure::Trap)
+        .map_err(Failure::Trap)?;
+    let state = caller.data_mut().dynamic.as_mut().unwrap();
+    if state.linked_order.len() >= LINKED_UNITS {
+        if let Some(oldest) = state.linked_order.pop_front() {
+            state.linked.remove(&oldest);
+        }
+    }
+    state.linked_order.push_back(key.clone());
+    state.linked.insert(key, entry);
+    Ok(entry)
 }
 
 /// Make sure the arena has `bytes` free, growing memory for a new region.

@@ -243,12 +243,20 @@ are byte-identical to before.
   have been interned that way is refused (TypeError, "not supported") rather
   than compiled wrong.
 - **Compilation.** A process-wide compiler thread with the compiler's stack
-  keeps its runtime between requests. With a warm cache, one `new Function`
-  costs about 8.5 ms (100 distinct ones took 0.92 s in one run, against
-  0.06 s for one): Ferro compilation of a small unit, Wasmtime compilation and
-  instantiation. Compiled units are not cached yet; a bounded cache must key
-  on the link state (data placement, table length and canonical names) as
-  well as the source.
+  keeps its runtime between requests. With a warm runtime cache, a unit for
+  new source costs about 8 ms (Ferro compilation of a small unit, Wasmtime
+  compilation and instantiation) and retains about 50 KiB in its store
+  (instance, code and data): 1,000 distinct `new Function` calls plus 1,000
+  evaluations of distinct sources took 15.4 s and peaked at 163 MiB RSS.
+  Wasmtime frees instances only with their store.
+- **Reuse.** A unit depends only on names that stay canonical once linked,
+  so a store keeps the entries of its last 256 units by kind, flags and
+  source, and evaluating the same source again runs the same instance: it
+  links its tables once, and saves and restores its completion and caller
+  context around each run, so a recursive evaluation of the same source is
+  safe. With the same 1,000 evaluations of one source, the run above took
+  10.3 s and peaked at 114 MiB. Nothing is cached across stores: a unit's
+  code embeds its store's name offsets and table positions.
 
 Indirect eval (`(0, eval)(src)`, `globalThis.eval(src)`, an alias) is the
 global `eval`, a native that returns a non-string argument unchanged and

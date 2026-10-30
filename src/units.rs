@@ -1268,10 +1268,28 @@ fn compile_dynamic_unit(
         .map(|name| (name.clone(), request.table_length))
         .collect();
     let link = table_link(&module, &bases)?;
-    // Code a running program compiles keeps the caller's strictness state.
+    // The host may run one instance again for the same source, so link only
+    // once, and keep a running evaluation's context if the same instance is
+    // entered recursively.
+    module.globals.insert(
+        "$fs_unit_linked".into(),
+        Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
+    );
     let mut entry = WatFunction::new("fs_dynamic_run");
     entry.add_result(T::Anyref);
     entry.add_local_exact("$strict", T::I32);
+    entry.add_local_exact("$result", T::Anyref);
+    let mut saved = vec![COMPLETION];
+    if direct {
+        saved.extend(EVAL_ENVIRONMENT);
+    }
+    let mut save = String::new();
+    let mut restore = String::new();
+    for (index, name) in saved.iter().enumerate() {
+        entry.add_local_exact(format!("$saved{index}"), T::Anyref);
+        let _ = write!(save, " global.get {name} local.set $saved{index}");
+        let _ = write!(restore, " local.get $saved{index} global.set {name}");
+    }
     // A nested direct eval reuses the runtime's context globals: copy them.
     let context = if direct {
         "global.get $fs_direct_eval_scope global.set $fs_eval_scope
@@ -1281,12 +1299,32 @@ fn compile_dynamic_unit(
         ""
     };
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "{link}
+        "global.get $fs_unit_linked i32.eqz
+         if {link} i32.const 1 global.set $fs_unit_linked end
+         {save}
          {context}
-         global.get $global_strict_mode local.set $strict
-         call $init
-         local.get $strict global.set $global_strict_mode
-         global.get {COMPLETION}"
+         ref.null any global.set {COMPLETION}
+         global.get $global_strict_mode local.set $strict"
+    ))));
+    // Code a running program compiles keeps the caller's strictness state.
+    entry.add_instruction(W::r#try(
+        vec![W::call("$init")],
+        vec![(
+            "$JSException".into(),
+            vec![
+                W::local_set("$result"),
+                W::Identifier(crate::allocator::flat_body(&restore)),
+                W::local_get("$result"),
+                W::throw("$JSException"),
+            ],
+        )],
+        None,
+    ));
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $strict global.set $global_strict_mode
+         global.get {COMPLETION} local.set $result
+         {restore}
+         local.get $result"
     ))));
     module.add_function(entry);
     let wat = print_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
