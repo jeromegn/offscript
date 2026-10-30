@@ -37,6 +37,12 @@ Object.defineProperty(globalThis, "$262", {
         sleep: function(ms) { agent(3, ms); },
         monotonicNow: function() { return agent(4); }
       };
+      // atomicsHelper.js uses a global setTimeout when there is one; calls
+      // of the name reach the executor's timers.
+      defineProperty(global, "setTimeout", {
+        value: function setTimeout(callback, delay) { setTimeout(callback, delay); },
+        writable: true, configurable: true, enumerable: false
+      });
     }
     if (evalScript !== undefined) {
       api.evalScript = function(source) { return evalScript(realmFunction, source); };

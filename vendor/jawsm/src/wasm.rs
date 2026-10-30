@@ -11725,7 +11725,15 @@ pub fn generate_module() -> WatModule {
                 if fs_jobs_count == 0 && !ref_test!(fs_finalization_poll, null) {
                     call_function(fs_finalization_poll, null, create_arguments_0(), null);
                 }
-                if fs_jobs_count == 0 { break; }
+                if fs_jobs_count == 0 {
+                    // Atomics.waitAsync promises settle when the host says so.
+                    while fs_jobs_count == 0 && fs_atomics_waiters != 0 {
+                        if !fs_atomics_poll() { break; }
+                        // A new task: the budget bounds what one event runs.
+                        turns = 0;
+                    }
+                    if fs_jobs_count == 0 { break; }
+                }
                 turns += 1;
                 if budget > 0 && turns > budget {
                     throw!(JSException, create_error(data!("Error"), create_string_from_array("Microtask budget exceeded")));
@@ -27651,6 +27659,9 @@ pub fn generate_module() -> WatModule {
 
         fn set_timeout(func: anyref, duration_arg: anyref) -> Number {
             let duration: i64;
+            // A host with shared memory support keeps timers with waitAsync
+            // waiters (docs/atomics.md); the WASI pollables need a host loop.
+            if ref_test!(func, Function) && fs_shared_host_ready() { return fs_atomics_timer(func, duration_arg); }
             if ref_test!(func, Function) {
                 if ref_test!(duration_arg, Number) {
                     // Convert ms to ns
@@ -28690,6 +28701,7 @@ pub fn generate_module() -> WatModule {
         // `code` is operation * 4 + width (src/shared_memory.rs).
         fn fs_shared_op(code: i32, address: i32, a: i64, b: i64) -> i64 { return 0 as i64; }
         fn fs_shared_copy(direction: i32, bytes: ArrayBufferBytes, offset: i32, address: i32, length: i32) { return; }
+        fn fs_shared_host_ready() -> i32 { return 0; }
 
         fn fs_arraybuffer_record_slow(value: anyref) -> ArrayBufferRecord {
             if ref_test!(value, Object) {
@@ -29337,6 +29349,75 @@ pub fn generate_module() -> WatModule {
             if count < 2147483647.0 { limit = count as i64; }
             return new_number(fs_shared_host_call(4, null, fs_shared_address(view, index) as i64, limit, 0 as f64) as f64);
         }
+
+        // Atomics.waitAsync: pending promises by the id the host knows them by.
+        static mut fs_atomics_promises: Nullable<AnyrefArray> = null;
+        static mut fs_atomics_waiters: i32 = 0;
+        fn fs_atomics_reserve() -> i32 {
+            if ref_test!(fs_atomics_promises, null) { fs_atomics_promises = [null; 8]; }
+            let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
+            let i: i32 = 0;
+            while i < len!(promises) {
+                if ref_test!(promises[i], null) { return i; }
+                i += 1;
+            }
+            let grown: AnyrefArray = [null; i * 2];
+            array_copy(AnyrefArray, AnyrefArray, grown, 0, promises, 0, i);
+            fs_atomics_promises = grown;
+            return i;
+        }
+        fn Atomics_waitAsync(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let target: anyref = first_argument_or_null(arguments);
+            let address: i32 = fs_atomics_wait_address(target, second_argument_or_null(arguments), get_arguments_element(arguments, 2));
+            let expected: i64 = fs_atomics_expected;
+            let timeout: f64 = fs_atomics_timeout(get_arguments_element(arguments, 3));
+            let wide: i32 = ((target as Object).value as Uint8ArrayRecord).length_tracking & 768 != 0;
+            let slot: i32 = fs_atomics_reserve();
+            let code: i64 = fs_shared_host_call(5 + wide, null, (address as i64) | ((slot as i64) << (32 as i64)), expected, timeout);
+            let result: Object = create_object();
+            if code == (1 as i64) || code == (2 as i64) {
+                fs_define_literal_named(result, data!("async"), new_boolean(0));
+                fs_define_literal_named(result, data!("value"), fs_atomics_wait_result(code));
+                return result;
+            }
+            let promise: Object = fs_promise_new();
+            let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
+            promises[slot] = promise;
+            fs_atomics_waiters += 1;
+            fs_define_literal_named(result, data!("async"), new_boolean(1));
+            fs_define_literal_named(result, data!("value"), promise);
+            return result;
+        }
+        // setTimeout(callback, ms) as a host timer: the callback runs as a
+        // task once the queue is empty and its time has come.
+        fn fs_atomics_timer(callback: anyref, duration: anyref) -> Number {
+            let ms: f64 = 0 as f64;
+            if ref_test!(duration, Number) { ms = (duration as Number).value; }
+            if !(ms > 0.0) { ms = 0 as f64; }
+            let slot: i32 = fs_atomics_reserve();
+            fs_shared_host_call(8, null, slot as i64, 0 as i64, ms);
+            let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
+            promises[slot] = callback;
+            fs_atomics_waiters += 1;
+            return new_number(slot as f64);
+        }
+        // Settle the next waitAsync promise the host reports, waiting for one
+        // when this agent can block and another agent or a timeout can still
+        // wake it; 0 when none can settle now.
+        fn fs_atomics_poll() -> i32 {
+            let code: i64 = fs_shared_host_call(7, null, 0 as i64, 0 as i64, 0 as f64);
+            if code < (0 as i64) { return 0; }
+            let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
+            let slot: i32 = (code >> (2 as i64)) as i32;
+            let promise: anyref = promises[slot];
+            promises[slot] = null;
+            fs_atomics_waiters -= 1;
+            // A timer's callback reports its exception, as HTML does.
+            if ref_test!(promise, Function) { fs_microtask_run(promise); return 1; }
+            fs_promise_resolve(promise as Object, fs_atomics_wait_result(code & (3 as i64)));
+            return 1;
+        }
         fn fs_atomics_method(target: Object, name: i32, function: Function, length: i32) {
             set_property(target, name, Property { value: fs_named_builtin(function, name, length), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
         }
@@ -29354,6 +29435,7 @@ pub fn generate_module() -> WatModule {
             fs_atomics_method(atomics, data!("store"), new_function(global_scope as Scope, Atomics_store, null), 3);
             fs_atomics_method(atomics, data!("sub"), new_function(global_scope as Scope, Atomics_sub, null), 3);
             fs_atomics_method(atomics, data!("wait"), new_function(global_scope as Scope, Atomics_wait, null), 4);
+            fs_atomics_method(atomics, data!("waitAsync"), new_function(global_scope as Scope, Atomics_waitAsync, null), 4);
             fs_atomics_method(atomics, data!("xor"), new_function(global_scope as Scope, Atomics_xor, null), 3);
             set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("Atomics"), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("Atomics"), atomics, VARIABLE_VAR);

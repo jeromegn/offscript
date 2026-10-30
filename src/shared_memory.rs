@@ -46,6 +46,18 @@ pub(crate) const HOST_WAIT32: i32 = 2;
 pub(crate) const HOST_WAIT64: i32 = 3;
 /// `notify(address, count)`: the number of waiters woken.
 pub(crate) const HOST_NOTIFY: i32 = 4;
+/// `waitAsync(address | id << 32, expected, timeout_ms)` on a 32- or 64-bit
+/// cell: 1 "not-equal", 2 "timed-out" at once, or 0 for a pending waiter
+/// whose promise the runtime keeps under `id`.
+pub(crate) const HOST_WAIT_ASYNC32: i32 = 5;
+pub(crate) const HOST_WAIT_ASYNC64: i32 = 6;
+/// The next settled waitAsync of this store as `id * 4 + result` (0 "ok", 2
+/// "timed-out"), waiting for one when it can still come; -1 otherwise.
+pub(crate) const HOST_POLL: i32 = 7;
+/// `timer(id, _, ms)`: a pending entry with no cell, "timed-out" after `ms`.
+pub(crate) const HOST_TIMER: i32 = 8;
+/// The address of a timer's entry: never a cell.
+const NO_CELL: u32 = u32::MAX;
 
 /// The agents of one program, and the shared memory their blocks live in.
 pub(crate) struct Cluster {
@@ -56,12 +68,30 @@ pub(crate) struct Cluster {
     waiters: Mutex<HashMap<u32, VecDeque<Arc<Waiter>>>>,
     /// Set when the program that owns the cluster ends: blocked agents stop.
     closed: AtomicBool,
+    /// Stores attached to the memory: another one may settle a waitAsync.
+    stores: std::sync::atomic::AtomicUsize,
 }
 
-/// A blocked agent in a WaiterList.
+/// A blocked agent, or a pending waitAsync, in a WaiterList.
 struct Waiter {
     notified: AtomicBool,
     wake: Condvar,
+    /// An async waiter's store queue and promise id.
+    promise: Option<(Arc<Settled>, u32)>,
+}
+
+/// waitAsync promises of one store that other agents settled ("ok").
+#[derive(Default)]
+pub(crate) struct Settled {
+    ids: Mutex<VecDeque<u32>>,
+    signal: Condvar,
+}
+
+/// A store's pending waitAsync waiter.
+struct Pending {
+    address: u32,
+    deadline: Option<Instant>,
+    waiter: Arc<Waiter>,
 }
 
 #[derive(Default)]
@@ -118,6 +148,7 @@ impl Cluster {
             }),
             waiters: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
+            stores: std::sync::atomic::AtomicUsize::new(0),
         }))
     }
 
@@ -175,27 +206,29 @@ impl Cluster {
 
     /// DoWait's critical section and suspension for a blocking agent:
     /// `address` is validated, aligned and inside a live block.
+    /// The cell, read inside the critical section, equals `expected`.
+    fn holds(&self, address: u32, expected: i64, wide: bool) -> bool {
+        unsafe {
+            if wide {
+                (*(self.pointer(address) as *const AtomicI64)).load(SeqCst) == expected
+            } else {
+                (*(self.pointer(address) as *const AtomicI32)).load(SeqCst) == expected as i32
+            }
+        }
+    }
+
     fn wait(&self, address: u32, expected: i64, wide: bool, timeout: f64) -> Result<i64> {
         let mut lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        let current = unsafe {
-            if wide {
-                (*(self.pointer(address) as *const AtomicI64)).load(SeqCst)
-            } else {
-                (*(self.pointer(address) as *const AtomicI32)).load(SeqCst) as i64
-            }
-        };
-        let expected = if wide { expected } else { expected as i32 as i64 };
-        if current != expected {
+        if !self.holds(address, expected, wide) {
             return Ok(1);
         }
         let waiter = Arc::new(Waiter {
             notified: AtomicBool::new(false),
             wake: Condvar::new(),
+            promise: None,
         });
         lists.entry(address).or_default().push_back(waiter.clone());
-        let deadline = (timeout.is_finite())
-            .then(|| Instant::now().checked_add(Duration::from_secs_f64(timeout / 1000.0)))
-            .flatten();
+        let deadline = deadline(timeout);
         loop {
             if waiter.notified.load(SeqCst) {
                 return Ok(0);
@@ -229,7 +262,13 @@ impl Cluster {
         while woken < count {
             let Some(waiter) = list.pop_front() else { break };
             waiter.notified.store(true, SeqCst);
-            waiter.wake.notify_one();
+            match &waiter.promise {
+                Some((settled, id)) => {
+                    settled.ids.lock().unwrap_or_else(|e| e.into_inner()).push_back(*id);
+                    settled.signal.notify_all();
+                }
+                None => waiter.wake.notify_one(),
+            }
             woken += 1;
         }
         if list.is_empty() {
@@ -244,7 +283,26 @@ impl Cluster {
         let lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
         for waiter in lists.values().flatten() {
             waiter.wake.notify_all();
+            if let Some((settled, _)) = &waiter.promise {
+                let _guard = settled.ids.lock().unwrap_or_else(|e| e.into_inner());
+                settled.signal.notify_all();
+            }
         }
+    }
+
+    /// Remove `waiter` from its list unless a notify did; whether it did.
+    fn withdraw(&self, address: u32, waiter: &Arc<Waiter>) -> bool {
+        let mut lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if waiter.notified.load(SeqCst) {
+            return false;
+        }
+        if let Some(list) = lists.get_mut(&address) {
+            list.retain(|other| !Arc::ptr_eq(other, waiter));
+            if list.is_empty() {
+                lists.remove(&address);
+            }
+        }
+        true
     }
 
     /// The current byte length word of the block at `start`.
@@ -290,6 +348,13 @@ impl Cluster {
     }
 }
 
+fn deadline(timeout: f64) -> Option<Instant> {
+    timeout
+        .is_finite()
+        .then(|| Instant::now().checked_add(Duration::from_secs_f64(timeout / 1000.0)))
+        .flatten()
+}
+
 /// Per-store shared-memory state, in `Host`.
 pub(crate) struct State {
     pub cluster: Option<Arc<Cluster>>,
@@ -298,6 +363,9 @@ pub(crate) struct State {
     memory_global: Option<Global>,
     copy_global: Option<Global>,
     attached: bool,
+    /// Pending waitAsync waiters by promise id, and those settled ("ok").
+    pending: HashMap<u32, Pending>,
+    settled: Arc<Settled>,
 }
 
 impl Default for State {
@@ -308,6 +376,89 @@ impl Default for State {
             memory_global: None,
             copy_global: None,
             attached: false,
+            pending: HashMap::new(),
+            settled: Arc::default(),
+        }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        if let (true, Some(cluster)) = (self.attached, &self.cluster) {
+            cluster.stores.fetch_sub(1, SeqCst);
+        }
+        // Waiters of this store must not outlive it in the lists.
+        if let Some(cluster) = &self.cluster {
+            for pending in self.pending.values().filter(|pending| pending.address != NO_CELL) {
+                cluster.withdraw(pending.address, &pending.waiter);
+            }
+        }
+    }
+}
+
+impl State {
+    /// DoWait in async mode, after validation.
+    fn wait_async(&mut self, address: u32, id: u32, expected: i64, wide: bool, timeout: f64) -> Result<i64> {
+        let cluster = self.cluster.clone().context("no shared memory")?;
+        let mut lists = cluster.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        if !cluster.holds(address, expected, wide) {
+            return Ok(1);
+        }
+        if timeout == 0.0 {
+            return Ok(2);
+        }
+        let waiter = Arc::new(Waiter {
+            notified: AtomicBool::new(false),
+            wake: Condvar::new(),
+            promise: Some((self.settled.clone(), id)),
+        });
+        lists.entry(address).or_default().push_back(waiter.clone());
+        drop(lists);
+        self.pending.insert(id, Pending { address, deadline: deadline(timeout), waiter });
+        Ok(0)
+    }
+
+    /// HOST_POLL: the next settled waitAsync, waiting while one can come.
+    fn poll(&mut self) -> Result<i64> {
+        let cluster = self.cluster.clone();
+        loop {
+            if let Some(id) = self.settled.ids.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+                self.pending.remove(&id);
+                return Ok(id as i64 * 4);
+            }
+            let now = Instant::now();
+            let expired = self
+                .pending
+                .iter()
+                .filter(|(_, pending)| pending.deadline.is_some_and(|deadline| deadline <= now))
+                .min_by_key(|(_, pending)| pending.deadline)
+                .map(|(id, _)| *id);
+            if let Some(id) = expired {
+                let pending = self.pending.remove(&id).context("pending waiter")?;
+                let withdrawn = match &cluster {
+                    Some(cluster) if pending.address != NO_CELL => cluster.withdraw(pending.address, &pending.waiter),
+                    _ => true,
+                };
+                if withdrawn {
+                    return Ok(id as i64 * 4 + 2);
+                }
+                // A notify took it first; its id is queued.
+                self.pending.insert(id, pending);
+                continue;
+            }
+            let earliest = self.pending.values().filter_map(|pending| pending.deadline).min();
+            let others = cluster.as_ref().is_some_and(|cluster| cluster.stores.load(SeqCst) > 1);
+            let closed = cluster.as_ref().is_some_and(|cluster| cluster.closed.load(SeqCst));
+            if self.pending.is_empty() || !self.can_block || closed || (earliest.is_none() && !others) {
+                return Ok(-1);
+            }
+            let ids = self.settled.ids.lock().unwrap_or_else(|e| e.into_inner());
+            if ids.is_empty() {
+                match earliest {
+                    Some(deadline) => drop(self.settled.signal.wait_timeout(ids, deadline.saturating_duration_since(now))),
+                    None => drop(self.settled.signal.wait(ids)),
+                }
+            }
         }
     }
 }
@@ -444,6 +595,7 @@ fn attach(caller: &mut Caller<'_, Host>, cluster: &Arc<Cluster>) -> Result<()> {
     let copies = state.copy_global.context("runtime lacks the shared memory globals")?;
     native(memory.set(&mut *caller, Val::FuncRef(Some(op))))?;
     native(copies.set(&mut *caller, Val::FuncRef(Some(copy))))?;
+    cluster.stores.fetch_add(1, SeqCst);
     caller.data_mut().shared.attached = true;
     Ok(())
 }
@@ -504,6 +656,16 @@ fn host(mut caller: Caller<'_, Host>, op: i32, handle: Option<Rooted<AnyRef>>, a
         HOST_NOTIFY => {
             let cluster = caller.data().shared.cluster.clone().context("no shared memory")?;
             Ok(cluster.notify(a as u32, b))
+        }
+        HOST_WAIT_ASYNC32 | HOST_WAIT_ASYNC64 => {
+            caller.data_mut().shared.wait_async(a as u32, (a >> 32) as u32, b, op == HOST_WAIT_ASYNC64, c)
+        }
+        HOST_POLL => caller.data_mut().shared.poll(),
+        HOST_TIMER => {
+            let waiter = Arc::new(Waiter { notified: AtomicBool::new(false), wake: Condvar::new(), promise: None });
+            let deadline = Instant::now().checked_add(Duration::from_secs_f64(c.clamp(0.0, 1e12) / 1000.0));
+            caller.data_mut().shared.pending.insert(a as u32, Pending { address: NO_CELL, deadline, waiter });
+            Ok(0)
         }
         _ => anyhow::bail!("unknown shared memory operation {op}"),
     })())
@@ -619,6 +781,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              global.get $fs_shared_host ref.cast (ref $fs_shared_host_type) call_ref $fs_shared_host_type"
         ),
     )?;
+    replace(module, "fs_shared_host_ready", &[], Some(T::I32), "global.get $fs_shared_host ref.is_null i32.eqz")?;
     // A shared buffer exists only after the host attached the accessor, so
     // these cannot find the globals null.
     replace(
