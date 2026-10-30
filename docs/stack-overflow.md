@@ -77,11 +77,96 @@ default limit  <=  max_wasm_stack / RECOMMENDED_STACK_PER_CALL   (2 MiB / 2 KiB 
 ```
 
 An embedder that builds its own `Config` with Wasmtime's default stack should
-call `set_max_call_depth` with about 250, or raise `max_wasm_stack` to match. The
-2 MiB must also fit in the native stack of the thread running the guest. The
-CLI (main thread), the HTTP guests and the Test262 executors have 8-16 MiB; a
-Rust test thread has 2 MiB, which suffices because the guard stops recursion
-at about 1.2 MiB of it.
+call `set_max_call_depth` with about 250, or raise `max_wasm_stack` to match.
+
+## The native stack under the Wasm stack
+
+Wasmtime does not look at the native stack. It runs Wasm on the calling
+thread's stack and traps when the stack pointer is `max_wasm_stack` below where
+the guest was entered. A thread whose native stack is smaller than that does
+not trap on deep recursion: it runs off its own stack and takes the process
+down with SIGSEGV, with no RangeError and no catchable error of any kind.
+
+**Requirement.** Every thread that runs guest code (anything that calls into a
+Wasm export: `run`, a microtask or timer export, an HTTP dispatch export) must
+have a native stack of at least `max_wasm_stack` plus 2 MiB, which is room for
+the host frames below the entry (the Wasmtime trampoline, the calling Rust
+code, imports in the middle of a deep guest stack) and for compiling on the
+same thread. With `runtime_config()` that is 4 MiB; the crate gives its own
+threads `GUEST_THREAD_STACK_BYTES`, 16 MiB, which matches the compiler threads
+that already had it (the parser and the lowering recurse on the source). Rust's
+default for a spawned thread is 2 MiB, Tokio's is 2 MiB, the main thread has
+whatever `ulimit -s` says (8 MiB by default, but containers and `ulimit -s`
+change it) and a libtest thread has 2 MiB.
+
+Measured on a runaway `(function r() { r(); })()` with the guard off
+(`--max-call-depth 0`) under `ulimit -s 1024` (a 1 MiB main thread): before
+`main` ran the CLI on its own thread the process aborted with "thread 'main'
+has overflowed its stack" (exit 134); now the same run ends as Wasmtime's
+"call stack exhausted" trap (exit 1). With the guard on, either one stops with
+the RangeError first.
+
+The crate exports what it uses itself:
+
+- `guest_thread_builder()`: a `std::thread::Builder` with
+  `GUEST_THREAD_STACK_BYTES`, for a thread that compiles or runs guest code;
+- `with_guest_stack(f)`: runs `f` on such a thread and returns its result (a
+  panic is resumed), for an entry point on a thread you do not spawn, such as
+  `main`.
+
+A compile-time assertion keeps `GUEST_THREAD_STACK_BYTES` at least
+`WASM_STACK_BYTES` plus 2 MiB. If you raise `max_wasm_stack`, raise your thread
+stacks with it.
+
+### Where guest code runs in this repository
+
+| Thread | Stack | |
+| --- | --- | --- |
+| CLI main thread: `run`, `repl`, `compare`, `test262 run` and `test262 batch` (the Test262 workers are processes, each running this), benchmark and stateful runs | `with_guest_stack` in `src/main.rs`: 16 MiB | was the process's `ulimit -s` |
+| `js`, `profile`, `navier`, `wasm-bench` binaries | `with_guest_stack` in their `main` | same |
+| HTTP guest threads, `ferroscript-http-N` (`src/http/server.rs`) | `guest_thread_builder()`: 16 MiB | **was 2 MiB**: a runaway handler could take the server down |
+| Tokio workers and blocking pool of `serve` and `ferroscript-http`, which compile modules and start the guest threads | `thread_stack_size`: 16 MiB | was 2 MiB |
+| Test262 agent threads (`src/test262_agents.rs`) | `guest_thread_builder()`: 16 MiB | already 16 MiB |
+| Compiler threads (`lib.rs`, `backend.rs`, `units.rs`, `dynamic.rs`, `repl.rs`, `modules.rs`, `module_bundle.rs`, `http/guest.rs`, ...) | 16 MiB, literal | they compile; they do not run guest code |
+| `tests/js_regressions.rs` worker threads, which run every script in `tests/js` | `guest_thread_builder()`: 16 MiB | was 2 MiB |
+| `src/shared_memory.rs` test threads | `guest_thread_builder()` | was 2 MiB; they run a few instructions |
+| Library and integration tests on libtest threads (2 MiB) | not changed | see below |
+
+Rust's test threads cannot be given a stack from inside the test binary. The
+many tests that run a small program there stay within it because the guard
+stops recursion after at most about 1.2 MiB of guest stack; a test that
+recurses deliberately must run on a thread it spawns, as the tests in
+`src/host.rs` do. Running the test binaries with `RUST_MIN_STACK=8388608` gives
+every libtest thread 8 MiB; `scripts/agent-cargo.sh` (protected) is the place
+to export it.
+
+The tests in `src/host.rs` (`cargo test --lib call_depth`) run the guard on a
+thread with exactly the minimum, `WASM_STACK_BYTES` plus 2 MiB: the paths with
+the most stack per call (getters, `toString`, Proxy traps, sort comparators,
+JSON) must throw RangeErrors at the default limit, and with the guard removed
+(`max_call_depth` 0) the same recursion must end as Wasmtime's "call stack
+exhausted" trap, not as a native stack overflow. A third checks that
+`with_guest_stack` from a 256 KiB thread works.
+
+### For the host contract
+
+Text for `docs/host-contract.md` (a row in "Engine configuration" and a short
+section after it):
+
+> | `max_wasm_stack` | The runtime throws a RangeError after `ferroscript.max_call_depth` nested calls (default 1,000), which costs up to about 1.2 KiB of Wasm stack each. `runtime_config()` sets 2 MiB; with Wasmtime's default 512 KiB, set the depth to about 250. |
+>
+> **Stack and recursion.** Wasmtime runs the guest on the calling thread and
+> limits Wasm to `max_wasm_stack` bytes below the stack pointer where the
+> guest was entered; it does not know the thread's native stack. Every thread
+> that calls into the guest must have a native stack of at least
+> `max_wasm_stack` plus 2 MiB (4 MiB with `runtime_config()`). On a smaller
+> stack, recursion that passes the depth limit (or runs with the limit off)
+> overflows the native stack and kills the process instead of trapping. The
+> usual offenders are Rust's spawned threads and Tokio's workers (2 MiB each)
+> and a main thread under a small `ulimit -s`. In a browser build the same
+> holds for whatever thread, worker or fiber runs the module. The depth limit
+> is set before the program runs with the `ferroscript.max_call_depth` export
+> (`0` removes it, leaving only the trap that kills the instance).
 
 ## Cost
 

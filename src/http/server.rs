@@ -1406,7 +1406,9 @@ pub async fn start(config: ServerConfig) -> Result<Server> {
         let handle = tokio::runtime::Handle::current();
         let (ready_tx, ready_rx) = oneshot::channel();
         let startup_workers = hub.workers.clone();
-        let thread = std::thread::Builder::new()
+        // The guest runs on this thread: it needs the stack Wasmtime's limit
+        // assumes, not Rust's 2 MiB default (docs/stack-overflow.md).
+        let thread = crate::host::guest_thread_builder()
             .name(format!("ferroscript-http-{index}"))
             .spawn(move || {
                 let _runtime = handle.enter();

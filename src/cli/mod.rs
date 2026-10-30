@@ -757,6 +757,9 @@ fn serve(options: Options) -> Result<()> {
     };
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        // Workers and the blocking pool compile modules and start guest
+        // threads; Tokio's default is 2 MiB (docs/stack-overflow.md).
+        .thread_stack_size(ferroscript::GUEST_THREAD_STACK_BYTES)
         .enable_all()
         .build()?
         .block_on(async {

@@ -3,6 +3,13 @@ use anyhow::{Context, Result, ensure};
 use std::{fs, path::PathBuf};
 
 fn main() -> Result<()> {
+    // The guest runs on the thread that calls into it; the main thread's stack
+    // is the process limit, so use one with the stack Wasmtime's limit assumes
+    // (docs/stack-overflow.md).
+    ferroscript::with_guest_stack(run)
+}
+
+fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let mut input = PathBuf::from(args.next().context(
         "usage: js [--no-bindings] [--no-numbers] [--no-additions] [--no-lookups] [--no-forwarding] [--no-constants] [--no-empty-args] [--no-strings] [--no-call-table] [--compile-only] input.js [artifact-directory]",

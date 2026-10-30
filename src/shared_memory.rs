@@ -953,11 +953,11 @@ mod tests {
         let spawn = |memory: SharedMemory, body: fn(&mut Store<()>, &Instance) -> i64| {
             let engine = engine.clone();
             let module = module.clone();
-            std::thread::spawn(move || {
+            crate::host::guest_thread_builder().spawn(move || {
                 let mut store = Store::new(&engine, ());
                 let instance = Instance::new(&mut store, &module, &[memory.into()]).unwrap();
                 body(&mut store, &instance)
-            })
+            }).unwrap()
         };
         let waiter = spawn(memory.clone(), |store, instance| {
             let wait = instance.get_typed_func::<(i32, i32, i64), i32>(&mut *store, "wait").unwrap();
