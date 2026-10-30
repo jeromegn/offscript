@@ -9,7 +9,7 @@ use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use serde::{Deserialize, Serialize};
-use tarnik_ast::{Global, WasmType as T, WatInstruction as W};
+use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 
 #[derive(Deserialize)]
 pub struct Request {
@@ -526,6 +526,123 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
     })
 }
 
+/// `Function.builtin` flags of the [[IsHTMLDDA]] object: bit 29 (set only
+/// together with the length bit on ordinary functions, so unique here) | 8 (no
+/// lazy `prototype`) | 2 (nonconstructible) | 1 (built-in receiver handling).
+const HTML_DDA_BUILTIN: i32 = (1 << 29) | 8 | 2 | 1;
+
+/// Annex B.3.6 asks hosts for an object with an [[IsHTMLDDA]] internal slot;
+/// Test262 reaches it as `$262.IsHTMLDDA`. It is a nonconstructible built-in
+/// function marked by its exact `builtin` flags. The three operations that
+/// treat such an object specially (typeof, ToBoolean and loose equality) get a
+/// check prepended in this test instrumentation only, so the shipping runtime
+/// and every ordinary program keep their code and cost unchanged.
+///
+/// The object is bound to the const global `__fs_test262_html_dda`, which the
+/// bootstrap reads and exposes; ordinary programs have no way to make or name
+/// such an object.
+fn install_html_dda(module: &mut tarnik_ast::WatModule) -> Result<()> {
+    use tarnik_ast::Nullable;
+    let utf16 = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    // Called with no arguments or with "" it returns null; any other call
+    // returns undefined, which the specification leaves to the host.
+    crate::ecmascript::raw(
+        module,
+        "fs_test_html_dda_call",
+        &[
+            ("$scope", T::Ref("$Scope".into(), Nullable::False)),
+            ("$this", T::Anyref),
+            ("$arguments", T::Ref("$JSArgs".into(), Nullable::False)),
+            ("$meta", T::Anyref),
+        ],
+        Some(T::Anyref),
+        &[("$first", T::Anyref)],
+        "local.get $arguments array.len i32.eqz if i32.const 2 ref.i31 return end \
+         local.get $arguments i32.const 0 array.get $JSArgs local.set $first \
+         local.get $first ref.test (ref $StaticString) if \
+           local.get $first ref.cast (ref $StaticString) struct.get $StaticString $length i32.eqz \
+           if i32.const 2 ref.i31 return end end \
+         local.get $first ref.test (ref $String) if \
+           local.get $first ref.cast (ref $String) struct.get $String $length i32.eqz \
+           if i32.const 2 ref.i31 return end end \
+         ref.null any",
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_test_is_html_dda",
+        &[("$value", T::Anyref)],
+        Some(T::I32),
+        &[],
+        &format!(
+            "local.get $value ref.test (ref $Function) if \
+               local.get $value ref.cast (ref $Function) struct.get $Function $builtin \
+               i32.const {HTML_DDA_BUILTIN} i32.eq return end \
+             i32.const 0"
+        ),
+    );
+    // Prepended checks. A null result of typeof is the string "undefined"; JS
+    // null is the private immediate 2.
+    let (undefined, _) = module.add_data(utf16("undefined"));
+    let prepend = |module: &mut tarnik_ast::WatModule, name: &str, body: String| -> Result<()> {
+        module
+            .get_function_mut(name)
+            .with_context(|| format!("{name} runtime function"))?
+            .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&body))]);
+        Ok(())
+    };
+    prepend(
+        module,
+        "type_of",
+        format!(
+            "local.get $arg call $fs_test_is_html_dda if \
+               i32.const {undefined} i32.const 9 call $new_static_string return end"
+        ),
+    )?;
+    prepend(
+        module,
+        "cast_ref_to_i32_bool",
+        "local.get $arg call $fs_test_is_html_dda if i32.const 0 return end".into(),
+    )?;
+    prepend(
+        module,
+        "loose_equal",
+        "local.get $arg1 call $fs_test_is_html_dda if \
+           local.get $arg2 call $is_null_or_undefined if i32.const 1 ref.i31 return end end \
+         local.get $arg2 call $fs_test_is_html_dda if \
+           local.get $arg1 call $is_null_or_undefined if i32.const 1 ref.i31 return end end"
+            .into(),
+    )?;
+    let (name, _) = module.add_data(utf16("__fs_test262_html_dda"));
+    // Structured instructions (not raw text) let the function-table pass see the
+    // code reference passed to $new_function.
+    let scope = || T::Ref("$Scope".into(), Nullable::False);
+    let mut install = WatFunction::new("fs_test_html_dda_install");
+    install.add_local_exact("$function", T::Ref("$Function".into(), Nullable::True));
+    install.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope()),
+        W::ref_func("$fs_test_html_dda_call"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::local_set("$function"),
+        W::local_get("$function"),
+        W::i32_const(HTML_DDA_BUILTIN),
+        W::struct_set("$Function", "$builtin"),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope()),
+        W::i32_const(name as i32),
+        W::local_get("$function"),
+        W::i32_const(1),
+        W::call("$declare_variable"),
+    ]);
+    module.add_function(install);
+    module
+        .get_function_mut("install_globals")
+        .context("global initializer")?
+        .add_instruction(W::call("$fs_test_html_dda_install"));
+    Ok(())
+}
+
 pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     for name in ["fs_test_phase", "fs_test_exception"] {
         module.globals.insert(
@@ -615,6 +732,7 @@ pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
         &[],
         &format!("local.get $error ref.test (ref $Object) if {cases} end i32.const -1"),
     );
+    install_html_dda(module)?;
     // Print a thrown object's message after any guest output, as the ordinary
     // script entry does; execute_module moves it out of stdout.
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
