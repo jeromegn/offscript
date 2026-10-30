@@ -4977,6 +4977,21 @@ impl WasmTranslator {
                 result.push(W::call(Self::bitwise_helper(operation)));
                 result
             }
+            BinaryOp::Relational(RelationalOp::In)
+                if Self::named_in_key(binary.lhs(), &self.interner).is_some() =>
+            {
+                // `'name' in object`: the key needs no conversion and cannot
+                // be an array or typed-array index, so HasProperty can take
+                // its data offset (fs_operator_in_named) instead of
+                // converting and looking up the string at every level.
+                let name = Self::named_in_key(binary.lhs(), &self.interner).unwrap();
+                let (offset, _) = self.insert_data_string(&name);
+                vec![
+                    ..self.translate_expression(binary.rhs(), true),
+                    W::i32_const(offset),
+                    W::call("$fs_operator_in_named"),
+                ]
+            }
             BinaryOp::Relational(relational_op) => {
                 let func_name = match relational_op {
                     RelationalOp::Equal => "$loose_equal",
@@ -5041,6 +5056,19 @@ impl WasmTranslator {
             W::i32_const(offset),
             W::call("$get_variable".to_string()),
         ]
+    }
+
+    /// The key of `'name' in object` when it is a string literal spelled
+    /// like an identifier, so never an array index or a canonical numeric
+    /// string (Infinity and NaN are excluded).
+    fn named_in_key(lhs: &Expression, interner: &Interner) -> Option<String> {
+        let Expression::Literal(Literal::String(sym)) = lhs else { return None };
+        let name = interner.resolve_expect(*sym).to_string();
+        let mut chars = name.chars();
+        let first = chars.next()?;
+        let identifier = (first.is_ascii_alphabetic() || first == '_' || first == '$')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+        (identifier && name != "Infinity" && name != "NaN").then_some(name)
     }
 
     fn translate_property_access(

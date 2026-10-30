@@ -46,6 +46,83 @@ fn common_maps_are_48_bytes_and_cold_state_stays_lazy() {
     assert_eq!(store.gc_heap_allocated_bytes() - maps, 48);
 }
 
+/// Deletion, descriptor reads, wide layouts and a program with thousands of
+/// shapes leave objects compact: Object, PropertyMap and a values array
+/// (docs/object-model.md), not a dictionary of 32-byte Property records.
+#[test]
+fn compact_forms_survive_deletion_reflection_and_many_shapes() {
+    let live = |source: &str| {
+        let unit = crate::units::testing::unit(source);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
+        store.gc(None).unwrap();
+        store.gc_heap_allocated_bytes() as f64
+    };
+    let n = 2000;
+    // Over 600 other layouts first: on trunk the 512-shape table was full.
+    let mut layouts = String::new();
+    for i in 0..300 {
+        layouts.push_str(&format!("warm.push({{a{i}: V, b{i}: V}});\n"));
+    }
+    let per_object = |make: &str| {
+        let program = |body: &str| format!(
+            "var V = {{}}, warm = [];\n{layouts}var held = []; for (var i = 0; i < {n}; i++) held.push({body});"
+        );
+        (live(&program(make)) - live(&program("null"))) / n as f64
+    };
+    let cases = [
+        ("{x, y}", "{x: V, y: V}"),
+        ("{x, y, z} then delete z", "(function () { var o = {x: V, y: V, z: V}; delete o.z; return o; })()"),
+        ("{x, y, z} then delete x", "(function () { var o = {x: V, y: V, z: V}; delete o.x; return o; })()"),
+        ("{x, y} after a descriptor read", "(function () { var o = {x: V, y: V}; Object.getOwnPropertyDescriptor(o, 'x'); return o; })()"),
+    ];
+    for (label, make) in cases {
+        let bytes = per_object(make);
+        eprintln!("{label}: {bytes:.1} bytes");
+        // Compact: 112 (Object 32, PropertyMap 48, values 32); a dictionary
+        // would be 176 or more.
+        assert!(bytes <= 116.0, "{label}: {bytes} bytes per object");
+    }
+    let stores: Vec<String> = (0..40).map(|i| format!("o.n{i} = V;")).collect();
+    let wide = per_object(&format!("(function () {{ var o = {{}}; {} return o; }})()", stores.join(" ")));
+    eprintln!("40 keys: {wide:.1} bytes");
+    // Compact: 80 + a values array of 48 (20 + 4 * 48 -> 224) = 304; a
+    // dictionary would hold 40 Property records of 32 bytes.
+    assert!(wide <= 320.0, "40 keys: {wide} bytes per object");
+}
+
+/// Live GC heap bytes of a program, measured after a full collection: with
+/// `FERROSCRIPT_LAYOUT_SOURCE=program.js`, that program's and the same
+/// program's without its last line (`bench/objects/shapes.py --print`
+/// writes such a program). Run with
+/// `scripts/agent-cargo.sh test --lib -- live_heap_of_a_program --ignored --nocapture`.
+#[test]
+#[ignore]
+fn live_heap_of_a_program() {
+    let Ok(path) = std::env::var("FERROSCRIPT_LAYOUT_SOURCE") else { return };
+    let source = std::fs::read_to_string(path).unwrap();
+    // FERROSCRIPT_LAYOUT_WHOLE=1 compiles a whole module instead of a unit.
+    let whole = std::env::var("FERROSCRIPT_LAYOUT_WHOLE").is_ok();
+    let live = |source: &str| {
+        if whole {
+            let artifact = crate::compile_javascript(source).unwrap();
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
+            let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            store.gc(None).unwrap();
+            return store.gc_heap_allocated_bytes();
+        }
+        let unit = crate::units::testing::unit(source);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
+        store.gc(None).unwrap();
+        store.gc_heap_allocated_bytes()
+    };
+    let bytes = live(&source);
+    let base = std::env::var("FERROSCRIPT_LAYOUT_BASE").map(|path| live(&std::fs::read_to_string(path).unwrap()));
+    println!("live heap: {bytes} bytes; without the measured part: {:?}", base);
+}
+
 #[test]
 fn cloned_name_tables_share_immutable_entries_but_keep_private_storage() {
     let artifact = crate::compile_javascript("").unwrap();
@@ -397,9 +474,9 @@ fn compact_layouts_share_keys_keep_values_private_and_bound_retention() {
             loop $fill
                 global.get $fs_empty_property_shape local.get $i i32.const 200000 i32.add
                 call $fs_property_transition drop
-                local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u br_if $fill
+                local.get $i i32.const 1 i32.add local.tee $i i32.const 17000 i32.lt_u br_if $fill
             end
-            global.get $fs_property_shape_count i32.const 512 i32.ne if unreachable end
+            global.get $fs_property_shape_count i32.const 16384 i32.ne if unreachable end
             global.get $fs_empty_property_shape i32.const 300000 call $fs_property_transition
             ref.is_null i32.eqz if unreachable end
             global.get $test_b ref.as_non_null i32.const 100001 i32.const 23 ref.i31 call $fs_compact_store
