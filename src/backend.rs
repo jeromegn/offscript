@@ -668,7 +668,7 @@ pub(crate) fn finish_with_partition(
     if let Some(stats) = call_argument_stats {
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
     }
-    let wasm = crate::regex_engine::link(wat::parse_str(&wat)?)?;
+    let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
     Ok(crate::Artifact {
         legacy_wat,
         wat,
