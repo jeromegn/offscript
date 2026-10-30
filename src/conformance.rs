@@ -877,6 +877,8 @@ fn engine() -> Result<(wasmtime::Engine, Cache)> {
     // Test262 executes short, independent scripts. Module-wide inlining retains
     // compiler IR for every function and can greatly increase peak memory.
     config.compiler_inlining(wasmtime::Inlining::No);
+    // The runner already executes cases in parallel processes.
+    config.parallel_compilation(false);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let cache = crate::test262_cache::configure(&mut config);
     #[cfg(not(all(feature = "test262-cache", target_os = "linux")))]
@@ -951,6 +953,7 @@ pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
     config.compiler_inlining(wasmtime::Inlining::No);
+    config.parallel_compilation(false);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let _cache = crate::test262_cache::configure(&mut config);
     let engine = wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;

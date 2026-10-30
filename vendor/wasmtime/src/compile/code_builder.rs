@@ -48,6 +48,9 @@ pub struct CodeBuilder<'a> {
     dwarf_package_path: Option<Cow<'a, Path>>,
     unsafe_intrinsics_import: Option<String>,
 
+    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
+    pub(super) quick: bool,
+
     /// A map from import name to the Wasm bytes of the associated compile-time
     /// builtin and its file path, if any.
     //
@@ -79,9 +82,19 @@ impl<'a> CodeBuilder<'a> {
             dwarf_package: None,
             dwarf_package_path: None,
             unsafe_intrinsics_import: None,
+            quick: false,
             #[cfg(feature = "compile-time-builtins")]
             compile_time_builtins: HashMap::default(),
         }
+    }
+
+    /// Ferroscript: compile this module with the engine's quick compiler
+    /// ([`Config::ferroscript_quick_compiler`](crate::Config::ferroscript_quick_compiler)),
+    /// when it has one, and without inlining: for code compiled while a user
+    /// waits for it. Components ignore it. The default is `false`.
+    pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
+        self.quick = quick;
+        self
     }
 
     /// Configures the WebAssembly binary that is being compiled.
@@ -811,8 +824,13 @@ impl<'a> CodeBuilder<'a> {
 
         let wasm = self.get_wasm()?;
         let dwarf_package = self.get_dwarf_package();
-        let (v, _) =
-            super::build_module_artifacts(self.engine, &wasm, dwarf_package.as_deref(), &())?;
+        let (v, _) = super::build_module_artifacts(
+            self.engine,
+            &wasm,
+            dwarf_package.as_deref(),
+            &(),
+            self.quick,
+        )?;
         Ok(v)
     }
 

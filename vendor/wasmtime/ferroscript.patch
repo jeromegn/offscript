@@ -2118,3 +2118,369 @@
  
          // When doubling our size, saturate at the maximum memory size in pages.
          //
+--- a/src/compile.rs
++++ b/src/compile.rs
+@@ -62,11 +62,14 @@
+     wasm: &[u8],
+     dwarf_package: Option<&[u8]>,
+     obj_state: &T::State,
++    quick: bool,
+ ) -> Result<(
+     T,
+     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
+ )> {
+-    let compiler = engine.try_compiler()?;
++    // Ferroscript: `CodeBuilder::ferroscript_quick`.
++    let quick = quick && engine.ferroscript_has_quick_compiler();
++    let compiler = engine.try_compiler_for(quick)?;
+     let tunables = engine.tunables();
+ 
+     // First a `ModuleEnvironment` is created which records type information
+@@ -94,7 +97,7 @@
+         functions,
+         engine.config().host_entries_for_exports_only,
+     );
+-    let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
++    let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types)?;
+     let PreLinkOutput {
+         needs_gc_heap,
+         compiled_funcs,
+@@ -120,6 +123,7 @@
+     let (mut object, compilation_artifacts) = indices.link_and_append_code(
+         object,
+         engine,
++        compiler,
+         compiled_funcs,
+         std::iter::once(translation).collect(),
+         dwarf_package,
+@@ -191,7 +195,8 @@
+             (i, &*translation, functions)
+         }),
+     );
+-    let unlinked_compile_outputs = compile_inputs.compile(&engine, types.module_types_builder())?;
++    let unlinked_compile_outputs =
++        compile_inputs.compile(&engine, compiler, false, types.module_types_builder())?;
+ 
+     let PreLinkOutput {
+         needs_gc_heap,
+@@ -219,6 +224,7 @@
+     let (mut object, compilation_artifacts) = indices.link_and_append_code(
+         object,
+         engine,
++        compiler,
+         compiled_funcs,
+         module_translations,
+         None, // TODO: Support dwarf packages for components.
+@@ -635,9 +641,10 @@
+     fn compile(
+         self,
+         engine: &Engine,
++        compiler: &dyn Compiler,
++        quick: bool,
+         types: &'a ModuleTypesBuilder,
+     ) -> Result<UnlinkedCompileOutputs<'a>> {
+-        let compiler = engine.try_compiler()?;
+ 
+         if self.inputs.len() > 0 && cfg!(miri) {
+             bail!(
+@@ -658,7 +665,7 @@
+         }
+ 
+         let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
+-            if engine.tunables().inlining != Inlining::No {
++            if engine.tunables().inlining != Inlining::No && !quick {
+                 self.compile_with_inlining(engine, compiler, inlining_compiler, types)?
+             } else {
+                 // Inlining compiler but inlining is disabled: compile each
+@@ -694,7 +701,7 @@
+         // wasmtime-builtin functions are necessary. If so those need to be
+         // collected and then those trampolines additionally need to be
+         // compiled.
+-        compile_required_builtins(engine, types, &mut raw_outputs)?;
++        compile_required_builtins(engine, compiler, types, &mut raw_outputs)?;
+ 
+         // Sort the outputs by their `FuncKey` which enables deterministically
+         // linking this output by function kind.
+@@ -1159,10 +1166,10 @@
+ 
+ fn compile_required_builtins<'a>(
+     engine: &Engine,
++    compiler: &dyn Compiler,
+     types: &'a ModuleTypesBuilder,
+     raw_outputs: &mut Vec<CompileOutput<'a>>,
+ ) -> Result<()> {
+-    let compiler = engine.try_compiler()?;
+     let mut builtins = HashSet::new();
+     let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
+ 
+@@ -1295,6 +1302,7 @@
+         self,
+         mut obj: object::write::Object<'static>,
+         engine: &'a Engine,
++        compiler: &dyn Compiler,
+         compiled_funcs: Vec<(String, FuncKey, Box<dyn Any + Send + Sync>)>,
+         translations: PrimaryMap<StaticModuleIndex, ModuleTranslation<'_>>,
+         dwarf_package_bytes: Option<&[u8]>,
+@@ -1304,7 +1312,6 @@
+         // The result is a vector parallel to `compiled_funcs` where
+         // `symbol_ids_and_locs[i]` is the symbol ID and function location of
+         // `compiled_funcs[i]`.
+-        let compiler = engine.try_compiler()?;
+         let tunables = engine.tunables();
+         let symbol_ids_and_locs = compiler.append_code(
+             &mut obj,
+--- a/src/compile/code_builder.rs
++++ b/src/compile/code_builder.rs
+@@ -48,6 +48,9 @@
+     dwarf_package_path: Option<Cow<'a, Path>>,
+     unsafe_intrinsics_import: Option<String>,
+ 
++    /// Ferroscript: see [`CodeBuilder::ferroscript_quick`].
++    pub(super) quick: bool,
++
+     /// A map from import name to the Wasm bytes of the associated compile-time
+     /// builtin and its file path, if any.
+     //
+@@ -79,11 +82,21 @@
+             dwarf_package: None,
+             dwarf_package_path: None,
+             unsafe_intrinsics_import: None,
++            quick: false,
+             #[cfg(feature = "compile-time-builtins")]
+             compile_time_builtins: HashMap::default(),
+         }
+     }
+ 
++    /// Ferroscript: compile this module with the engine's quick compiler
++    /// ([`Config::ferroscript_quick_compiler`](crate::Config::ferroscript_quick_compiler)),
++    /// when it has one, and without inlining: for code compiled while a user
++    /// waits for it. Components ignore it. The default is `false`.
++    pub fn ferroscript_quick(&mut self, quick: bool) -> &mut Self {
++        self.quick = quick;
++        self
++    }
++
+     /// Configures the WebAssembly binary that is being compiled.
+     ///
+     /// The `wasm_bytes` parameter must be a binary WebAssembly file.
+@@ -811,8 +824,13 @@
+ 
+         let wasm = self.get_wasm()?;
+         let dwarf_package = self.get_dwarf_package();
+-        let (v, _) =
+-            super::build_module_artifacts(self.engine, &wasm, dwarf_package.as_deref(), &())?;
++        let (v, _) = super::build_module_artifacts(
++            self.engine,
++            &wasm,
++            dwarf_package.as_deref(),
++            &(),
++            self.quick,
++        )?;
+         Ok(v)
+     }
+ 
+--- a/src/compile/runtime.rs
++++ b/src/compile/runtime.rs
+@@ -31,6 +31,8 @@
+         {
+             let state = (
+                 crate::compile::HashedEngineCompileEnv(self.engine),
++                // Ferroscript: quick and fully optimized code differ.
++                self.quick && self.engine.ferroscript_has_quick_compiler(),
+                 &wasm,
+                 &dwarf_package,
+                 &unsafe_intrinsics_import,
+@@ -48,6 +50,7 @@
+                         // Cache miss, compute the actual artifacts
+                         |(
+                             engine,
++                            _quick,
+                             wasm,
+                             dwarf_package,
+                             unsafe_intrinsics_import,
+@@ -66,11 +69,11 @@
+                             Ok((code, info))
+                         },
+                         // Implementation of how to serialize artifacts
+-                        |(_engine, _wasm, _, _, _, _), (code, _info_and_types)| {
++                        |(_engine, _, _wasm, _, _, _, _), (code, _info_and_types)| {
+                             Some(code.mmap().to_vec())
+                         },
+                         // Cache hit, deserialize the provided artifacts
+-                        |(engine, wasm, _, _, _, _), serialized_bytes| {
++                        |(engine, _, wasm, _, _, _, _), serialized_bytes| {
+                             let kind = if wasmparser::Parser::is_component(&wasm) {
+                                 wasmtime_environ::ObjectKind::Component
+                             } else {
+@@ -121,13 +124,20 @@
+         );
+ 
+         let custom_alignment = self.custom_alignment();
+-        let (code, info_and_types) = self.compile_cached(
++        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
++        // function, which cannot capture it.
++        let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
+             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
+                 assert!(unsafe_intrinsics_import.is_none());
+-                super::build_module_artifacts(engine, wasm, dwarf, state)
+-            },
+-            &custom_alignment,
+-        )?;
++                super::build_module_artifacts(engine, wasm, dwarf, state, true)
++            }
++        } else {
++            |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
++                assert!(unsafe_intrinsics_import.is_none());
++                super::build_module_artifacts(engine, wasm, dwarf, state, false)
++            }
++        };
++        let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;
+         Module::from_parts(self.engine, code, info_and_types)
+     }
+ 
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -195,6 +195,7 @@
+     pub(crate) force_memory_init_memfd: bool,
+     pub(crate) wmemcheck: bool,
+     pub(crate) host_entries_for_exports_only: bool,
++    pub(crate) quick_compiler: Option<(OptLevel, RegallocAlgorithm)>,
+     #[cfg(feature = "coredump")]
+     pub(crate) coredump_on_trap: bool,
+     pub(crate) macos_use_mach_ports: bool,
+@@ -309,6 +310,7 @@
+             force_memory_init_memfd: false,
+             wmemcheck: false,
+             host_entries_for_exports_only: false,
++            quick_compiler: None,
+             #[cfg(feature = "coredump")]
+             coredump_on_trap: false,
+             macos_use_mach_ports: !cfg!(miri),
+@@ -2266,6 +2268,28 @@
+         self
+     }
+ 
++    /// Ferroscript: give the engine a second Cranelift compiler, with this
++    /// optimization level and register allocator and every other setting
++    /// the engine's own, for modules compiled with
++    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
++    /// (code compiled while a user waits for it, for example).
++    ///
++    /// Neither setting changes a module's interface or semantics, so such
++    /// modules link and run in the engine's stores like any other, and their
++    /// serialized form records the engine's own settings: it deserializes in
++    /// this engine. The engine's other modules and its
++    /// [`Engine::precompile_compatibility_hash`](crate::Engine::precompile_compatibility_hash)
++    /// are unchanged; telling quick from fully optimized native code apart
++    /// in a cache is the embedder's job. Quick modules are compiled without
++    /// inlining. Cranelift only. The default is `None`.
++    pub fn ferroscript_quick_compiler(
++        &mut self,
++        settings: Option<(OptLevel, RegallocAlgorithm)>,
++    ) -> &mut Self {
++        self.quick_compiler = settings;
++        self
++    }
++
+     /// Configure whether wasmtime should compile a module using multiple
+     /// threads.
+     ///
+@@ -3180,6 +3204,41 @@
+         Ok((self, compiler.build()?))
+     }
+ 
++    /// Ferroscript: the quick compiler (`Config::ferroscript_quick_compiler`)
++    /// of an engine whose compiler `build_compiler` returned with this
++    /// configuration and these tunables, or `None`.
++    #[cfg(any(feature = "cranelift", feature = "winch"))]
++    pub(crate) fn build_quick_compiler(
++        &self,
++        tunables: &Tunables,
++        features: WasmFeatures,
++    ) -> Result<Option<Box<dyn wasmtime_environ::Compiler>>> {
++        let Some((opt_level, regalloc)) = self.quick_compiler else {
++            return Ok(None);
++        };
++        let Some(compiler_config) = &self.compiler_config else {
++            return Ok(None);
++        };
++        ensure!(
++            matches!(compiler_config.strategy, Some(Strategy::Cranelift)),
++            "a quick compiler needs Cranelift"
++        );
++        let mut config = self.clone();
++        config
++            .cranelift_opt_level(opt_level)
++            .cranelift_regalloc_algorithm(regalloc);
++        // `build_compiler` already settled these tunables for the engine's
++        // compiler; building the quick one must agree with them.
++        let mut quick_tunables = tunables.clone();
++        let (_, compiler) = config.build_compiler(&mut quick_tunables, features)?;
++        debug_assert_eq!(
++            format!("{quick_tunables:?}"),
++            format!("{tunables:?}"),
++            "the quick compiler's tunables differ from the engine's"
++        );
++        Ok(Some(compiler))
++    }
++
+     /// Internal setting for whether adapter modules for components will have
+     /// extra WebAssembly instructions inserted performing more debug checks
+     /// then are necessary.
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -70,6 +70,9 @@
+     tunables: Tunables,
+     #[cfg(any(feature = "cranelift", feature = "winch"))]
+     compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
++    /// Ferroscript: see `Config::ferroscript_quick_compiler`.
++    #[cfg(any(feature = "cranelift", feature = "winch"))]
++    quick_compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
+     #[cfg(feature = "runtime")]
+     allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
+     #[cfg(feature = "runtime")]
+@@ -147,6 +150,12 @@
+         } else {
+             (config.clone(), None)
+         };
++        #[cfg(any(feature = "cranelift", feature = "winch"))]
++        let quick_compiler = if compiler.is_some() {
++            config.build_quick_compiler(&tunables, features)?
++        } else {
++            None
++        };
+         #[cfg(not(any(feature = "cranelift", feature = "winch")))]
+         let _ = &mut tunables;
+ 
+@@ -159,6 +168,8 @@
+             inner: try_new::<Arc<_>>(EngineInner {
+                 #[cfg(any(feature = "cranelift", feature = "winch"))]
+                 compiler,
++                #[cfg(any(feature = "cranelift", feature = "winch"))]
++                quick_compiler,
+                 #[cfg(feature = "runtime")]
+                 allocator: {
+                     let allocator = config.build_allocator(&tunables)?;
+@@ -701,6 +712,22 @@
+             .ok_or_else(|| format_err!("Engine was not configured with a compiler"))
+     }
+ 
++    /// Ferroscript: the compiler for a module, its quick one when `quick`
++    /// and the engine has one (`Config::ferroscript_quick_compiler`).
++    pub(crate) fn try_compiler_for(&self, quick: bool) -> Result<&dyn wasmtime_environ::Compiler> {
++        match &self.inner.quick_compiler {
++            Some(compiler) if quick => Ok(&**compiler),
++            _ => self.try_compiler(),
++        }
++    }
++
++    /// Ferroscript: whether modules compiled with
++    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
++    /// get the quick compiler (`Config::ferroscript_quick_compiler`).
++    pub fn ferroscript_has_quick_compiler(&self) -> bool {
++        self.inner.quick_compiler.is_some()
++    }
++
+     /// Ahead-of-time (AOT) compiles a WebAssembly module.
+     ///
+     /// The `bytes` provided must be in one of two formats:

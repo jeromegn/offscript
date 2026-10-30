@@ -1231,8 +1231,8 @@ fn compile(
             return Err(Failure::Report(UNSUPPORTED));
         }
     };
-    let module = crate::timings::time("dynamic unit: Wasmtime compile", || wasmtime::Module::new(caller.engine(), &unit.wasm))
-        .map_err(convert)?;
+    let module = crate::timings::time("dynamic unit: Wasmtime compile", || crate::units::quick_module(caller.engine(), &unit.wasm))
+        .map_err(Failure::Trap)?;
     let data_start = {
         let state = caller.data_mut().dynamic.as_mut().unwrap();
         let start = state.arena.0;

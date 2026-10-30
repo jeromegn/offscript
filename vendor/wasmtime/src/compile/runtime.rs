@@ -31,6 +31,8 @@ impl<'a> CodeBuilder<'a> {
         {
             let state = (
                 crate::compile::HashedEngineCompileEnv(self.engine),
+                // Ferroscript: quick and fully optimized code differ.
+                self.quick && self.engine.ferroscript_has_quick_compiler(),
                 &wasm,
                 &dwarf_package,
                 &unsafe_intrinsics_import,
@@ -48,6 +50,7 @@ impl<'a> CodeBuilder<'a> {
                         // Cache miss, compute the actual artifacts
                         |(
                             engine,
+                            _quick,
                             wasm,
                             dwarf_package,
                             unsafe_intrinsics_import,
@@ -66,11 +69,11 @@ impl<'a> CodeBuilder<'a> {
                             Ok((code, info))
                         },
                         // Implementation of how to serialize artifacts
-                        |(_engine, _wasm, _, _, _, _), (code, _info_and_types)| {
+                        |(_engine, _, _wasm, _, _, _, _), (code, _info_and_types)| {
                             Some(code.mmap().to_vec())
                         },
                         // Cache hit, deserialize the provided artifacts
-                        |(engine, wasm, _, _, _, _), serialized_bytes| {
+                        |(engine, _, wasm, _, _, _, _), serialized_bytes| {
                             let kind = if wasmparser::Parser::is_component(&wasm) {
                                 wasmtime_environ::ObjectKind::Component
                             } else {
@@ -121,13 +124,20 @@ impl<'a> CodeBuilder<'a> {
         );
 
         let custom_alignment = self.custom_alignment();
-        let (code, info_and_types) = self.compile_cached(
+        // Ferroscript: `CodeBuilder::ferroscript_quick`, through the build
+        // function, which cannot capture it.
+        let build: fn(&Engine, &[u8], Option<&[u8]>, Option<&str>, &_) -> _ = if self.quick {
             |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
                 assert!(unsafe_intrinsics_import.is_none());
-                super::build_module_artifacts(engine, wasm, dwarf, state)
-            },
-            &custom_alignment,
-        )?;
+                super::build_module_artifacts(engine, wasm, dwarf, state, true)
+            }
+        } else {
+            |engine, wasm, dwarf, unsafe_intrinsics_import, state| {
+                assert!(unsafe_intrinsics_import.is_none());
+                super::build_module_artifacts(engine, wasm, dwarf, state, false)
+            }
+        };
+        let (code, info_and_types) = self.compile_cached(build, &custom_alignment)?;
         Module::from_parts(self.engine, code, info_and_types)
     }
 

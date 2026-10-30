@@ -604,6 +604,11 @@ pub fn configure_gc_heap<T>(store: &mut Store<T>) {
 /// scripts with small live sets. Pages are committed on access, and the heap
 /// can still grow. Embedders can override this with `gc_heap_initial_size`
 /// before constructing an engine and using `execute_javascript_module`.
+///
+/// Wasmtime compiles a module's functions on every CPU the process may use
+/// (its `parallel-compilation` feature, on by default; Rayon's thread pool,
+/// `RAYON_NUM_THREADS`); `parallel_compilation(false)` compiles on the
+/// calling thread, as the Test262 executor does (docs/compiler-throughput.md).
 pub fn runtime_config() -> Config {
     let mut config = Config::new();
     config
@@ -620,7 +625,11 @@ pub fn runtime_config() -> Config {
         .shared_memory(true)
         // Hosts call guest functions only through exports, so other functions
         // need no host entry trampolines (docs/large-scripts.md).
-        .ferroscript_host_entries_for_exports_only(true);
+        .ferroscript_host_entries_for_exports_only(true)
+        // Units compiled while their script waits (inline scripts, `eval`,
+        // `Function`: `units::quick_module`) compile quickly
+        // (docs/compiler-throughput.md).
+        .ferroscript_quick_compiler(Some(quick_compiler()));
     // FERROSCRIPT_PERF_MAP=1 writes /tmp/perf-<pid>.map, so `perf record` can
     // name the Wasm functions of the program and runtime it samples
     // (scripts/bench.py profile).
@@ -628,6 +637,22 @@ pub fn runtime_config() -> Config {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
     config
+}
+
+/// The quick compiler's Cranelift settings (`runtime_config`): no
+/// optimization, the usual register allocator. Compiles 12-37% faster than
+/// the engine's own settings for 4-11% more code and at most 1% more
+/// instructions in the program's code (docs/compiler-throughput.md).
+/// Measurement only: `FERROSCRIPT_QUICK_COMPILER=speed` gives quick units the
+/// engine's optimization, `single_pass` adds Cranelift's single-pass
+/// register allocator, which Wasmtime does not support for untrusted code.
+fn quick_compiler() -> (wasmtime::OptLevel, wasmtime::RegallocAlgorithm) {
+    use wasmtime::{OptLevel, RegallocAlgorithm};
+    match std::env::var("FERROSCRIPT_QUICK_COMPILER").as_deref() {
+        Ok("speed") => (OptLevel::Speed, RegallocAlgorithm::Backtracking),
+        Ok("single_pass") => (OptLevel::None, RegallocAlgorithm::SinglePass),
+        _ => (OptLevel::None, RegallocAlgorithm::Backtracking),
+    }
 }
 
 /// Module-wide inlining retains compiler IR for every function: compiling

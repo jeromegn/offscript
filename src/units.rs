@@ -2717,6 +2717,22 @@ pub fn cached_program_module(
     Some(module)
 }
 
+/// `wasm` compiled for a script that waits for it (an inline script, `eval`,
+/// `Function`), with the engine's quick compiler when it has one
+/// (`host::runtime_config`). Not cached.
+pub fn quick_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let mut builder = wasmtime::CodeBuilder::new(engine);
+    builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
+    let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
+    if crate::timings::enabled() {
+        if let Ok(native) = module.serialize() {
+            crate::timings::size("native code (serialized, quick)", native.len());
+        }
+    }
+    Ok(module)
+}
+
 /// `cached_module`, also storing the native code under the name of the
 /// program it was compiled from.
 pub fn cached_module_for(
@@ -2725,6 +2741,11 @@ pub fn cached_module_for(
     program: Option<(&[&str], crate::JavascriptOptions)>,
 ) -> Result<wasmtime::Module> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    // Measurement: FERROSCRIPT_QUICK_UNITS=1 compiles program units as
+    // inline scripts are, and does not cache them.
+    if std::env::var_os("FERROSCRIPT_QUICK_UNITS").is_some_and(|value| value == "1") {
+        return quick_module(engine, wasm);
+    }
     let store = FileStore::open();
     let name = unit_tokens().map(|(_, current)| {
         format!("unit-v{VERSION}{current}-n{}-{:016x}.cwasm", sha256(wasm), engine_hash(engine))
@@ -3201,6 +3222,28 @@ mod tests {
         .unwrap();
         assert_eq!(embedded.0, plain.0);
         assert!(embedded.1 == plain.1);
+    }
+
+    /// A unit compiled by the engine's quick compiler (`quick_module`, as
+    /// inline scripts and `eval` code are) is other native code than the
+    /// engine's own, deserializes in the same engine and runs like it.
+    #[test]
+    fn quick_units_link_serialize_and_run() {
+        let engine = testing::engine();
+        assert!(engine.ferroscript_has_quick_compiler());
+        let unit = testing::unit("function f(n) { var t = 0; for (var i = 0; i < n; i++) t += i * 2; return t; } print(f(10));");
+        let full = wasmtime::Module::new(engine, &unit).unwrap().serialize().unwrap();
+        let quick = quick_module(engine, &unit).unwrap().serialize().unwrap();
+        assert_ne!(quick, full, "the quick compiler compiled this unit");
+        let linked = testing::linked(Variant::Script, Default::default());
+        // SAFETY: serialized just above by this engine.
+        let module = unsafe { wasmtime::Module::deserialize(engine, &quick) }.unwrap();
+        let linker = crate::host::linker(engine).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let (_, instance) = instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+        let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+        assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+        assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(), "90\n");
     }
 
     #[test]

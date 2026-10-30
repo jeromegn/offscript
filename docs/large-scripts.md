@@ -390,10 +390,13 @@ into the runtime are imports that cannot be inlined, so it mostly
 duplicates small unit functions into their callers); for whole programs
 it is worth 10-15% on Zoo (docs/runtime-split.md). An embedder that cares
 most about compile memory and cached code size could turn it off, though
-the runtime shares the engine with units and would lose it too. Ferroscript builds Wasmtime without the
-`parallel-compilation` feature, so compilation is serial and has no
-parallel memory spikes; a browser compiling in the background may prefer
-that.
+the runtime shares the engine with units and would lose it too. Wasmtime
+compiles a module's functions on every CPU the process may use (its
+`parallel-compilation` feature; the Test262 executor stays serial): the
+`base.js` unit on 8 loaded CPUs in 5.7 s instead of 23.1 s, peaking at
+835 instead of 786 MiB, with the same native code (docs/compiler-throughput.md).
+A background compiler that must bound its memory can set
+`parallel_compilation(false)` or a smaller `RAYON_NUM_THREADS`.
 
 Winch, Wasmtime's baseline compiler, is not an option for Ferroscript's
 output in Wasmtime 50: `Config::compiler_panicking_wasm_features` gives it
