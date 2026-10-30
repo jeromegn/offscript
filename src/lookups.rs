@@ -409,6 +409,39 @@ pub(crate) fn reserve_scratch(module: &mut WatModule) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// The names a script binds below its top level, sorted, or None for a
+    /// script with `with` or direct eval (vendor/jawsm/src/global_names.rs).
+    fn nested(source: &str) -> Option<Vec<String>> {
+        let mut interner = boa_interner::Interner::default();
+        let script = boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), &mut interner)
+            .unwrap();
+        jawsm::global_names::nested_bindings(&script).map(|names| {
+            let mut names: Vec<String> =
+                names.iter().map(|sym| interner.resolve_expect(*sym).to_string()).collect();
+            names.sort();
+            names
+        })
+    }
+
+    #[test]
+    fn global_names_count_only_declarations_below_the_top_level() {
+        assert_eq!(
+            nested(
+                "var a = 1; let b = 2; const c = 3; function d(e) { var f; let g; }
+                 { let h; var i; function j() {} } for (let k of []) {} for (var l in {}) {}
+                 if (a) { const m = 1; } try {} catch (n) {} class O {} var p = function q() {};
+                 var r = () => { var s; }; var { t, u: [v] } = {}; label: { let w; }
+                 x = 1; y++; [z] = [1]; var o2 = { aa, bb() { var cc; } };"
+            )
+            .unwrap(),
+            ["O", "cc", "e", "f", "g", "h", "j", "k", "m", "n", "q", "s", "w", "z"]
+        );
+        assert_eq!(nested("with ({}) {}"), None);
+        assert_eq!(nested("function f() { eval('1'); }"), None);
+        assert_eq!(nested("(0, eval)('1'); var e = eval;"), Some(vec![]));
+    }
+
     #[test]
     fn reverse_table_sorts_offsets_stably_and_rejects_invalid_input() {
         let data = vec![(12, vec![65, 0]), (4, vec![]), (4, vec![66, 0])];
