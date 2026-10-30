@@ -1076,9 +1076,11 @@ unsafe impl GcHeap for CopyingHeap {
     }
 
     #[inline]
+    // `attach` and `replace_memory` check that the memory is not shared; with
+    // the threads feature that check is a match on every heap access.
+    #[inline]
     fn vmmemory(&self) -> VMMemoryDefinition {
         debug_assert!(self.is_attached());
-        debug_assert!(!self.memory.as_ref().unwrap().is_shared_memory());
         let vmmemory = self.vmmemory.as_ref().unwrap();
         VMMemoryDefinition {
             base: vmmemory.base,

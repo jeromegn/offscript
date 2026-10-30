@@ -13,6 +13,13 @@
 // importName or null for `export * as`]; s star exports [request]; t whether
 // the body has top-level await; d whether `export default` names a hoisted
 // anonymous function, whose name becomes "default".
+//
+// dynamic::modules_source wraps the selected sections in one function, so
+// these names stay off globalThis (tests/js/prelude_globals.js); the entry
+// points programs, module units and bundles call are properties of the
+// private __es object, as are the natives they compile and bind through.
+var __fsModuleCompile = __es.module_compile;
+var __fsModuleNative = __es.module_native;
 var __fsModuleParse = JSON.parse;
 var __fsModuleObjectCreate = Object.create;
 var __fsModuleMap = __fsModuleObjectCreate(null);
@@ -269,6 +276,20 @@ function __fsModuleCheck() {
   if (p !== null && __es.promise_state(p) === 2) throw __es.promise_result(p);
 }
 
+__es.module_register = __fsModuleRegister;
+__es.module_parse = __fsModuleParse;
+__es.module_map = __fsModuleMap;
+__es.module_set_file_urls = __fsModuleSetFileUrls;
+__es.module_link_entry = __fsModuleLinkEntry;
+__es.module_evaluate_entry = __fsModuleEvaluateEntry;
+__es.module_check = __fsModuleCheck;
+// A bundle's loader replaces the host compiler and may delegate to it.
+__es.module_set_compile = function (compile) {
+  var previous = __fsModuleCompile;
+  __fsModuleCompile = compile;
+  return previous;
+};
+
 //#section meta
 var __fsModuleEncodeURI = encodeURI;
 var __fsModuleSplit = String.prototype.split;
@@ -499,3 +520,6 @@ function __fsModuleImport(referrer, specifier, options) {
   }
   return promise;
 }
+
+__es.module_set_referrer = __fsModuleSetReferrer;
+__es.module_import = __fsModuleImport;

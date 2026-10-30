@@ -764,3 +764,28 @@
      }
  }
  
+--- a/src/runtime/vm/gc/gc_ref.rs
++++ b/src/runtime/vm/gc/gc_ref.rs
+@@ -53,6 +53,7 @@
+     ///
+     /// False for a header whose kind bits do not name a valid kind, since
+     /// headers come out of the untrusted GC heap.
++    #[inline]
+     pub fn matches_kind(&self, kind: VMGcKind) -> bool {
+         self.kind().is_some_and(|k| k.matches(kind))
+     }
+--- a/src/runtime/vm/gc/enabled/copying.rs
++++ b/src/runtime/vm/gc/enabled/copying.rs
+@@ -1076,9 +1076,11 @@
+     }
+ 
+     #[inline]
++    // `attach` and `replace_memory` check that the memory is not shared; with
++    // the threads feature that check is a match on every heap access.
++    #[inline]
+     fn vmmemory(&self) -> VMMemoryDefinition {
+         debug_assert!(self.is_attached());
+-        debug_assert!(!self.memory.as_ref().unwrap().is_shared_memory());
+         let vmmemory = self.vmmemory.as_ref().unwrap();
+         VMMemoryDefinition {
+             base: vmmemory.base,

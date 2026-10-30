@@ -1,0 +1,1 @@
+TypeError | 0 | 1 | 7 | 1 | 10 | 12 | 4 | true | x,y,computed,z | 7 | {"value":1,"writable":true,"enumerable":true,"configurable":true} | TypeError | TypeError | TypeError | {"x":1} | 0 | x | 1 | a,b | 1 | 2 | ReferenceError | true | ReferenceError | ReferenceError | true | 9 | object | TypeError

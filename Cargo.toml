@@ -27,7 +27,7 @@ tsrs_parser = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34
 tsrs_scanner = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
-wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat"] }
+wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat", "threads"] }
 wat = "1.244"
 # Link the embedded regular expression engine (src/regex_engine.rs).
 wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }

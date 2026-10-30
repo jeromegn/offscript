@@ -3258,6 +3258,30 @@ impl WasmTranslator {
         self.translate_function_body(name, params, body, true, true, false, false, named_expression)
     }
 
+    /// A class constructor is construct-only. The check runs before
+    /// parameter initialization, right after the function's own scope is
+    /// created: creating the scope is unobservable, and keeping the ordinary
+    /// entry sequence first lets the binding pass move bindings to locals.
+    fn insert_class_constructor_check(&mut self, function_name: &str) {
+        let entry = [
+            W::local_get("$parentScope"),
+            W::call("$new_scope"),
+            W::local_set("$scope"),
+        ];
+        let function = self.module.get_function_mut(function_name).unwrap();
+        let mut body = function.body.borrow_mut();
+        let at = if body.starts_with(&entry) { entry.len() } else { 0 };
+        body.splice(
+            at..at,
+            [
+                W::local_get("$meta"),
+                W::call("$is_new_target"),
+                W::I32Eqz,
+                W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
+            ],
+        );
+    }
+
     fn translate_function_body(
         &mut self,
         name: Option<Identifier>,
@@ -3344,13 +3368,6 @@ impl WasmTranslator {
             );
             self.current_function()
                 .add_local_exact("$__fs_derived_return_value", WasmType::Anyref);
-            self.current_function().add_instruction(W::i32_const(0));
-            self.current_function()
-                .add_instruction(W::local_set("$__fs_derived_this_initialized"));
-            self.current_function().add_instructions(vec![
-                W::ref_null(WasmType::ref_null("$JSArgs")),
-                W::local_set("$__fs_derived_this_cell"),
-            ]);
         }
         if generator_boundary {
             // Marker consumed by completion-aware finally lowering. Keeping it
@@ -3435,6 +3452,14 @@ impl WasmTranslator {
             W::call("$new_scope"),
             W::local_set("$scope"),
         ]);
+        if is_derived_constructor {
+            self.current_function().add_instructions(vec![
+                W::i32_const(0),
+                W::local_set("$__fs_derived_this_initialized"),
+                W::ref_null(WasmType::ref_null("$JSArgs")),
+                W::local_set("$__fs_derived_this_cell"),
+            ]);
+        }
         // Capture new.target before evaluating parameter defaults. A lexical
         // arrow context stores the value separately from call/construct
         // metadata so calling an async arrow doesn't look like construction.
@@ -4529,7 +4554,8 @@ impl WasmTranslator {
                         W::call("$log"),
                     ]);
                     if !has_spread {
-                        instructions.push(W::i32_const(1));
+                        // console.log returns undefined, an anyref null, as its value.
+                        instructions.push(W::ref_null_any());
                     }
                 } else {
                     // Constructor prototype lookup remains after argument evaluation.
@@ -4585,9 +4611,9 @@ impl WasmTranslator {
                         instructions.push(W::local_get(result.as_str()));
                         instructions.extend([W::ref_null_any(), W::local_set(result.as_str())]);
                     } else {
-                        // Keep the print intrinsic's legacy sentinel outside
-                        // the void try so its type does not affect cleanup.
-                        instructions.push(W::i32_const(1));
+                        // console.log returns undefined, an anyref null, as its value. It
+                        // is pushed outside the void try so its type does not affect cleanup.
+                        instructions.push(W::ref_null_any());
                     }
                 }
             }
@@ -5239,11 +5265,18 @@ impl WasmTranslator {
                 } else {
                     Expression::Literal(boa_ast::expression::literal::Literal::Undefined)
                 };
-                let import = Identifier::from(self.interner.get_or_intern("__fsModuleImport"));
+                // __es.module_import (src/modules.js), off globalThis.
+                let es = Expression::Identifier(Identifier::from(self.interner.get_or_intern("__es")));
+                let import = boa_ast::expression::access::PropertyAccess::from(
+                    boa_ast::expression::access::SimplePropertyAccess::new(
+                        es,
+                        self.interner.get_or_intern("module_import"),
+                    ),
+                );
                 let mut arguments = vec![referrer, import_call.argument().clone()];
                 arguments.extend(import_call.options().cloned());
                 let call = boa_ast::expression::Call::new(
-                    Expression::Identifier(import),
+                    Expression::PropertyAccess(import),
                     arguments.into_boxed_slice(),
                 );
                 self.translate_expression(&call.into(), will_use_return)
@@ -5564,20 +5597,7 @@ impl WasmTranslator {
             // generated body before scope setup and parameter initialization;
             // the closure-creation instructions below do not execute it.
             let function_name = self.module.functions().last().unwrap().name.clone();
-                self.module
-                    .get_function_mut(&function_name)
-                    .unwrap()
-                    .body
-                    .borrow_mut()
-                    .splice(
-                        0..0,
-                        [
-                    W::local_get("$meta"),
-                    W::call("$is_new_target"),
-                    W::I32Eqz,
-                    W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
-                        ],
-                    );
+            self.insert_class_constructor_check(&function_name);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }
@@ -5591,20 +5611,7 @@ impl WasmTranslator {
                 false,
             );
                 let function_name = self.module.functions().iter().last().unwrap().name.clone();
-                self.module
-                    .get_function_mut(&function_name)
-                .unwrap()
-                    .body
-                    .borrow_mut()
-                    .splice(
-                        0..0,
-                        [
-                    W::local_get("$meta"),
-                    W::call("$is_new_target"),
-                    W::I32Eqz,
-                    W::r#if(vec![W::call("$fs_class_constructor_call_error")], None),
-                        ],
-                    );
+                self.insert_class_constructor_check(&function_name);
             if let Some(scope) = &class_field_scope {
                 function_instructions[0] = W::local_get(scope);
             }

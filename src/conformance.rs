@@ -63,7 +63,7 @@ const MESSAGE_LIMIT: usize = 1024;
 /// The optional optimization passes take a large share of compiling the shared
 /// runtime. Iteration can skip them; results then describe the unoptimized
 /// compiler, and the runner keeps them apart from shipping-configuration runs.
-fn compile_options() -> crate::JavascriptOptions {
+pub(crate) fn compile_options() -> crate::JavascriptOptions {
     if std::env::var_os("FERROSCRIPT_TEST262_UNOPTIMIZED").is_some() {
         crate::JavascriptOptions::UNOPTIMIZED
     } else {
@@ -252,7 +252,7 @@ fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
     }
     // import() in a script resolves against the test file.
     let referrer = (!request.path.is_empty())
-        .then(|| serde_json::to_string(&request.path).map(|path| format!("__fsModuleSetReferrer({path});")))
+        .then(|| serde_json::to_string(&request.path).map(|path| format!("__es.module_set_referrer({path});")))
         .transpose()
         .ok()?;
     let mut scripts = vec![request.harness.as_str()];
@@ -297,7 +297,7 @@ fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifa
         return Ok(Err(result));
     }
     let link = format!(
-        "__fsModuleLinkEntry({}, {});",
+        "__es.module_link_entry({}, {});",
         serde_json::to_string(&request.path)?,
         serde_json::to_string(&request.source)?
     );
@@ -309,9 +309,9 @@ fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifa
                 let scripts = [
                     request.harness.as_str(),
                     link.as_str(),
-                    "__fsModuleEvaluateEntry();",
+                    "__es.module_evaluate_entry();",
                     "__fsDrain();",
-                    "__fsModuleCheck();",
+                    "__es.module_check();",
                 ];
                 let artifact = runtime.compile(&scripts, |translator, index| {
                     mark_phase(translator, [1, 3, 2, 2, 2][index], index == 1)
@@ -809,6 +809,7 @@ pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     );
     install_html_dda(module)?;
     crate::realms::instrument_test262(module)?;
+    crate::test262_agents::instrument(module)?;
     // Print a thrown object's message after any guest output, as the ordinary
     // script entry does; execute_module moves it out of stdout.
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -981,6 +982,7 @@ fn execute_module(
         Some(runtime) => {
             let (runtime, unit) =
                 crate::units::instantiate(&mut store, &linker, runtime, module).map_err(convert)?;
+            crate::shared_memory::enable(&mut store, &runtime)?;
             crate::dynamic::enable(
                 &mut store,
                 runtime,
@@ -989,7 +991,11 @@ fn execute_module(
             )?;
             unit
         }
-        None => linker.instantiate(&mut store, module).map_err(convert)?,
+        None => {
+            let instance = linker.instantiate(&mut store, module).map_err(convert)?;
+            crate::shared_memory::enable(&mut store, &instance)?;
+            instance
+        }
     };
     if let Some(case) = case {
         instance
@@ -1002,6 +1008,8 @@ fn execute_module(
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(convert)?;
     let call = run.call(&mut store, ());
+    // Agents of this case (docs/atomics.md) end with it.
+    crate::test262_agents::finish(&mut store);
     let mut integer = |name| -> Result<i32> {
         Ok(instance
             .get_global(&mut store, name)

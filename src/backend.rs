@@ -610,8 +610,12 @@ pub(crate) fn finish_with_partition(
     ]);
     let mut module = translator.module.clone();
     crate::allocator::install(&mut module);
+    crate::shared_memory::install(&mut module)?;
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
     HoistingTransformer::new(&mut module).transform();
+    let construction_stats = options
+        .optimize_properties
+        .then(|| crate::construction::install(&mut module, &translator.translated_functions));
     let binding_stats = options.optimize_bindings.then(|| {
         // Native HTTP continuations spill Wasm locals into their GC frame.
         // Legacy async/generator lowering still requires lexical-scope storage.
@@ -817,6 +821,9 @@ pub(crate) fn finish_with_partition(
     );
     if let Some(stats) = binding_stats {
         wat.insert_str(0, &format!(";; JS binding pass: {stats:?}\n"));
+    }
+    if let Some(stats) = construction_stats.filter(|stats| stats.constructors + stats.sites != 0) {
+        wat.insert_str(0, &format!(";; JS class construction: {stats:?}\n"));
     }
     if let Some(stats) = number_stats {
         wat.insert_str(0, &format!(";; JS numeric locals: {stats:?}\n"));

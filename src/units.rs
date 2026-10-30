@@ -232,13 +232,14 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
 
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
+    let modules = crate::dynamic::modules_source(&crate::dynamic::MODULE_SECTIONS);
     let sources = [
         include_str!("javascript.js"),
         crate::ecmascript::SOURCE,
         include_str!("iterables.js"),
         include_str!("collections.js"),
         crate::dynamic::SOURCE,
-        crate::dynamic::MODULES_SOURCE,
+        modules.as_str(),
     ];
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
@@ -623,6 +624,9 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
     // The translator's module is not read again; the passes take it.
     let mut module = std::mem::take(&mut translator.module);
     HoistingTransformer::new(&mut module).transform();
+    if options.optimize_properties {
+        crate::construction::install(&mut module, &translator.translated_functions);
+    }
     let native_async = module.get_function("fs_http_async_start").is_some();
     if options.optimize_bindings {
         let suspended = translator
@@ -1564,12 +1568,27 @@ impl FileStore {
     fn write(&self, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
     }
+    fn retire(&self, _: &str, _: &str) {}
 }
 
 const STORED_LIMIT: u64 = 256 << 20;
 
-/// Stored runtimes belong to one executable: its passes produced them.
+/// Stored runtimes belong to one executable build: its passes produced
+/// them. Names carry `-p<path>-b<build>`: the executable's path, and that
+/// plus its size, mtime, device and inode.
+struct Stored {
+    name: String,
+    /// `-p<path>-`, every build of this executable.
+    owner: String,
+    /// `-p<path>-b<build>`, the running one.
+    current: String,
+}
+
 fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<String> {
+    stored(variant, options).map(|stored| stored.name)
+}
+
+fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored> {
     let executable = std::env::current_exe().ok()?;
     let metadata = std::fs::metadata(&executable).ok()?;
     let modified = metadata
@@ -1584,13 +1603,18 @@ fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<St
         use std::os::unix::fs::MetadataExt;
         let _ = write!(identity, ":{}:{}", metadata.dev(), metadata.ino());
     }
-    Some(format!(
-        "runtime-v{VERSION}-{}-{:03x}-{:016x}{}",
-        variant.name(),
-        option_bits(options),
-        fnv(identity.as_bytes()),
-        if crate::wasm_names::keep_all() { "-names" } else { "" }
-    ))
+    let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
+    let current = format!("{owner}b{:016x}", fnv(identity.as_bytes()));
+    Some(Stored {
+        name: format!(
+            "runtime-v{VERSION}-{}-{:03x}{current}{}",
+            variant.name(),
+            option_bits(options),
+            if crate::wasm_names::keep_all() { "-names" } else { "" }
+        ),
+        owner,
+        current,
+    })
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {
@@ -1615,14 +1639,18 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
 }
 
 fn save(runtime: &Runtime) {
-    let (Some(store), Some(name)) = (FileStore::open(), stored_name(runtime.variant, runtime.options))
+    let (Some(store), Some(stored)) = (FileStore::open(), stored(runtime.variant, runtime.options))
     else {
         return;
     };
+    let name = &stored.name;
     // The manifest goes last: a reader checks the Wasm against its id.
-    let _ = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
+    let saved = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
         store.write(&format!("{name}.json"), &serde_json::to_vec(&runtime.manifest)?)
     });
+    if saved.is_ok() {
+        store.retire(&stored.owner, &stored.current);
+    }
 }
 
 /// The runtime a unit links against, compiled for `engine`. Native code is
@@ -1678,13 +1706,13 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
         .parse_module(&Scope::default(), &mut Interner::default())
         .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
     let link = format!(
-        "__fsModuleSetFileUrls(); __fsModuleLinkEntry({}, {});",
+        "__es.module_set_file_urls(); __es.module_link_entry({}, {});",
         serde_json::to_string(&path.to_string_lossy())?,
         serde_json::to_string(&source)?
     );
     on_compiler_thread(|| {
         runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(
-            &[link.as_str(), "__fsModuleEvaluateEntry();", "__fsDrain();", "__fsModuleCheck();"],
+            &[link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"],
             |_, _| {},
         )
     })
@@ -1845,18 +1873,18 @@ mod tests {
                    var form = { action: "/submit", shadowed: "form" };
                    var element = { id: "button", value: 41 };
                    var source = "value += event; return [id, action, title, shadowed, value, typeof missing, this === element].join();";
-                   var handler = __fsScopedFunction("event", source, document, form, element);
+                   var handler = __es.scoped_function("event", source, document, form, element);
                    print(handler.call(element, 1));
                    print(element.value);
                    // The same source for another element reuses its unit.
                    var other = { id: "other", value: 0 };
-                   print(__fsScopedFunction("event", source, document, form, other).call(other, 2));
+                   print(__es.scoped_function("event", source, document, form, other).call(other, 2));
                    // Strictness comes from the body; the scope is the chain.
-                   var strict = __fsScopedFunction("", "'use strict'; id = 'changed'; undeclared = 1;", element);
+                   var strict = __es.scoped_function("", "'use strict'; id = 'changed'; undeclared = 1;", element);
                    try { strict.call(element); } catch (error) { print(element.id + " " + error.name); }
                    // Parameters and body are checked on their own.
-                   try { __fsScopedFunction("", "}); (function () {", element); } catch (error) { print(error.name); }
-                   print(typeof __fsScopedFunction("a, b", "return a + b", {})(1, 2));"#,
+                   try { __es.scoped_function("", "}); (function () {", element); } catch (error) { print(error.name); }
+                   print(typeof __es.scoped_function("a, b", "return a + b", {})(1, 2));"#,
                 "print(1);",
             ]);
             assert_eq!(
