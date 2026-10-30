@@ -34,7 +34,229 @@ impl<'a> AwaitKeywordTransformer<'a> {
         let keys: Vec<FunctionKey> = self.module.function_keys();
         let mut cursor = self.module.cursor();
         transform(&mut cursor, keys);
+        compact_state_transfers(self.module);
     }
+}
+
+/// The split functions of a coroutine pass one state struct along. As
+/// split, each continuation restored every field into locals on entry and
+/// built a new struct of every local at each exit, so a continuation's code
+/// grew with the coroutine's locals rather than with what it does, and every
+/// transfer allocated. A coroutine activation runs one continuation at a
+/// time, and a continuation leaves through exactly one save, after which no
+/// earlier state is read again, so one mutable struct can carry the state:
+/// a continuation that starts by restoring the state now restores only the
+/// locals it uses, and each save stores back only the locals it writes. The
+/// first function of a coroutine, which has no state yet, still creates it.
+fn compact_state_transfers(module: &mut WatModule) {
+    let mut states: HashMap<String, Vec<String>> = HashMap::new();
+    for definition in module.types.iter_mut() {
+        let types: Vec<(&String, &mut WasmType)> = match definition {
+            TypeDefinition::Rec(types) => types.iter_mut().map(|(name, ty)| (&*name, ty)).collect(),
+            TypeDefinition::Type(name, ty) => vec![(&*name, ty)],
+        };
+        for (name, ty) in types {
+            if !name.starts_with("$function-state-") {
+                continue;
+            }
+            let WasmType::Struct(fields) = ty else { continue };
+            let mut names = Vec::new();
+            for field in fields.iter_mut() {
+                let field_name = with_dollar(field.name.as_deref().unwrap_or_default());
+                if field_name != "$stack" {
+                    field.mutable = true;
+                    names.push(field_name);
+                }
+            }
+            states.insert(name.clone(), names);
+        }
+    }
+    if states.is_empty() {
+        return;
+    }
+    for function in module.functions_mut() {
+        compact_function(function, &states);
+    }
+}
+
+/// `local.get $state; struct.get $S $f; local.set $f` at `list[at..]`.
+fn restore_at<'l>(list: &'l [W], at: usize) -> Option<(&'l str, &'l str)> {
+    match list.get(at..at + 3)? {
+        [W::LocalGet(state), W::StructGet(ty, field), W::LocalSet(local)]
+            if state == "$state" && field == local && ty.starts_with("$function-state-") =>
+        {
+            Some((ty, field))
+        }
+        _ => None,
+    }
+}
+
+/// The length of a save of every field of `ty` at `list[at..]`: an empty
+/// stack, `local.get` of each field, `struct.new` and `local.set $state`.
+fn save_at(list: &[W], at: usize, states: &HashMap<String, Vec<String>>) -> Option<(String, usize)> {
+    match list.get(at..at + 3)? {
+        [W::RefNull(WasmType::Anyref), W::I32Const(0), W::ArrayNew(stack)] if stack == "$StackArray" => {}
+        _ => return None,
+    }
+    let start = at + 3;
+    let mut end = start;
+    while matches!(list.get(end), Some(W::LocalGet(_))) {
+        end += 1;
+    }
+    let (Some(W::StructNew(ty)), Some(W::LocalSet(state))) = (list.get(end), list.get(end + 1)) else {
+        return None;
+    };
+    let fields = states.get(ty)?;
+    let matches = state == "$state"
+        && fields.len() == end - start
+        && fields.iter().zip(&list[start..end]).all(|(field, get)| matches!(get, W::LocalGet(name) if name == field));
+    matches.then(|| (ty.clone(), end + 2 - at))
+}
+
+fn compact_function(function: &mut WatFunction, states: &HashMap<String, Vec<String>>) {
+    let body = function.body.clone();
+    // The restore at entry: possibly after the state is taken from the
+    // receiver, a run of field restores of one state type.
+    let (ty, restore_start, restore_end) = {
+        let list = body.borrow();
+        let Some(start) = (0..list.len().min(16)).find(|&at| restore_at(&list, at).is_some()) else {
+            return;
+        };
+        let ty = restore_at(&list, start).unwrap().0.to_string();
+        let mut end = start;
+        while restore_at(&list, end).is_some_and(|(other, _)| other == ty) {
+            end += 3;
+        }
+        (ty, start, end)
+    };
+    let Some(fields) = states.get(&ty) else { return };
+    // What the rest of the function reads and writes, outside saves.
+    fn scan(
+        list: &[W],
+        states: &HashMap<String, Vec<String>>,
+        ty: &str,
+        skip: std::ops::Range<usize>,
+        used: &mut std::collections::HashSet<String>,
+        written: &mut std::collections::HashSet<String>,
+    ) {
+        let mut at = 0;
+        while at < list.len() {
+            if skip.contains(&at) {
+                at = skip.end;
+                continue;
+            }
+            if let Some((_, len)) = save_at(list, at, states).filter(|(save, _)| save == ty) {
+                at += len;
+                continue;
+            }
+            match &list[at] {
+                W::LocalGet(name) => {
+                    used.insert(name.clone());
+                }
+                W::LocalSet(name) | W::LocalTee(name) => {
+                    used.insert(name.clone());
+                    written.insert(name.clone());
+                }
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    scan(&instructions.borrow(), states, ty, 0..0, used, written)
+                }
+                W::If { then, r#else } => {
+                    scan(&then.borrow(), states, ty, 0..0, used, written);
+                    if let Some(arm) = r#else {
+                        scan(&arm.borrow(), states, ty, 0..0, used, written);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    scan(&try_block.borrow(), states, ty, 0..0, used, written);
+                    for (_, arm) in catches {
+                        scan(&arm.borrow(), states, ty, 0..0, used, written);
+                    }
+                    if let Some(arm) = catch_all {
+                        scan(&arm.borrow(), states, ty, 0..0, used, written);
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    let mut used = std::collections::HashSet::new();
+    let mut written = std::collections::HashSet::new();
+    let raw = contains_raw_text(&body.borrow());
+    if raw {
+        return;
+    }
+    scan(&body.borrow(), states, &ty, restore_start..restore_end, &mut used, &mut written);
+    fn rewrite(list: &mut InstructionsList, ty: &str, fields: &[String], states: &HashMap<String, Vec<String>>, written: &std::collections::HashSet<String>) {
+        let mut at = 0;
+        while at < list.len() {
+            if let Some((save_ty, len)) = save_at(list, at, states) {
+                if save_ty == ty {
+                    let mut code = Vec::new();
+                    for field in fields.iter().filter(|field| written.contains(*field)) {
+                        code.extend([W::local_get("$state"), W::local_get(field), W::struct_set(ty, field)]);
+                    }
+                    let count = code.len();
+                    list.splice(at..at + len, code);
+                    at += count;
+                } else {
+                    at += len;
+                }
+                continue;
+            }
+            match &list[at] {
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    rewrite(&mut instructions.borrow_mut(), ty, fields, states, written)
+                }
+                W::If { then, r#else } => {
+                    rewrite(&mut then.borrow_mut(), ty, fields, states, written);
+                    if let Some(arm) = r#else {
+                        rewrite(&mut arm.borrow_mut(), ty, fields, states, written);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    rewrite(&mut try_block.borrow_mut(), ty, fields, states, written);
+                    for (_, arm) in catches {
+                        rewrite(&mut arm.borrow_mut(), ty, fields, states, written);
+                    }
+                    if let Some(arm) = catch_all {
+                        rewrite(&mut arm.borrow_mut(), ty, fields, states, written);
+                    }
+                }
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    let mut list = body.borrow_mut();
+    // Saves first: they come after the restore, whose positions stay valid.
+    let mut tail = list.split_off(restore_end);
+    rewrite(&mut tail, &ty, fields, states, &written);
+    let restores: Vec<W> = list.drain(restore_start..).collect();
+    for triple in restores.chunks(3) {
+        if let W::LocalSet(local) = &triple[2] {
+            if used.contains(local) {
+                list.extend(triple.iter().cloned());
+            }
+        }
+    }
+    list.append(&mut tail);
+}
+
+fn contains_raw_text(list: &[W]) -> bool {
+    list.iter().any(|instruction| match instruction {
+        W::Identifier(_) => true,
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => contains_raw_text(&instructions.borrow()),
+        W::If { then, r#else } => {
+            contains_raw_text(&then.borrow()) || r#else.as_ref().is_some_and(|arm| contains_raw_text(&arm.borrow()))
+        }
+        W::Try { try_block, catches, catch_all } => {
+            contains_raw_text(&try_block.borrow())
+                || catches.iter().any(|(_, arm)| contains_raw_text(&arm.borrow()))
+                || catch_all.as_ref().is_some_and(|arm| contains_raw_text(&arm.borrow()))
+        }
+        _ => false,
+    })
 }
 
 fn transform<'a>(cursor: &mut InstructionsCursor<'a>, keys: Vec<FunctionKey>) {
@@ -47,6 +269,7 @@ fn transform_inner<'a>(cursor: &mut InstructionsCursor<'a>, key: FunctionKey) {
     if uses_await_or_yield(cursor, Some(key)) {
         // Before the state type captures the function's locals.
         spill_block_operands(cursor.module_mut(), key);
+        add_join_points(cursor.module_mut(), key);
         let mut transformer = FunctionTranformer::new(cursor, key);
         transformer.transform(key);
     }
@@ -186,6 +409,107 @@ fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
         let mut list = spill.list.borrow_mut();
         list.splice(spill.index + 1..spill.index + 1, after);
         list.splice(spill.index..spill.index, before);
+    }
+}
+
+/// Whether splitting takes `list` apart: it contains a block, a loop or a
+/// suspension.
+fn splits(list: &[W]) -> bool {
+    list.iter().any(|instruction| match instruction {
+        W::Block { .. } | W::Loop { .. } => true,
+        W::Call(name) => is_generator_suspension(name) || name == "$__await__" || name == "$__await_drop__",
+        W::If { then, r#else } => {
+            splits(&then.borrow()) || r#else.as_ref().is_some_and(|arm| splits(&arm.borrow()))
+        }
+        W::Try { try_block, catches, catch_all } => {
+            splits(&try_block.borrow())
+                || catches.iter().any(|(_, arm)| splits(&arm.borrow()))
+                || catch_all.as_ref().is_some_and(|arm| splits(&arm.borrow()))
+        }
+        _ => false,
+    })
+}
+
+/// Code after an `if` or `try` that splitting takes apart ends up in every
+/// continuation leaving it: a split inside one arm moves the rest of the
+/// function into its continuation, while the other paths keep their own
+/// copy. Sequential statements multiply the copies (n `if (c) yield;`
+/// statements made 2^n continuations, and four `try` statements with a
+/// `yield*` in YouTube's player 788 functions and 1.3 MB of code). Wrapping
+/// such an instruction in a block gives the code after it one continuation,
+/// the block's end function, which every path calls.
+///
+/// Only instructions followed by more than `JOIN_REST` instructions are
+/// wrapped: a continuation transfers only the state it uses
+/// (`compact_state_transfers`), but a short tail is cheaper to copy.
+fn add_join_points(module: &mut WatModule, key: FunctionKey) {
+    struct Joins {
+        conditions: usize,
+        labels: usize,
+    }
+    const JOIN_REST: usize = 32;
+    /// What a path leaving a join copies: the save and the tail call.
+    const JOIN_CALL: usize = 4;
+    fn visit(list: &Rc<RefCell<InstructionsList>>, rest_after: usize, joins: &mut Joins) {
+        let items = std::mem::take(&mut *list.borrow_mut());
+        let mut out = Vec::with_capacity(items.len() + 2);
+        // The size of what follows the current instruction.
+        let mut rest = rest_after;
+        for instruction in items.into_iter().rev() {
+            let size = tarnik_ast::instruction_count(std::slice::from_ref(&instruction));
+            let splitting = matches!(instruction, W::If { .. } | W::Try { .. })
+                && splits(std::slice::from_ref(&instruction));
+            let join = splitting && rest > JOIN_REST;
+            // Code inside continues into the join's call, or into the rest.
+            let inner_rest = if join { JOIN_CALL } else { rest };
+            match &instruction {
+                W::If { then, r#else } => {
+                    visit(then, inner_rest, joins);
+                    if let Some(arm) = r#else {
+                        visit(arm, inner_rest, joins);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    visit(try_block, inner_rest, joins);
+                    for (_, arm) in catches {
+                        visit(arm, inner_rest, joins);
+                    }
+                    if let Some(arm) = catch_all {
+                        visit(arm, inner_rest, joins);
+                    }
+                }
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    visit(instructions, rest, joins);
+                }
+                _ => {}
+            }
+            rest = if join { size + JOIN_CALL } else { size.saturating_add(rest) };
+            if !join {
+                out.push(instruction);
+                continue;
+            }
+            joins.labels += 1;
+            let label = format!("$fs_join_{}", joins.labels);
+            if matches!(instruction, W::If { .. }) {
+                // The condition is the only operand left beneath (operands
+                // under a splitting construct were spilled); a block takes
+                // none, so the condition waits in a local.
+                joins.conditions += 1;
+                let condition = format!("$fs_join_condition-{}", joins.conditions);
+                out.push(W::block(&label, Default::default(), vec![W::local_get(&condition), instruction]));
+                out.push(W::local_set(&condition));
+            } else {
+                out.push(W::block(&label, Default::default(), vec![instruction]));
+            }
+        }
+        out.reverse();
+        *list.borrow_mut() = out;
+    }
+    let function = module.get_function_by_key_unchecked_mut(key);
+    let mut joins = Joins { conditions: 0, labels: 0 };
+    visit(&function.body.clone(), 0, &mut joins);
+    for index in 1..=joins.conditions {
+        function.add_local_exact(format!("$fs_join_condition-{index}"), WasmType::I32);
     }
 }
 
