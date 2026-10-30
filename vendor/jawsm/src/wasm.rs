@@ -59,6 +59,9 @@ pub fn generate_module() -> WatModule {
         static PROPERTY_ANY: i32   = 0b11111111;
 
         static mut global_strict_mode: i32 = 0;
+        // Counts property removals. A for-in loop compares it to skip keys deleted
+        // during enumeration, so the common loop without deletes checks nothing.
+        static mut fs_property_delete_epoch: i32 = 0;
         static mut current_home_object: anyref = null;
 
 
@@ -18799,6 +18802,12 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // A snapshot key is visited only while it is still an own enumerable
+        // property of the object being enumerated.
+        fn fs_for_in_snapshot_key_live(target: anyref, key: anyref) -> i32 {
+            return fs_is_own_enumerable_string(target, key as String);
+        }
+
         fn fs_for_in_iterator_array_length(keys_value: anyref) -> i32 {
             let keys: StringArray = keys_value as StringArray;
             return len!(keys);
@@ -20725,7 +20734,12 @@ pub fn generate_module() -> WatModule {
 
         // Report the deletion status independently of the caller's strictness.
         // Reflect.deleteProperty returns false; the delete operator may throw.
+        fn fs_property_delete_epoch_now() -> i32 {
+            return fs_property_delete_epoch;
+        }
+
         fn fs_delete_property_raw(target: anyref, input_key: anyref) -> i31ref {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
@@ -21614,6 +21628,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn propertymap_delete(map: PropertyMap, key: i32) {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if !ref_test!(map.shape, null) && fs_compact_slot(map, key) < 0 { return; }
             fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;

@@ -8039,6 +8039,9 @@ impl WasmTranslator {
         let has_proxy = self.current_function().add_local("$for_in_has_proxy", WasmType::I32);
         let properties = self.current_function().add_local("$properties", WasmType::Anyref);
         let proxy_iterator = self.current_function().add_local("$for_in_proxy_iterator", WasmType::Anyref);
+        // The snapshot path keeps the object so each key can be rechecked.
+        let for_in_target = self.current_function().add_local("$for_in_target", WasmType::Anyref);
+        let for_in_epoch = self.current_function().add_local("$for_in_epoch", WasmType::I32);
 
         let initializer = match for_in_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
@@ -8149,6 +8152,24 @@ impl WasmTranslator {
                 W::local_get(&i),
                 W::call("$fs_for_in_iterator_array_next"),
                 W::local_set(&current),
+                // A key deleted after the snapshot is not visited. Only a delete since
+                // the loop began (the epoch changed) needs the per-key check.
+                W::call("$fs_property_delete_epoch_now"),
+                W::local_get(&for_in_epoch),
+                W::I32Ne,
+                W::r#if(vec![
+                    W::local_get(&for_in_target),
+                    W::local_get(&current),
+                    W::call("$fs_for_in_snapshot_key_live"),
+                    W::I32Eqz,
+                    W::r#if(vec![
+                        W::local_get(&i),
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::local_set(&i),
+                        W::br(&current_loop_name),
+                    ], None),
+                ], None),
             ])),
         ];
         if lexical.is_some() {
@@ -8215,6 +8236,8 @@ impl WasmTranslator {
                 W::I32Const(0),
                 W::local_set(&i),
             ])),
+            W::local_get(&iterable), W::local_set(&for_in_target),
+            W::call("$fs_property_delete_epoch_now"), W::local_set(&for_in_epoch),
             W::ref_null_any(), W::local_set(&iterable),
             W::r#loop(
                 &current_loop_name,
