@@ -613,9 +613,10 @@ pub fn generate_module() -> WatModule {
         static fs_empty_property_shape: PropertyShape = PropertyShape {
             parent: null, key: 0, keys: [], id: 0, transition: null
         };
-        // A fixed, non-evicting transition cache. Unknown shapes fall back when
-        // full; ancestors cannot accumulate outside this bounded table.
-        static mut fs_property_shapes: PropertyShapes = [];
+        // A fixed, non-evicting transition table: every shape, linearly probed
+        // by parent and key. At most 512 shapes fill at most half of its 1024
+        // slots; unknown shapes fall back when full, and ancestors cannot
+        // accumulate outside it.
         static mut fs_property_shape_hints: PropertyShapes = [];
         static mut fs_property_shape_count: i32 = 0;
         static fs_compact_properties_enabled: i32 = 0;
@@ -21364,27 +21365,19 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(recent, null) {
                 if (recent as PropertyShape).key == key { return recent; }
             }
-            if len!(fs_property_shapes) == 0 {
-                fs_property_shapes = [null; 512];
-                fs_property_shape_hints = [null; 512];
+            if len!(fs_property_shape_hints) == 0 {
+                fs_property_shape_hints = [null; 1024];
             }
-            let hint: i32 = (key ^ (key >> 9) ^ (parent.id * 131)) & 511;
-            let candidate: Nullable<PropertyShape> = fs_property_shape_hints[hint];
-            if !ref_test!(candidate, null) {
+            let slot: i32 = (key ^ (key >> 10) ^ (parent.id * 131)) & 1023;
+            let candidate: Nullable<PropertyShape>;
+            while 1 {
+                candidate = fs_property_shape_hints[slot];
+                if ref_test!(candidate, null) { break; }
                 if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
                     parent.transition = candidate;
                     return candidate;
                 }
-            }
-            let i: i32 = 0;
-            while i < fs_property_shape_count {
-                candidate = fs_property_shapes[i];
-                if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
-                    fs_property_shape_hints[hint] = candidate;
-                    parent.transition = candidate;
-                    return candidate;
-                }
-                i += 1;
+                slot = (slot + 1) & 1023;
             }
             if fs_property_shape_count >= 512 { return null; }
             let keys: I32Array = [0; size + 1];
@@ -21394,9 +21387,8 @@ pub fn generate_module() -> WatModule {
                 parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1, transition: null
             };
             parent.transition = shape;
-            fs_property_shapes[fs_property_shape_count] = shape;
             fs_property_shape_count += 1;
-            fs_property_shape_hints[hint] = shape;
+            fs_property_shape_hints[slot] = shape;
             return shape;
         }
 
