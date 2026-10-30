@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use boa_ast::{
     Declaration, Expression, Script, Statement, StatementList, StatementListItem,
     declaration::{
-        ExportDeclaration, ExportEntry, ImportName, LexicalDeclaration, ReExportImportName,
+        ExportDeclaration, ExportEntry, ImportName, LexicalDeclaration, ModuleSpecifier, ReExportImportName,
         VarDeclaration, Variable, VariableList,
     },
     expression::{Call, Identifier, literal::Literal},
@@ -106,14 +106,35 @@ fn const_declaration(name: Identifier, init: Expression) -> StatementListItem {
     StatementListItem::Declaration(Declaration::Lexical(LexicalDeclaration::Const(list)))
 }
 
+/// The load flags of a request's import attributes, as for import()'s
+/// options (src/modules.js): 0 a JavaScript module, 1 JSON, 2 text; 3 an
+/// attribute key no host supports (a SyntaxError when loading), 4 another
+/// `type` (a TypeError).
+pub(crate) fn attribute_flags(
+    attributes: boa_ast::declaration::ImportAttributes,
+    interner: &boa_interner::Interner,
+) -> u8 {
+    if attributes.unsupported() {
+        return 3;
+    }
+    match attributes.module_type().map(|sym| interner.resolve_expect(sym).to_string()) {
+        None => 0,
+        Some(kind) if kind == "json" => 1,
+        Some(kind) if kind == "text" => 2,
+        Some(_) => 4,
+    }
+}
+
 pub(crate) fn script(
     translator: &mut WasmTranslator,
     module: &boa_ast::Module,
     key: &str,
 ) -> Result<Script> {
     let items = module.items();
-    let requests: Vec<Sym> = items.requests().into_iter().collect();
-    let request = |sym: Sym| requests.iter().position(|r| *r == sym).expect("requested module");
+    let requests: Vec<ModuleSpecifier> = items.requests().into_iter().collect();
+    let request = |specifier: ModuleSpecifier| {
+        requests.iter().position(|r| *r == specifier).expect("requested module")
+    };
     let resolve = |translator: &WasmTranslator, sym: Sym| translator.interner.resolve_expect(sym).to_string();
     let default_export = Identifier::from(Sym::DEFAULT_EXPORT);
     let default_name = Identifier::from(Sym::DEFAULT);
@@ -139,11 +160,17 @@ pub(crate) fn script(
             ExportEntry::Ordinary(e) => {
                 let export = resolve(translator, e.export_name());
                 match imported.iter().find(|(name, _)| *name == e.local_name()) {
-                    Some((_, ie)) if !matches!(ie.import_name(), ImportName::Namespace) => {
-                        let ImportName::Name(sym) = ie.import_name() else { unreachable!() };
-                        indirect.push(json!([export, request(ie.module_request()), resolve(translator, sym)]));
+                    // A re-exported namespace import resolves like
+                    // `export * as name from`, to the imported module's
+                    // namespace, so two such exports of one module agree.
+                    Some((_, ie)) => {
+                        let name = match ie.import_name() {
+                            ImportName::Namespace => Value::Null,
+                            ImportName::Name(sym) => Value::String(resolve(translator, sym)),
+                        };
+                        indirect.push(json!([export, request(ie.module_request()), name]));
                     }
-                    _ => local.push(json!([export, translator.add_identifier(&e.local_name())])),
+                    None => local.push(json!([export, translator.add_identifier(&e.local_name())])),
                 }
             }
             ExportEntry::ReExport(e) => {
@@ -232,7 +259,8 @@ pub(crate) fn script(
     let tla = contains(module, ContainsSymbol::AwaitExpression);
     let info = json!({
         "k": key,
-        "r": requests.iter().map(|sym| resolve(translator, *sym)).collect::<Vec<_>>(),
+        "r": requests.iter().map(|r| resolve(translator, r.sym())).collect::<Vec<_>>(),
+        "a": requests.iter().map(|r| attribute_flags(r.attributes(), &translator.interner)).collect::<Vec<_>>(),
         "i": imports,
         "l": local,
         "x": indirect,
@@ -330,6 +358,52 @@ mod tests {
         assert_eq!(
             (missing.phase.as_str(), missing.error_type.as_deref()),
             ("resolution", Some("SyntaxError"))
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn import_attributes_await_regexps_reexported_namespaces_and_import_jobs() {
+        let directory =
+            std::env::temp_dir().join(format!("ferroscript-module-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let outcome = run(&directory, &[
+            ("main.js", r#"
+                import data from './data.json'
+                with { type: 'json', };
+                import { e } from './both.js';
+                const regexp = await /a+/g;
+                const again = (await import('./data.json', { with: { type: 'json' } })).default;
+                const late = import('./late.js');
+                const order = globalThis.lateRan === true;
+                await late;
+                const first = await import('./bad.js').catch(error => error);
+                const second = await import('./bad.js').catch(error => error);
+                let unsupported;
+                try { await import('./unsupported.js'); } catch (error) { unsupported = error.constructor.name; }
+                print([data.x, typeof e, regexp.source, again === data, order, globalThis.lateRan,
+                       first === second, first.message, unsupported].join());
+            "#),
+            ("data.json", r#"{ "x": 1 }"#),
+            ("empty.js", ""),
+            ("a.js", "import * as e from './empty.js'; export { e };"),
+            ("b.js", "import * as e from './empty.js'; export { e };"),
+            ("both.js", "export * from './a.js'; export * from './b.js';"),
+            ("late.js", "globalThis.lateRan = true;"),
+            ("bad.js", "throw new Error('bad');"),
+            ("unsupported.js", "import './empty.js' with { unknown: 'x' };"),
+        ]);
+        assert_eq!(
+            (outcome.status.as_str(), outcome.stdout.as_str()),
+            ("pass", "1,object,a+,true,false,true,true,bad,SyntaxError\n")
+        );
+        let duplicate = run(&directory, &[(
+            "duplicate.js",
+            "import './empty.js' with { type: 'json', 'type': 'json' };",
+        )]);
+        assert_eq!(
+            (duplicate.phase.as_str(), duplicate.error_type.as_deref()),
+            ("parse", Some("SyntaxError"))
         );
         let _ = std::fs::remove_dir_all(&directory);
     }

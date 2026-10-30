@@ -54,7 +54,10 @@ fn requests(module: &boa_ast::Module, interner: &Interner) -> Vec<(String, u8)> 
         .items()
         .requests()
         .into_iter()
-        .map(|sym| (interner.resolve_expect(sym).to_string(), 0))
+        .map(|request| {
+            let kind = crate::module_units::attribute_flags(request.attributes(), interner);
+            (interner.resolve_expect(request.sym()).to_string(), if kind > 2 { 0 } else { kind })
+        })
         .collect();
     struct Imports<'a>(&'a Interner, Vec<(String, u8)>);
     impl<'ast> Visitor<'ast> for Imports<'_> {
@@ -189,7 +192,7 @@ fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, Str
                 let Some(target) = resolve(&path, &specifier) else {
                     // A static import must resolve; a literal import() that
                     // does not is left to reject at run time.
-                    if module.items().requests().iter().any(|sym| interner.resolve_expect(*sym).to_string() == specifier) {
+                    if module.items().requests().iter().any(|r| interner.resolve_expect(r.sym()).to_string() == specifier) {
                         bail!("{}: cannot resolve {specifier:?}", path.display());
                     }
                     continue;

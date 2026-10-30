@@ -52,7 +52,7 @@ function __fsModulePop(list) {
 function __fsModuleRegister(info, wrapper) {
   var d = __fsModuleParse(info);
   var m = __fsModuleObjectCreate(null);
-  m.key = d.k; m.requests = d.r; m.imports = d.i; m.local = d.l; m.indirect = d.x;
+  m.key = d.k; m.requests = d.r; m.attributes = d.a; m.imports = d.i; m.local = d.l; m.indirect = d.x;
   m.star = d.s; m.tla = d.t; m.status = 0; m.loaded = __fsModuleObjectCreate(null);
   m.dfsIndex = -1; m.dfsAncestor = -1; m.cycleRoot = null; m.asyncEvaluation = false;
   m.asyncOrder = 0; m.pending = 0; m.asyncParents = []; m.error = undefined;
@@ -75,11 +75,15 @@ function __fsModuleRegister(info, wrapper) {
 function __fsModuleLoad(m) {
   var requests = m.requests;
   for (var i = 0; i < requests.length; i++) {
+    if (i in m.loaded) continue;
     var specifier = requests[i];
-    if (specifier in m.loaded) continue;
-    var loaded = __fsModuleCompile(7, m.key, specifier);
+    // A request's import attributes (src/module_units.rs attribute_flags).
+    var flags = m.attributes === undefined ? 0 : m.attributes[i];
+    if (flags === 3) throw new __fsModuleSyntaxError('Unsupported import attribute');
+    if (flags === 4) throw new __fsModuleTypeError('Unsupported module type');
+    var loaded = __fsModuleCompile(7 | (flags << 8), m.key, specifier);
     if (typeof loaded === 'string') loaded = __fsModuleMap[loaded];
-    m.loaded[specifier] = loaded;
+    m.loaded[i] = loaded;
     if (loaded.status === 0) {
       loaded.status = 1;
       __fsModuleLoad(loaded);
@@ -88,7 +92,7 @@ function __fsModuleLoad(m) {
 }
 
 function __fsModuleImported(m, request) {
-  return m.loaded[m.requests[request]];
+  return m.loaded[request];
 }
 
 function __fsModuleResolve(m, name, set) {
@@ -240,7 +244,9 @@ function __fsModuleEvaluateInner(m, stack, index) {
 }
 
 function __fsModuleEvaluate(m) {
-  if (m.status >= 5) m = m.cycleRoot;
+  // A module whose evaluation threw has no cycle root; its own capability
+  // (or a new one) rejects with its error again.
+  if (m.status >= 5 && m.cycleRoot !== null) m = m.cycleRoot;
   if (m.capability !== null) return m.capability;
   var stack = [], promise = __es.promise_new();
   m.capability = promise;
@@ -456,9 +462,10 @@ function __fsModuleAsyncFulfilled(m) {
 function __fsModuleAsyncRejected(m, error) {
   if (m.status === 6) return;
   m.error = error; m.hasError = true; m.status = 6;
+  // The module's own capability rejects before its parents' (steps 9-10).
+  if (m.capability !== null) __es.promise_reject(m.capability, error);
   var parents = m.asyncParents;
   for (var i = 0; i < parents.length; i++) __fsModuleAsyncRejected(parents[i], error);
-  if (m.capability !== null) __es.promise_reject(m.capability, error);
 }
 
 //#section import
@@ -508,16 +515,29 @@ function __fsModuleImport(referrer, specifier, options) {
       m.status = 1;
       __fsModuleLoad(m);
     }
-    if (m.status === 1) __fsModuleLink(m);
-    var evaluation = __fsModuleEvaluate(m);
+  } catch (error) {
+    __es.promise_reject(promise, error);
+    return promise;
+  }
+  // ContinueDynamicImport links and evaluates in a reaction to the loading
+  // promise, never during the caller's own evaluation.
+  var loaded = __es.promise_new();
+  __es.promise_fulfill(loaded, undefined);
+  __es.promise_await_callbacks(loaded, function () {
+    var evaluation;
+    try {
+      if (m.status === 1) __fsModuleLink(m);
+      evaluation = __fsModuleEvaluate(m);
+    } catch (error) {
+      __es.promise_reject(promise, error);
+      return;
+    }
     __es.promise_await_callbacks(evaluation, function () {
       var namespace;
       try { namespace = __fsModuleNamespace(m); } catch (error) { __es.promise_reject(promise, error); return; }
       __es.promise_resolve(promise, namespace);
     }, function (error) { __es.promise_reject(promise, error); });
-  } catch (error) {
-    __es.promise_reject(promise, error);
-  }
+  }, function (error) { __es.promise_reject(promise, error); });
   return promise;
 }
 

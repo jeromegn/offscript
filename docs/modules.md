@@ -110,9 +110,12 @@ initialization throw the target's ReferenceError. Writes to an import throw
 a TypeError, as for any immutable binding. Exporters need no change.
 
 `import * as ns` binds `ns` directly to the namespace object (an ordinary
-immutable binding). `export * as ns from` exports a namespace.
-Re-exports resolve through ResolveExport at link time, so an indirect entry
-always points at the module that owns the binding.
+immutable binding). `export * as ns from` exports a namespace, and so does
+`export { ns }` of a namespace import: ParseModule turns it into the same
+indirect entry, so two modules that re-export one namespace this way agree
+under `export *` instead of being ambiguous. Re-exports resolve through
+ResolveExport at link time, so an indirect entry always points at the module
+that owns the binding.
 
 The binding optimizer must keep every top-level binding of a module, and
 every name a module imports, in `Scope` storage: the importer reaches
@@ -138,9 +141,11 @@ a namespace import to a direct binding read is a later optimization.
 A module with top-level await, or one that depends on one, evaluates
 asynchronously as the specification describes: `execute` returns after its
 first `await`, and the prelude's AsyncModuleExecutionFulfilled and Rejected
-continue the graph in [[AsyncEvaluation]] order. Evaluate returns a promise;
+continue the graph in [[AsyncEvaluation]] order; a rejected module rejects
+its own capability before its async parents'. Evaluate returns a promise;
 the host's entry point waits for it. Synchronous graphs settle their
-promise before Evaluate returns.
+promise before Evaluate returns. A module whose evaluation threw has no
+cycle root, so a later Evaluate of it rejects with the same error.
 
 ## Loader interface
 
@@ -344,10 +349,12 @@ equivalent); HostGetImportMetaProperties adds nothing in Test262, and `url`
 in the browser and the CLI. `import(x)` becomes `__es.module_import(referrer,
 x)`, where `referrer` reads `*referrer*`, the module's key, in module code,
 and is undefined in scripts, which resolve against the key the host set with
-`__es.module_set_referrer`. The prelude applies ToString to `x`, loads, links
-and evaluates the graph, and resolves the promise with the namespace
-(adopting a `then` export, as the specification's resolve function does);
-any failure rejects it.
+`__es.module_set_referrer`. The prelude applies ToString to `x` and loads
+the graph, then links and evaluates it in a reaction to the loading promise,
+as ContinueDynamicImport does (never during the evaluation that called
+`import()`), and resolves the promise with the namespace (adopting a `then`
+export, as the specification's resolve function does); any failure rejects
+it.
 
 ## Import attributes and JSON modules
 
@@ -361,9 +368,18 @@ module: the host checks the file is JSON, then compiles the synthesized
 module `export default __es.module_parse("…")` (the prelude's captured
 `JSON.parse`, so `__proto__` is an own property as JSON requires), or
 `export default "…"` for text. They are keyed apart from a JavaScript module
-at the same path (`json:` and `text:` prefixes). The parser does not accept
-the static `with { … }` clause of import and export declarations yet; that
-needs WithClause in both declarations and attributes in the module requests.
+at the same path (`json:` and `text:` prefixes).
+
+Import and export declarations take the static `with { … }` clause (a line
+terminator may precede `with`; keys are identifier names or strings, values
+strings, duplicate keys an early error, a trailing comma allowed). The
+parser keeps the attributes on the `ModuleSpecifier`, which with them is a
+ModuleRequest record: `requests()`, import entries and export entries carry
+it, so one specifier with two attribute sets is two requests. A module
+record gets each request's load flags (`a`, beside the specifiers in `r`):
+0 a JavaScript module, 1 JSON, 2 text, 3 an attribute key no host supports
+(a SyntaxError when loading), 4 another `type` (a TypeError). The CLI's
+TypeScript front end still rejects the static clause.
 
 ## Test262 adapter
 

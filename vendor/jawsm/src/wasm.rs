@@ -23965,6 +23965,12 @@ pub fn generate_module() -> WatModule {
             }
 
             if !is_object(receiver) { return 0; }
+            // A Proxy receiver (a module namespace, for one) observes the
+            // GetOwnProperty and DefineOwnProperty of OrdinarySet through its
+            // traps, which the generic path performs.
+            if !ref_test!(fs_proxy_record(receiver), null) {
+                return fs_reflect_set(target, offset_to_string(name), value, receiver);
+            }
             let own: Nullable<Property> = get_own_property(receiver, name);
             if !ref_test!(own, null) {
                 let property: Property = own as Property;
