@@ -359,7 +359,14 @@ trunk: checked for the six perf-gate Zoo workloads.
 
 - `number[]` element types, class field and object shapes, `boolean`,
   `string` (see "Other facts").
-- Typed-array facts in separate typed functions and on properties.
+- Typed-array facts in separate typed functions (tried and measured: a
+  typed call whose dispatch also tests typed-array slots, and a typed
+  function that reads their element records, made the `vec3` add and
+  scale-and-add 2% slower and grew `navier` by 19 KB: the extra slot tests
+  and record reads cost what skipping the protocol saves for such short
+  bodies), and typed arrays read through a property at each use
+  (`this.data[i]` in a loop: that needs loop versioning with a proof that
+  nothing in the loop changes the property).
 - Locals whose writes include untrusted values (call results, property and
   element reads) stay boxed: an accumulator updated from a typed call's
   result still allocates one box per update.
