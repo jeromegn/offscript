@@ -1080,6 +1080,11 @@ pub enum DynamicKind {
     /// (ScriptEvaluation, for `$262.evalScript`); its result is its
     /// completion value.
     Script,
+    /// A function with these parameters and body whose scope is a chain of
+    /// host-supplied object environments in front of the global
+    /// environment, as an inline event handler's (docs/with-statement.md).
+    /// The caller context (`fs_scoped_function`) holds the chain.
+    ScopedFunction,
 }
 
 impl DynamicKind {
@@ -1094,6 +1099,7 @@ impl DynamicKind {
             6 => Self::Module,
             7 => Self::ModuleLoad,
             8 => Self::Script,
+            9 => Self::ScopedFunction,
             _ => return None,
         })
     }
@@ -1104,6 +1110,7 @@ impl DynamicKind {
             Self::Generator => "function*",
             Self::AsyncFunction => "async function",
             Self::AsyncGenerator => "async function*",
+            Self::ScopedFunction => "function",
             Self::Eval | Self::DirectEval | Self::Module | Self::ModuleLoad | Self::Script => "",
         }
     }
@@ -1260,6 +1267,8 @@ impl Runtime {
             DynamicKind::Eval | DynamicKind::Script => request.body.clone(),
             kind => {
                 let prefix = kind.prefix();
+                // A scoped function is checked as a plain function.
+                let kind = if kind == DynamicKind::ScopedFunction { DynamicKind::Function } else { kind };
                 check_function_text(kind, &format!("({prefix} ({}\n) {{\n}})", request.parameters))?;
                 check_function_text(kind, &format!("({prefix} () {{\n{}\n}})", request.body))?;
                 let source = format!("({prefix} ({}\n) {{\n{}\n}})", request.parameters, request.body);
@@ -1273,7 +1282,7 @@ impl Runtime {
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
         let shown = match request.kind {
-            DynamicKind::Eval => None,
+            DynamicKind::Eval | DynamicKind::ScopedFunction => None,
             kind => {
                 let prefix = kind.prefix();
                 Some(format!("({prefix} anonymous({}\n) {{\n{}\n}})", request.parameters, request.body))
@@ -1350,12 +1359,17 @@ fn compile_dynamic_unit(
         }
     };
     translator.completion = Some(COMPLETION.into());
-    translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval);
+    // A scoped function's source is one function expression, evaluated
+    // like direct eval code whose lexical environment is the host's chain
+    // of object environments and whose variable environment is global.
+    let scoped = request.kind == DynamicKind::ScopedFunction;
+    translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval) || scoped;
     translator.direct_eval = true;
     // Direct eval code called inside `with` resolves names through its
     // caller's object environments, like the code around the call.
-    translator.with_depth = usize::from(request.in_with && request.kind == DynamicKind::DirectEval);
-    let direct = request.kind == DynamicKind::DirectEval;
+    translator.with_depth =
+        usize::from((request.in_with && request.kind == DynamicKind::DirectEval) || scoped);
+    let direct = request.kind == DynamicKind::DirectEval || scoped;
     if direct {
         for name in EVAL_ENVIRONMENT {
             translator.module.globals.insert(
@@ -1368,7 +1382,7 @@ fn compile_dynamic_unit(
             var_scope: EVAL_ENVIRONMENT[1].into(),
             this: EVAL_ENVIRONMENT[2].into(),
             new_target: EVAL_ENVIRONMENT[3].into(),
-            global: !request.in_function,
+            global: !request.in_function || scoped,
         });
     }
     // Its functions report the text they were parsed from. A module's
@@ -1796,6 +1810,39 @@ mod tests {
                 "print(1);",
             ]);
             assert_eq!(outputs[0], "10:20:L,4,20,number,30,8\ngx\nfrom eval\nfrom eval\ntrue\nq\n");
+        }
+    }
+
+    /// A host compiles an inline event handler: a function body whose scope
+    /// is the element, its form and the document as object environments in
+    /// front of the global environment (docs/with-statement.md).
+    #[test]
+    fn host_supplied_object_environments() {
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[
+                r#"var title = "global title", shadowed = "global";
+                   var document = { title: "doc", shadowed: "document" };
+                   var form = { action: "/submit", shadowed: "form" };
+                   var element = { id: "button", value: 41 };
+                   var source = "value += event; return [id, action, title, shadowed, value, typeof missing, this === element].join();";
+                   var handler = __fsScopedFunction("event", source, document, form, element);
+                   print(handler.call(element, 1));
+                   print(element.value);
+                   // The same source for another element reuses its unit.
+                   var other = { id: "other", value: 0 };
+                   print(__fsScopedFunction("event", source, document, form, other).call(other, 2));
+                   // Strictness comes from the body; the scope is the chain.
+                   var strict = __fsScopedFunction("", "'use strict'; id = 'changed'; undeclared = 1;", element);
+                   try { strict.call(element); } catch (error) { print(element.id + " " + error.name); }
+                   // Parameters and body are checked on their own.
+                   try { __fsScopedFunction("", "}); (function () {", element); } catch (error) { print(error.name); }
+                   print(typeof __fsScopedFunction("a, b", "return a + b", {})(1, 2));"#,
+                "print(1);",
+            ]);
+            assert_eq!(
+                outputs[0],
+                "button,/submit,doc,form,42,undefined,true\n42\nother,/submit,doc,form,2,undefined,false\nchanged ReferenceError\nSyntaxError\nnumber\n"
+            );
         }
     }
 
