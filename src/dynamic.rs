@@ -128,13 +128,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     ] {
         global(module, name, T::Anyref, true, W::ref_null_any());
     }
-    let binding = module.get_function("fs_declare_binding").context("declare binding")?;
-    let mut patched = crate::call_arguments::detach(&binding.body.borrow());
-    let sites = add_eval_configurable(&mut patched);
-    // Two sites define a new global binding, and two redefine an existing
-    // configurable global property as a function (CreateGlobalFunctionBinding).
-    ensure!(sites == 4, "global binding properties changed ({sites} sites)");
-    module.get_function_mut("fs_declare_binding").unwrap().set_body(patched);
+    install_eval_declarations(module)?;
     let scope = T::r#ref("$Scope");
     let js = [
         ("$scope", scope.clone()),
@@ -675,48 +669,113 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Make global binding properties configurable when `$fs_eval_configurable`
-/// says so: append it to `PROPERTY_WRITABLE | PROPERTY_ENUMERABLE`.
-fn add_eval_configurable(body: &mut Vec<W>) -> usize {
-    let pattern = [
-        W::global_get("$PROPERTY_WRITABLE"),
-        W::global_get("$PROPERTY_ENUMERABLE"),
-        W::I32Or,
-    ];
-    let mut sites = 0;
-    let mut i = 0;
-    while i < body.len() {
-        if body[i..].starts_with(&pattern) {
-            body.splice(i + 3..i + 3, [W::global_get("$fs_eval_configurable"), W::I32Or]);
-            sites += 1;
-            i += 5;
-            continue;
-        }
-        match &mut body[i] {
-            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
-                sites += add_eval_configurable(&mut instructions.borrow_mut());
-            }
-            W::If { then, r#else } => {
-                sites += add_eval_configurable(&mut then.borrow_mut());
-                if let Some(other) = r#else {
-                    sites += add_eval_configurable(&mut other.borrow_mut());
-                }
-            }
-            W::Try { try_block, catches, catch_all } => {
-                sites += add_eval_configurable(&mut try_block.borrow_mut());
-                for (_, body) in catches.iter() {
-                    sites += add_eval_configurable(&mut body.borrow_mut());
-                }
-                if let Some(body) = catch_all {
-                    sites += add_eval_configurable(&mut body.borrow_mut());
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    sites
+/// EvalDeclarationInstantiation's var and function bindings, declared
+/// while `$fs_eval_configurable` is set (sloppy eval code's hoisted
+/// declarations): global ones are CreateGlobalVarBinding and
+/// CreateGlobalFunctionBinding with D = true, configurable properties that
+/// are not script declarations, so a later script may declare the name with
+/// `let`; new ones in a function's variable environment are deletable
+/// (`VARIABLE_DELETABLE`). Every other declaration takes the shared path.
+fn install_eval_declarations(module: &mut WatModule) -> Result<()> {
+    let original = module.get_function("fs_declare_binding").context("declare binding")?.clone();
+    ensure!(original.params.len() == 5, "declaration signature changed");
+    let params: Vec<String> = original.params.iter().map(|(name, _)| name.clone().unwrap_or_default()).collect();
+    let [scope, name, value, flag, metadata] = [&params[0], &params[1], &params[2], &params[3], &params[4]];
+    module.rename_function("fs_declare_binding", "fs_declare_binding_shared")?;
+    let deletable = VARIABLE_DELETABLE;
+    let all = "global.get $PROPERTY_WRITABLE global.get $PROPERTY_ENUMERABLE i32.or global.get $PROPERTY_CONFIGURABLE i32.or";
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_declare_global",
+        &[("$name", T::I32), ("$value", T::Anyref), ("$flag", T::I32)],
+        None,
+        &[("$property", T::ref_null("$Property"))],
+        &format!(
+            "global.get $global_scope ref.cast (ref $Scope) local.get $name call $variablemap_get i32.const 0 i32.lt_s
+             if
+               global.get $global_scope ref.cast (ref $Scope)
+               local.get $name global.get $VARIABLE_VAR global.get $VARIABLE_GLOBAL_OBJECT i32.or call $fs_binding_metadata
+               ref.null any call $variablemap_set
+             end
+             global.get $global_this local.get $name call $get_own_property local.set $property
+             local.get $flag global.get $VARIABLE_FUNC i32.and
+             if
+               local.get $property ref.is_null
+               if (result i32) i32.const 1
+               else local.get $property struct.get $Property $flags global.get $PROPERTY_CONFIGURABLE i32.and i32.const 0 i32.ne
+               end
+               if
+                 global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
+                 local.get $name local.get $value {all} i32.const 0 struct.new $Property
+                 call $propertymap_set drop
+               else
+                 global.get $global_this local.get $name local.get $value call $set_property_value
+               end
+             else
+               local.get $property ref.is_null global.get $global_this call $fs_is_extensible i32.and
+               if
+                 global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
+                 local.get $name ref.null any {all} i32.const 0 struct.new $Property
+                 call $propertymap_set drop
+               end
+             end"
+        ),
+    );
+    let mut wrapper = WatFunction::new("fs_declare_binding");
+    wrapper.params = original.params.clone();
+    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $fs_eval_configurable
+         if
+           local.get {flag} global.get $VARIABLE_VAR global.get $VARIABLE_FUNC i32.or i32.and
+           if
+             local.get {scope} global.get $global_scope ref.cast (ref $Scope) ref.eq
+             global.get $global_this ref.is_null i32.eqz i32.and
+             if local.get {name} local.get {value} local.get {flag} call $fs_eval_declare_global return end
+             local.get {scope} local.get {name} call $variablemap_get i32.const 0 i32.lt_s
+             if local.get {name} local.get {flag} i32.const {deletable} i32.or call $fs_binding_metadata local.set {metadata} end
+           end
+         end
+         local.get {scope} local.get {name} local.get {value} local.get {flag} local.get {metadata}
+         call $fs_declare_binding_shared"
+    ))));
+    module.add_function(wrapper);
+    // delete of a deletable declarative binding removes it; everything else
+    // is the shared operation.
+    let original = module.get_function("fs_delete_identifier").context("delete identifier")?.clone();
+    ensure!(original.params.len() == 2 && original.results.len() == 1, "delete signature changed");
+    let scope = original.params[0].0.clone().context("scope parameter")?;
+    let name = original.params[1].0.clone().context("name parameter")?;
+    module.rename_function("fs_delete_identifier", "fs_delete_identifier_shared")?;
+    let mut wrapper = WatFunction::new("fs_delete_identifier");
+    wrapper.params = original.params.clone();
+    wrapper.results = original.results.clone();
+    wrapper.add_local_exact("$current", T::ref_null("$Scope"));
+    wrapper.add_local_exact("$slot", T::I32);
+    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {scope} local.set $current
+         block $done loop $walk
+           local.get $current ref.is_null br_if $done
+           local.get $current ref.as_non_null local.get {name} call $variablemap_get local.tee $slot
+           i32.const 0 i32.ge_s
+           if
+             local.get $current ref.as_non_null local.get $slot call $fs_scope_flags i32.const {deletable} i32.and
+             if
+               local.get $current ref.as_non_null local.get {name} call $variablemap_delete
+               i32.const 1 ref.i31 return
+             end
+             br $done
+           end
+           local.get $current ref.as_non_null struct.get $Scope $parent local.set $current br $walk
+         end end
+         local.get {scope} local.get {name} call $fs_delete_identifier_shared"
+    ))));
+    module.add_function(wrapper);
+    Ok(())
 }
+
+/// A declarative binding that `delete` may remove: one sloppy eval code
+/// created in a function's variable environment.
+const VARIABLE_DELETABLE: i32 = 0b1000_0000;
 
 /// Reserve the interned-string filter after the runtime's names and caches.
 pub(crate) fn reserve(module: &mut WatModule) -> Result<()> {
@@ -1487,5 +1546,44 @@ fn compiler(
     match result.recv() {
         Ok(result) => result,
         Err(_) => bail!("dynamic compiler stopped"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Two scripts in one store: eval's global var and function bindings are
+    /// configurable and not script declarations, so the second script may
+    /// declare them with `let`; eval's new bindings in a function are
+    /// deletable, the function's own are not.
+    #[test]
+    fn eval_declarations_are_configurable_and_deletable() {
+        let request = crate::conformance::Request {
+            harness: r#"(0, eval)("var ev = 1; function evf() { return 2; }");
+                var d1 = Object.getOwnPropertyDescriptor(globalThis, "ev");
+                var d2 = Object.getOwnPropertyDescriptor(globalThis, "evf");
+                var log = [d1.configurable, d1.writable, d1.enumerable, d2.configurable, typeof evf];
+                (0, eval)("var gone = 1"); log.push(delete globalThis.gone, typeof gone);
+                function fn() { eval("var local = 1; function inner() {}"); return [delete local, delete inner, typeof local].join(); }
+                log.push(fn());
+                function keep() { var own = 1; eval("var own = 2"); return (delete own) + "" + own; }
+                log.push(keep());
+                // A declaration that throws (NaN is not configurable) closes
+                // the declaration window: later vars are ordinary.
+                try { (0, eval)("var later; function NaN() {}"); } catch (e) { log.push(e.constructor.name); }
+                (function () { var after = 1; log.push(delete after); })();"#
+                .into(),
+            source: r#"let ev = 5; const evf = 6; var plain = 1;
+                log.push(ev, evf, Object.getOwnPropertyDescriptor(globalThis, "ev").value,
+                         Object.getOwnPropertyDescriptor(globalThis, "plain").configurable);
+                print(log.join());"#
+                .into(),
+            ..Default::default()
+        };
+        let artifact = crate::conformance::compile(&request).unwrap().unwrap();
+        let outcome = crate::conformance::execute(&artifact.wasm).unwrap();
+        assert_eq!(
+            (outcome.status.as_str(), outcome.stdout.as_str()),
+            ("pass", "true,true,true,true,function,true,undefined,true,true,undefined,false2,TypeError,false,5,6,1,false\n")
+        );
     }
 }

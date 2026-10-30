@@ -1373,7 +1373,8 @@ fn compile_dynamic_unit(
         saved.extend(EVAL_ENVIRONMENT);
     }
     let mut save = String::new();
-    let mut restore = String::new();
+    // Declaration instantiation that throws leaves no eval declaration window.
+    let mut restore = String::from(" i32.const 0 global.set $fs_eval_configurable");
     for (index, name) in saved.iter().enumerate() {
         entry.add_local_exact(format!("$saved{index}"), T::Anyref);
         let _ = write!(save, " global.get {name} local.set $saved{index}");

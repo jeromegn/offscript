@@ -1594,8 +1594,9 @@ impl WasmTranslator {
             } else if let Some(environment) = environment.as_ref().filter(|environment| !environment.global) {
                 // Sloppy direct eval in a function declares var and function
                 // bindings in the caller's variable environment, unless a
-                // lexical declaration in between has the name.
-                let mut code = Vec::new();
+                // lexical declaration in between has the name; new ones are
+                // deletable.
+                let mut code = vec![W::i32_const(4), W::global_set("$fs_eval_configurable")];
                 for name in var_names.iter().chain(&function_names) {
                     let offset = self.add_identifier(name);
                     code.extend(caller_scope(&environment.scope));
