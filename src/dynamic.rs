@@ -438,17 +438,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
     ]);
-    // Like the other global functions: writable, configurable, not enumerable.
-    setup.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
-        "global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
-         i32.const {eval_name} ref.null any i32.const 5 i32.const 0 struct.new $Property
-         call $propertymap_set drop"
-    ))));
+    // Like the other global functions, `eval` is an object-backed binding of
+    // a writable, configurable, non-enumerable property, not a declared var:
+    // a script may still declare `let eval`.
     setup.add_local_exact("$eval", T::Anyref);
     setup.add_instructions(vec![
-        W::global_get("$global_scope"),
-        W::ref_cast(T::r#ref("$Scope")),
-        W::i32_const(eval_name as i32),
         W::global_get("$global_scope"),
         W::ref_cast(T::r#ref("$Scope")),
         W::ref_func("$fs_eval_builtin"),
@@ -457,11 +451,25 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::i32_const(eval_name as i32),
         W::i32_const(1),
         W::call("$fs_named_builtin"),
-        W::local_tee("$eval"),
-        W::global_get("$VARIABLE_VAR"),
-        W::call("$declare_variable"),
+        W::local_set("$eval"),
         W::local_get("$eval"),
         W::global_set("$fs_intrinsic_eval"),
+    ]);
+    setup.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
+         i32.const {eval_name} local.get $eval i32.const 5 i32.const 0 struct.new $Property
+         call $propertymap_set drop"
+    ))));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(eval_name as i32),
+        W::global_get("$VARIABLE_VAR"),
+        W::global_get("$VARIABLE_GLOBAL_OBJECT"),
+        W::I32Or,
+        W::call("$fs_binding_metadata"),
+        W::ref_null_any(),
+        W::call("$variablemap_set"),
     ]);
     module.add_function(setup);
     module

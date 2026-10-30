@@ -1715,6 +1715,12 @@ mod tests {
                var re = eval(" /a[/]+/g; ");
                try { eval("/(/"); } catch (x) { errors = x.constructor.name; }
                print(re.source + " " + re.flags + " " + (re !== eval("/a[/]+/g")) + " " + errors);"#,
+            // The runtime carries the async generator driver; the global eval
+            // is a built-in property, so a script may declare `let eval`.
+            r#"let eval = 2;
+               (async function () {
+                 for await (const v of (async function* () { yield eval; })()) print(v + " " + typeof globalThis.eval);
+               })();"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1729,6 +1735,7 @@ mod tests {
                 "11 SyntaxError SyntaxError 6 undefined\n",
                 "true base! SyntaxError SyntaxError\n",
                 "0.5,true,true,,1,s1,5,SyntaxError SyntaxError\na[/]+ g true SyntaxError\n",
+                "2 function\n",
                 "EvalError\n",
             ]
         );
