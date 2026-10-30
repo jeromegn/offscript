@@ -131,6 +131,7 @@ struct Needs {
     namespace: bool,
     regexp: bool,
     normalizer: bool,
+    temporal: bool,
 }
 
 /// Parse and check one module, and record what it needs.
@@ -160,6 +161,7 @@ fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(
     use crate::feature_use::{Feature, may_use_in_module};
     needs.regexp |= may_use_in_module(&module, &interner, Feature::RegExp);
     needs.normalizer |= may_use_in_module(&module, &interner, Feature::Normalizer);
+    needs.temporal |= may_use_in_module(&module, &interner, Feature::Temporal);
     Ok((module, interner))
 }
 
@@ -391,6 +393,7 @@ fn compile_whole(
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
                     asynchronous,
+                    Some(needs.temporal),
                     |translator, index| {
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {

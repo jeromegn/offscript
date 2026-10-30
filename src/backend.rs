@@ -156,6 +156,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     include_str!("iterables.js"),
     include_str!("collections.js"),
     crate::ecmascript::ASYNC_ITERATION_SOURCE,
+    crate::temporal::SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -243,7 +244,7 @@ pub(crate) fn start_scripts_with_hook(
     legacy_timers: bool,
     before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
-    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, before_script)
+    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, None, before_script)
 }
 
 /// Like `start_scripts`, attaching TypeScript hints (src/type_hints.rs) to
@@ -257,44 +258,50 @@ pub(crate) fn start_scripts_with_hints(
     hints: &crate::type_hints::TypeHints,
 ) -> Result<WasmTranslator> {
     let hints = (!hints.is_empty()).then_some((source + 1, hints));
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, |_, _| {}, hints)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, |_, _| {}, hints)
 }
 
 /// `start_scripts_with_hook`, also lowering the async generator driver when
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
+/// `temporal` decides whether the program gets Temporal (docs/temporal.md)
+/// instead of the analysis of its scripts: the runtime always does, and a
+/// module bundle decides from its modules.
 pub(crate) fn start_scripts_with_driver(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
     async_iteration: bool,
+    temporal: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, before_script, None)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, temporal, before_script, None)
 }
 
 /// The separately compiled runtime's prelude: like `start_scripts_with_driver`
 /// with the async generator driver, keeping the runtime that units may need
-/// although its own scripts do not (object environments).
+/// although its own scripts do not (object environments, Temporal).
 pub(crate) fn start_runtime_scripts(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, |_, _| {}, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, Some(true), |_, _| {}, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_scripts_hinted(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
     async_iteration: bool,
+    temporal: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, before_script, hints)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, before_script, hints)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -305,6 +312,7 @@ fn start_scripts_options(
     legacy_timers: bool,
     async_iteration: bool,
     runtime: bool,
+    temporal: Option<bool>,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
@@ -360,6 +368,19 @@ fn start_scripts_options(
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
     );
+    // Temporal's JavaScript layer is lowered after the other preludes (it
+    // extends Date.prototype) and before the program, only into programs that
+    // can reach it.
+    let may_use_temporal = temporal.unwrap_or_else(|| {
+        decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")
+    });
+    let temporal_prelude = may_use_temporal
+        .then(|| {
+            Parser::new(Source::from_bytes(crate::temporal::SOURCE))
+                .parse_script(&Scope::default(), &mut interner)
+                .map_err(|e| anyhow!("JAWSM parse: {e}"))
+        })
+        .transpose()?;
     // A whole module's init runs the preludes and then the program. Realm
     // creation (src/realms.rs) runs init again for the preludes alone, so
     // mark where the program starts.
@@ -376,6 +397,7 @@ fn start_scripts_options(
     let mut translator = WasmTranslator::new(interner, module);
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
+    translator.may_use_temporal = may_use_temporal;
     translator.optimize_argument_forwarding = forwarding;
     // Forwarding is enabled only together with the binding optimizer, which
     // keeps the renamed lexical bindings in Wasm locals.
@@ -393,7 +415,22 @@ fn start_scripts_options(
     let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied())
         .collect();
+    // Before the first script that is not a runtime prelude, or at the end.
+    let temporal_index = texts
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(_, text)| !is_runtime_source(text))
+        .map_or(texts.len(), |(index, _)| index);
+    let script_count = scripts.len();
     for (index, script) in scripts.into_iter().enumerate() {
+        if index == temporal_index {
+            if let Some(prelude) = &temporal_prelude {
+                translator
+                    .translate_script(prelude)
+                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+            }
+        }
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
                 init.add_instructions(crate::realms::program_start());
@@ -413,6 +450,13 @@ fn start_scripts_options(
                     .translate_script(prelude)
                     .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
             }
+        }
+    }
+    if temporal_index == script_count {
+        if let Some(prelude) = &temporal_prelude {
+            translator
+                .translate_script(prelude)
+                .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
         }
     }
     Ok(translator)
@@ -739,6 +783,12 @@ pub(crate) fn finish_with_partition(
         &module,
         &partition,
     )?;
+    // Temporal's runtime half exists only where the analysis allowed it
+    // (src/temporal.rs), and it always declares the engine. Source compiled
+    // at run time may name Temporal; the only modules that compile it are
+    // runtimes for script units, which always include Temporal
+    // (`units::baseline`).
+    let temporal = module.memories.contains_key("$fs_temporal_memory");
     // Without an engine's placeholder memory and stub exports,
     // regex_engine::link returns the module unchanged; the stubs throw an
     // internal error if the engine is entered anyway.
@@ -767,6 +817,7 @@ pub(crate) fn finish_with_partition(
         0,
         &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
     );
+    wat.insert_str(0, &format!(";; Temporal: {}\n", if temporal { "linked" } else { "omitted" }));
     wat.insert_str(
         0,
         &format!(

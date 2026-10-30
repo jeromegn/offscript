@@ -1,0 +1,32 @@
+# The Temporal engine linked into compiled programs that can reach Temporal.
+# Build it with scripts/build-temporal.sh, which writes src/temporal.wasm; see
+# docs/temporal.md.
+[package]
+name = "ferroscript-temporal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+# temporal_rs (Boa's and V8's Temporal implementation) without its default
+# features: no system clock, no compiled time zone data. Named time zones come
+# from the host through the imports in `zones.rs`.
+temporal_rs = { version = "=0.2.6", default-features = false }
+timezone_provider = { version = "=0.2.6", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "=0.2.14", default-features = false, features = ["global"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[workspace]

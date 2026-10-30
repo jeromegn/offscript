@@ -22,6 +22,8 @@ pub(crate) struct Host {
     pub shared: crate::shared_memory::State,
     /// Test262's `$262.agent` (src/test262_agents.rs).
     pub agent: Option<crate::test262_agents::Role>,
+    /// The named time zones a program's Temporal objects use (src/temporal.rs).
+    pub temporal: Option<Box<crate::temporal::Zones>>,
 }
 
 /// Which sentinels the collector has swept, for weak collections and
@@ -316,6 +318,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
     crate::test262_agents::link(&mut linker)?;
+    crate::temporal::link_host(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",
         "fd_write",

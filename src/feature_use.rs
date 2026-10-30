@@ -82,6 +82,13 @@ pub(crate) enum Feature {
     /// The Unicode normalizer: `normalize` and `localeCompare` are the only
     /// callers of it.
     Normalizer,
+    /// Temporal: the global `Temporal` and `Date.prototype.toTemporalInstant`.
+    /// Unlike the engines above, its values live on the global object (and
+    /// `Date.prototype`) only, under names no other built-in has, so a
+    /// computed key or key-reading reflection reaches it only with a key the
+    /// program assembled at run time; those are not triggers for it
+    /// (docs/temporal.md, "Linking only where reachable").
+    Temporal,
 }
 
 impl Feature {
@@ -91,6 +98,7 @@ impl Feature {
         match self {
             Self::RegExp => &["RegExp", "match", "matchAll", "search"],
             Self::Normalizer => &["normalize", "localeCompare"],
+            Self::Temporal => &["Temporal", "toTemporalInstant"],
         }
     }
 
@@ -353,6 +361,11 @@ impl<'i> Analyzer<'i> {
     }
 
     fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
+        if self.feature == Feature::Temporal
+            && matches!(reason, Reason::ComputedRead | Reason::ComputedWrite | Reason::Reflection(_))
+        {
+            return ControlFlow::Continue(());
+        }
         if !self.reasons.contains(&reason) {
             self.reasons.push(reason);
         }
@@ -1865,6 +1878,69 @@ mod tests {
         normalizer_omitted("function f(a) { for (var i = 0; i < a.length; i++) a[i]; }");
         normalizer_omitted("var o = {}; var n = 'x'; o['on' + n] = 1;");
         normalizer_omitted("var o = { a: 1 }; o['a'];");
+    }
+
+    #[track_caller]
+    fn temporal_omitted(source: &str) {
+        let found = feature_reasons(source, Feature::Temporal);
+        assert!(found.is_empty(), "expected no Temporal use in {source:?}, found {found:?}");
+    }
+
+    #[track_caller]
+    fn temporal_included(source: &str, reason: Reason) {
+        let found = feature_reasons(source, Feature::Temporal);
+        assert!(found.contains(&reason), "expected {reason:?} in {source:?}, found {found:?}");
+    }
+
+    /// Temporal's entry points are its global and Date.prototype's method;
+    /// enumerating reflection and dynamic code reach it, computed keys and
+    /// key-reading reflection do not (docs/temporal.md).
+    #[test]
+    fn temporal_entry_points_are_triggers() {
+        temporal_included("Temporal.Now.instant();", Reason::Name("Temporal"));
+        temporal_included("var { Instant } = Temporal;", Reason::Name("Temporal"));
+        temporal_included("globalThis['Temporal'];", Reason::Name("Temporal"));
+        temporal_included("var s = `Temporal`;", Reason::Name("Temporal"));
+        temporal_included("new Date(0).toTemporalInstant();", Reason::Name("toTemporalInstant"));
+        temporal_included("Object.getOwnPropertyNames(globalThis);", Reason::Name("getOwnPropertyNames"));
+        temporal_included("Reflect.ownKeys(globalThis);", Reason::Name("ownKeys"));
+        temporal_included("Object.getOwnPropertyDescriptors(globalThis);", Reason::Name("getOwnPropertyDescriptors"));
+        temporal_included("new Proxy({}, {});", Reason::Name("Proxy"));
+        temporal_included("eval('x');", Reason::Name("eval"));
+        temporal_included("Function('return 1')();", Reason::Name("Function"));
+        temporal_included("with (o) { x; }", Reason::DynamicCode("with"));
+        temporal_included("f.constructor('return 1')();", Reason::DynamicCode("call of a constructor property"));
+        temporal_included("print(__fsDrain);", Reason::Name("__fs"));
+        // Computed keys and key-reading reflection are not triggers.
+        temporal_omitted("function f(o, k) { return o[k]; }");
+        temporal_omitted("function f(o, k) { o[k] = 1; delete o[k]; }");
+        temporal_omitted("function f(o, k) { return Reflect.get(o, k); }");
+        temporal_omitted("function f(o, k) { return Object.getOwnPropertyDescriptor(o, k); }");
+        temporal_omitted("var R = Reflect; JSON.stringify(x, keys);");
+        // Nor are the other features' entry points.
+        temporal_omitted("/x/.test('x'); 'abc'.match(/b/); 'a'.normalize(); new Date(0).getTime();");
+        temporal_omitted("print(1 + 2); var o = { a: 1 }; o.a;");
+    }
+
+    /// Programs that cannot reach Temporal carry none of it; the WAT says
+    /// which. (Running them is left to tests/js/temporal-*.js: executing
+    /// whole modules here costs a gigabyte of compilation each.)
+    #[test]
+    fn temporal_is_linked_only_where_reachable() {
+        for (source, linked) in [("print(1);", false), ("print(typeof Temporal);", true)] {
+            let artifact = std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn(move || {
+                    crate::compile_javascript_with_options(source, crate::JavascriptOptions::UNOPTIMIZED).unwrap()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            let header = if linked { ";; Temporal: linked" } else { ";; Temporal: omitted" };
+            assert!(artifact.wat.contains(header), "{source}");
+            assert_eq!(artifact.wat.contains("fs-temporal:"), linked, "{source}");
+            assert_eq!(artifact.wat.contains("ferroscript:temporal"), linked, "{source}");
+        }
     }
 
     #[test]
