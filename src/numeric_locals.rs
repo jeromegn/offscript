@@ -355,6 +355,12 @@ impl Pass<'_> {
                         code.push(W::call("$new_number"));
                     }
                 }
+                // A proven JS Number is a $Number: the type test is known, so the
+                // value is never boxed for it (the box is removed, not read).
+                W::RefTest(T::Ref(name, _)) if self.rewrite && name == "$Number" && args[0].number => {
+                    self.unbox(args[0], &mut groups);
+                    code = vec![W::Drop, W::I32Const(1)];
+                }
                 W::LocalSet(name) | W::LocalTee(name) => {
                     if !args[0].number {
                         self.bad.insert(name.clone());
