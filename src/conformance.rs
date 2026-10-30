@@ -903,10 +903,19 @@ fn execute_module(
     let mut store = Store::new(engine, crate::host::Host::default());
     let linker = crate::host::linker(&engine).map_err(convert)?;
     let instance = match runtime {
-        Some(runtime) => crate::units::instantiate(&mut store, &linker, runtime, module),
-        None => linker.instantiate(&mut store, module),
-    }
-    .map_err(convert)?;
+        Some(runtime) => {
+            let (runtime, unit) =
+                crate::units::instantiate(&mut store, &linker, runtime, module).map_err(convert)?;
+            crate::dynamic::enable(
+                &mut store,
+                runtime,
+                crate::units::Variant::Test262,
+                compile_options(),
+            )?;
+            unit
+        }
+        None => linker.instantiate(&mut store, module).map_err(convert)?,
+    };
     if let Some(case) = case {
         instance
             .get_global(&mut store, "ferroscript.test.case")

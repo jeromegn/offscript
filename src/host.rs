@@ -15,6 +15,8 @@ pub(crate) struct Host {
     pub stream_output: bool,
     pub import_calls: u64,
     pub setup_time: std::time::Duration,
+    /// Link state for source compiled while the program runs.
+    pub dynamic: Option<Box<crate::dynamic::State>>,
 }
 
 /// Options for running an application, independent of the comparison harness.
@@ -56,7 +58,16 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             Some(id) => {
                 let runtime = crate::units::script_runtime_module(&engine, &id)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                crate::units::instantiate(&mut store, &linker, &runtime, &module)?
+                let (runtime, unit) =
+                    crate::units::instantiate(&mut store, &linker, &runtime, &module)?;
+                crate::dynamic::enable(
+                    &mut store,
+                    runtime,
+                    crate::units::Variant::Script,
+                    crate::JavascriptOptions::default(),
+                )
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                unit
             }
             None => linker.instantiate(&mut store, &module)?,
         };

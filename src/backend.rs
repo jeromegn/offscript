@@ -538,6 +538,9 @@ pub(crate) fn finish_with_partition(
         .get_mut("$fs_compact_properties_enabled")
         .unwrap()
         .init = vec![W::I32Const(i32::from(options.optimize_properties))];
+    if let Partition::Runtime(_) = partition {
+        crate::dynamic::reserve(&mut module)?;
+    }
     crate::lookups::reserve_scratch(&mut module)?;
     if let Partition::Runtime(_) = partition {
         // Each unit registers its own names when it starts.

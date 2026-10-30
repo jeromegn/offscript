@@ -207,6 +207,56 @@ no more than the whole module it replaces. With a warm cache,
 `compile --link runtime print(1)` takes 0.02 s and running the result 0.02 s
 (a whole module: 0.65–0.9 s and about 2–3 s).
 
+## Dynamic units
+
+`Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction`
+compile their source as a further unit in the running store
+(`src/dynamic.rs`, `src/dynamic.js`). Only a separately compiled runtime has
+this: its build adds the support, while whole modules keep their stubs and
+are byte-identical to before.
+
+- **Host.** The runtime finds the compiler in a mutable funcref global,
+  `$fs_dynamic_compiler`, which a host with a compiler sets after
+  instantiating the runtime (`dynamic::enable`). A host without one leaves it
+  null, and the constructors throw an EvalError; nothing extra is imported, so
+  instantiation never fails for lack of a compiler.
+- **Arguments.** `__fsDynamicFunction` (JavaScript) applies ToString to the
+  parameters and body in order; `__fsDynamicCompile` (native) copies both to
+  scratch memory and calls the host. The host parses the parameters and the
+  body each on their own, then together, each time requiring exactly one
+  function expression of the requested kind, so neither part can close the
+  other's syntax; any failure is a SyntaxError. The unit compiles
+  `(function (P\n) {\nbody\n})` (an anonymous expression, so `anonymous` is
+  not bound inside) and returns its completion value, the new function. The
+  native then names it `anonymous` and applies `newTarget.prototype`.
+- **Link state.** The host keeps, per store, an arena of memory it grows
+  itself, beyond anything the runtime's allocators hand out. A unit's data is
+  placed there before it runs. Its new names join the linked-unit name table
+  and hash index, which move to the arena on first use and then grow
+  geometrically; the runtime's existing unit lookups find them unchanged.
+  Code-table indices continue from the tables' current length.
+- **Canonical names.** A property key is a name's data offset, or a key local
+  to one map for strings that were not names. A dynamic unit adds names after
+  maps may already hold such a string under a local key, which would then be
+  found under two keys. The runtime therefore records every string a map
+  interns locally in an 8 KiB Bloom filter, and a unit whose new names may
+  have been interned that way is refused (TypeError, "not supported") rather
+  than compiled wrong.
+- **Compilation.** A process-wide compiler thread with the compiler's stack
+  keeps its runtime between requests. With a warm cache, one `new Function`
+  costs about 8.5 ms (100 distinct ones took 0.92 s in one run, against
+  0.06 s for one): Ferro compilation of a small unit, Wasmtime compilation and
+  instantiation. Compiled units are not cached yet; a bounded cache must key
+  on the link state (data placement, table length and canonical names) as
+  well as the source.
+
+Measured on `built-ins/eval`, `built-ins/Function`, `language/eval-code` and
+the 99 `resizableArrayBufferUtils.js` dependents under `built-ins/TypedArray`
+(1,565 variants, shipping configuration): 404 passes before, 847 after, no
+regressions. `built-ins/Function` went from 392 to 641 of 893 and the
+TypedArray files from 2 to 196 of 198; eval itself is not yet supported. The
+stratified sample gained 10 passes in both configurations.
+
 ## Compiling more code into a running instance
 
 The same mechanism is the foundation for code that appears at run time:

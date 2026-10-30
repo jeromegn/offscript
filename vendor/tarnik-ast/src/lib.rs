@@ -1372,6 +1372,18 @@ impl WatModule {
         self.functions.values_mut().collect()
     }
 
+    /// Rename a function, keeping the name index current.
+    pub fn rename_function(&mut self, from: &str, to: &str) -> anyhow::Result<()> {
+        let key = self
+            .get_function_key_any(from)
+            .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
+        let to = to.strip_prefix('$').unwrap_or(to).to_string();
+        self.functions[key].name = to.clone();
+        self.function_names.remove(from.strip_prefix('$').unwrap_or(from));
+        self.function_names.insert(to, key);
+        Ok(())
+    }
+
     /// Freeze every current function: later passes see them only by name.
     pub fn freeze_functions(&mut self) {
         self.frozen = self.function_keys.len();

@@ -1283,6 +1283,9 @@ pub struct WasmTranslator {
     /// Depth of `function_stack` where the current static initialization is
     /// inlined; `new.target` is undefined directly in that frame.
     static_initialization_frame: usize,
+    /// For eval code: the global that receives the script's completion
+    /// value. Only top-level statements (not function bodies) update it.
+    pub completion: Option<String>,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1372,6 +1375,7 @@ impl WasmTranslator {
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
+            completion: None,
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -8544,7 +8548,43 @@ impl WasmTranslator {
         result
     }
 
+    /// Whether statements being lowered contribute to an eval completion.
+    fn completion_target(&self) -> Option<String> {
+        self.completion
+            .clone()
+            .filter(|_| self.function_stack.len() == 1 && !self.in_static_initialization)
+    }
+
     fn translate_statement(&mut self, statement: &Statement) -> InstructionsList {
+        let Some(completion) = self.completion_target() else {
+            return self.translate_statement_inner(statement);
+        };
+        match statement {
+            // An expression statement's value becomes the completion value.
+            Statement::Expression(expression) => {
+                let mut instructions = self.translate_expression(expression, true);
+                instructions.push(W::global_set(&completion));
+                instructions
+            }
+            // UpdateEmpty(result, undefined): these produce undefined when
+            // their bodies produce no value, replacing an earlier value.
+            Statement::If(_)
+            | Statement::DoWhileLoop(_)
+            | Statement::WhileLoop(_)
+            | Statement::ForLoop(_)
+            | Statement::ForInLoop(_)
+            | Statement::ForOfLoop(_)
+            | Statement::Switch(_)
+            | Statement::Try(_) => {
+                let mut instructions = vec![W::ref_null_any(), W::global_set(&completion)];
+                instructions.extend(self.translate_statement_inner(statement));
+                instructions
+            }
+            _ => self.translate_statement_inner(statement),
+        }
+    }
+
+    fn translate_statement_inner(&mut self, statement: &Statement) -> InstructionsList {
         match statement {
             Statement::Block(block) => self.translate_block(block),
             Statement::Var(var_declaration) => self.translate_var(var_declaration),
@@ -8675,7 +8715,17 @@ impl WasmTranslator {
             // overrides the saved completion; only enclosing handlers and
             // cleanups can still observe its result or exception.
             self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
+            // A finalizer that completes normally keeps the try's completion.
+            let completion = self.completion_target();
+            let saved = completion.as_ref().map(|completion| {
+                let saved = self.current_function().add_local("$completion", WasmType::Anyref);
+                cleanup.extend([W::global_get(completion), W::local_set(&saved)]);
+                saved
+            });
             cleanup.extend(self.translate_block(finally.block()));
+            if let (Some(completion), Some(saved)) = (completion, saved) {
+                cleanup.extend([W::local_get(&saved), W::global_set(&completion)]);
+            }
         }
         self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
         // Restore the lexical environment on abrupt exits from a catch too.
