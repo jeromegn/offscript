@@ -1327,7 +1327,9 @@ pub struct WatModule {
     pub tags: IndexMap<String, String>,
     pub types: Vec<TypeDefinition>,
     pub imports: Vec<(String, String, WasmType)>,
-    functions: SlotMap<FunctionKey, WatFunction>,
+    /// Shared between clones until one changes a function (copy on
+    /// write): a unit forked from a runtime's view copies no function.
+    functions: SlotMap<FunctionKey, Rc<WatFunction>>,
     function_keys: Vec<FunctionKey>,
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
@@ -1378,7 +1380,7 @@ impl WatModule {
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
         let name = function.name.clone();
-        let key = self.functions.insert(function);
+        let key = self.functions.insert(Rc::new(function));
         self.function_keys.push(key);
         // A defined function shadows a frozen one of the same name.
         match self.function_names.get(&name) {
@@ -1402,7 +1404,7 @@ impl WatModule {
         for key in keys {
             if let Some(function) = functions.remove(key) {
                 if keep(&function) {
-                    self.add_function(function);
+                    self.add_function(Rc::try_unwrap(function).unwrap_or_else(|shared| (*shared).clone()));
                 }
             }
         }
@@ -1414,29 +1416,29 @@ impl WatModule {
         self.functions
             .iter_mut()
             .filter(|(key, _)| !frozen.contains(key))
-            .map(|(_, f)| f)
+            .map(|(_, f)| Rc::make_mut(f))
             .collect()
     }
 
     /// Functions this module defines, excluding frozen ones.
     pub fn functions(&self) -> Vec<&WatFunction> {
         if self.frozen == 0 {
-            return self.functions.values().collect();
+            return self.functions.values().map(|f| &**f).collect();
         }
         self.function_keys[self.frozen..]
             .iter()
-            .map(|key| &self.functions[*key])
+            .map(|key| &*self.functions[*key])
             .collect()
     }
 
     /// Every function, including frozen ones, in insertion order.
     pub fn all_functions(&self) -> Vec<&WatFunction> {
-        self.functions.values().collect()
+        self.functions.values().map(|f| &**f).collect()
     }
 
     /// Every function, including frozen ones.
     pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
-        self.functions.values_mut().collect()
+        self.functions.values_mut().map(Rc::make_mut).collect()
     }
 
     /// Rename a function, keeping the name index current.
@@ -1445,7 +1447,7 @@ impl WatModule {
             .get_function_key_any(from)
             .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
         let to = to.strip_prefix('$').unwrap_or(to).to_string();
-        self.functions[key].name = to.clone();
+        Rc::make_mut(&mut self.functions[key]).name = to.clone();
         self.function_names.remove(from.strip_prefix('$').unwrap_or(from));
         self.function_names.insert(to, key);
         Ok(())
@@ -1468,7 +1470,7 @@ impl WatModule {
 
     pub fn get_function_by_key_unchecked_mut(&mut self, key: FunctionKey) -> &mut WatFunction {
         match self.functions.get_mut(key) {
-            Some(r) => r,
+            Some(r) => Rc::make_mut(r),
             None => panic!("invalid SlotMap key used"),
         }
     }
@@ -1496,13 +1498,13 @@ impl WatModule {
 
     /// Any function by name, including frozen ones.
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
-        self.get_function_key_any(name).map(|key| &self.functions[key])
+        self.get_function_key_any(name).map(|key| &*self.functions[key])
     }
 
     /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
         let key = self.get_function_key_any(name)?;
-        self.functions.get_mut(key)
+        self.functions.get_mut(key).map(Rc::make_mut)
     }
 
     pub fn add_type(&mut self, name: impl Into<String>, ty: WasmType) {

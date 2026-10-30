@@ -3,7 +3,7 @@
 //! objects, which otherwise crosses Wasmtime's funcref interning helpers.
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tarnik_ast::{
     StaticFunctionTable, TypeDefinition, WasmType as T, WatInstruction as W, WatModule,
     cursor::InstructionsCursor,
@@ -206,7 +206,25 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>)
     }
     let mut parameter_count = 0;
     let mut local_count = 0;
-    for function in module.all_functions_mut() {
+    // Only functions that hold code references change; a unit shares every
+    // other runtime function with its runtime's view.
+    let holders: Vec<String> = module
+        .all_functions()
+        .iter()
+        .filter(|function| {
+            function.params.iter().any(|(_, ty)| contains_code_reference(ty))
+                || function.results.iter().any(contains_code_reference)
+                || function.locals.values().any(contains_code_reference)
+        })
+        .map(|function| function.name.clone())
+        .collect();
+    // Found by name: a defined function shadowing a runtime one would hide it.
+    ensure!(
+        holders.iter().collect::<BTreeSet<_>>().len() == holders.len(),
+        "JS code-reference holders share a name"
+    );
+    for name in &holders {
+        let function = module.get_function_mut(name).context("code-reference holder")?;
         for (index, (_, ty)) in function.params.iter_mut().enumerate() {
             if contains_code_reference(ty) {
                 ensure!(
