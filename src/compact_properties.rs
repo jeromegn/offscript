@@ -115,7 +115,7 @@ fn replacing_symbols_allocates_no_entry_and_clones_keep_private_descriptors() {
         (global $replacement (mut (ref null $Property)) (ref.null $Property))
         (func (export "setup")
             call $create_propertymap global.set $symbols_a
-            i32.const 0 ref.null $String struct.new $Symbol global.set $symbol_key
+            i32.const 0 ref.null $String ref.null $WeakTable struct.new $Symbol global.set $symbol_key
             global.get $symbols_a ref.as_non_null global.get $symbol_key ref.as_non_null
             i32.const 11 ref.i31 i32.const 7 i32.const 0 struct.new $Property call $propertymap_set_sym
             global.get $symbols_a ref.as_non_null call $clone_propertymap global.set $symbols_b

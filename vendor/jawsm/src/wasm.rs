@@ -214,9 +214,32 @@ pub fn generate_module() -> WatModule {
         }
         type InternedStringArray = [mut Nullable<InternedString>];
 
+        // The identity of a WeakMap (kind 3) or WeakSet (kind 4). It references no
+        // key or value: every entry lives on its key, in the key's WeakTable.
+        // `id` only spreads collections across a table; identity is the
+        // reference itself. The third field keeps this all-i32 shape distinct.
+        struct WeakCollection {
+            id: i32,
+            kind: i32,
+            brand: i32,
+        }
+        // One key's entries for every weak collection that holds it: open
+        // addressing over (WeakCollection, value) pairs, so slots has twice the
+        // capacity in elements and an empty pair has a null collection. Entries
+        // are reachable only through their key (the cold Interner of an object's
+        // property map, or a symbol's `weak` field), so they die with it.
+        type WeakSlots = [mut anyref];
+        struct WeakTable {
+            slots: mut WeakSlots,
+            count: mut i32,
+        }
+
         struct Symbol {
             identity: mut i32,
-            description: Nullable<String>
+            description: Nullable<String>,
+            // The symbol's WeakMap/WeakSet entries (see WeakTable); null until
+            // the symbol first keys one.
+            weak: mut Nullable<WeakTable>
         }
 
         type SymbolsMapEntries = [mut Nullable<Symbol>];
@@ -295,6 +318,9 @@ pub fn generate_module() -> WatModule {
             // 0 is empty), built once a map has 8 dynamic names and dropped
             // when a deletion moves entries.
             index: mut I32Array,
+            // The entries of every WeakMap and WeakSet that holds this object
+            // as a key (see WeakTable); null until the object first keys one.
+            weak: mut Nullable<WeakTable>,
         }
         rec! {
             struct PropertyShape {
@@ -604,6 +630,8 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
+        // Distinguishes WeakMaps and WeakSets for per-key table hashing.
+        static mut fs_weak_serial: i32 = 0;
         static fs_lookup_cache_enabled: i32 = 0;
         static fs_string_index_offset: i32 = 0;
         static fs_string_index_size: i32 = 0;
@@ -632,6 +660,7 @@ pub fn generate_module() -> WatModule {
         static fs_empty_scope_entries: EntriesArray = [];
         static fs_empty_property_values: PropertyValuesArray = [];
         static fs_empty_private_brands: PrivateBrandArray = [];
+        static fs_empty_weak_slots: WeakSlots = [];
         // Promise resolving callbacks often remain lazy; share the immutable
         // empty function name for the rare already-materialized case.
         static mut fs_empty_function_name: Nullable<StaticString> = null;
@@ -1382,21 +1411,21 @@ pub fn generate_module() -> WatModule {
         fn create_known_symbols() {
             // Well-known symbols are shared by every realm of the agent.
             if !ref_test!(symbol_iterator, null) { return; }
-            symbol_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.iterator") };
-            symbol_async_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncIterator") };
-            symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
-            symbol_to_primitive = Symbol { identity: 0, description: create_string_from_array("Symbol.toPrimitive") };
-            symbol_has_instance = Symbol { identity: 0, description: create_string_from_array("Symbol.hasInstance") };
-            symbol_is_concat_spreadable = Symbol { identity: 0, description: create_string_from_array("Symbol.isConcatSpreadable") };
-            symbol_match = Symbol { identity: 0, description: create_string_from_array("Symbol.match") };
-            symbol_match_all = Symbol { identity: 0, description: create_string_from_array("Symbol.matchAll") };
-            symbol_replace = Symbol { identity: 0, description: create_string_from_array("Symbol.replace") };
-            symbol_search = Symbol { identity: 0, description: create_string_from_array("Symbol.search") };
-            symbol_species = Symbol { identity: 0, description: create_string_from_array("Symbol.species") };
-            symbol_split = Symbol { identity: 0, description: create_string_from_array("Symbol.split") };
-            symbol_to_string_tag = Symbol { identity: 0, description: create_string_from_array("Symbol.toStringTag") };
-            symbol_unscopables = Symbol { identity: 0, description: create_string_from_array("Symbol.unscopables") };
-            symbol_async_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncDispose") };
+            symbol_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.iterator"), weak: null };
+            symbol_async_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncIterator"), weak: null };
+            symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose"), weak: null };
+            symbol_to_primitive = Symbol { identity: 0, description: create_string_from_array("Symbol.toPrimitive"), weak: null };
+            symbol_has_instance = Symbol { identity: 0, description: create_string_from_array("Symbol.hasInstance"), weak: null };
+            symbol_is_concat_spreadable = Symbol { identity: 0, description: create_string_from_array("Symbol.isConcatSpreadable"), weak: null };
+            symbol_match = Symbol { identity: 0, description: create_string_from_array("Symbol.match"), weak: null };
+            symbol_match_all = Symbol { identity: 0, description: create_string_from_array("Symbol.matchAll"), weak: null };
+            symbol_replace = Symbol { identity: 0, description: create_string_from_array("Symbol.replace"), weak: null };
+            symbol_search = Symbol { identity: 0, description: create_string_from_array("Symbol.search"), weak: null };
+            symbol_species = Symbol { identity: 0, description: create_string_from_array("Symbol.species"), weak: null };
+            symbol_split = Symbol { identity: 0, description: create_string_from_array("Symbol.split"), weak: null };
+            symbol_to_string_tag = Symbol { identity: 0, description: create_string_from_array("Symbol.toStringTag"), weak: null };
+            symbol_unscopables = Symbol { identity: 0, description: create_string_from_array("Symbol.unscopables"), weak: null };
+            symbol_async_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncDispose"), weak: null };
         }
 
         fn create_symbol_prototype(constructor: Function) -> Object {
@@ -11488,7 +11517,7 @@ pub fn generate_module() -> WatModule {
             let arg: anyref = first_argument_or_null(arguments);
             let description: Nullable<String> = null;
             if !ref_test!(arg, null) { description = ToString(arg); }
-            return Symbol { identity: 0, description: description };
+            return Symbol { identity: 0, description: description, weak: null };
         }
 
         // A per-agent global registry: immutable symbol descriptions are the
@@ -11552,7 +11581,7 @@ pub fn generate_module() -> WatModule {
                 entries = grown;
                 symbols.entries = grown;
             }
-            let symbol: Symbol = Symbol { identity: 0, description: ToString(key) };
+            let symbol: Symbol = Symbol { identity: 0, description: ToString(key), weak: null };
             entries[fs_symbol_registry_slot(entries, key)] = symbol;
             symbols.length = symbols.length + 1;
             return symbol;
@@ -11565,14 +11594,18 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Symbol.keyFor requires a symbol")));
             }
             let symbol: Symbol = value as Symbol;
-            let entries: SymbolsMapEntries = symbols.entries;
-            if len!(entries) == 0 || ref_test!(symbol.description, null) { return null; }
-            let key: String = symbol.description as String;
-            let slot: i32 = fs_symbol_registry_slot(entries, key);
-            if !ref_test!(entries[slot], null) {
-                if entries[slot] as Symbol == symbol { return key; }
-            }
+            if fs_symbol_registered(symbol) { return symbol.description; }
             return null;
+        }
+
+        // Whether Symbol.for created this symbol. Registered symbols cannot be
+        // held weakly.
+        fn fs_symbol_registered(symbol: Symbol) -> i32 {
+            let entries: SymbolsMapEntries = symbols.entries;
+            if len!(entries) == 0 || ref_test!(symbol.description, null) { return 0; }
+            let slot: i32 = fs_symbol_registry_slot(entries, symbol.description as String);
+            if ref_test!(entries[slot], null) { return 0; }
+            return (entries[slot] as Symbol) == symbol;
         }
 
         fn Object_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -18293,6 +18326,7 @@ pub fn generate_module() -> WatModule {
                 sym_size: 0,
                 private_brands: fs_empty_private_brands,
                 index: fs_empty_i32_array,
+                weak: null,
             };
         }
 
@@ -19814,6 +19848,358 @@ pub fn generate_module() -> WatModule {
             }
             brands[size] = created;
             return created;
+        }
+
+        // WeakMap and WeakSet keep no reference to their keys or values. Each
+        // entry is stored on its key, in a hidden WeakTable keyed by the
+        // collection's identity (a WeakCollection), so it becomes unreachable
+        // when its key does. An object's table hangs off the cold Interner of
+        // its property map, which no property reflection, proxy trap, freeze or
+        // preventExtensions can see; a symbol's sits in its `weak` field. The
+        // slot is cold on purpose: a field on Object, Array, Promise and the
+        // like fits in padding today but taxes every allocation, and on Function
+        // it costs 16 bytes per closure (docs/weak-references.md). Nothing is
+        // allocated until a key is first inserted, and lookups of other values
+        // never materialize a property map. The collection's own death cannot be
+        // observed without weak references, so the entries of a dead collection
+        // stay until their keys die.
+        fn fs_weak_hash(collection: WeakCollection) -> i32 {
+            let id: i32 = collection.id;
+            return id ^ (id >> 7) ^ (id >> 15);
+        }
+
+        // The index of the collection's pair in the table, or -1.
+        fn fs_weak_slot(table: WeakTable, collection: WeakCollection) -> i32 {
+            let slots: WeakSlots = table.slots;
+            let capacity: i32 = len!(slots) >> 1;
+            if capacity == 0 { return -1; }
+            let mask: i32 = capacity - 1;
+            let mut index: i32 = fs_weak_hash(collection) & mask;
+            while !ref_test!(slots[index * 2], null) {
+                if (slots[index * 2] as WeakCollection) == collection { return index; }
+                index = (index + 1) & mask;
+            }
+            return -1;
+        }
+
+        // Store a pair that is absent into a table with a free pair.
+        fn fs_weak_place(slots: WeakSlots, collection: WeakCollection, value: anyref) {
+            let mask: i32 = (len!(slots) >> 1) - 1;
+            let mut index: i32 = fs_weak_hash(collection) & mask;
+            while !ref_test!(slots[index * 2], null) { index = (index + 1) & mask; }
+            slots[index * 2] = collection;
+            slots[index * 2 + 1] = value;
+        }
+
+        fn fs_weak_resize(table: WeakTable, capacity: i32) {
+            let old: WeakSlots = table.slots;
+            let old_capacity: i32 = len!(old) >> 1;
+            let grown: WeakSlots = [null; capacity * 2];
+            let mut index: i32 = 0;
+            while index < old_capacity {
+                if !ref_test!(old[index * 2], null) {
+                    fs_weak_place(grown, old[index * 2] as WeakCollection, old[index * 2 + 1]);
+                }
+                index += 1;
+            }
+            table.slots = grown;
+        }
+
+        fn fs_weak_put(table: WeakTable, collection: WeakCollection, value: anyref) {
+            let slot: i32 = fs_weak_slot(table, collection);
+            if slot >= 0 {
+                let slots: WeakSlots = table.slots;
+                slots[slot * 2 + 1] = value;
+                return;
+            }
+            let existing: WeakSlots = table.slots;
+            let mut capacity: i32 = len!(existing) >> 1;
+            if (table.count + 1) * 4 > capacity * 3 {
+                if capacity == 0 { capacity = 2; } else { capacity = capacity * 2; }
+                fs_weak_resize(table, capacity);
+            }
+            fs_weak_place(table.slots, collection, value);
+            table.count = table.count + 1;
+        }
+
+        // Remove with backward-shift deletion, so lookups need no tombstones.
+        // An emptied table drops its slots, and a sparse one shrinks.
+        fn fs_weak_remove(table: WeakTable, collection: WeakCollection) -> i32 {
+            let slot: i32 = fs_weak_slot(table, collection);
+            if slot < 0 { return 0; }
+            let slots: WeakSlots = table.slots;
+            let capacity: i32 = len!(slots) >> 1;
+            let mask: i32 = capacity - 1;
+            let mut hole: i32 = slot;
+            let mut probe: i32 = slot;
+            slots[hole * 2] = null;
+            slots[hole * 2 + 1] = null;
+            let mut done: i32 = 0;
+            while done == 0 {
+                probe = (probe + 1) & mask;
+                if ref_test!(slots[probe * 2], null) {
+                    done = 1;
+                } else {
+                    let ideal: i32 = fs_weak_hash(slots[probe * 2] as WeakCollection) & mask;
+                    // An entry may fill the hole unless its home slot lies
+                    // cyclically after the hole and at or before its position.
+                    if ((hole - ideal) & mask) < ((probe - ideal) & mask) {
+                        slots[hole * 2] = slots[probe * 2];
+                        slots[hole * 2 + 1] = slots[probe * 2 + 1];
+                        slots[probe * 2] = null;
+                        slots[probe * 2 + 1] = null;
+                        hole = probe;
+                    }
+                }
+            }
+            table.count = table.count - 1;
+            if table.count == 0 {
+                table.slots = fs_empty_weak_slots;
+            } else if capacity > 2 && table.count * 8 <= capacity {
+                fs_weak_resize(table, capacity >> 1);
+            }
+            return 1;
+        }
+
+        // An object's table, found without materializing any property map.
+        fn fs_weak_map_table(map: PropertyMap) -> Nullable<WeakTable> {
+            if ref_test!(map.interner, null) { return null; }
+            return (map.interner as Interner).weak;
+        }
+
+        // The key's existing property map; it never materializes one, so
+        // looking up a key that was never inserted costs no allocation.
+        fn fs_weak_existing_map(key: anyref) -> Nullable<PropertyMap> {
+            if ref_test!(key, Object) { return (key as Object).properties; }
+            if ref_test!(key, Function) {
+                let properties: anyref = (key as Function).properties;
+                if ref_test!(properties, PropertyMap) { return properties as PropertyMap; }
+                return null;
+            }
+            if ref_test!(key, Array) { return (key as Array).properties; }
+            if ref_test!(key, Promise) { return (key as Promise).properties; }
+            if ref_test!(key, ArgumentsObject) { return (key as ArgumentsObject).properties; }
+            if ref_test!(key, Generator) { return (key as Generator).properties; }
+            if ref_test!(key, AsyncGenerator) { return (key as AsyncGenerator).properties; }
+            if ref_test!(key, GlobalThis) { return (key as GlobalThis).properties; }
+            return null;
+        }
+
+        // The key's entries, or null. Primitives, registered symbols and keys
+        // that were never inserted have none.
+        fn fs_weak_table_of(key: anyref) -> Nullable<WeakTable> {
+            if ref_test!(key, Symbol) { return (key as Symbol).weak; }
+            let map: Nullable<PropertyMap> = fs_weak_existing_map(key);
+            if ref_test!(map, null) { return null; }
+            return fs_weak_map_table(map as PropertyMap);
+        }
+
+        // The key's entries, created on the first insertion.
+        fn fs_weak_table_for(key: anyref) -> WeakTable {
+            let existing: Nullable<WeakTable> = fs_weak_table_of(key);
+            if !ref_test!(existing, null) { return existing as WeakTable; }
+            let table: WeakTable = WeakTable { slots: fs_empty_weak_slots, count: 0 };
+            if ref_test!(key, Symbol) {
+                let symbol: Symbol = key as Symbol;
+                symbol.weak = table;
+                return table;
+            }
+            let map: PropertyMap = fs_ensure_propertymap(key) as PropertyMap;
+            if ref_test!(map.interner, null) { map.interner = create_interner(); }
+            let interner: Interner = map.interner as Interner;
+            interner.weak = table;
+            return table;
+        }
+
+        // CanBeHeldWeakly: objects and symbols outside the global registry.
+        fn fs_weak_holdable(key: anyref) -> i32 {
+            if ref_test!(key, Object) { return 1; }
+            if ref_test!(key, Symbol) {
+                let symbol: Symbol = key as Symbol;
+                // A symbol that already has entries is known not to be registered.
+                if !ref_test!(symbol.weak, null) { return 1; }
+                return !fs_symbol_registered(symbol);
+            }
+            return is_object(key);
+        }
+
+        fn fs_weak_receiver(this: anyref, kind: i32) -> WeakCollection {
+            if ref_test!(this, Object) {
+                let value: anyref = (this as Object).value;
+                if ref_test!(value, WeakCollection) {
+                    let collection: WeakCollection = value as WeakCollection;
+                    if collection.kind == kind { return collection; }
+                }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Incompatible weak collection receiver")));
+        }
+
+        fn fs_weak_key(key: anyref) {
+            if !fs_weak_holdable(key) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Invalid value used as weak collection key")));
+            }
+        }
+
+        fn fs_weak_new(this: anyref, kind: i32) -> anyref {
+            fs_weak_serial = fs_weak_serial + 1;
+            let object: Object = this as Object;
+            object.value = WeakCollection { id: fs_weak_serial, kind: kind, brand: 1465140791 };
+            return this;
+        }
+
+        // The value stored for the key, or the absent marker.
+        fn fs_weak_lookup(collection: WeakCollection, key: anyref, absent: anyref) -> anyref {
+            let table: Nullable<WeakTable> = fs_weak_table_of(key);
+            if ref_test!(table, null) { return absent; }
+            let slot: i32 = fs_weak_slot(table as WeakTable, collection);
+            if slot < 0 { return absent; }
+            let slots: WeakSlots = (table as WeakTable).slots;
+            return slots[slot * 2 + 1];
+        }
+
+        fn fs_weak_has(collection: WeakCollection, key: anyref) -> i32 {
+            let table: Nullable<WeakTable> = fs_weak_table_of(key);
+            if ref_test!(table, null) { return 0; }
+            return fs_weak_slot(table as WeakTable, collection) >= 0;
+        }
+
+        fn fs_weak_delete(this: anyref, arguments: JSArgs, kind: i32) -> anyref {
+            let collection: WeakCollection = fs_weak_receiver(this, kind);
+            let table: Nullable<WeakTable> = fs_weak_table_of(first_argument_or_null(arguments));
+            if ref_test!(table, null) { return new_boolean(0); }
+            return new_boolean(fs_weak_remove(table as WeakTable, collection));
+        }
+
+        fn JAWSM_WeakMapNew(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_weak_new(first_argument_or_null(arguments), 3);
+        }
+
+        fn JAWSM_WeakSetNew(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_weak_new(first_argument_or_null(arguments), 4);
+        }
+
+        fn JAWSM_CanBeHeldWeakly(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return new_boolean(fs_weak_holdable(first_argument_or_null(arguments)));
+        }
+
+        // (collection, key, absent): the WeakMap's value for key, or the third
+        // argument. Checks the receiver and key as WeakMap.prototype.getOrInsert* do.
+        fn JAWSM_WeakMapLookup(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let collection: WeakCollection = fs_weak_receiver(arguments[0], 3);
+            fs_weak_key(arguments[1]);
+            return fs_weak_lookup(collection, arguments[1], arguments[2]);
+        }
+
+        fn WeakMap_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 3);
+            return fs_weak_lookup(collection, first_argument_or_null(arguments), null);
+        }
+
+        fn WeakMap_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 3);
+            return new_boolean(fs_weak_has(collection, first_argument_or_null(arguments)));
+        }
+
+        fn WeakMap_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 3);
+            let key: anyref = first_argument_or_null(arguments);
+            fs_weak_key(key);
+            fs_weak_put(fs_weak_table_for(key), collection, second_argument_or_null(arguments));
+            return this;
+        }
+
+        fn WeakMap_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_weak_delete(this, arguments, 3);
+        }
+
+        fn WeakMap_getOrInsert(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 3);
+            let key: anyref = first_argument_or_null(arguments);
+            fs_weak_key(key);
+            let value: anyref = second_argument_or_null(arguments);
+            let table: Nullable<WeakTable> = fs_weak_table_of(key);
+            if !ref_test!(table, null) {
+                let slot: i32 = fs_weak_slot(table as WeakTable, collection);
+                if slot >= 0 {
+                    let slots: WeakSlots = (table as WeakTable).slots;
+                    return slots[slot * 2 + 1];
+                }
+            }
+            fs_weak_put(fs_weak_table_for(key), collection, value);
+            return value;
+        }
+
+        fn WeakSet_add(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 4);
+            let key: anyref = first_argument_or_null(arguments);
+            fs_weak_key(key);
+            let present: i31ref = 1 as i31ref;
+            fs_weak_put(fs_weak_table_for(key), collection, present);
+            return this;
+        }
+
+        fn WeakSet_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let collection: WeakCollection = fs_weak_receiver(this, 4);
+            return new_boolean(fs_weak_has(collection, first_argument_or_null(arguments)));
+        }
+
+        fn WeakSet_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_weak_delete(this, arguments, 4);
+        }
+
+        // A builtin method whose name and length materialize on first
+        // reflection, like a prelude method: no property map until observed.
+        fn fs_lazy_builtin(callable: Function, name: i32, length: i32) -> Function {
+            callable.builtin = 11 | 32 | (length << 6);
+            callable.properties = ToString(offset_to_string(name));
+            return callable;
+        }
+
+        fn fs_install_weak_collections(target: anyref) {
+            set_property(target, data!("weakMapNew"), create_property_function(global_scope as Scope, JAWSM_WeakMapNew, null));
+            set_property(target, data!("weakSetNew"), create_property_function(global_scope as Scope, JAWSM_WeakSetNew, null));
+            set_property(target, data!("weakMapLookup"), create_property_function(global_scope as Scope, JAWSM_WeakMapLookup, null));
+            set_property(target, data!("canBeHeldWeakly"), create_property_function(global_scope as Scope, JAWSM_CanBeHeldWeakly, null));
+            set_property(target, data!("weakMapDelete"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_delete, null), data!("delete"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakMapGet"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_get, null), data!("get"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakMapGetOrInsert"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_getOrInsert, null), data!("getOrInsert"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakMapHas"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_has, null), data!("has"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakMapSet"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_set, null), data!("set"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakSetAdd"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakSet_add, null), data!("add"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakSetDelete"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakSet_delete, null), data!("delete"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(target, data!("weakSetHas"), Property {
+                value: fs_lazy_builtin(new_function(global_scope as Scope, WeakSet_has, null), data!("has"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
         }
 
         fn fs_brand_private_element(target: anyref, environment: PrivateEnvironment, slot: i32) {
@@ -21549,6 +21935,8 @@ pub fn generate_module() -> WatModule {
                 private_brands: fs_empty_private_brands,
                 // Rebuilt on demand for the copied entries.
                 index: fs_empty_i32_array,
+                // Entries belong to the original key, not to its clone.
+                weak: null,
             };
             let old_symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
             let i: i32 = 0;
@@ -26045,6 +26433,7 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_ArrayBufferCopyBytes, null));
             set_property(JAWSM, data!("CreateCall3"),
                 create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
+            fs_install_weak_collections(JAWSM);
         }
 
         fn setup_math_namespace() {

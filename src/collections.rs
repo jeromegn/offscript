@@ -243,3 +243,149 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         .prepend_instructions(vec![W::call("$fs_collection_install")]);
     Ok(())
 }
+
+/// Live-heap measurements for docs/weak-references.md. Run with
+/// `scripts/agent-cargo.sh test --lib weak_layout_report -- --ignored --nocapture`.
+#[cfg(test)]
+mod weak_layout_report {
+    use wasmtime::Module;
+
+    /// Live GC heap bytes after running `source` to completion and collecting.
+    fn live_bytes(source: &str) -> usize {
+        let artifact = crate::compile_javascript(source).unwrap();
+        let engine = crate::host::engine(false).unwrap();
+        let module = Module::new(&engine, &artifact.wasm).unwrap();
+        let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        store.gc(None).unwrap();
+        store.gc_heap_allocated_bytes()
+    }
+
+    #[test]
+    #[ignore]
+    fn weak_layout_report() {
+        const N: usize = 20_000;
+        let kinds: &[(&str, &str)] = &[
+            ("{}", "{}"),
+            ("{a,b,c}", "{a:i,b:i,c:i}"),
+            ("[]", "[]"),
+            ("[i,i,i]", "[i,i,i]"),
+            ("function(){} (no capture)", "function(){}"),
+            ("closure over i", "(function(j){ return function(){ return j; }; })(i)"),
+            ("new Promise", "new Promise(function(){})"),
+            ("Symbol()", "Symbol()"),
+        ];
+        let program = |factory: &str, store: &str| {
+            format!(
+                "var keep = new Array({N}); var wm = new WeakMap(); \
+                 for (var i = 0; i < {N}; i++) {{ var k = {factory}; keep[i] = k; {store} }}"
+            )
+        };
+        let baseline = live_bytes(&program("null", ""));
+        println!("{:<28} {:>14} {:>16}", "kind", "bytes/object", "bytes/weak entry");
+        for (name, factory) in kinds {
+            let plain = live_bytes(&program(factory, ""));
+            let keyed = live_bytes(&program(factory, "wm.set(k, true);"));
+            println!(
+                "{:<28} {:>14.1} {:>16.1}",
+                name,
+                (plain as f64 - baseline as f64) / N as f64,
+                (keyed as f64 - plain as f64) / N as f64
+            );
+        }
+        // Programs whose live heap should not change with the weak-key design.
+        let splay = std::fs::read_to_string("vendor/javascript-zoo/bench/splay.js").unwrap();
+        let start = splay.rfind("BenchmarkSuite.RunSuites(").unwrap();
+        let driver = format!(
+            "{}\nBenchmarkSuite.ResetRNG(); var b = BenchmarkSuite.suites[0].benchmarks[0]; \
+             b.Setup(); for (var r = 0; r < 20; r++) b.run();",
+            &splay[..start]
+        );
+        println!("splay live bytes after 20 runs (no TearDown): {}", live_bytes(&driver));
+        println!(
+            "200k {{x,y}} objects live: {}",
+            live_bytes("var keep = []; for (var i = 0; i < 200000; i++) keep.push({x:i,y:i});")
+        );
+        println!(
+            "100k closures live: {}",
+            live_bytes(
+                "var keep = []; for (var i = 0; i < 100000; i++) keep.push((function(j){ return function(){ return j; }; })(i));"
+            )
+        );
+        println!(
+            "100k plain functions live: {}",
+            live_bytes("var keep = []; for (var i = 0; i < 100000; i++) keep.push(function(){});")
+        );
+    }
+}
+
+/// WeakMap and WeakSet entries live on their keys, so dropped keys must not
+/// accumulate in a long-lived collection (trunk held every key and value).
+#[cfg(test)]
+mod weak_entry_collection {
+    use wasmtime::Module;
+
+    /// Run `source`, collect, and return (live bytes, GC heap capacity).
+    fn measure(source: &str) -> (usize, usize) {
+        let artifact = crate::compile_javascript(source).unwrap();
+        let engine = crate::host::engine(false).unwrap();
+        let module = Module::new(&engine, &artifact.wasm).unwrap();
+        let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
+        let capacity = store.gc_heap_capacity();
+        store.gc(None).unwrap();
+        (store.gc_heap_allocated_bytes(), capacity)
+    }
+
+    const SETUP: &str = "var cache = new WeakMap(), seen = new WeakSet(), kept = [];\n";
+    const CHURN: &str = r#"
+        function churn(make, count) {
+          for (var i = 0; i < count; i++) {
+            var key = make(i);
+            cache.set(key, { key: key, data: [i, i, i, i] });   // the value refers to its key
+            seen.add(key);
+          }
+        }
+        churn(function (i) { return { payload: i }; }, 100000);
+        churn(function (i) { return [i, i]; }, 60000);
+        churn(function (i) { return function () { return i; }; }, 40000);
+        churn(function (i) { return Symbol('s' + i); }, 40000);
+        churn(function (i) { return new Promise(function () {}); }, 40000);
+        churn(function (i) { return (function () { return arguments; })(i); }, 20000);
+    "#;
+
+    #[test]
+    fn entries_of_dropped_keys_are_collected() {
+        let (empty, _) = measure(SETUP);
+        let (churned, capacity) = measure(&format!("{SETUP}{CHURN}"));
+        // 300,000 entries (roughly 200 MB of keys, values and tables) were
+        // allocated; none may survive, and the heap must not have grown.
+        eprintln!("live after churn: {churned} (empty program: {empty}), capacity {capacity}");
+        assert!(churned <= empty + 64 * 1024, "{churned} bytes live, {empty} without the churn");
+        assert!(capacity <= 16 * 1024 * 1024, "the GC heap grew to {capacity} bytes");
+    }
+
+    #[test]
+    fn entries_of_live_keys_survive_and_dead_ones_do_not() {
+        let (empty, _) = measure(&format!("{SETUP}for (var i = 0; i < 1000; i++) kept.push({{}});"));
+        let (live, _) = measure(&format!(
+            "{SETUP}for (var i = 0; i < 1000; i++) kept.push({{}});\n\
+             for (var i = 0; i < 1000; i++) cache.set(kept[i], [i]);\n{CHURN}\n\
+             for (var i = 0; i < 1000; i++) if (cache.get(kept[i])[0] !== i) throw new Error('lost ' + i);"
+        ));
+        // Only the 1,000 live keys' entries remain: well under 1 KiB each.
+        eprintln!("1000 live entries: {} bytes", live - empty);
+        assert!(live > empty && live - empty < 1000 * 1024, "{live} {empty}");
+    }
+
+    #[test]
+    fn a_dead_collection_leaves_a_bounded_entry_on_a_live_key() {
+        // The documented leak shape: a collection that dies before its key
+        // leaves its entry until the key dies. Bound it per entry.
+        let (base, _) = measure("var key = {};");
+        let (leaked, _) = measure(
+            "var key = {}; for (var i = 0; i < 20000; i++) new WeakSet([key]);",
+        );
+        let per_entry = (leaked - base) as f64 / 20000.0;
+        eprintln!("bytes left on a live key per dead collection: {per_entry:.1}");
+        assert!(per_entry < 64.0, "{per_entry}");
+    }
+}
