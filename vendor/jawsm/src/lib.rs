@@ -2555,9 +2555,10 @@ impl WasmTranslator {
     }
 
     /// The callee's text when it is one the translator treats specially
-    /// (`eval`, `setTimeout`, `console.log`), else "": what comparing its
-    /// `to_interned_string` with those names decides, without printing every
-    /// callee (an immediately invoked function would print its whole body).
+    /// (`eval`, `setTimeout`, `console.log`, the preludes' `__fsLog`), else
+    /// "": what comparing its `to_interned_string` with those names decides,
+    /// without printing every callee (an immediately invoked function would
+    /// print its whole body).
     fn special_callee(&self, function: &Expression) -> &'static str {
         use boa_ast::expression::access::PropertyAccessField;
         let printed = match function {
@@ -2574,6 +2575,7 @@ impl WasmTranslator {
             "eval" => "eval",
             "setTimeout" => "setTimeout",
             "console.log" => "console.log",
+            "__fsLog" => "__fsLog",
             _ => "",
         }
     }
@@ -2635,7 +2637,7 @@ impl WasmTranslator {
             }
             Expression::Call(call) if target.name.is_some_and(|name| Self::is_direct_self_tail_call(call, name)) => self.translate_self_tail_call(call, &target.function),
             Expression::Call(call) if !call.args().iter().any(|arg| matches!(arg, Expression::Spread(_)))
-                && !matches!(self.special_callee(call.function()), "eval" | "console.log" | "setTimeout") => {
+                && !matches!(self.special_callee(call.function()), "eval" | "console.log" | "__fsLog" | "setTimeout") => {
                 self.translate_call(call, W::ref_null_any(), W::ref_null_any(), None, true, Some(target))
             }
             Expression::TaggedTemplate(template) => self.translate_tagged_template(template, Some(target)),
@@ -4470,6 +4472,40 @@ impl WasmTranslator {
         instructions
     }
 
+    /// The arguments of a call without spread, evaluated left to right into a
+    /// new JSArgs array left on the stack (non-null).
+    fn translate_call_arguments_array(&mut self, call: &Call) -> InstructionsList {
+        let array = self.current_function().add_local(
+            "$call_arguments",
+            WasmType::Ref("$JSArgs".into(), Nullable::True),
+        );
+        let temporary = self.current_function().add_local("$temp_arg", WasmType::Anyref);
+        let mut instructions = vec![
+            W::ref_null_any(),
+            W::i32_const(call.args().len() as i32),
+            W::array_new("$JSArgs"),
+            W::local_set(&array),
+        ];
+        for (index, argument) in call.args().iter().enumerate() {
+            instructions.extend(self.translate_expression(argument, true));
+            instructions.extend([
+                W::local_set(&temporary),
+                W::local_get(&array),
+                W::ref_cast(WasmType::r#ref("$JSArgs")),
+                W::i32_const(index as i32),
+                W::local_get(&temporary),
+                W::array_set("$JSArgs"),
+            ]);
+        }
+        instructions.extend([
+            W::local_get(&array),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::ref_null(WasmType::ref_null("$JSArgs")),
+            W::local_set(&array),
+        ]);
+        instructions
+    }
+
     fn translate_call(
         &mut self,
         call: &Call,
@@ -4493,6 +4529,52 @@ impl WasmTranslator {
         };
         let has_spread = call.args().iter().any(|argument| matches!(argument, Expression::Spread(_)));
         let mut instructions = Vec::new();
+
+        // `console.log(a, b)`: read `console`, then write directly when it is
+        // the intrinsic console whose `log` is still the intrinsic function
+        // (fs_console_fast, a map lookup without the general walk), and
+        // otherwise read `log` and call it, as written. Either way the callee
+        // is decided before the arguments run.
+        if function_name == "console.log" && !has_spread && get_this == W::ref_null_any() && additional_instructions.is_none() {
+            if let Expression::PropertyAccess(PropertyAccess::Simple(access)) = call.function() {
+                use boa_ast::expression::access::PropertyAccessField;
+                if let PropertyAccessField::Const(symbol) = access.field() {
+                    let name = self.interner.resolve_expect(*symbol).to_string();
+                    let (log_name, _) = self.insert_data_string(&name);
+                    let receiver = self.current_function().add_local("$console_receiver", WasmType::Anyref);
+                    let function = self.current_function().add_local("$console_function", WasmType::Anyref);
+                    let value = self.current_function().add_local("$console_result", WasmType::Anyref);
+                    instructions.extend(self.translate_expression(access.target(), true));
+                    instructions.push(W::local_set(&receiver));
+                    let mut direct = self.translate_call_arguments_array(call);
+                    direct.extend([W::call("$log"), W::ref_null_any(), W::local_set(&value)]);
+                    let mut general = vec![
+                        W::local_get(&receiver), W::i32_const(log_name), W::call("$fs_get_call_property"),
+                        W::local_set(&function),
+                    ];
+                    let arguments = self.translate_call_arguments_array(call);
+                    let arguments_local = self.current_function().add_local(
+                        "$console_arguments",
+                        WasmType::Ref("$JSArgs".into(), Nullable::True),
+                    );
+                    general.extend(arguments);
+                    general.extend([
+                        W::local_set(&arguments_local),
+                        W::local_get(&function), W::local_get(&receiver),
+                        W::local_get(&arguments_local), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                        W::ref_null_any(), W::call("$call_function"), W::local_set(&value),
+                        W::ref_null(WasmType::ref_null("$JSArgs")), W::local_set(&arguments_local),
+                    ]);
+                    instructions.extend([W::local_get(&receiver), W::call("$fs_console_fast")]);
+                    instructions.push(W::r#if(direct, Some(general)));
+                    instructions.push(W::local_get(&value));
+                    if !will_use_return {
+                        instructions.push(W::drop());
+                    }
+                    return instructions;
+                }
+            }
+        }
 
         if function_name == "setTimeout" && self.legacy_timers {
             if has_spread {
@@ -4574,7 +4656,13 @@ impl WasmTranslator {
             // different property referring to the same Function object.
             let function_local = self.current_function().add_local("$function", WasmType::Anyref);
             let mut call_this = get_this;
-            if function_name != "console.log" {
+            // `__fsLog(...)` (the preludes' print) always writes to stdout. A
+            // call written `console.log(...)` is an ordinary call that writes
+            // directly when its callee is the intrinsic console.log
+            // (fs_is_console_log), however `console` was bound or replaced.
+            let direct_log = function_name == "__fsLog";
+            let console_log = function_name == "console.log";
+            if !direct_log {
                 let mut callee = call.function();
                 while let Expression::Parenthesized(parenthesized) = callee {
                     callee = parenthesized.expression();
@@ -4645,7 +4733,7 @@ impl WasmTranslator {
                 }
                 instructions.push(W::local_set(&function_local));
             }
-            if self.optimize_scalar_arguments && !has_spread && call.args().len() <= 4 && function_name != "console.log" {
+            if self.optimize_scalar_arguments && !has_spread && call.args().len() <= 4 && !direct_log && !console_log {
                 // Preserve callee/receiver and left-to-right argument evaluation.
                 // Locals keep values rooted across nested calls and allocation.
                 let mut arguments = Vec::new();
@@ -4723,23 +4811,41 @@ impl WasmTranslator {
                 }
 
                 let invocation_start = instructions.len();
-                let print_call = function_name == "console.log";
-                let result = (has_spread && !print_call).then(|| {
+                let result = (has_spread && !direct_log).then(|| {
                     self.current_function().add_local(
                         "$spread_call_result",
                         WasmType::Anyref,
                     )
                 });
-                if print_call {
+                let call_function = vec![
+                    W::local_get(&function_local), call_this.clone(),
+                    W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    new_target.clone(), W::call("$call_function"),
+                ];
+                if direct_log {
                     instructions.append(&mut vec![
                         W::local_get(&call_arguments),
                         W::ref_cast(WasmType::r#ref("$JSArgs")),
                         W::call("$log"),
                     ]);
                     if !has_spread {
-                        // console.log returns undefined, an anyref null, as its value.
+                        // The write returns undefined, an anyref null, as its value.
                         instructions.push(W::ref_null_any());
                     }
+                } else if console_log {
+                    let value = self.current_function().add_local("$console_log_result", WasmType::Anyref);
+                    let direct = vec![
+                        W::local_get(&call_arguments),
+                        W::ref_cast(WasmType::r#ref("$JSArgs")),
+                        W::call("$log"),
+                        W::ref_null_any(),
+                        W::local_set(&value),
+                    ];
+                    let mut call = call_function;
+                    call.push(W::local_set(&value));
+                    instructions.extend([W::local_get(&function_local), W::call("$fs_is_console_log")]);
+                    instructions.push(W::r#if(direct, Some(call)));
+                    instructions.push(W::local_get(&value));
                 } else {
                     // Constructor prototype lookup remains after argument evaluation.
                     if let Some(mut additional_instructions) = additional_instructions {
@@ -4762,11 +4868,7 @@ impl WasmTranslator {
                         ]);
                         instructions.extend([W::local_get(&function_local), W::call("$fs_is_current_function"), W::r#if(same, Some(fallback))]);
                     } else {
-                        instructions.extend([
-                            W::local_get(&function_local), call_this,
-                            W::local_get(&call_arguments), W::ref_cast(WasmType::r#ref("$JSArgs")),
-                            new_target, W::call("$call_function"),
-                        ]);
+                        instructions.extend(call_function);
                     }
                 }
                 if has_spread {

@@ -112,27 +112,43 @@ with `caller.get_export("memory")`.
 
 | Import | Signature | Meaning | If a stub |
 | --- | --- | --- | --- |
-| `wasi_snapshot_preview1` `fd_write` | `(fd i32, iovs i32, iovs_len i32, nwritten i32) -> i32` | The only output. `console.log(...)`, `print(x)` and the report of an uncaught error go through it. `fd` is 1 (stdout) or 2 (stderr). `iovs` points at `iovs_len` pairs of `(ptr, len)` u32 in guest memory, UTF-8, and `iovs_len` is twice the argument count: each value, a space between values, and a final `"\n"`. The guest passes the constant address `50` as `nwritten` and ignores the returned errno. | Nothing is printed; the program runs. |
+| `wasi_snapshot_preview1` `fd_write` | `(fd i32, iovs i32, iovs_len i32, nwritten i32) -> i32` | The only output. The `console` methods, `print(x)` and the report of an uncaught error go through it. `fd` is 1 (stdout) or 2 (stderr). `iovs` points at `iovs_len` pairs of `(ptr, len)` u32 in guest memory, UTF-8: each value, a space between values, and a final `"\n"`. One message may take several calls: a call carries at most 64 iovecs and 8 KiB of staged text (`fs_write_values`), and a long string is split between calls at a code point boundary. The guest passes the constant address `50` as `nwritten` and ignores the returned errno. | Nothing is printed; the program runs. |
 | `wasi_snapshot_preview1` `proc_exit` | `(code i32)` | Called only by the `_start` export (`proc_exit(run())`). | Never reached by a host that calls `wasi:cli/run@0.2.1#run`. |
 | `wasi:io/poll@0.2.1` `poll` | `(ptr i32, len i32, out i32)` | The WASI timer path; see "Timers". | See below. |
 | `wasi:clocks/monotonic-clock@0.2.1` `subscribe-duration` | `(nanoseconds i64) -> i32` | Starts a timer for `setTimeout`; returns a pollable id. | See below. |
 
 What the guest writes through `fd_write`:
 
-- `console.log(a, b)` and `print(a)` are compiler intrinsics for a call written
-  exactly `console.log`. There is no `console` object at run time:
-  `typeof console` is `"undefined"` and any other use (`console.error(...)`, a
-  `console.log` that is not a direct call) throws `ReferenceError: console`.
-  Anything that should look like a console must come from a prelude the host
-  adds to its own runtime variant.
+- `console` is a global object as in browsers: a writable, configurable,
+  non-enumerable global whose [[Prototype]] is an empty object, with
+  `@@toStringTag` `"console"` and these own enumerable methods, each of
+  length 0 and callable without a receiver (`apply`, `bind`, callbacks):
+
+  | Methods | Stream | Output |
+  | --- | --- | --- |
+  | `log`, `info`, `debug`, `dir`, `dirxml`, `table` | fd 1 | the values (ToString each), separated by spaces |
+  | `warn`, `error` | fd 2 | the same |
+  | `trace` | fd 2 | `Trace: ` and the values (no stack) |
+  | `assert(c, ...)` | fd 2 | nothing if `c` is truthy, else `Assertion failed` (`: ` and the values if any) |
+  | `group`, `groupCollapsed` | fd 1 | the values if any; later output is indented two more spaces |
+  | `groupEnd` | | one level less |
+  | `count(l)`, `countReset(l)` | fd 1 | `<l>: <n>` (label `default` when omitted); a missing label warns on fd 2 |
+  | `time(l)`, `timeLog(l, ...)`, `timeEnd(l)` | fd 1 | `<l>: <ms> ms` and the values (milliseconds of `hostNow`); a missing or repeated timer warns on fd 2 |
+
+  A page may replace `console` or any method (Bowser's `browser.js` assigns
+  its own `console`), and calls then go to what it assigned. A call written
+  `console.log(...)` reads `console` as any reference and writes without a call
+  while it finds the intrinsic console and `log` (`fs_console_fast`); `print(a)`
+  always writes its argument to fd 1. A host that wants levels can tell
+  stdout from stderr, nothing finer.
 - An uncaught exception inside a microtask or timer callback prints
   `Uncaught <string form>` on fd 2. An uncaught exception out of the program
   itself prints `error encountered <message>` on fd 1 and then rethrows, so the
   `run` call traps with a Wasm exception.
 - The host decides what to do with the bytes. The CLI appends fd 1 and 2 to one
-  buffer unless streaming. Bowser's `bowser_console_v1` import caps one call at
-  64 iovecs, so a `console.log` with more than 32 arguments fails there; the
-  contract has no limit.
+  buffer unless streaming. Bowser's `bowser_console_v1` import accepts fd 1 and
+  2, at most 64 iovecs and 64 KiB per call, and keeps 64 KiB of console in one
+  buffer: the guest's calls stay within those limits whatever the arguments.
 
 ### `ferroscript:js`: numbers, clock, randomness
 
@@ -714,10 +730,12 @@ How a host supplies them (two ways; the code supports both today):
 
 Also differing from QuickJS-NG, and already listed above: `setTimeout`,
 `setInterval` and `clearTimeout` are not values (Ferroscript lowers a direct
-`setTimeout(...)` call only), `console` is not an object, and `structuredClone`,
+`setTimeout(...)` call only), and `structuredClone`,
 `TextEncoder`, `TextDecoder`, `URL` and `AbortController` do not exist. QuickJS-NG
-in Bowser gets its `console` and timers from the host; a page written against it
-is only portable to Ferroscript when the host redefines those the same way.
+in Bowser gets its `console` and timers from the host; Ferroscript has its own
+`console` (above), which `browser.js` replaces the same way on both engines,
+and a page written against the host's timers is only portable to Ferroscript
+when the host redefines those too.
 
 ### Error features QuickJS-NG gives pages
 
@@ -781,7 +799,7 @@ Anything not listed above is not a host dependency, and equally not
 something the runtime can do:
 
 - No DOM, `window`, `document`, `fetch`, `XMLHttpRequest`, storage, URL,
-  `TextEncoder`, `console` object, `setInterval`, `clearTimeout`,
+  `TextEncoder`, `setInterval`, `clearTimeout`,
   `requestAnimationFrame`, `structuredClone`, `postMessage`, `performance`,
   `DOMException`, `atob` or `btoa` (the last four: "Globals that pages expect
   on both engines"). A browser
@@ -969,7 +987,9 @@ names the feature as the engine's `Spec` does; not run).
    lower `ferroscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
 2. **The 33 always-present imports.**
-   - `fd_write` to the page console (fd 1 and 2; any iovec count, 2 per argument).
+   - `fd_write` to the page console (fd 1 stdout: log, info, debug, dir,
+     table, group, count, time; fd 2 stderr: warn, error, trace, failed
+     assert and console warnings; at most 64 iovecs and 8 KiB of text a call).
    - `proc_exit`, `poll`, `subscribe-duration`: stubs for now (see 8).
    - `ferroscript:js` numbers: the 19 unary functions, `atan2`, `pow`, `hypot`,
      `now` and `random`. Number formatting and parsing need no import.
@@ -1014,7 +1034,8 @@ names the feature as the engine's `Spec` does; not run).
     both engines"); `queueMicrotask` already exists. Also `Error.stack` and
     `Error.captureStackTrace` (a header-only stand-in in the same script, below).
 13. **Things the runtime will never do for you**: DOM and network (a runtime
-    variant with its own prelude and imports), `console.error` and friends, any
+    variant with its own prelude and imports), console levels beyond stdout and
+    stderr, any
     per-page budget other than fuel and epochs.
 
 ## How this was verified
@@ -1031,8 +1052,8 @@ names the feature as the engine's `Spec` does; not run).
 - The runtime's exports of `fs_scoped_function`, `fs_realm_create`,
   `fs_realm_enter`, `create_arguments_3`, `fs_dynamic_compiler` and
   `fs_dynamic_error` were confirmed in the built runtime's export section.
-- `console.log`'s behavior, the absence of a `console` object (`typeof console`
-  is `"undefined"`, `console.error(...)` throws `ReferenceError`), and the
+- The `console` object (methods, descriptors, streams, replacement, `apply`,
+  `bind` and callbacks; `tests/js/console-object.js`) and the
   presence or absence of the five web globals (`typeof` and a call each) were
   run on the trunk binary. `queueMicrotask`'s error text, its reporting of a
   throwing callback on stderr, and a script-level `DOMException`/`btoa`/
