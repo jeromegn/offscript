@@ -8421,6 +8421,15 @@ impl WasmTranslator {
                 instructions.extend([W::Drop, W::i32_const(1), W::ref_i31()]);
                 instructions
             }
+        } else if let (UnaryOp::Minus, Expression::Literal(Literal::Num(_) | Literal::Int(_))) = (unary.op(), unary.target()) {
+            // A negative numeric literal is a constant (`-0` included), which the
+            // constant-number pool then shares, rather than a negation per evaluation.
+            let value = match unary.target() {
+                Expression::Literal(Literal::Num(value)) => -*value,
+                Expression::Literal(Literal::Int(value)) => -f64::from(*value),
+                _ => unreachable!(),
+            };
+            vec![W::f64_const(value), W::call("$new_number")]
         } else {
             let mut instructions = self.translate_expression(unary.target(), true);
             match unary.op() {
