@@ -43,6 +43,7 @@ mod numeric_helpers;
 mod numeric_locals;
 mod quickjs;
 mod realms;
+mod engines;
 mod regex_engine;
 pub mod repl;
 mod scalar;

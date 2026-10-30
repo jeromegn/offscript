@@ -14936,6 +14936,22 @@ pub fn generate_module() -> WatModule {
             return !ref_test!(fs_regexp_record_of(value), null);
         }
 
+        // A runtime's trampolines call this when the host cannot load an
+        // engine (docs/lazy-engines.md); the index is its place in
+        // regex_engine::ENGINES.
+        fn fs_engine_unavailable(engine: i32) {
+            if engine == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp is not available in this host")));
+            }
+            if engine == 1 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("String.prototype.normalize is not available in this host")));
+            }
+            if engine == 2 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Temporal is not available in this host")));
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("A built-in engine is not available in this host")));
+        }
+
         // Stubs for the embedded engine's exports (crates/regex-engine). The
         // linker replaces each body with a call into the engine. A program
         // compiled without the engine (docs/regexp-elision.md) keeps these
