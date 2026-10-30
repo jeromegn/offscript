@@ -407,7 +407,7 @@ pub const PAGE_INLINE: &str = "ferroscript.page.inline";
 
 /// Runs `source` as an inline script of the page whose unit is `page`,
 /// between its scripts (`PAGE_INLINE`). Returns whether it threw.
-pub fn run_inline_script(
+pub(crate) fn run_inline_script(
     store: &mut wasmtime::Store<crate::host::Host>,
     runtime: &wasmtime::Instance,
     page: &wasmtime::Instance,
@@ -1973,6 +1973,30 @@ fn program_key(sources: &[&str]) -> String {
         page.update(Sha256::digest(source.as_bytes()));
     }
     format!("g{:x}", page.finalize())
+}
+
+/// A runtime engine's module (`src/engines.rs`): native code kept next to the
+/// runtime's, as `runtime-engine-<name>-p<path>-b<build>-<sha256 of its
+/// Wasm>-<engine>.cwasm`, mapped from the cache like every other native
+/// code, and retired with the build's runtime (its name carries the build's
+/// tokens: a patched Wasmtime of the same version would otherwise reuse
+/// native code another build compiled).
+pub(crate) fn cached_engine_module(engine: &wasmtime::Engine, key: &str, wasm: &[u8]) -> Result<wasmtime::Module> {
+    let store = FileStore::open();
+    let name = build_tokens()
+        .map(|(_, current)| format!("runtime-engine-{key}{current}-{}-{:016x}.cwasm", sha256(wasm), engine_hash(engine)));
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Some(module) = map_native(engine, store, name) {
+            return Ok(module);
+        }
+    }
+    let module = wasmtime::Module::new(engine, wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Ok(bytes) = module.serialize() {
+            let _ = store.write(name, &bytes);
+        }
+    }
+    Ok(module)
 }
 
 /// The compiled module for an artifact (a program unit or a whole module):

@@ -56,9 +56,10 @@ enters it.
 - An engine's Wasm is embedded in the executable (as today). The host
   compiles it at most once per `wasmtime::Engine` and caches the native code
   next to the runtime's in the private cache (`src/runtime_cache.rs`,
-  `runtime-engine-<name>-<wasm hash>-<engine compatibility hash>.cwasm`), so
-  it shares the runtime-split lane's eviction, verification and, once it
-  lands, its mapped (zero-copy) loading of native code.
+  `runtime-engine-<name>-p<path>-b<build>-<SHA-256 of its Wasm>-<engine
+  compatibility hash>.cwasm`, `units::cached_engine_module`), so it shares
+  the runtime's eviction, verification, retirement with older builds and
+  mapped (zero-copy) loading of native code (docs/lazy-compilation.md).
 
 ### The runtime unit
 
@@ -156,7 +157,7 @@ engine-specific code.
 
 The runtime unit then defers the engine automatically (`engines::defer`),
 the host loads it with `engines::link_host`, and its native code is cached as
-`runtime-engine-<name>-<hash>-<engine>.cwasm`.
+`runtime-engine-<name>-p<path>-b<build>-<hash>-<engine>.cwasm`.
 
 ## Costs
 

@@ -204,41 +204,12 @@ fn wasm(error: wasmtime::Error) -> anyhow::Error {
     anyhow::anyhow!("{error:#}")
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf29ce484222325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3))
-}
-
 /// An engine's module, compiled once and kept with the runtime's native code
-/// in the private cache (`src/runtime_cache.rs`). The name binds the
-/// engine's Wasm and Wasmtime's compatibility hash; Wasmtime also rejects
-/// incompatible artifacts.
+/// in the private cache (`units::cached_engine_module`): mapped rather than
+/// read, under a name that binds this build, the engine's Wasm (SHA-256) and
+/// Wasmtime's compatibility hash, and retired with the build's runtime.
 fn compile(engine: &wasmtime::Engine, spec: &Spec) -> Result<wasmtime::Module> {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    engine.precompile_compatibility_hash().hash(&mut hasher);
-    let name = format!(
-        "runtime-engine-{}-{:016x}-{:016x}.cwasm",
-        spec.key(),
-        fnv(spec.module()),
-        hasher.finish()
-    );
-    let store = crate::runtime_cache::FileStore::open();
-    if let Some(store) = &store {
-        if let Some(bytes) = store.read(&name, 64 << 20) {
-            // SAFETY: as for the runtime's native code (units::runtime_module):
-            // a verified private file whose name binds the module and engine.
-            if let Ok(module) = unsafe { wasmtime::Module::deserialize(engine, &bytes) } {
-                return Ok(module);
-            }
-        }
-    }
-    let module = wasmtime::Module::new(engine, spec.module()).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    if let Some(store) = &store {
-        if let Ok(bytes) = module.serialize() {
-            let _ = store.write(&name, &bytes);
-        }
-    }
-    Ok(module)
+    crate::units::cached_engine_module(engine, spec.key(), spec.module())
 }
 
 /// Instantiate engine `index` into the calling runtime's store and fill its
