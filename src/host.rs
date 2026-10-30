@@ -465,10 +465,13 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
             .exports(&mut *store)
             .map(|export| (export.name().to_owned(), export.into_extern()))
             .collect();
-        let (mut memory, mut tables, mut elements) = (0usize, 0usize, 0u64);
+        let (mut memory, mut memory_resident, mut tables, mut elements) = (0usize, 0u64, 0usize, 0u64);
         for (_, item) in exports {
             match item {
-                wasmtime::Extern::Memory(m) => memory += m.data_size(&*store),
+                wasmtime::Extern::Memory(m) => {
+                    memory += m.data_size(&*store);
+                    memory_resident += crate::load_timings::mapping_resident(m.data_ptr(&*store) as usize);
+                }
                 wasmtime::Extern::Table(t) => {
                     tables += 1;
                     elements += t.size(&*store);
@@ -477,10 +480,18 @@ fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &In
             }
         }
         crate::load_timings::note(&format!(
-            "{label}: exported linear memory {:.2} MiB, {tables} exported tables with {elements} elements",
-            memory as f64 / (1 << 20) as f64
+            "{label}: exported linear memory {:.2} MiB ({:.2} MiB resident), {tables} exported tables with {elements} elements",
+            memory as f64 / (1 << 20) as f64,
+            memory_resident as f64 / (1 << 20) as f64
         ));
     }
+    let gc_resident = crate::load_timings::mapping_resident(store.gc_heap_base_address());
+    crate::load_timings::note(&format!(
+        "GC heap: capacity {:.2} MiB, {:.2} MiB resident, {:.2} MiB allocated",
+        store.gc_heap_capacity() as f64 / (1 << 20) as f64,
+        gc_resident as f64 / (1 << 20) as f64,
+        store.gc_heap_allocated_bytes() as f64 / (1 << 20) as f64
+    ));
 }
 
 pub fn execute(wasm: &[u8]) -> anyhow::Result<Execution> {

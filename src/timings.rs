@@ -123,7 +123,7 @@ pub fn gc_report<T>(store: &wasmtime::Store<T>) {
 
 /// Resident bytes of the mapping that contains `address` (Linux smaps). The
 /// GC heap never returns pages on its own, so at exit this is its peak.
-fn resident_bytes(address: usize) -> Option<u64> {
+pub(crate) fn resident_bytes(address: usize) -> Option<u64> {
     let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
     let mut inside = false;
     for line in smaps.lines() {
