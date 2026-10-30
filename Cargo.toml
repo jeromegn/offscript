@@ -27,6 +27,9 @@ tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs.git", rev = "2fc76e34d7a93b9aa033d288d3c0b8ecc72204b3" }
 wasmtime = { version = "=50.0.0", default-features = false, features = ["std", "runtime", "cranelift", "gc", "gc-copying", "wat"] }
 wat = "1.244"
+# Link the embedded regular expression engine (src/regex_engine.rs).
+wasm-encoder = { version = "0.262", default-features = false, features = ["std", "wasmparser"] }
+wasmparser = { version = "0.262", default-features = false, features = ["std", "simd"] }
 
 bytes = { version = "1", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
@@ -74,6 +77,9 @@ tarnik = { path = "vendor/tarnik" }
 [patch.crates-io]
 boa_ast = { path = "vendor/boa-ast" }
 boa_parser = { path = "vendor/boa-parser" }
+# The ECMAScript regex engine that validates literals and, compiled to Wasm,
+# runs in every program (crates/regex-engine).
+regress = { path = "vendor/regress" }
 reqwest = { path = "vendor/reqwest" }
 wasmtime = { path = "vendor/wasmtime" }
 rquickjs-sys = { path = "vendor/rquickjs-sys" }

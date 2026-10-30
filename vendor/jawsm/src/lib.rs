@@ -1248,6 +1248,8 @@ pub struct WasmTranslator {
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
+    // Each regular expression literal site caches its compiled record in a global.
+    pub regexp_literal_sites: usize,
     tagged_template_sites: HashMap<(u64, u64), String>,
     /// Template sites created so far; names a module's site globals.
     pub tagged_template_site_count: usize,
@@ -1327,6 +1329,7 @@ impl WasmTranslator {
             in_static_initialization: false,
             static_initialization_frame: 0,
             tagged_template_namespace: "module".to_owned(),
+            regexp_literal_sites: 0,
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
@@ -4492,7 +4495,9 @@ impl WasmTranslator {
             Expression::Literal(literal) => {
                 drop_if_no_use(self.translate_literal(literal), will_use_return)
             }
-            Expression::RegExpLiteral(_reg_exp_literal) => todo!(),
+            Expression::RegExpLiteral(literal) => {
+                drop_if_no_use(self.translate_regexp_literal(literal), will_use_return)
+            }
             Expression::ArrayLiteral(array_literal) => {
                 self.translate_array_literal(array_literal, will_use_return)
             }
@@ -7129,6 +7134,33 @@ impl WasmTranslator {
             5 => "$fs_bit_ushr",
             _ => unreachable!("bitwise operation {operation}"),
         }
+    }
+
+    // RegExpCreate for a literal: the site's global caches the compiled
+    // record, so each evaluation allocates only the RegExp object.
+    fn translate_regexp_literal(&mut self, literal: &boa_ast::expression::RegExpLiteral) -> InstructionsList {
+        let site = format!("$fs_regexp_site_{}_{}", self.tagged_template_namespace, self.regexp_literal_sites);
+        self.regexp_literal_sites += 1;
+        self.module.globals.insert(site.clone(), Global {
+            name: site.clone(), ty: WasmType::Anyref,
+            init: vec![W::ref_null_any()], mutable: true,
+        });
+        let pattern = self.interner.resolve_expect(literal.pattern()).utf16().to_vec();
+        let flags = self.interner.resolve_expect(literal.flags()).utf16().to_vec();
+        let (pattern_offset, pattern_length) = if pattern.is_empty() { (-1, 0) } else { self.insert_data(&pattern) };
+        let (flags_offset, flags_length) = if flags.is_empty() { (-1, 0) } else { self.insert_data(&flags) };
+        // Straight-line code: generator lowering splits functions at control flow.
+        vec![
+            W::global_get(&site),
+            W::i32_const(pattern_offset),
+            W::i32_const(pattern_length),
+            W::i32_const(flags_offset),
+            W::i32_const(flags_length),
+            W::call("$fs_regexp_literal_record"),
+            W::global_set(&site),
+            W::global_get(&site),
+            W::call("$fs_regexp_from_record"),
+        ]
     }
 
     fn translate_literal(&mut self, lit: &Literal) -> InstructionsList {

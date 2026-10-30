@@ -86,7 +86,6 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 }
             }
             let missing = match value {
-                Expression::RegExpLiteral(_) => Some("regular expression literals"),
                 Expression::Spread(_) => Some("spread expressions outside supported positions"),
                 Expression::SuperCall(_) if !self.derived_constructor => {
                     Some("super constructor calls outside supported derived constructors")

@@ -1,0 +1,25 @@
+# The regular expression engine linked into every compiled program's Wasm
+# module. Build it with scripts/build-regex-engine.sh, which writes
+# src/regex_engine.wasm; see docs/regexp-engine.md.
+[package]
+name = "ferroscript-regex-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+regress = { path = "../../vendor/regress", default-features = false, features = ["std", "utf16"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[workspace]
