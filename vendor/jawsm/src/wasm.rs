@@ -2960,6 +2960,10 @@ pub fn generate_module() -> WatModule {
                 separator = ToString(maybe_separator);
             }
             let separator_length: i32 = separator.length;
+            if ref_test!(target, Array) {
+                let fast: anyref = fs_join_dense_strings(target as Array, length, separator);
+                if !ref_test!(fast, null) { return fast; }
+            }
             // Elements stay literals when they are; the result is one-byte
             // unless some part needs two bytes, and is copied once.
             let strings: AnyrefArray = [null; length];
@@ -3074,6 +3078,100 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
             return fs_string_wrap(output, result_length, kind == 0);
+        }
+
+        // join of a dense Array whose elements are all strings, or null to
+        // take the general path. Reading such elements is unobservable, so
+        // they are read twice (lengths and kinds, then units) instead of being
+        // collected into a temporary array.
+        fn fs_join_dense_strings(array: Array, length: i32, separator: String) -> anyref {
+            if !ref_test!(array.properties, null) { return null; }
+            if length > array.length { return null; }
+            let elements: AnyrefArray = array.array;
+            if length > len!(elements) { return null; }
+            let separator_length: i32 = separator.length;
+            let kind: i32 = 0;
+            if length > 1 { kind = fs_text_kind(separator); }
+            let total: i64 = 0 as i64;
+            let i: i32 = 0;
+            while i < length {
+                let item: anyref = elements[i];
+                if ref_test!(item, String) {
+                    let part: String = item as String;
+                    total = total + (part.length as i64);
+                    if kind < 2 && part.length > 0 {
+                        if ref_test!(part.data, StringBytes) {
+                            if (part.info & FS_STRING_ASCII) == 0 { kind = 1; }
+                        } else {
+                            kind = fs_max_kind(kind, part);
+                        }
+                    }
+                } else if ref_test!(item, StaticString) {
+                    let literal_length: i32 = (item as StaticString).length;
+                    total = total + (literal_length as i64);
+                    if kind < 2 && literal_length > 0 { kind = fs_max_kind(kind, item); }
+                } else {
+                    return null;
+                }
+                i += 1;
+            }
+            if length > 1 { total = total + ((length - 1) as i64) * (separator_length as i64); }
+            if total > (2147483647 as i64) { fs_generated_string_limit(); }
+            if length == 1 {
+                if ref_test!(elements[0], String) { return elements[0]; }
+            }
+            let result_length: i32 = total as i32;
+            let output: anyref = fs_string_alloc(result_length, kind == 2);
+            let separator_code: i32 = -1;
+            if separator_length == 1 { separator_code = fs_string_code(separator, 0); }
+            let at: i32 = 0;
+            i = 0;
+            if kind < 2 {
+                let out_bytes: StringBytes = output as StringBytes;
+                while i < length {
+                    let item: anyref = elements[i];
+                    let part_length: i32 = 0;
+                    let copied: i32 = 0;
+                    if ref_test!(item, String) {
+                        let part: String = item as String;
+                        part_length = part.length;
+                        let part_data: anyref = part.data;
+                        if ref_test!(part_data, StringBytes) && part_length <= 16 {
+                            let part_bytes: StringBytes = part_data as StringBytes;
+                            let from: i32 = part.info & 536870911;
+                            let j: i32 = 0;
+                            while j < part_length {
+                                out_bytes[at + j] = part_bytes[from + j];
+                                j += 1;
+                            }
+                            copied = 1;
+                        }
+                    } else {
+                        part_length = (item as StaticString).length;
+                    }
+                    if copied == 0 { fs_string_write(output, at, item, 0, part_length); }
+                    at += part_length;
+                    if i != length - 1 {
+                        if separator_code >= 0 { out_bytes[at] = separator_code; }
+                        else { fs_string_write(output, at, separator, 0, separator_length); }
+                        at += separator_length;
+                    }
+                    i += 1;
+                }
+                return fs_string_wrap(output, result_length, kind == 0);
+            }
+            while i < length {
+                let item: anyref = elements[i];
+                let part_length: i32 = fs_regex_string_length(item);
+                fs_string_write(output, at, item, 0, part_length);
+                at += part_length;
+                if i != length - 1 {
+                    fs_string_write(output, at, separator, 0, separator_length);
+                    at += separator_length;
+                }
+                i += 1;
+            }
+            return fs_string_wrap(output, result_length, 0);
         }
 
         // Array.prototype.toString: Get(array, "join") and call it when
@@ -15236,8 +15334,13 @@ pub fn generate_module() -> WatModule {
             // allocate once; each emitted substring owns only its own units.
             let count: i32 = 1;
             let position: i32 = 0;
+            // A one-unit separator is found by the kind-specialized scan alone.
+            let unit: i32 = -1;
+            if separator_length == 1 { unit = fs_regex_string_code(separator, 0); }
             while (count as i64) < limit {
-                let matched: i32 = fs_string_index_of(input, separator, position);
+                let matched: i32 = 0;
+                if unit >= 0 { matched = fs_text_scan(input, unit, position, input_length - 1); }
+                else { matched = fs_string_index_of(input, separator, position); }
                 if matched < 0 { break; }
                 if count == 2147483647 { fs_generated_string_limit(); }
                 count += 1;
@@ -15248,7 +15351,9 @@ pub fn generate_module() -> WatModule {
             position = 0;
             let index: i32 = 0;
             while index < count {
-                let matched: i32 = fs_string_index_of(input, separator, position);
+                let matched: i32 = 0;
+                if unit >= 0 { matched = fs_text_scan(input, unit, position, input_length - 1); }
+                else { matched = fs_string_index_of(input, separator, position); }
                 if matched < 0 { matched = input_length; }
                 elements[index] = fs_indexed_slice(input, position, matched, input_length);
                 position = matched + separator_length;
@@ -17226,6 +17331,18 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
+        // `text` itself when its array holds just its units, otherwise an
+        // exact copy, for strings that are kept long-term.
+        fn fs_string_compact(text: String) -> String {
+            let data: anyref = fs_string_flat(text);
+            let start: i32 = text.info & FS_STRING_START;
+            let length: i32 = text.length;
+            if start == 0 && fs_units_capacity(data) == length { return text; }
+            let output: anyref = fs_string_alloc(length, ref_test!(data, StringChars));
+            fs_string_write(output, 0, text, 0, length);
+            return fs_string_wrap(output, length, (text.info & FS_STRING_ASCII) != 0 && ref_test!(data, StringBytes));
+        }
+
         // Units [start, end) of `text` as a new string, one-byte when they
         // allow it.
         fn fs_string_substring(text: String, start: i32, end: i32) -> String {
@@ -17246,7 +17363,16 @@ pub fn generate_module() -> WatModule {
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
                 let bytes: StringBytes = [0; count];
-                array_copy(StringBytes, StringBytes, bytes, 0, source, from, count);
+                if count <= 16 {
+                    // array.copy is a memmove call; short words copy faster inline.
+                    let k: i32 = 0;
+                    while k < count {
+                        bytes[k] = source[from + k];
+                        k += 1;
+                    }
+                } else {
+                    array_copy(StringBytes, StringBytes, bytes, 0, source, from, count);
+                }
                 return fs_string_wrap(bytes, count, (text.info & FS_STRING_ASCII) != 0);
             }
             let chars: StringChars = data as StringChars;
@@ -17451,7 +17577,12 @@ pub fn generate_module() -> WatModule {
             if left_flat && right_length <= left_length {
                 // Appending: start an owned array with room to grow, so the
                 // next appends are in place and a run of them is linear.
-                let capacity: i32 = total + (total >> 1) + 16;
+                // 50% spare capacity, 25% from 64 Ki units: a long-lived
+                // builder result wastes at most a quarter of its units, and a
+                // run of appends still copies O(n) units in all.
+                let spare: i32 = total >> 1;
+                if total >= 65536 { spare = total >> 2; }
+                let capacity: i32 = total + spare + 16;
                 if capacity < total { capacity = total; }
                 let grown: anyref = fs_string_alloc(capacity, kind == 2);
                 fs_string_write(grown, 0, left, 0, left_length);
@@ -22380,11 +22511,42 @@ pub fn generate_module() -> WatModule {
             return fs_string_equals(first, second);
         }
 
-        // Code-unit equality, specialized by the two storage kinds.
+        // Code-unit equality. Two flat one-byte strings, the common case,
+        // are compared here; other kinds and ropes take fs_string_equals_slow.
         fn fs_string_equals(first: String, second: String) -> i32 {
             if first == second { return 1; }
             let length: i32 = first.length;
             if length != second.length { return 0; }
+            let a: anyref = first.data;
+            let b: anyref = second.data;
+            if ref_test!(a, StringBytes) && ref_test!(b, StringBytes) {
+                let a_bytes: StringBytes = a as StringBytes;
+                let b_bytes: StringBytes = b as StringBytes;
+                let i: i32 = first.info & 536870911;
+                let j: i32 = second.info & 536870911;
+                let end: i32 = i + length;
+                if i == j {
+                    // Views of one array at one start (an owner's successive
+                    // results, equal slices) have the same units.
+                    if a_bytes == b_bytes { return 1; }
+                    while i < end {
+                        if a_bytes[i] != b_bytes[i] { return 0; }
+                        i += 1;
+                    }
+                    return 1;
+                }
+                while i < end {
+                    if a_bytes[i] != b_bytes[j] { return 0; }
+                    i += 1;
+                    j += 1;
+                }
+                return 1;
+            }
+            return fs_string_equals_slow(first, second);
+        }
+
+        fn fs_string_equals_slow(first: String, second: String) -> i32 {
+            let length: i32 = first.length;
             let a: anyref = first.data;
             if ref_test!(a, StringRope) { a = fs_string_flatten(first); }
             let b: anyref = second.data;
@@ -22396,6 +22558,19 @@ pub fn generate_module() -> WatModule {
                 let a_bytes: StringBytes = a as StringBytes;
                 if ref_test!(b, StringBytes) {
                     let b_bytes: StringBytes = b as StringBytes;
+                    // Views of one array at one start (an owner's successive
+                    // results, equal slices) have the same units.
+                    if i == j {
+                        if a_bytes == b_bytes { return 1; }
+                        // Most strings start at 0: one index, and the last
+                        // unit first, since related keys often differ there.
+                        if a_bytes[end - 1] != b_bytes[end - 1] { return 0; }
+                        while i < end {
+                            if a_bytes[i] != b_bytes[i] { return 0; }
+                            i += 1;
+                        }
+                        return 1;
+                    }
                     while i < end {
                         if a_bytes[i] != b_bytes[j] { return 0; }
                         i += 1;
@@ -22414,6 +22589,7 @@ pub fn generate_module() -> WatModule {
             let a_chars: StringChars = a as StringChars;
             if ref_test!(b, StringChars) {
                 let b_wide: StringChars = b as StringChars;
+                if i == j && a_chars == b_wide { return 1; }
                 while i < end {
                     if a_chars[i] != b_wide[j] { return 0; }
                     i += 1;
@@ -22502,8 +22678,10 @@ pub fn generate_module() -> WatModule {
             }
 
             interner.current_offset = interner.current_offset - 1;
+            // An interned name lives as long as its object: drop an
+            // append buffer's spare capacity or a slice's larger array.
             entries[length] = InternedString {
-                value: name,
+                value: fs_string_compact(name),
                 offset: interner.current_offset,
                 hash: hash,
             };
@@ -24207,6 +24385,24 @@ pub fn generate_module() -> WatModule {
             if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
                 return ((arg1 as Object) == (arg2 as Object)) as i31ref;
             }
+            // Strings next: typeof checks and string keys compare them often,
+            // and a string equals only another string.
+            if ref_test!(arg1, String) {
+                if ref_test!(arg2, String) { return fs_string_equals(arg1 as String, arg2 as String) as i31ref; }
+                if ref_test!(arg2, StaticString) { return compare_string_and_static_string(arg1 as String, arg2 as StaticString) as i31ref; }
+                return 0 as i31ref;
+            }
+            if ref_test!(arg1, StaticString) {
+                if ref_test!(arg2, StaticString) {
+                    let left_literal: StaticString = arg1 as StaticString;
+                    let right_literal: StaticString = arg2 as StaticString;
+                    if left_literal.offset == right_literal.offset { return (left_literal.length == right_literal.length) as i31ref; }
+                    if left_literal.length != right_literal.length { return 0 as i31ref; }
+                    return fs_memory_equals(left_literal.offset, right_literal.offset, left_literal.length) as i31ref;
+                }
+                if ref_test!(arg2, String) { return compare_string_and_static_string(arg2 as String, arg1 as StaticString) as i31ref; }
+                return 0 as i31ref;
+            }
 
             if ref_test!(arg1, null) && ref_test!(arg2, null) {
                 return 1 as i31ref;
@@ -24331,6 +24527,15 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
 
+            return 1;
+        }
+
+        fn fs_memory_equals(first: i32, second: i32, length: i32) -> i32 {
+            let i: i32 = 0;
+            while i < length {
+                if memory::<u16>[first + i * 2] != memory::<u16>[second + i * 2] { return 0; }
+                i += 1;
+            }
             return 1;
         }
 

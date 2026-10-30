@@ -238,6 +238,8 @@ shipping-configuration Test262 selections green.
 5. Hashed per-object interners.
 6. The name index sized by its name count.
 7. Slices with the retention bound and the host-crossing helpers.
+8. Faster join, split, JSON building and `===` (follow-up, below).
+9. Bounded spare capacity and compacted interned names.
 
 ## Measurements
 
@@ -287,10 +289,69 @@ a 512 MiB initial heap the measured run costs 1.99 G instructions here and
 4.50 G on trunk, and over the whole program this branch collects 12 times in
 1.28 s against trunk's 13 in 1.48 s.
 
+## Follow-up: operations that were slower
+
+The first stages made join of large arrays, split, `JSON.stringify` and `===`
+of short strings slower than trunk, partly through collection timing and
+partly through per-piece helper calls. The follow-up removes the latter:
+
+- join of a dense Array whose elements are all strings reads them twice
+  (lengths and kinds, then units) instead of collecting them in a temporary
+  array; other arrays keep the general path.
+- split with a one-unit separator uses the kind-specialized scan alone, and
+  pieces of at most 16 units are copied inline (`array.copy` is a memmove
+  call).
+- `JSON.stringify` wraps arrays and objects, and joins a key and its value,
+  with template literals: one exact allocation per piece.
+- `===` tests strings right after numbers and objects; two flat one-byte
+  strings are compared in `fs_string_equals` itself, and views of one array
+  at one start are equal at once. Ropes, two-byte and mixed operands take
+  `fs_string_equals_slow`.
+
+Instructions against trunk `324fdf6`, starting heap 8 MiB / 1 GiB:
+
+| Workload | Trunk | This branch |
+| --- | ---: | ---: |
+| `join(',')` of 200,000 strings, 5 times | 729 M / 731 M | 568 M / 571 M |
+| `split(' ')` of a 900,000-unit text | 502 M / 324 M | 343 M / 225 M |
+| `split(' ')`, 10 times | 3,410 M / 3,113 M | 2,890 M / 2,119 M |
+| `JSON.stringify` of 20,000 objects, 3 times | 12,915 M / 10,666 M | 12,713 M / 10,276 M |
+| 200,000 `===` of equal 9-unit strings | 169 M / 170 M | 170 M / 160 M |
+| 200,000 `===` of equal 205-unit strings | 2,169 M / 2,170 M | 1,966 M / 1,967 M |
+
+**Spare capacity.** An append buffer keeps 50% spare capacity below 64 Ki
+units and 25% above, so a long-lived result wastes at most a quarter of its
+units while appends stay amortized linear (the perf gate's scaling ratio is
+4.11). Names that an object's property map interns, which live as long as the
+object, are stored compacted (`fs_string_compact`): neither an append
+buffer's spare capacity nor a slice's larger array is retained by a key.
+There is no hook for other long-lived values (a builder result stored in an
+object or array keeps its capacity), because checking every property store
+would tax all code. Live heap: 200,000 template appends plus 2,000 keys built
+by appending 7.77 MB -> 6.29 MB; a 2.3 M-unit appended string with 100,000
+small strings and their JSON 12.23 MB -> 11.99 MB.
+
+**A Latin-1 RegExp input mode** was measured before being built: in a
+`replace`/`match`/`search` workload over 50,000-unit subjects, copying
+subjects (`fs_regex_write_units`) is 0.32% of instructions against about 9%
+in the engine's matching. A one-byte buffer needs the same number of stores
+(Wasm cannot bulk-copy a GC array into linear memory) and would only halve
+the bytes written, while a second `regress` input type would instantiate the
+backtracker twice in the engine. It is not worth it.
+
+**One-byte literals in data segments** would halve the UTF-16 literal and
+name data (about 40 KB of the 107 KB of segment payload in `print(1)`, so
+about 20 KB of a 1.45 MB module) and remove the scan that concatenating a
+literal does to choose the result's kind. It changes every `StaticString`
+reader (about 80 sites), the compile-time name table and index, and the unit
+linker's name tables. The same module carries 1,638 data segments, whose
+headers cost more than the encoding would save; merging adjacent segments is
+the cheaper size win to take first.
+
 ## Remaining costs
 
-- A string built by appending keeps up to 50% spare capacity while it lives;
-  nothing trims it when appending stops.
+- A string built by appending keeps up to 50% (25% from 64 Ki units) spare
+  capacity while it lives unless it becomes a property name.
 - Rope nodes cost 64 bytes per concatenation that made one; a prepend chain
   holds at most 1,024 of them before it is flattened.
 - Producers that compute arbitrary units (case mapping, `fromCharCode` with
@@ -304,5 +365,5 @@ a 512 MiB initial heap the measured run costs 1.99 G instructions here and
   table every lookup reads.
 - `fs_text_kind`, `fs_regex_string_length` and `fs_string_write` are not
   inlined by Wasmtime; loops that call them per piece pay a call each.
-- The RegExp engine still receives UTF-16 (one 16-bit store per unit); a
-  Latin-1 input mode would halve that copy.
+- The RegExp engine still receives UTF-16, one 16-bit store per unit
+  (measured above at 0.3% of a RegExp-heavy workload).
