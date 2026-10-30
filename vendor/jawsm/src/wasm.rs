@@ -100,6 +100,13 @@ pub fn generate_module() -> WatModule {
             groups: i32,
             names: anyref,
         }
+        // A RegExp String Iterator's slots; state bit 0 is global, bit 1 full
+        // Unicode and bit 2 done.
+        struct RegExpStringIteratorRecord {
+            regexp: anyref,
+            string: anyref,
+            state: mut i64,
+        }
         // A growable UTF-16 buffer for strings built by native RegExp loops.
         struct RegexBuilder {
             data: mut I32Array,
@@ -12569,10 +12576,12 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:fs_regex_exec")]
         fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { return 0; }
 
-        // %RegExp.prototype% and %RegExp%, registered by the RegExp prelude.
+        // %RegExp.prototype%, %RegExp%, %RegExp.prototype.exec% and
+        // %RegExpStringIteratorPrototype%, set up by fs_setup_regexp.
         static mut fs_regexp_prototype: anyref = null;
         static mut fs_regexp_constructor: anyref = null;
         static mut fs_regexp_exec: anyref = null;
+        static mut fs_regexp_string_iterator_prototype: anyref = null;
         // The subject string last copied into the engine. Matching the same
         // string again, as global matching, replace and split do, skips the
         // copy. Literal subjects are identified by their static offset.
@@ -12729,12 +12738,6 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
-        fn fs_regexp_register(constructor: anyref, prototype: anyref, exec: anyref) {
-            fs_regexp_constructor = constructor;
-            fs_regexp_prototype = prototype;
-            fs_regexp_exec = exec;
-        }
-
         // Whether RegExpExec(value, S) calls %RegExp.prototype.exec% without
         // running guest code: value is a RegExp without an own exec whose
         // prototype is %RegExp.prototype% with the original exec method.
@@ -12754,6 +12757,13 @@ pub fn generate_module() -> WatModule {
             let method: Function = found.value as Function;
             let original: Function = fs_regexp_exec as Function;
             return method == original;
+        }
+
+        // The native global loops apply to a builtin-exec RegExp with the
+        // internal g flag.
+        fn fs_regexp_global_builtin(value: anyref) -> i32 {
+            if fs_regexp_exec_is_builtin(value) == 0 { return 0; }
+            return ((fs_regexp_record_of(value) as RegExpRecord).bits & 2) != 0;
         }
 
         fn fs_regex_advance(text: anyref, index: i32, unicode: i32) -> i32 {
@@ -12860,7 +12870,11 @@ pub fn generate_module() -> WatModule {
                     i += 1 + digits;
                 } else if next == 60 && !ref_test!(record.names, null) {
                     let close: i32 = i + 2;
-                    while close < length && fs_regex_string_code(template, close) != 62 { close += 1; }
+                    // The DSL's && does not short-circuit: test the bound first.
+                    while close < length {
+                        if fs_regex_string_code(template, close) == 62 { break; }
+                        close += 1;
+                    }
                     if close >= length {
                         i += 2;
                     } else {
@@ -12869,9 +12883,12 @@ pub fn generate_module() -> WatModule {
                         let group: i32 = 1;
                         while group <= groups {
                             let name: anyref = names[group];
-                            if !ref_test!(name, null) && fs_regex_capture(group * 2) >= 0 &&
-                               fs_regex_same_units(name, template, i + 2, close) {
-                                fs_regex_append_capture(builder, text, group);
+                            if !ref_test!(name, null) {
+                                if fs_regex_capture(group * 2) >= 0 {
+                                    if fs_regex_same_units(name, template, i + 2, close) {
+                                        fs_regex_append_capture(builder, text, group);
+                                    }
+                                }
                             }
                             group += 1;
                         }
@@ -13008,11 +13025,6 @@ pub fn generate_module() -> WatModule {
         fn fs_regexp_alloc(object: anyref) {
             let target: Object = object as Object;
             propertymap_set(target.properties, data!("lastIndex"), Property { value: null, flags: PROPERTY_WRITABLE, key: 0 });
-        }
-
-        fn fs_regexp_initialize(object: anyref, pattern: anyref, flags: anyref) {
-            let target: Object = object as Object;
-            target.value = fs_regexp_record(pattern, flags);
         }
 
         // RegExpCreate(P, F) for String.prototype.match, matchAll and search.
@@ -13155,6 +13167,816 @@ pub fn generate_module() -> WatModule {
             if test == 0 { result = fs_regex_match_array(record, text); }
             if updates != 0 { fs_regexp_set_last_index(regexp, fs_regex_capture(1) as f64); }
             return result;
+        }
+
+        // ---- RegExp built-ins (ECMA-262 §22.2) ----
+        // Strings stay in their literal representation where possible.
+        fn fs_regex_to_string(value: anyref) -> anyref {
+            if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
+            return ToString(value);
+        }
+
+        fn fs_regex_type_error(message: String) {
+            throw!(JSException, create_error(data!("TypeError"), message));
+        }
+
+        fn fs_regexp_require_object(value: anyref) {
+            if !is_object(value) { fs_regex_type_error(create_string_from_array("RegExp method called on a non-object")); }
+        }
+
+        fn fs_regexp_require(value: anyref) -> RegExpRecord {
+            let record: anyref = fs_regexp_record_of(value);
+            if ref_test!(record, null) { fs_regex_type_error(create_string_from_array("RegExp method called on an incompatible receiver")); }
+            return record as RegExpRecord;
+        }
+
+        fn fs_regex_has_code(text: anyref, code: i32) -> i32 {
+            let length: i32 = fs_regex_string_length(text);
+            let i: i32 = 0;
+            while i < length {
+                if fs_regex_string_code(text, i) == code { return 1; }
+                i += 1;
+            }
+            return 0;
+        }
+
+        fn fs_regex_full_unicode(flags: anyref) -> i32 {
+            return fs_regex_has_code(flags, 117) || fs_regex_has_code(flags, 118);
+        }
+
+        // Set(O, P, V, true) for a property of an arbitrary object.
+        fn fs_regex_put(target: anyref, name: i32, value: anyref) {
+            if name == data!("lastIndex") && !ref_test!(fs_regexp_record_of(target), null) {
+                fs_regexp_set_last_index_value(target, value);
+                return;
+            }
+            let previous: i32 = global_strict_mode;
+            global_strict_mode = 1;
+            try {
+                set_property_value(target, name, value);
+            } catch(JSException, error: anyref) {
+                global_strict_mode = previous;
+                throw!(JSException, error);
+            }
+            global_strict_mode = previous;
+        }
+
+        fn fs_regexp_set_last_index_value(regexp: anyref, value: anyref) {
+            let object: Object = regexp as Object;
+            let property: Nullable<Property> = propertymap_get(object.properties, data!("lastIndex"));
+            if !ref_test!(property, null) {
+                if ((property as Property).flags & PROPERTY_WRITABLE) == 0 {
+                    fs_regex_type_error(create_string_from_array("Cannot assign to read only property 'lastIndex'"));
+                }
+            }
+            set_property_value(regexp, data!("lastIndex"), value);
+        }
+
+        fn fs_regex_advance_index(text: anyref, index: f64, unicode: i32) -> f64 {
+            if unicode == 0 || index + 1.0 >= (fs_regex_string_length(text) as f64) { return index + 1.0; }
+            return fs_regex_advance(text, index as i32, unicode) as f64;
+        }
+
+        // RegExpInitialize(obj, pattern, flags).
+        fn fs_regexp_init(object: anyref, pattern: anyref, flags: anyref) -> anyref {
+            let source: anyref = new_static_string(data!(""), 0);
+            if !ref_test!(pattern, null) { source = fs_regex_to_string(pattern); }
+            let flag_string: anyref = new_static_string(data!(""), 0);
+            if !ref_test!(flags, null) { flag_string = fs_regex_to_string(flags); }
+            let target: Object = object as Object;
+            target.value = fs_regexp_record(source, flag_string);
+            fs_regex_put(object, data!("lastIndex"), new_number(0.0));
+            return object;
+        }
+
+        fn RegExp_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let pattern: anyref = first_argument_or_null(arguments);
+            let flags: anyref = second_argument_or_null(arguments);
+            let pattern_is_regexp: i32 = fs_search_is_regexp(pattern);
+            let constructing: i32 = is_new_target(meta);
+            if constructing == 0 && pattern_is_regexp != 0 && ref_test!(flags, null) {
+                let pattern_constructor: anyref = get_property_value(pattern, data!("constructor"));
+                if ref_test!(pattern_constructor, Function) {
+                    let found: Function = pattern_constructor as Function;
+                    let intrinsic: Function = fs_regexp_constructor as Function;
+                    if found == intrinsic { return pattern; }
+                }
+            }
+            let source: anyref = pattern;
+            let flag_value: anyref = flags;
+            let record: anyref = fs_regexp_record_of(pattern);
+            if !ref_test!(record, null) {
+                source = (record as RegExpRecord).source;
+                if ref_test!(flags, null) { flag_value = (record as RegExpRecord).flags; }
+            } else if pattern_is_regexp != 0 {
+                source = get_property_value(pattern, data!("source"));
+                if ref_test!(flags, null) { flag_value = get_property_value(pattern, data!("flags")); }
+            }
+            let object: anyref = this;
+            if constructing == 0 || !ref_test!(object, Object) {
+                let created: Object = create_object();
+                created.own_prototype = fs_regexp_prototype;
+                object = created;
+            }
+            fs_regexp_alloc(object);
+            return fs_regexp_init(object, source, flag_value);
+        }
+
+        fn RegExp_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return this;
+        }
+
+        // RegExpExec(R, S).
+        fn fs_regexp_exec_generic(regexp: anyref, text: anyref) -> anyref {
+            if fs_regexp_exec_is_builtin(regexp) != 0 { return fs_regexp_builtin_exec(regexp, text, 0); }
+            let exec: anyref = get_property_value(regexp, data!("exec"));
+            if ref_test!(exec, Function) {
+                let result: anyref = call_function(exec, regexp, create_arguments_1(text), null);
+                if !is_object(result) && !fs_regex_is_js_null(result) {
+                    fs_regex_type_error(create_string_from_array("RegExp exec method returned something other than an Object or null"));
+                }
+                return result;
+            }
+            fs_regexp_require(regexp);
+            return fs_regexp_builtin_exec(regexp, text, 0);
+        }
+
+        fn fs_regex_is_js_null(value: anyref) -> i32 {
+            // ref_test!(_, i31ref) also accepts undefined (a null reference).
+            if ref_test!(value, null) { return 0; }
+            if ref_test!(value, i31ref) { return (value as i31ref as i32) == 2; }
+            return 0;
+        }
+
+        fn RegExp_exec(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require(this);
+            return fs_regexp_builtin_exec(this, fs_regex_to_string(first_argument_or_null(arguments)), 0);
+        }
+
+        fn RegExp_test(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            if fs_regexp_exec_is_builtin(this) != 0 {
+                return new_boolean(!fs_regex_is_js_null(fs_regexp_builtin_exec(this, text, 1)));
+            }
+            return new_boolean(!fs_regex_is_js_null(fs_regexp_exec_generic(this, text)));
+        }
+
+        fn RegExp_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let source: String = ToString(get_property_value(this, data!("source")));
+            let flags: String = ToString(get_property_value(this, data!("flags")));
+            return add_strings(add_strings(add_strings(create_string_from_array("/"), source), create_string_from_array("/")), flags);
+        }
+
+        fn RegExp_compile(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require(this);
+            let pattern: anyref = first_argument_or_null(arguments);
+            let flags: anyref = second_argument_or_null(arguments);
+            let record: anyref = fs_regexp_record_of(pattern);
+            if !ref_test!(record, null) {
+                if !ref_test!(flags, null) {
+                    fs_regex_type_error(create_string_from_array("Cannot supply flags when constructing one RegExp from another"));
+                }
+                pattern = (record as RegExpRecord).source;
+                flags = (record as RegExpRecord).flags;
+            }
+            return fs_regexp_init(this, pattern, flags);
+        }
+
+        // The flags accessor and the flag-bit accessors.
+        fn fs_regex_flag_char(builder: RegexBuilder, regexp: anyref, name: i32, code: i32) {
+            if is_true(ToBoolean(get_property_value(regexp, name))) {
+                let unit: I32Array = [code; 1];
+                fs_regex_builder_append(builder, String { data: unit, length: 1 }, 0, 1);
+            }
+        }
+
+        fn RegExp_get_flags(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let builder: RegexBuilder = RegexBuilder { data: [0; 8], length: 0 };
+            fs_regex_flag_char(builder, this, data!("hasIndices"), 100);
+            fs_regex_flag_char(builder, this, data!("global"), 103);
+            fs_regex_flag_char(builder, this, data!("ignoreCase"), 105);
+            fs_regex_flag_char(builder, this, data!("multiline"), 109);
+            fs_regex_flag_char(builder, this, data!("dotAll"), 115);
+            fs_regex_flag_char(builder, this, data!("unicode"), 117);
+            fs_regex_flag_char(builder, this, data!("unicodeSets"), 118);
+            fs_regex_flag_char(builder, this, data!("sticky"), 121);
+            return fs_regex_builder_string(builder);
+        }
+
+        fn fs_regexp_flag(this: anyref, bit: i32) -> anyref {
+            fs_regexp_require_object(this);
+            let record: anyref = fs_regexp_record_of(this);
+            if ref_test!(record, null) {
+                if ref_test!(this, Object) && ref_test!(fs_regexp_prototype, Object) {
+                    let object: Object = this as Object;
+                    let intrinsic: Object = fs_regexp_prototype as Object;
+                    if object == intrinsic { return null; }
+                }
+                fs_regex_type_error(create_string_from_array("RegExp flag getter called on an incompatible receiver"));
+            }
+            return new_boolean(((record as RegExpRecord).bits & bit) != 0);
+        }
+
+        fn RegExp_get_hasIndices(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 1); }
+        fn RegExp_get_global(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 2); }
+        fn RegExp_get_ignoreCase(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 4); }
+        fn RegExp_get_multiline(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 8); }
+        fn RegExp_get_dotAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 16); }
+        fn RegExp_get_unicode(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 32); }
+        fn RegExp_get_unicodeSets(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 64); }
+        fn RegExp_get_sticky(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { fs_require_call(meta); return fs_regexp_flag(this, 128); }
+
+        // EscapeRegExpPattern: a source that parses back to the same pattern
+        // inside a literal.
+        fn RegExp_get_source(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let record: anyref = fs_regexp_record_of(this);
+            if ref_test!(record, null) {
+                if ref_test!(this, Object) && ref_test!(fs_regexp_prototype, Object) {
+                    let object: Object = this as Object;
+                    let intrinsic: Object = fs_regexp_prototype as Object;
+                    if object == intrinsic { return new_static_string(data!("(?:)"), 4); }
+                }
+                fs_regex_type_error(create_string_from_array("RegExp.prototype.source getter called on an incompatible receiver"));
+            }
+            let source: anyref = (record as RegExpRecord).source;
+            let length: i32 = fs_regex_string_length(source);
+            if length == 0 { return new_static_string(data!("(?:)"), 4); }
+            let builder: RegexBuilder = RegexBuilder { data: [0; length + 8], length: 0 };
+            let class: i32 = 0;
+            let i: i32 = 0;
+            let literal: i32 = 0;
+            while i < length {
+                let code: i32 = fs_regex_string_code(source, i);
+                if code == 92 {
+                    // An escaped line terminator becomes its escape letter.
+                    let next: i32 = -1;
+                    if i + 1 < length { next = fs_regex_string_code(source, i + 1); }
+                    let letter: anyref = null;
+                    if next == 10 { letter = create_string_from_array("n"); }
+                    else if next == 13 { letter = create_string_from_array("r"); }
+                    else if next == 8232 { letter = create_string_from_array("u2028"); }
+                    else if next == 8233 { letter = create_string_from_array("u2029"); }
+                    if !ref_test!(letter, null) {
+                        fs_regex_builder_append(builder, source, literal, i + 1);
+                        fs_regex_builder_append(builder, letter, 0, fs_regex_string_length(letter));
+                        literal = i + 2;
+                    }
+                    i += 2;
+                    if i > length { i = length; }
+                } else {
+                    let escaped: anyref = null;
+                    if code == 47 && class == 0 { escaped = create_string_from_array("\\/"); }
+                    else if code == 10 { escaped = create_string_from_array("\\n"); }
+                    else if code == 13 { escaped = create_string_from_array("\\r"); }
+                    else if code == 8232 { escaped = create_string_from_array("\\u2028"); }
+                    else if code == 8233 { escaped = create_string_from_array("\\u2029"); }
+                    else if code == 91 { class = 1; }
+                    else if code == 93 { class = 0; }
+                    if !ref_test!(escaped, null) {
+                        fs_regex_builder_append(builder, source, literal, i);
+                        fs_regex_builder_append(builder, escaped, 0, fs_regex_string_length(escaped));
+                        literal = i + 1;
+                    }
+                    i += 1;
+                }
+            }
+            if literal == 0 { return source; }
+            fs_regex_builder_append(builder, source, literal, length);
+            return fs_regex_builder_string(builder);
+        }
+
+        // SpeciesConstructor(O, %RegExp%) and Construct(C, « a, b »).
+        fn fs_regex_species_constructor(object: anyref) -> anyref {
+            let constructor: anyref = get_property_value(object, data!("constructor"));
+            if ref_test!(constructor, null) { return fs_regexp_constructor; }
+            if !is_object(constructor) { fs_regex_type_error(create_string_from_array("object.constructor is not an object")); }
+            let species: anyref = get_property_value_sym(constructor, symbol_species as Symbol);
+            if is_null_or_undefined(species) { return fs_regexp_constructor; }
+            if fs_is_constructor(species) != 0 { return species; }
+            fs_regex_type_error(create_string_from_array("object.constructor[Symbol.species] is not a constructor"));
+            return null;
+        }
+
+        fn fs_regex_construct(constructor: anyref, first: anyref, second: anyref) -> anyref {
+            let list: Array = create_array(2);
+            let elements: AnyrefArray = list.array;
+            elements[0] = first;
+            elements[1] = second;
+            return Reflect_construct(global_scope as Scope, null, create_arguments_2(constructor, list), null);
+        }
+
+        fn fs_regex_is_same(left: anyref, right: anyref) -> i32 {
+            if ref_test!(left, Function) && ref_test!(right, Function) {
+                let a: Function = left as Function;
+                let b: Function = right as Function;
+                return a == b;
+            }
+            return 0;
+        }
+
+        fn RegExp_match(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+            if fs_regex_has_code(flags, 103) == 0 { return fs_regexp_exec_generic(this, text); }
+            let unicode: i32 = fs_regex_full_unicode(flags);
+            fs_regex_put(this, data!("lastIndex"), new_number(0.0));
+            if fs_regexp_global_builtin(this) != 0 {
+                let matches: anyref = fs_regexp_match_global(this, text, unicode);
+                fs_regexp_set_last_index(this, 0.0);
+                return matches;
+            }
+            let result: Array = create_array(0);
+            let count: i32 = 0;
+            let running: i32 = 1;
+            while running == 1 {
+                let found: anyref = fs_regexp_exec_generic(this, text);
+                if fs_regex_is_js_null(found) {
+                    if count == 0 { return found; }
+                    return result;
+                }
+                let matched: anyref = fs_regex_to_string(fs_get_numeric_index(found, 0.0));
+                fs_create_array_data_property(result, count, matched);
+                if fs_regex_string_length(matched) == 0 {
+                    let this_index: f64 = ToLength(get_property_value(this, data!("lastIndex"))).value;
+                    fs_regex_put(this, data!("lastIndex"), new_number(fs_regex_advance_index(text, this_index, unicode)));
+                }
+                count += 1;
+            }
+            return result;
+        }
+
+        fn RegExp_search(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let previous: anyref = get_property_value(this, data!("lastIndex"));
+            let zero: Number = new_number(0.0);
+            if fs_same_value(previous, zero) == 0 { fs_regex_put(this, data!("lastIndex"), zero); }
+            let result: anyref = fs_regexp_exec_generic(this, text);
+            let current: anyref = get_property_value(this, data!("lastIndex"));
+            if fs_same_value(current, previous) == 0 { fs_regex_put(this, data!("lastIndex"), previous); }
+            if fs_regex_is_js_null(result) { return new_number(-1 as f64); }
+            return get_property_value(result, data!("index"));
+        }
+
+        fn RegExp_split(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let limit_arg: anyref = second_argument_or_null(arguments);
+            let constructor: anyref = fs_regex_species_constructor(this);
+            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+            let unicode: i32 = fs_regex_full_unicode(flags);
+            let new_flags: anyref = flags;
+            if fs_regex_has_code(flags, 121) == 0 { new_flags = add_strings(ToString(flags), create_string_from_array("y")); }
+            let splitter: anyref = fs_regex_construct(constructor, this, new_flags);
+            let result: Array = create_array(0);
+            let limit: f64 = 4294967295.0;
+            if !ref_test!(limit_arg, null) {
+                let modulus: i64 = (1 as i64) << (32 as i64);
+                let bits: i64 = (ToInt32(limit_arg) as i64) & (modulus - (1 as i64));
+                limit = bits as f64;
+            }
+            if limit == 0.0 { return result; }
+            let size: i32 = fs_regex_string_length(text);
+            if size == 0 {
+                if !fs_regex_is_js_null(fs_regexp_exec_generic(splitter, text)) { return result; }
+                fs_create_array_data_property(result, 0, text);
+                return result;
+            }
+            if fs_regex_is_same(constructor, fs_regexp_constructor) != 0 && fs_regexp_exec_is_builtin(splitter) != 0 {
+                return fs_regexp_split(splitter, text, new_number(limit));
+            }
+            let count: i32 = 0;
+            let p: i32 = 0;
+            let q: i32 = 0;
+            while q < size {
+                fs_regex_put(splitter, data!("lastIndex"), new_number(q as f64));
+                let found: anyref = fs_regexp_exec_generic(splitter, text);
+                if fs_regex_is_js_null(found) {
+                    q = fs_regex_advance(text, q, unicode);
+                } else {
+                    let e: f64 = ToLength(get_property_value(splitter, data!("lastIndex"))).value;
+                    if e > (size as f64) { e = size as f64; }
+                    if (e as i32) == p {
+                        q = fs_regex_advance(text, q, unicode);
+                    } else {
+                        fs_create_array_data_property(result, count, fs_indexed_slice(text, p, q, size));
+                        count += 1;
+                        if (count as f64) == limit { return result; }
+                        p = e as i32;
+                        let captures: f64 = ToLength(get_property_value(found, data!("length"))).value - 1.0;
+                        let index: f64 = 1.0;
+                        while index <= captures {
+                            fs_create_array_data_property(result, count, fs_get_numeric_index(found, index));
+                            count += 1;
+                            if (count as f64) == limit { return result; }
+                            index = index + 1.0;
+                        }
+                        q = p;
+                    }
+                }
+            }
+            fs_create_array_data_property(result, count, fs_indexed_slice(text, p, size, size));
+            return result;
+        }
+
+        // GetSubstitution with captures and named captures from an arbitrary
+        // result object (the specification path of @@replace).
+        fn fs_regex_get_substitution(builder: RegexBuilder, matched: anyref, text: anyref, position: i32, captures: AnyrefArray, named: anyref, template: anyref) {
+            let length: i32 = fs_regex_string_length(template);
+            let size: i32 = fs_regex_string_length(text);
+            let count: i32 = len!(captures);
+            let i: i32 = 0;
+            let literal: i32 = 0;
+            while i + 1 < length {
+                if fs_regex_string_code(template, i) != 36 { i += 1; continue; }
+                let next: i32 = fs_regex_string_code(template, i + 1);
+                if next == 36 {
+                    fs_regex_builder_append(builder, template, literal, i + 1);
+                    i += 2;
+                    literal = i;
+                } else if next == 38 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    fs_regex_builder_append(builder, matched, 0, fs_regex_string_length(matched));
+                    i += 2;
+                    literal = i;
+                } else if next == 96 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    fs_regex_builder_append(builder, text, 0, position);
+                    i += 2;
+                    literal = i;
+                } else if next == 39 {
+                    fs_regex_builder_append(builder, template, literal, i);
+                    let tail: i32 = position + fs_regex_string_length(matched);
+                    if tail < size { fs_regex_builder_append(builder, text, tail, size); }
+                    i += 2;
+                    literal = i;
+                } else if next >= 48 && next <= 57 {
+                    let index: i32 = next - 48;
+                    let digits: i32 = 1;
+                    if i + 2 < length {
+                        let second: i32 = fs_regex_string_code(template, i + 2);
+                        if second >= 48 && second <= 57 {
+                            digits = 2;
+                            index = index * 10 + second - 48;
+                        }
+                    }
+                    if digits == 2 && index > count {
+                        digits = 1;
+                        index = next - 48;
+                    }
+                    if index >= 1 && index <= count {
+                        fs_regex_builder_append(builder, template, literal, i);
+                        let capture: anyref = captures[index - 1];
+                        if !ref_test!(capture, null) { fs_regex_builder_append(builder, capture, 0, fs_regex_string_length(capture)); }
+                        literal = i + 1 + digits;
+                    }
+                    i += 1 + digits;
+                } else if next == 60 && !ref_test!(named, null) {
+                    let close: i32 = i + 2;
+                    // The DSL's && does not short-circuit: test the bound first.
+                    while close < length {
+                        if fs_regex_string_code(template, close) == 62 { break; }
+                        close += 1;
+                    }
+                    if close >= length {
+                        i += 2;
+                    } else {
+                        fs_regex_builder_append(builder, template, literal, i);
+                        let group_name: anyref = fs_indexed_slice(template, i + 2, close, length);
+                        let capture: anyref = get_property_or_array_value(named, group_name);
+                        if !ref_test!(capture, null) {
+                            let value: anyref = fs_regex_to_string(capture);
+                            fs_regex_builder_append(builder, value, 0, fs_regex_string_length(value));
+                        }
+                        i = close + 1;
+                        literal = i;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            fs_regex_builder_append(builder, template, literal, length);
+        }
+
+        fn RegExp_replace(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let size: i32 = fs_regex_string_length(text);
+            let replace_value: anyref = second_argument_or_null(arguments);
+            let functional: i32 = ref_test!(replace_value, Function);
+            if functional == 0 { replace_value = fs_regex_to_string(replace_value); }
+            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+            let global: i32 = fs_regex_has_code(flags, 103);
+            let unicode: i32 = 0;
+            let results: Array = create_array(0);
+            let count: i32 = 0;
+            let collected: i32 = 0;
+            if global != 0 {
+                unicode = fs_regex_full_unicode(flags);
+                fs_regex_put(this, data!("lastIndex"), new_number(0.0));
+                if fs_regexp_global_builtin(this) != 0 {
+                    if functional == 0 {
+                        let replaced: String = fs_regexp_replace_global(this, text, replace_value, unicode);
+                        fs_regexp_set_last_index(this, 0.0);
+                        return replaced;
+                    }
+                    // The replacement function runs only after every match is found.
+                    results = fs_regexp_collect_global(this, text, unicode);
+                    count = results.length;
+                    collected = 1;
+                    fs_regexp_set_last_index(this, 0.0);
+                }
+            }
+            while collected == 0 {
+                let found: anyref = fs_regexp_exec_generic(this, text);
+                if fs_regex_is_js_null(found) { break; }
+                fs_create_array_data_property(results, count, found);
+                count += 1;
+                if global == 0 { break; }
+                let matched: anyref = fs_regex_to_string(fs_get_numeric_index(found, 0.0));
+                if fs_regex_string_length(matched) == 0 {
+                    let this_index: f64 = ToLength(get_property_value(this, data!("lastIndex"))).value;
+                    fs_regex_put(this, data!("lastIndex"), new_number(fs_regex_advance_index(text, this_index, unicode)));
+                }
+            }
+            let builder: RegexBuilder = RegexBuilder { data: [0; size + 16], length: 0 };
+            let next_source: i32 = 0;
+            let k: i32 = 0;
+            while k < count {
+                let result: anyref = fs_get_numeric_index(results, k as f64);
+                let result_length: f64 = ToLength(get_property_value(result, data!("length"))).value;
+                let captures_count: i32 = 0;
+                if result_length > 1.0 { captures_count = (result_length - 1.0) as i32; }
+                let matched: anyref = fs_regex_to_string(fs_get_numeric_index(result, 0.0));
+                let position_value: f64 = ToIntegerOrInfinity(get_property_value(result, data!("index"))).value;
+                if position_value < 0.0 { position_value = 0.0; }
+                if position_value > (size as f64) { position_value = size as f64; }
+                let position: i32 = position_value as i32;
+                let captures: AnyrefArray = [null; captures_count];
+                let n: i32 = 1;
+                while n <= captures_count {
+                    let capture: anyref = fs_get_numeric_index(result, n as f64);
+                    if !ref_test!(capture, null) { capture = fs_regex_to_string(capture); }
+                    captures[n - 1] = capture;
+                    n += 1;
+                }
+                let named: anyref = get_property_value(result, data!("groups"));
+                let replacement: anyref = null;
+                if functional != 0 {
+                    let extra: i32 = 3;
+                    if !ref_test!(named, null) { extra = 4; }
+                    let call_arguments: JSArgs = [null; captures_count + extra];
+                    call_arguments[0] = matched;
+                    n = 0;
+                    while n < captures_count {
+                        call_arguments[n + 1] = captures[n];
+                        n += 1;
+                    }
+                    call_arguments[captures_count + 1] = new_number(position as f64);
+                    call_arguments[captures_count + 2] = text;
+                    if !ref_test!(named, null) { call_arguments[captures_count + 3] = named; }
+                    replacement = fs_regex_to_string(call_function(replace_value, null, call_arguments, null));
+                } else {
+                    if !ref_test!(named, null) { named = ToObject(named); }
+                }
+                // GetSubstitution runs for every result: its named-capture
+                // reads are observable even when the result is skipped.
+                if position >= next_source {
+                    fs_regex_builder_append(builder, text, next_source, position);
+                    if functional != 0 {
+                        fs_regex_builder_append(builder, replacement, 0, fs_regex_string_length(replacement));
+                    } else {
+                        fs_regex_get_substitution(builder, matched, text, position, captures, named, replace_value);
+                    }
+                    next_source = position + fs_regex_string_length(matched);
+                } else if functional == 0 {
+                    let discarded: RegexBuilder = RegexBuilder { data: [0; 16], length: 0 };
+                    fs_regex_get_substitution(discarded, matched, text, position, captures, named, replace_value);
+                }
+                k += 1;
+            }
+            if next_source < size { fs_regex_builder_append(builder, text, next_source, size); }
+            return fs_regex_builder_string(builder);
+        }
+
+        fn RegExp_matchAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            fs_regexp_require_object(this);
+            let text: anyref = fs_regex_to_string(first_argument_or_null(arguments));
+            let constructor: anyref = fs_regex_species_constructor(this);
+            let flags: anyref = fs_regex_to_string(get_property_value(this, data!("flags")));
+            let matcher: anyref = fs_regex_construct(constructor, this, flags);
+            let last_index: Number = ToLength(get_property_value(this, data!("lastIndex")));
+            fs_regex_put(matcher, data!("lastIndex"), last_index);
+            let iterator: Object = create_object();
+            iterator.own_prototype = fs_regexp_string_iterator_prototype;
+            // Bit 0: global, bit 1: full Unicode, bit 2: done.
+            let state: i64 = (fs_regex_has_code(flags, 103) | (fs_regex_full_unicode(flags) << 1)) as i64;
+            iterator.value = RegExpStringIteratorRecord { regexp: matcher, string: text, state: state };
+            return iterator;
+        }
+
+        fn RegExpStringIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let state: anyref = null;
+            if ref_test!(this, Object) { state = (this as Object).value; }
+            if !ref_test!(state, RegExpStringIteratorRecord) {
+                fs_regex_type_error(create_string_from_array("%RegExpStringIteratorPrototype%.next requires a RegExp String Iterator"));
+            }
+            let record: RegExpStringIteratorRecord = state as RegExpStringIteratorRecord;
+            let bits: i32 = record.state as i32;
+            if (bits & 4) != 0 { return fs_iterator_result(null, 1); }
+            let found: anyref = fs_regexp_exec_generic(record.regexp, record.string);
+            if fs_regex_is_js_null(found) {
+                record.state = (bits | 4) as i64;
+                return fs_iterator_result(null, 1);
+            }
+            if (bits & 1) == 0 {
+                record.state = (bits | 4) as i64;
+                return fs_iterator_result(found, 0);
+            }
+            let matched: anyref = fs_regex_to_string(fs_get_numeric_index(found, 0.0));
+            if fs_regex_string_length(matched) == 0 {
+                let this_index: f64 = ToLength(get_property_value(record.regexp, data!("lastIndex"))).value;
+                fs_regex_put(record.regexp, data!("lastIndex"), new_number(fs_regex_advance_index(record.string, this_index, (bits >> 1) & 1)));
+            }
+            return fs_iterator_result(found, 0);
+        }
+
+        fn fs_regex_append_hex(builder: RegexBuilder, code: i32, digits: i32) {
+            let units: I32Array = [0; digits + 2];
+            units[0] = 92;
+            units[1] = 120;
+            if digits == 4 { units[1] = 117; }
+            let i: i32 = 0;
+            while i < digits {
+                let nibble: i32 = (code >> ((digits - 1 - i) * 4)) & 15;
+                if nibble < 10 { units[i + 2] = 48 + nibble; } else { units[i + 2] = 87 + nibble; }
+                i += 1;
+            }
+            fs_regex_builder_append(builder, String { data: units, length: digits + 2 }, 0, digits + 2);
+        }
+
+        fn fs_regex_escape_unit(code: i32) -> i32 {
+            // 1: backslash escape, 2: ControlEscape letter, 3: hexadecimal escape.
+            if code == 94 || code == 36 || code == 92 || code == 46 || code == 42 || code == 43 || code == 63 ||
+               code == 40 || code == 41 || code == 91 || code == 93 || code == 123 || code == 125 || code == 124 || code == 47 { return 1; }
+            if code >= 9 && code <= 13 { return 2; }
+            if code == 44 || code == 45 || code == 61 || code == 60 || code == 62 || code == 35 || code == 38 || code == 33 ||
+               code == 37 || code == 58 || code == 59 || code == 64 || code == 126 || code == 39 || code == 96 || code == 34 { return 3; }
+            if code == 32 || code == 160 || code == 5760 || (code >= 8192 && code <= 8202) || code == 8232 || code == 8233 ||
+               code == 8239 || code == 8287 || code == 12288 || code == 65279 { return 3; }
+            return 0;
+        }
+
+        fn RegExp_escape(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = first_argument_or_null(arguments);
+            if !ref_test!(text, String) && !ref_test!(text, StaticString) {
+                fs_regex_type_error(create_string_from_array("RegExp.escape requires a string"));
+            }
+            let length: i32 = fs_regex_string_length(text);
+            let builder: RegexBuilder = RegexBuilder { data: [0; length * 2 + 4], length: 0 };
+            let controls: String = create_string_from_array("tnvfr");
+            let i: i32 = 0;
+            while i < length {
+                let code: i32 = fs_regex_string_code(text, i);
+                let pair: i32 = 0;
+                if code >= 55296 && code <= 56319 && i + 1 < length {
+                    let trail: i32 = fs_regex_string_code(text, i + 1);
+                    if trail >= 56320 && trail <= 57343 { pair = 1; }
+                }
+                if pair != 0 {
+                    fs_regex_builder_append(builder, text, i, i + 2);
+                    i += 2;
+                } else {
+                    let kind: i32 = fs_regex_escape_unit(code);
+                    if i == 0 && ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+                        fs_regex_append_hex(builder, code, 2);
+                    } else if kind == 1 {
+                        fs_regex_builder_append(builder, create_string_from_array("\\"), 0, 1);
+                        fs_regex_builder_append(builder, text, i, i + 1);
+                    } else if kind == 2 {
+                        fs_regex_builder_append(builder, create_string_from_array("\\"), 0, 1);
+                        fs_regex_builder_append(builder, controls, code - 9, code - 8);
+                    } else if kind == 3 || (code >= 55296 && code <= 57343) {
+                        if code <= 255 { fs_regex_append_hex(builder, code, 2); }
+                        else { fs_regex_append_hex(builder, code, 4); }
+                    } else {
+                        fs_regex_builder_append(builder, text, i, i + 1);
+                    }
+                    i += 1;
+                }
+            }
+            return fs_regex_builder_string(builder);
+        }
+
+        fn String_matchAll(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if is_null_or_undefined(this) {
+                fs_regex_type_error(create_string_from_array("String.prototype.matchAll called on null or undefined"));
+            }
+            let regexp: anyref = first_argument_or_null(arguments);
+            if is_object(regexp) {
+                if fs_search_is_regexp(regexp) != 0 {
+                    let flags: anyref = get_property_value(regexp, data!("flags"));
+                    if is_null_or_undefined(flags) { fs_regex_type_error(create_string_from_array("RegExp flags must be coercible to string")); }
+                    if fs_regex_has_code(ToString(flags), 103) == 0 {
+                        fs_regex_type_error(create_string_from_array("String.prototype.matchAll requires a global RegExp"));
+                    }
+                }
+                let matcher: anyref = get_property_value_sym(regexp, symbol_match_all as Symbol);
+                if !is_null_or_undefined(matcher) {
+                    if !ref_test!(matcher, Function) { fs_regex_type_error(create_string_from_array("Symbol.matchAll method is not callable")); }
+                    return call_function(matcher, regexp, create_arguments_1(this), null);
+                }
+            }
+            let text: anyref = fs_regex_to_string(this);
+            let rx: Object = fs_regexp_create(regexp, new_static_string(data!("g"), 1));
+            let method: anyref = get_property_value_sym(rx, symbol_match_all as Symbol);
+            if !ref_test!(method, Function) { fs_regex_type_error(create_string_from_array("Symbol.matchAll method is not callable")); }
+            return call_function(method, rx, create_arguments_1(text), null);
+        }
+
+        // The function_tables pass permits code references only as arguments
+        // of new_function, so the helpers take the created builtin.
+        fn fs_regex_method(object: anyref, name: i32, callable: Function) -> Function {
+            set_property(object, name, Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return callable;
+        }
+
+        fn fs_regex_symbol_method(object: anyref, symbol: Symbol, callable: Function) {
+            set_property_sym(object, symbol, Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+
+        fn fs_regex_getter(object: anyref, key: i32, getter: Function) {
+            set_property(object, key, Property {
+                value: AccessorMethod { get: getter, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
+        // %RegExp%, %RegExp.prototype%, %RegExpStringIteratorPrototype% and
+        // String.prototype.matchAll.
+        fn fs_setup_regexp() {
+            let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, RegExp_constructor, null), data!("RegExp"), 2);
+            constructor.builtin = constructor.builtin & -3;
+            let prototype: Object = create_object();
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            let species: Function = fs_named_builtin(new_function(global_scope as Scope, RegExp_species, null), data!("get [Symbol.species]"), 0);
+            set_property_sym(constructor, symbol_species as Symbol, Property {
+                value: AccessorMethod { get: species, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+            fs_regex_method(constructor, data!("escape"), fs_named_builtin(new_function(global_scope as Scope, RegExp_escape, null), data!("escape"), 1));
+            let exec: Function = fs_regex_method(prototype, data!("exec"), fs_named_builtin(new_function(global_scope as Scope, RegExp_exec, null), data!("exec"), 1));
+            fs_regex_method(prototype, data!("test"), fs_named_builtin(new_function(global_scope as Scope, RegExp_test, null), data!("test"), 1));
+            fs_regex_method(prototype, data!("toString"), fs_named_builtin(new_function(global_scope as Scope, RegExp_toString, null), data!("toString"), 0));
+            fs_regex_method(prototype, data!("compile"), fs_named_builtin(new_function(global_scope as Scope, RegExp_compile, null), data!("compile"), 2));
+            fs_regex_getter(prototype, data!("flags"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_flags, null), data!("get flags"), 0));
+            fs_regex_getter(prototype, data!("source"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_source, null), data!("get source"), 0));
+            fs_regex_getter(prototype, data!("hasIndices"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_hasIndices, null), data!("get hasIndices"), 0));
+            fs_regex_getter(prototype, data!("global"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_global, null), data!("get global"), 0));
+            fs_regex_getter(prototype, data!("ignoreCase"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_ignoreCase, null), data!("get ignoreCase"), 0));
+            fs_regex_getter(prototype, data!("multiline"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_multiline, null), data!("get multiline"), 0));
+            fs_regex_getter(prototype, data!("dotAll"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_dotAll, null), data!("get dotAll"), 0));
+            fs_regex_getter(prototype, data!("unicode"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_unicode, null), data!("get unicode"), 0));
+            fs_regex_getter(prototype, data!("unicodeSets"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_unicodeSets, null), data!("get unicodeSets"), 0));
+            fs_regex_getter(prototype, data!("sticky"), fs_named_builtin(new_function(global_scope as Scope, RegExp_get_sticky, null), data!("get sticky"), 0));
+            fs_regex_symbol_method(prototype, symbol_match as Symbol, fs_named_builtin(new_function(global_scope as Scope, RegExp_match, null), data!("[Symbol.match]"), 1));
+            fs_regex_symbol_method(prototype, symbol_match_all as Symbol, fs_named_builtin(new_function(global_scope as Scope, RegExp_matchAll, null), data!("[Symbol.matchAll]"), 1));
+            fs_regex_symbol_method(prototype, symbol_replace as Symbol, fs_named_builtin(new_function(global_scope as Scope, RegExp_replace, null), data!("[Symbol.replace]"), 2));
+            fs_regex_symbol_method(prototype, symbol_search as Symbol, fs_named_builtin(new_function(global_scope as Scope, RegExp_search, null), data!("[Symbol.search]"), 1));
+            fs_regex_symbol_method(prototype, symbol_split as Symbol, fs_named_builtin(new_function(global_scope as Scope, RegExp_split, null), data!("[Symbol.split]"), 2));
+            let iterator_prototype: Object = create_object();
+            iterator_prototype.own_prototype = global_iterator_prototype;
+            fs_regex_method(iterator_prototype, data!("next"), fs_named_builtin(new_function(global_scope as Scope, RegExpStringIterator_next, null), data!("next"), 0));
+            set_property_sym(iterator_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("RegExp String Iterator"), 22), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            fs_regex_method(global_string_prototype, data!("matchAll"), fs_named_builtin(new_function(global_scope as Scope, String_matchAll, null), data!("matchAll"), 1));
+            fs_regexp_constructor = constructor;
+            fs_regexp_prototype = prototype;
+            fs_regexp_exec = exec;
+            fs_regexp_string_iterator_prototype = iterator_prototype;
+            declare_variable(global_scope as Scope, data!("RegExp"), constructor, VARIABLE_CONST);
         }
 
         fn fs_string_contains_at(text: anyref, search: anyref, start: i32, length: i32, checked: i32) -> i32 {
@@ -23648,6 +24470,7 @@ pub fn generate_module() -> WatModule {
             set_property(number_constructor, data!("NEGATIVE_INFINITY"), create_bare_property(new_number(f64::NEG_INFINITY)));
             set_property(number_constructor, data!("NaN"), create_bare_property(new_number(f64::NAN)));
 
+            fs_setup_regexp();
             setup_object_constructor(object_constructor);
             setup_disposable_stack();
             fs_setup_binary_globals();
@@ -23673,7 +24496,7 @@ pub fn generate_module() -> WatModule {
                 entries[i * 2 + 1] = null;
                 i += 1;
             }
-            // Date, JSON, Map, Set and RegExp are initialized by the guest runtime scripts.
+            // Date, JSON, Map and Set are initialized by the guest runtime scripts.
             // Preinstall their standard global descriptors so those scripts'
             // `var` declarations preserve the configurable built-in properties.
             // The scripts' bindings then stay on the global-object fast path.
@@ -23687,9 +24510,6 @@ pub fn generate_module() -> WatModule {
                 value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             propertymap_set(object.properties, data!("Set"), Property {
-                value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
-            });
-            propertymap_set(object.properties, data!("RegExp"), Property {
                 value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
         }

@@ -70,6 +70,7 @@ var cases = [
   ['b', 'gy', 'bbab', '_'],
   ['', 'g', '', '!'],
   ['\\b', 'gi', 'one two', '|'],
+  ['(a)(?<n>b)', 'g', 'abab', '[$<n>|$<x>|$1]$<n'],
 ];
 for (var c = 0; c < cases.length; c++) {
   var k = cases[c];
@@ -84,6 +85,19 @@ for (var c = 0; c < cases.length; c++) {
   var t1 = new RegExp(k[0], k[1]), t2 = slow(k[0], k[1]);
   for (var n = 0; n < 4; n++) check(t1.test(subject) === t2.test(subject) && t1.lastIndex === t2.lastIndex, 'native test ' + c);
 }
+
+// Generic objects take the specification path; a throwing exec getter
+// propagates after lastIndex was reset.
+var generic = { flags: 'g', global: true, lastIndex: 3 };
+Object.defineProperty(generic, 'exec', { get: function () { throw new RangeError('exec'); } });
+thrown = null;
+try { RegExp.prototype[Symbol.replace].call(generic, '', ''); } catch (error) { thrown = error; }
+check(thrown instanceof RangeError && generic.lastIndex === 0, 'generic receiver');
+var invalid = /./;
+invalid.exec = function () { return undefined; };
+thrown = null;
+try { invalid[Symbol.match](''); } catch (error) { thrown = error; }
+check(thrown instanceof TypeError, 'exec returning undefined is a TypeError');
 
 // More distinct patterns than the engine caches: evicted programs recompile.
 var patterns = [];
