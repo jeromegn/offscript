@@ -44,6 +44,7 @@ mod realms;
 mod regex_engine;
 pub mod repl;
 mod scalar;
+pub mod script_sources;
 mod scope_storage;
 mod shapes;
 mod stateful;

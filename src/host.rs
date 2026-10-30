@@ -269,6 +269,7 @@ pub(crate) fn initialize_with_deadline(
 pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     crate::javascript::link_host(&mut linker)?;
+    crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",

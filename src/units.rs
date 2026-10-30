@@ -601,9 +601,8 @@ fn compile_unit(
     detach_runtime_bodies(&mut translator.module);
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
-        translator
-            .translate_script(script)
-            .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
+        // Every script of a unit is the program's: none is runtime source.
+        crate::backend::translate_script(&mut translator, script, sources[index], true)?;
     }
     finish_unit(translator, runtime, &baseline_globals)
 }
@@ -811,6 +810,7 @@ fn finish_unit(
     let wat = crate::exceptions::modernize(&wat)?;
     dump("unit", &wat);
     let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
+    let wasm = crate::script_sources::embed(wasm, &translator.referenced_scripts);
     Ok(crate::Artifact {
         legacy_wat: String::new(),
         wat,

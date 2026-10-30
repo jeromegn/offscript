@@ -40,6 +40,15 @@ pub fn generate_module() -> WatModule {
         #[import("ferroscript:weak", "collect")]
         fn fs_weak_collect();
 
+        // Function.prototype.toString for source-defined functions. The host
+        // keeps the text of every script it compiled or loaded, named by a
+        // 64-bit hash (two words) and a length in UTF-16 units. It copies
+        // `count` units of that script, starting at unit `start`, to
+        // `destination` as UTF-16 and returns the number copied; any other
+        // result means the host cannot supply the text.
+        #[import("ferroscript:js", "script_source")]
+        fn host_script_source(id_low: i32, id_high: i32, length: i32, start: i32, destination: i32, count: i32) -> i32;
+
         #[export("memory")]
         memory!("memory", 1);
 
@@ -12871,13 +12880,98 @@ pub fn generate_module() -> WatModule {
             return Function_bind(global_scope as Scope, function, create_arguments_1(this), null);
         }
 
+        // Units of script text moved per host call: 16 KiB of the scratch area,
+        // which has at least 35,536 bytes.
+        static FS_SOURCE_CHUNK: i32 = 8192;
+
         fn Function_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // Only callable objects (functions, and proxies that wrap them,
             // which are Function values here) have a source text to report.
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function.prototype.toString requires that 'this' be a Function")));
             }
-            return new_static_string(data!("function () { [native code] }"), 29);
+            return fs_function_source_string(this as Function);
+        }
+
+        // [[SourceText]] of a source-defined function, or a NativeFunction
+        // string. The compiler stores the address of the function's source
+        // descriptor above the strictness bits of Function.strict: the start
+        // and end of its text, and the distance back to its script's header
+        // (hash, length). Built-ins, bound functions and proxies have none.
+        fn fs_function_source_string(function: Function) -> anyref {
+            let reference: i32 = (function.strict >> 4) & 268435455;
+            if reference != 0 {
+                let header: i32 = reference - memory[reference + 8];
+                let text: anyref = fs_host_source_text(memory[header], memory[header + 4], memory[header + 8], memory[reference], memory[reference + 4]);
+                if !ref_test!(text, null) { return text; }
+            }
+            return fs_native_function_source(function);
+        }
+
+        // The text between two offsets of a script, or null when the host
+        // cannot supply it. The host copies at most one chunk at a time into
+        // the scratch area; the string is built from existing constructors.
+        fn fs_host_source_text(id_low: i32, id_high: i32, length: i32, start: i32, end: i32) -> anyref {
+            let total: i32 = end - start;
+            if total <= 0 { return create_empty_string(); }
+            let scratch: i32 = free_memory_offset;
+            let result: anyref = null;
+            let position: i32 = 0;
+            while position < total {
+                let count: i32 = total - position;
+                if count > FS_SOURCE_CHUNK { count = FS_SOURCE_CHUNK; }
+                if host_script_source(id_low, id_high, length, start + position, scratch, count) != count { return null; }
+                let piece: String = convert_static_string_to_string(new_static_string(scratch, count));
+                if position == 0 { result = piece; } else { result = add_strings(result as String, piece); }
+                position += count;
+            }
+            return result;
+        }
+
+        // `function name() { [native code] }`. The name appears only when the
+        // function's own name is one the NativeFunction grammar allows: an
+        // identifier name or a bracketed computed name, after an optional
+        // `get ` or `set `. Bound functions ("bound f") and others omit it.
+        fn fs_native_function_source(function: Function) -> anyref {
+            let name: anyref = null;
+            let properties: anyref = function.properties;
+            if ref_test!(properties, String) || ref_test!(properties, StaticString) {
+                name = properties;
+            } else if ref_test!(properties, PropertyMap) {
+                let entry: Nullable<Property> = propertymap_get(properties as PropertyMap, data!("name"));
+                if !ref_test!(entry, null) {
+                    let value: anyref = (entry as Property).value;
+                    if ref_test!(value, String) || ref_test!(value, StaticString) { name = value; }
+                }
+            }
+            let text: String = create_string_from_array("function ");
+            if !ref_test!(name, null) {
+                let name_text: String = ToString(name);
+                if fs_native_name_allowed(name_text) { text = add_strings(text, name_text); }
+            }
+            return add_strings(text, create_string_from_array("() { [native code] }"));
+        }
+
+        fn fs_native_name_allowed(name: String) -> i32 {
+            let data: I32Array = name.data;
+            let length: i32 = name.length;
+            let i: i32 = 0;
+            if length == 0 { return 0; }
+            if length > 4 {
+                if data[1] == 'e' && data[2] == 't' && data[3] == ' ' && (data[0] == 'g' || data[0] == 's') { i = 4; }
+            }
+            if data[i] == '[' {
+                return (length - i > 2 && data[length - 1] == ']') as i32;
+            }
+            let first: i32 = i;
+            while i < length {
+                let c: i32 = data[i];
+                let letter: i32 = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+                let digit: i32 = c >= '0' && c <= '9';
+                if letter == 0 && (digit == 0 || i == first) { return 0; }
+                i += 1;
+            }
+            return 1;
         }
 
         fn create_string_prototype() -> Object {

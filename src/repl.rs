@@ -332,20 +332,25 @@ fn compile_cell(
     sources.extend([source, "__fsDrain();"]);
     let mut interner = Interner::default();
     let mut scripts = Vec::new();
-    for source in sources {
+    for source in &sources {
         scripts.push(
-            Parser::new(Source::from_bytes(source))
+            Parser::new(Source::from_bytes(*source))
                 .parse_script(&Scope::default(), &mut interner)
                 .map_err(|e| anyhow::anyhow!("JavaScript parse: {e}"))?,
         );
     }
     let mut translator = WasmTranslator::new(interner, module);
     translator.tagged_template_namespace = format!("repl_{cell_number}");
-    for script in scripts {
-        crate::syntax_support::check(&script, &translator.interner)?;
-        translator
-            .translate_script(&script)
-            .map_err(|error| anyhow::anyhow!("JavaScript lowering: {error}"))?;
+    for (script, source) in scripts.iter().zip(&sources) {
+        crate::syntax_support::check(script, &translator.interner)?;
+        // Functions defined in a cell print their own text later, from the
+        // text registered here.
+        crate::backend::translate_script(
+            &mut translator,
+            script,
+            source,
+            !crate::backend::is_runtime_source(source),
+        )?;
     }
     ensure!(
         translator.async_functions.is_empty()

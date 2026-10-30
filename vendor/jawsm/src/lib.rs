@@ -192,6 +192,8 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 
 pub mod async_functions_transformer;
 mod finally;
+mod function_source;
+pub use function_source::script_identity;
 mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
@@ -1400,6 +1402,16 @@ pub struct WasmTranslator {
     /// context cell. Ordinary functions deliberately start a new context.
     pending_derived_arrow_context: bool,
     derived_lexical_context_frames: Vec<bool>,
+    /// Descriptors for the functions of the script being translated, when its
+    /// source was supplied (`translate_script_with_source`).
+    function_sources: Option<function_source::FunctionSources>,
+    /// The source range of the class whose constructor is about to be lowered:
+    /// a constructor's text is the whole class.
+    source_override: Option<boa_ast::Span>,
+    /// Identity (hash, length in UTF-16 units) of each script whose functions
+    /// read their text from the host: the scripts a host must be able to
+    /// supply, in translation order.
+    pub referenced_scripts: Vec<(u64, u32)>,
 }
 
 impl WasmTranslator {
@@ -1475,6 +1487,9 @@ impl WasmTranslator {
             pending_derived_super_cell: false,
             pending_derived_arrow_context: false,
             derived_lexical_context_frames: Vec::new(),
+            function_sources: None,
+            source_override: None,
+            referenced_scripts: Vec::new(),
         }
     }
 
@@ -1519,6 +1534,28 @@ impl WasmTranslator {
             W::i32_const(depth),
             W::call("$fs_private_environment_at"),
         ]
+    }
+
+    /// Translate a script parsed from `source`. Its functions and classes
+    /// report that text from `Function.prototype.toString`; the output holds
+    /// only their ranges, and the host supplies the text (function_source.rs).
+    /// Returns the script's identity when it has functions or classes the host
+    /// must be able to supply text for.
+    pub fn translate_script_with_source(
+        &mut self,
+        script: &boa_ast::Script,
+        source: &str,
+    ) -> Result<Option<(u64, u32)>, &'static str> {
+        self.function_sources = function_source::prepare(&mut self.module, script, source);
+        if let Some(sources) = &self.function_sources {
+            if !self.referenced_scripts.contains(&sources.identity) {
+                self.referenced_scripts.push(sources.identity);
+            }
+        }
+        let identity = self.function_sources.as_ref().map(|sources| sources.identity);
+        let result = self.translate_script(script);
+        self.function_sources = None;
+        result.map(|()| identity)
     }
 
     pub fn translate_script(&mut self, script: &boa_ast::Script) -> Result<(), &'static str> {
@@ -3149,6 +3186,8 @@ impl WasmTranslator {
             .take()
             .filter(|(key, _)| *key == std::ptr::from_ref(params) as usize)
             .map(|(_, scope)| scope);
+        // Take the class override before lowering anything nested.
+        let source_span = self.source_override.take().or(body.source_span());
         let enclosing_strict = self.strict;
         self.strict = enclosing_strict || body.strict();
         self.async_function_scopes.push(async_boundary);
@@ -3610,12 +3649,17 @@ impl WasmTranslator {
         self.strict = enclosing_strict;
         self.in_field_initializer = enclosing_field_initializer;
 
+        let source_bits = source_span
+            .zip(self.function_sources.as_ref())
+            .and_then(|(span, sources)| sources.bits(span))
+            .unwrap_or(0);
         vec![
             W::local_get("$scope"),
             W::ref_func(format!("${function_name}")),
             W::ref_null_any(),
             W::call("$new_function"),
-            W::i32_const(strict),
+            // Strictness in the low bits; the source descriptor above them.
+            W::i32_const(strict | source_bits),
             W::call("$fs_function_with_strict"),
             W::i32_const(expected_arguments),
             W::call("$fs_function_with_length"),
@@ -5035,6 +5079,7 @@ impl WasmTranslator {
                 self.translate_named_function_expression(g.name(), creation)
             }
             Expression::ClassExpression(class) => self.translate_class(
+                class.source_span(),
                 class.name(),
                 class.super_ref(),
                 class.constructor(),
@@ -5271,6 +5316,7 @@ impl WasmTranslator {
     /// and elements.
     fn translate_class(
         &mut self,
+        source: Option<boa_ast::Span>,
         name: Option<Identifier>,
         super_ref: Option<&Expression>,
         constructor: Option<&FunctionExpression>,
@@ -5281,7 +5327,7 @@ impl WasmTranslator {
     ) -> InstructionsList {
         self.push_lexical_shadows(name);
         let result = self.translate_class_in_scope(
-            name, super_ref, constructor, elements, will_use_return, inferred_name, inferred_name_local,
+            source, name, super_ref, constructor, elements, will_use_return, inferred_name, inferred_name_local,
         );
         self.pop_lexical_renames();
         result
@@ -5289,6 +5335,7 @@ impl WasmTranslator {
 
     fn translate_class_in_scope(
         &mut self,
+        source: Option<boa_ast::Span>,
         name: Option<Identifier>,
         super_ref: Option<&Expression>,
         constructor: Option<&FunctionExpression>,
@@ -5371,6 +5418,8 @@ impl WasmTranslator {
                 self.pending_derived_super_cell =
                     super_ref.is_some() && constructor_calls_super_from_arrow(constructor);
                 self.set_pending_body_scope(constructor.parameters(), constructor.scopes());
+                // A class constructor reports the text of the whole class.
+                self.source_override = source;
                 let mut function_instructions = self.translate_function_generic(
                     name,
                     constructor.parameters(),
@@ -5406,6 +5455,7 @@ impl WasmTranslator {
             }
             (function_instructions, function_name)
         } else {
+            self.source_override = source;
             let mut function_instructions = self.translate_function_generic(
                 name,
                 &FormalParameterList::default(),
@@ -7706,6 +7756,7 @@ impl WasmTranslator {
         if let Expression::ClassExpression(class) = definition {
             if class.name().is_none() {
                 return self.translate_class(
+                    class.source_span(),
                     class.name(),
                     class.super_ref(),
                     class.constructor(),
@@ -7779,6 +7830,7 @@ impl WasmTranslator {
         if let Expression::ClassExpression(class) = definition {
             if class.name().is_none() {
                 let mut result = self.translate_class(
+                    class.source_span(),
                     class.name(),
                     class.super_ref(),
                     class.constructor(),
@@ -8149,6 +8201,7 @@ impl WasmTranslator {
                 result
             }
             Declaration::ClassDeclaration(class) => self.translate_class(
+                class.source_span(),
                 Some(class.name()),
                 class.super_ref(),
                 class.constructor(),
