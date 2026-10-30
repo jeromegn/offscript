@@ -19345,7 +19345,8 @@ pub fn generate_module() -> WatModule {
                 variablemap_set(scope, metadata, value);
                 if scope == (global_scope as Scope) && !ref_test!(global_this, null) && var_flag & (VARIABLE_VAR | VARIABLE_FUNC) != 0 {
                     let object: GlobalThis = global_this as GlobalThis;
-                    if ref_test!(get_own_property(object, name), null) {
+                    let own: Nullable<Property> = get_own_property(object, name);
+                    if ref_test!(own, null) {
                         propertymap_set(object.properties, name, Property {
                             value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
                         });
@@ -19353,7 +19354,21 @@ pub fn generate_module() -> WatModule {
                         // do not retain a stale second root in the scope table.
                         let entries: EntriesArray = scope.entries;
                         entries[(scope.size - 1) * 2 + 1] = null;
-                    } else if var_flag & VARIABLE_FUNC != 0 || !ref_test!(value, null) {
+                    } else if var_flag & VARIABLE_FUNC != 0 {
+                        // CreateGlobalFunctionBinding: a configurable existing property
+                        // becomes a fresh data property, writable and enumerable and not
+                        // configurable (an accessor is replaced). A non-configurable one
+                        // only takes the new value; its attributes are already checked.
+                        if (own as Property).flags & PROPERTY_CONFIGURABLE != 0 {
+                            propertymap_set(object.properties, name, Property {
+                                value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
+                            });
+                            let entries: EntriesArray = scope.entries;
+                            entries[(scope.size - 1) * 2 + 1] = null;
+                        } else {
+                            set_property_value(object, name, value);
+                        }
+                    } else if !ref_test!(value, null) {
                         // A hoisted var declaration without an initializer
                         // creates a binding but does not write an existing
                         // object property or invoke its setter.
@@ -19366,10 +19381,25 @@ pub fn generate_module() -> WatModule {
                     if scope == (global_scope as Scope) && flags & VARIABLE_GLOBAL_OBJECT != 0 && !ref_test!(global_this, null) {
                         let entries: EntriesArray = scope.entries;
                         entries[existing * 2] = fs_binding_metadata(name, flags | VARIABLE_GLOBAL_DECLARED);
-                        if ref_test!(get_own_property(global_this, name), null) {
+                        let own: Nullable<Property> = get_own_property(global_this, name);
+                        if ref_test!(own, null) {
                             propertymap_set((global_this as GlobalThis).properties, name, Property {
                                 value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
                             });
+                            return;
+                        }
+                        // An existing global property (a built-in, for example). A function
+                        // declaration redefines a configurable one as a fresh data property
+                        // (CreateGlobalFunctionBinding); a non-configurable one keeps its
+                        // attributes and takes the new value.
+                        if var_flag & VARIABLE_FUNC != 0 {
+                            if (own as Property).flags & PROPERTY_CONFIGURABLE != 0 {
+                                propertymap_set((global_this as GlobalThis).properties, name, Property {
+                                    value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE, key: 0
+                                });
+                            } else {
+                                set_property_value(global_this, name, value);
+                            }
                             return;
                         }
                     }
