@@ -1273,6 +1273,9 @@ pub struct WasmTranslator {
     pub generator_functions: Vec<String>,
     pub async_generator_functions: Vec<String>,
     pub has_async_iteration: bool,
+    /// The next function translated is a module wrapper: its prologue hands
+    /// the module environment to the runtime (docs/modules.md).
+    pub module_wrapper: bool,
     pub legacy_timers: bool,
     /// Whether the program may create or run a RegExp, which links the
     /// regex engine. Ferroscript's feature analysis clears it for programs
@@ -1388,6 +1391,7 @@ impl WasmTranslator {
             generator_functions: Default::default(),
             async_generator_functions: Default::default(),
             has_async_iteration: false,
+            module_wrapper: false,
             legacy_timers: true,
             may_use_regexp: true,
             function_name_counters: Default::default(),
@@ -1742,7 +1746,7 @@ impl WasmTranslator {
         self.add_new_symbol(sym, &value)
     }
 
-    fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
+    pub fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
         self.add_symbol(identifier.sym())
     }
 
@@ -3315,6 +3319,12 @@ impl WasmTranslator {
             }
         }
 
+        // A module wrapper's declarations are its module environment's.
+        if std::mem::take(&mut self.module_wrapper) {
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::call("$fs_module_environment"),
+            ]);
+        }
         // The hoisting pass installs function declarations after lexical
         // bindings exist, and after the body environment has been selected.
         self.current_function()

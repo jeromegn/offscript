@@ -192,6 +192,7 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
             if name == "$fs_predeclare_parameter"
                 || name == "$fs_predeclare_global_lexical"
                 || name == "$fs_direct_eval"
+                || name == "$fs_module_environment"
             {
                 info.eligible = false;
                 info.opaque = true;

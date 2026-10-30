@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -238,6 +238,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         include_str!("iterables.js"),
         include_str!("collections.js"),
         crate::dynamic::SOURCE,
+        crate::dynamic::MODULES_SOURCE,
     ];
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
@@ -1054,6 +1055,11 @@ pub enum DynamicKind {
     Eval,
     /// `eval(...)` resolving to %eval%, in its caller's environment.
     DirectEval,
+    /// A module's source; `parameters` is its host key (docs/modules.md).
+    Module,
+    /// A module named by `body`, imported by the module keyed `parameters`:
+    /// the host resolves and reads it, then compiles it as `Module`.
+    ModuleLoad,
 }
 
 impl DynamicKind {
@@ -1065,6 +1071,8 @@ impl DynamicKind {
             3 => Self::AsyncGenerator,
             4 => Self::Eval,
             5 => Self::DirectEval,
+            6 => Self::Module,
+            7 => Self::ModuleLoad,
             _ => return None,
         })
     }
@@ -1075,7 +1083,7 @@ impl DynamicKind {
             Self::Generator => "function*",
             Self::AsyncFunction => "async function",
             Self::AsyncGenerator => "async function*",
-            Self::Eval | Self::DirectEval => "",
+            Self::Eval | Self::DirectEval | Self::Module | Self::ModuleLoad => "",
         }
     }
 }
@@ -1213,7 +1221,15 @@ impl Runtime {
                 return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
-            return compile_dynamic_unit(self, request, &script, interner).map_err(unsupported);
+            return compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported);
+        }
+        if request.kind == DynamicKind::Module {
+            let mut interner = Interner::default();
+            let module = Parser::new(Source::from_bytes(&request.body))
+                .parse_module(&Scope::default(), &mut interner)
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            crate::syntax_support::check_module(&module, &interner).map_err(unsupported)?;
+            return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
         }
         let source = match request.kind {
             DynamicKind::Eval => request.body.clone(),
@@ -1229,7 +1245,7 @@ impl Runtime {
         let mut interner = Interner::default();
         let script = parse_source(&source, &mut interner)?;
         crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
-        compile_dynamic_unit(self, request, &script, interner).map_err(unsupported)
+        compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported)
     }
 }
 
@@ -1238,10 +1254,16 @@ const COMPLETION: &str = "$fs_completion";
 const EVAL_ENVIRONMENT: [&str; 4] =
     ["$fs_eval_scope", "$fs_eval_var_scope", "$fs_eval_this", "$fs_eval_new_target"];
 
+/// What a dynamic unit lowers: a script, or a module that becomes one.
+enum Unit<'a> {
+    Script(&'a boa_ast::Script),
+    Module(&'a boa_ast::Module),
+}
+
 fn compile_dynamic_unit(
     runtime: &Runtime,
     request: &DynamicRequest,
-    script: &boa_ast::Script,
+    unit: Unit<'_>,
     interner: Interner,
 ) -> Result<DynamicUnit> {
     let manifest = &runtime.manifest;
@@ -1266,6 +1288,16 @@ fn compile_dynamic_unit(
             },
         );
     }
+    // A module's names are data of this unit too, so lower it once the
+    // unit's data region and the canonical names are known.
+    let lowered;
+    let script = match unit {
+        Unit::Script(script) => script,
+        Unit::Module(module) => {
+            lowered = crate::module_units::script(&mut translator, module, &request.parameters)?;
+            &lowered
+        }
+    };
     translator.completion = Some(COMPLETION.into());
     translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval);
     translator.direct_eval = true;

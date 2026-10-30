@@ -405,6 +405,8 @@ mod tests {
             harness: include_str!("../scripts/test262-bootstrap.js").into(),
             strict: false,
             raw: false,
+            module: false,
+            path: String::new(),
         }
     }
 

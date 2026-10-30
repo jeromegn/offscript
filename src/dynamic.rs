@@ -14,6 +14,8 @@ use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction a
 use crate::units::{DynamicError, DynamicKind, DynamicRequest, Variant};
 
 pub(crate) const SOURCE: &str = include_str!("dynamic.js");
+/// Module records and their algorithms (docs/modules.md).
+pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
 
 /// Bits of a Bloom filter over every string a property map interned under a
 /// map-local (negative) key. A dynamic unit may not make such a string a
@@ -23,6 +25,7 @@ const FILTER_BYTES: usize = 8192;
 /// Host reports, read by `fs_dynamic_compile` when it receives no entry.
 const SYNTAX_ERROR: i32 = 1;
 const UNSUPPORTED: i32 = 2;
+const NOT_FOUND: i32 = 3;
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
@@ -160,6 +163,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let unavailable = throw(module, "EvalError", "Dynamic code compilation is not available");
     let syntax = throw(module, "SyntaxError", "Invalid dynamic source");
     let unsupported = throw(module, "TypeError", "Dynamic compilation of this source is not supported");
+    let not_found = throw(module, "TypeError", "Cannot load the requested module");
     // Compile `body` (with `parameters` for a function kind) through the host
     // and run the resulting unit; its completion value is the result.
     crate::ecmascript::raw(
@@ -192,6 +196,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              call_ref $fs_dynamic_compile_type local.tee $entry ref.is_null
              if
                global.get $fs_dynamic_error i32.const {SYNTAX_ERROR} i32.eq if {syntax} end
+               global.get $fs_dynamic_error i32.const {NOT_FOUND} i32.eq if {not_found} end
                {unsupported}
              end
              global.get $global_strict_mode local.set $strict
@@ -218,6 +223,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
          end",
     );
+    install_modules(module, &js)?;
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
     let (prototype, _) = module.add_data(utf16("prototype"));
     let (name, _) = module.add_data(utf16("name"));
@@ -438,6 +444,28 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
     ]);
+    // The natives of src/modules.js.
+    for (name, function, arity) in [
+        ("__fsModuleNative", "$fs_module_native", 5),
+        ("__fsModuleCompile", "$fs_module_compile_builtin", 3),
+    ] {
+        let (name, _) = module.add_data(utf16(name));
+        setup.add_instructions(vec![
+            W::global_get("$global_scope"),
+            W::ref_cast(T::r#ref("$Scope")),
+            W::i32_const(name as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(T::r#ref("$Scope")),
+            W::ref_func(function),
+            W::ref_null_any(),
+            W::call("$new_function"),
+            W::i32_const(name as i32),
+            W::i32_const(arity),
+            W::call("$fs_named_builtin"),
+            W::global_get("$VARIABLE_VAR"),
+            W::call("$declare_variable"),
+        ]);
+    }
     // Like the other global functions, `eval` is an object-backed binding of
     // a writable, configurable, non-enumerable property, not a declared var:
     // a script may still declare `let eval`.
@@ -476,6 +504,136 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         .get_function_mut("install_globals")
         .context("global initialization")?
         .add_instruction(W::call("$fs_dynamic_install"));
+    Ok(())
+}
+
+/// Runtime support for module units (docs/modules.md): the environment hook
+/// of module wrappers, import bindings that read another module's binding on
+/// every access, and the natives `src/modules.js` calls.
+fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
+    module.add_type(
+        "$ModuleImport",
+        T::Struct(vec![
+            tarnik_ast::StructField { name: Some("$scope".into()), ty: T::r#ref("$Scope"), mutable: false },
+            tarnik_ast::StructField { name: Some("$key".into()), ty: T::I32, mutable: false },
+        ]),
+    );
+    global(module, "$fs_module_environment", T::Anyref, true, W::ref_null_any());
+    // Called by a module wrapper once its declarations exist.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_environment",
+        &[("$scope", T::r#ref("$Scope"))],
+        None,
+        &[],
+        "local.get $scope global.set $fs_module_environment",
+    );
+    // A binding in a module environment, found from the module's top-level
+    // scope; module top levels have no other enclosing scope below the global.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_slot",
+        &[("$scope", T::r#ref("$Scope")), ("$key", T::I32)],
+        Some(T::I32),
+        &[("$slot", T::I32)],
+        "local.get $scope local.get $key call $variablemap_get local.tee $slot
+         i32.const 0 i32.lt_s
+         if local.get $key call $create_reference_error throw $JSException end
+         local.get $slot",
+    );
+    // Reading an import binding reads the exporter's binding, including its
+    // temporal dead zone.
+    let original = module.get_function("fs_scope_read").context("scope read")?.clone();
+    ensure!(original.params.len() == 2 && original.results == [T::Anyref], "scope read signature changed");
+    module.rename_function("fs_scope_read", "fs_scope_read_binding")?;
+    let mut wrapper = WatFunction::new("fs_scope_read");
+    wrapper.params = original.params.clone();
+    wrapper.add_result(T::Anyref);
+    wrapper.add_local_exact("$value", T::Anyref);
+    wrapper.add_local_exact("$import", T::ref_null("$ModuleImport"));
+    let scope = original.params[0].0.clone().context("scope parameter")?;
+    let slot = original.params[1].0.clone().context("slot parameter")?;
+    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {scope} struct.get $Scope $entries local.get {slot} i32.const 1 i32.shl i32.const 1 i32.add
+         array.get $EntriesArray local.tee $value ref.test (ref $ModuleImport)
+         if
+           local.get $value ref.cast (ref $ModuleImport) local.set $import
+           local.get $import struct.get $ModuleImport $scope
+           local.get $import struct.get $ModuleImport $scope local.get $import struct.get $ModuleImport $key
+           call $fs_module_slot call $fs_scope_read return
+         end
+         local.get {scope} local.get {slot} call $fs_scope_read_binding"
+    ))));
+    module.add_function(wrapper);
+    // __fsModuleNative(op, ...): 0 takes the environment the last wrapper
+    // registered; 1 (env, key, targetEnv, targetKey) makes `key` an import of
+    // the target binding; 2 (env, key, value) initializes `key` immutably
+    // (namespace imports); 3 (env, key) reads a binding.
+    let number = |index: i32| {
+        format!(
+            "local.get $arguments i32.const {index} call $get_arguments_element call $ToNumber
+             struct.get $Number $value i32.trunc_sat_f64_s"
+        )
+    };
+    let env = |index: i32| {
+        format!("local.get $arguments i32.const {index} call $get_arguments_element ref.cast (ref $Scope)")
+    };
+    let bind = |value: &str| {
+        format!(
+            "{env1} local.set $env {key2} local.set $key
+             local.get $env ref.as_non_null local.get $key call $fs_module_slot local.set $slot
+             local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl
+             local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata array.set $EntriesArray
+             local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl i32.const 1 i32.add
+             {value} array.set $EntriesArray
+             ref.null any return",
+            env1 = env(1),
+            key2 = number(2),
+        )
+    };
+    let import_value = format!("{} {} struct.new $ModuleImport", env(3), number(4));
+    let bound_value = "local.get $arguments i32.const 3 call $get_arguments_element".to_string();
+    crate::ecmascript::raw(
+        module,
+        "fs_module_native",
+        js,
+        Some(T::Anyref),
+        &[("$op", T::I32), ("$env", T::ref_null("$Scope")), ("$key", T::I32), ("$slot", T::I32), ("$value", T::Anyref)],
+        &format!(
+            "{op} local.set $op
+             local.get $op i32.eqz
+             if
+               global.get $fs_module_environment local.set $value
+               ref.null any global.set $fs_module_environment
+               local.get $value return
+             end
+             local.get $op i32.const 1 i32.eq if {import} end
+             local.get $op i32.const 2 i32.eq if {bound} end
+             {env1} local.set $env local.get $env ref.as_non_null {key2} call $fs_module_slot local.set $slot
+             local.get $env ref.as_non_null local.get $slot call $fs_scope_read",
+            op = number(0),
+            import = bind(&import_value),
+            bound = bind(&bound_value),
+            env1 = env(1),
+            key2 = number(2),
+        ),
+    );
+    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
+    // module a specifier names (7: referrer key, specifier), through the host.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_compile_builtin",
+        js,
+        Some(T::Anyref),
+        &[],
+        &format!(
+            "{kind}
+             local.get $arguments i32.const 1 call $get_arguments_element
+             local.get $arguments i32.const 2 call $get_arguments_element
+             call $fs_dynamic_compile",
+            kind = number(0)
+        ),
+    );
     Ok(())
 }
 
@@ -558,6 +716,9 @@ pub(crate) struct State {
     /// entry would free nothing and compile the source again: there is one
     /// entry per unit the store keeps, and its key is smaller than the unit.
     linked: std::collections::HashMap<(i32, String, String), wasmtime::Func>,
+    /// Host keys of the modules compiled into this store; a module is
+    /// compiled once, and later imports get its key.
+    modules: std::collections::HashSet<String>,
 }
 
 impl State {
@@ -574,6 +735,7 @@ impl State {
             table_capacity: 0,
             index_count: 0,
             linked: Default::default(),
+            modules: Default::default(),
         }
     }
 }
@@ -710,8 +872,33 @@ fn compile(
         // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
         return Err(Failure::Report(UNSUPPORTED));
     };
+    // Modules: the host resolves and reads imported modules, and compiles
+    // each key once per store; an import of a compiled module gets its key.
+    let (kind, kind_and_flags, parameters, body) = match kind {
+        DynamicKind::Module => {
+            let key = std::fs::canonicalize(&parameters)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or(parameters);
+            caller.data_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
+            (kind, kind_and_flags, key, body)
+        }
+        DynamicKind::ModuleLoad => {
+            let key = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
+            let state = caller.data_mut().dynamic.as_mut().unwrap();
+            if state.modules.contains(&key) {
+                let units = key.encode_utf16().collect();
+                return literal_entry(caller, runtime, Literal::String(units));
+            }
+            let source = std::fs::read_to_string(&key).map_err(|_| Failure::Report(NOT_FOUND))?;
+            state.modules.insert(key.clone());
+            let kind = DynamicKind::Module;
+            (kind, kind as i32 | (kind_and_flags & !0xff), key, source)
+        }
+        _ => (kind, kind_and_flags, parameters, body),
+    };
+    let reusable = kind != DynamicKind::Module;
     let key = (kind_and_flags, parameters.clone(), body.clone());
-    if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key) {
+    if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key).filter(|_| reusable) {
         return Ok(*entry);
     }
     if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
@@ -800,8 +987,22 @@ fn compile(
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
     let state = caller.data_mut().dynamic.as_mut().unwrap();
-    state.linked.insert(key, entry);
+    if reusable {
+        state.linked.insert(key, entry);
+    }
     Ok(entry)
+}
+
+/// The host key of the module `specifier` names from the module keyed
+/// `referrer`: a relative or absolute path, resolved against the referrer's
+/// directory. Bare specifiers have no resolution yet.
+fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
+    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
+        return None;
+    }
+    let base = std::path::Path::new(referrer).parent()?;
+    let path = std::fs::canonicalize(base.join(specifier)).ok()?;
+    path.is_file().then(|| path.to_string_lossy().into_owned())
 }
 
 /// The value of eval code that is one literal expression statement.

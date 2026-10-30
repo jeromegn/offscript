@@ -11,7 +11,7 @@ use boa_parser::{Parser, Source};
 use serde::{Deserialize, Serialize};
 use tarnik_ast::{Global, WasmType as T, WatFunction, WatInstruction as W};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct Request {
     pub source: String,
     #[serde(default)]
@@ -20,6 +20,12 @@ pub struct Request {
     pub strict: bool,
     #[serde(default)]
     pub raw: bool,
+    /// The source is a module (Test262 `flags: [module]`), loaded from
+    /// `path`, whose directory resolves its imports (docs/modules.md).
+    #[serde(default)]
+    pub module: bool,
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -133,6 +139,9 @@ pub fn preflight_batch(requests: &[Request]) -> Result<Vec<Outcome>> {
 /// Parse user input separately before compiling any runtime or harness code.
 /// Expected syntax errors cannot be satisfied by failures in those other units.
 pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact, Outcome>> {
+    if request.module {
+        return compile_module(request);
+    }
     let source = if request.strict && !request.raw {
         format!("\"use strict\";\n{}", request.source)
     } else {
@@ -249,6 +258,60 @@ fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
         })
         .inspect_err(crate::units::report)
         .ok()
+}
+
+/// A module test: the harness runs as a script; the next script loads and
+/// links the test module and its fixtures (the resolution phase), then the
+/// module is evaluated, jobs are drained and a rejected evaluation throws.
+/// Modules exist only in separately compiled units.
+fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifact, Outcome>> {
+    let mut interner = Interner::default();
+    if let Err(error) = Parser::new(Source::from_bytes(request.source.as_str()))
+        .parse_module(&Scope::default(), &mut interner)
+    {
+        let mut result = Outcome::new("parse", "throw");
+        result.error_type = Some("SyntaxError".into());
+        result.diagnostic = Some(error.to_string());
+        return Ok(Err(result));
+    }
+    if let Err(error) = Parser::new(Source::from_bytes(request.harness.as_str()))
+        .parse_script(&Scope::default(), &mut Interner::default())
+    {
+        let mut result = Outcome::new("harness", "throw");
+        result.error_type = Some("SyntaxError".into());
+        result.diagnostic = Some(error.to_string());
+        return Ok(Err(result));
+    }
+    if !units_enabled() {
+        let mut result = Outcome::new("compile", "error");
+        result.diagnostic = Some("modules are not supported without units".into());
+        return Ok(Err(result));
+    }
+    let link = format!(
+        "__fsModuleLinkEntry({}, {});",
+        serde_json::to_string(&request.path)?,
+        serde_json::to_string(&request.source)?
+    );
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let runtime = crate::units::runtime(crate::units::Variant::Test262, compile_options())?;
+                let scripts = [
+                    request.harness.as_str(),
+                    link.as_str(),
+                    "__fsModuleEvaluateEntry();",
+                    "__fsDrain();",
+                    "__fsModuleCheck();",
+                ];
+                let artifact = runtime.compile(&scripts, |translator, index| {
+                    mark_phase(translator, [1, 3, 2, 2, 2][index], index == 1)
+                })?;
+                Ok(Ok(artifact))
+            })?
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
+    })
 }
 
 /// Record the phase at a script's start; after the harness, capture the
@@ -941,6 +1004,7 @@ fn execute_module(
     let phase = match integer("ferroscript.test.fs_test_phase")? {
         0 => "initialization",
         1 => "harness",
+        3 => "resolution",
         _ => "runtime",
     };
     let kind = integer("ferroscript.test.fs_test_exception")?;

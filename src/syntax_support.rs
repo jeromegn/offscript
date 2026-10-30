@@ -18,7 +18,15 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
 
 /// `direct_eval`: the separately compiled runtime lowers direct `eval(...)`
 /// calls; whole modules reject them.
-pub(crate) fn check_with(script: &Script, interner: &Interner, direct_eval: bool) -> anyhow::Result<()> {
+pub(crate) fn check_module(module: &boa_ast::Module, interner: &Interner) -> anyhow::Result<()> {
+    check_with(module, interner, true)
+}
+
+pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
+    script: &N,
+    interner: &Interner,
+    direct_eval: bool,
+) -> anyhow::Result<()> {
     struct Check<'i> {
         direct_eval: bool,
         interner: &'i Interner,

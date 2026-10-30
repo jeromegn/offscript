@@ -11,6 +11,7 @@ fn batch_rejects_empty_or_oversized_requests() {
             harness: String::new(),
             strict: false,
             raw: false,
+            ..Default::default()
         })
         .collect();
     assert!(super::compile_batch(&[]).is_err());
@@ -41,6 +42,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
         harness: harness.into(),
         strict: false,
         raw: false,
+        ..Default::default()
     })
     .collect();
     for raw in [false, true] {
@@ -49,6 +51,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
             harness: String::new(),
             strict: true,
             raw,
+            ..Default::default()
         });
     }
     let outcomes = super::preflight_batch(&requests).unwrap();
@@ -239,6 +242,7 @@ fn structured_batch_matches_individual_outcomes() {
         harness: harness.into(),
         strict: false,
         raw: false,
+        ..Default::default()
     })
     .collect();
     requests[5].strict = true;
@@ -275,7 +279,8 @@ fn structured_batch_matches_individual_outcomes() {
             source: "let = ;".into(),
             harness: "".into(),
             strict: false,
-            raw: false
+            raw: false,
+            ..Default::default()
         }])
         .is_err()
     );
@@ -287,6 +292,7 @@ fn structured_batch_matches_individual_outcomes() {
         harness: String::new(),
         strict: false,
         raw: false,
+        ..Default::default()
     };
     let artifact = super::compile_batch(&[large]).unwrap();
     assert!(

@@ -313,12 +313,12 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
     if 'metadata_error' in entry:
         return 'metadata: ' + entry['metadata_error']
     flags = set(entry['flags'])
-    if 'module' in flags:
+    if 'module' in flags and not (structured and engine == 'ferro'):
         return 'module realm/loader adapter not implemented (not a claim that all modules are unsupported)'
     if flags & {'CanBlockIsFalse', 'CanBlockIsTrue'}:
         return 'agent CanBlock capability not implemented'
     negative = entry.get('negative') or {}
-    if negative.get('phase') == 'resolution' or (negative.get('phase') == 'runtime' and not structured):
+    if (negative.get('phase') == 'resolution' and 'module' not in flags) or (negative.get('phase') == 'runtime' and not structured):
         return 'uncaught exception constructor/phase observation not implemented'
     if 'raw' in flags and negative and not structured:
         return 'raw negative test requires structured phase observation without source injection'
@@ -519,7 +519,7 @@ def structured_outcome(step):
         result = json.loads(step['stdout'])
         if (not isinstance(result, dict) or result.get('protocol') != 1 or
                 result.get('status') not in {'pass', 'throw', 'error', 'trap'} or
-                result.get('phase') not in {'parse', 'compile', 'initialization', 'harness', 'runtime'} or
+                result.get('phase') not in {'parse', 'compile', 'initialization', 'harness', 'runtime', 'resolution'} or
                 not isinstance(result.get('stdout'), str) or
                 result.get('error_type') is not None and not isinstance(result['error_type'], str)):
             return None
@@ -537,7 +537,7 @@ def classify_structured(step, entry):
         return 'adapter-protocol-failure'
     negative = entry.get('negative')
     phase, status = value['phase'], value['status']
-    allowed = {'parse', 'compile', 'harness'} if step['phase'] == 'compile' else {'compile', 'initialization', 'harness', 'runtime'}
+    allowed = {'parse', 'compile', 'harness'} if step['phase'] == 'compile' else {'compile', 'initialization', 'harness', 'runtime', 'resolution'}
     if phase not in allowed:
         return 'adapter-protocol-failure'
     if step['phase'] != 'compile' and phase == 'compile' and status != 'error':
@@ -558,7 +558,7 @@ def classify_structured(step, entry):
         if phase != 'compile':
             return 'adapter-protocol-failure'
         return 'fail-expected-parse-error' if negative and negative['phase'] == 'parse' else None
-    if phase != 'runtime':
+    if phase not in {'runtime', 'resolution'}:
         return 'adapter-protocol-failure'
     if negative:
         return 'fail-expected-' + negative['phase'] + '-error'
@@ -608,6 +608,9 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
             wasm = directory / 'test.wasm'
             if structured:
                 request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
+                if mode == 'module':
+                    # The executor loads the module's imports relative to it.
+                    request.update(module=True, path=str((suite / 'test' / entry['path']).resolve()))
                 source_path = directory / 'request.json'
                 source_path.write_text(json.dumps(request))
                 result['request_sha256'] = file_hash(source_path)
@@ -651,7 +654,7 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
             harness = harness_source(suite, entry)
         except ValueError:
             harness = None
-        if ('metadata_error' in entry or harness is None or
+        if ('metadata_error' in entry or harness is None or mode == 'module' or
                 adapter_blocker(entry, source, harness, engine, True)):
             rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
             continue
