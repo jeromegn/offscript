@@ -16549,7 +16549,43 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // A var or function binding of the global scope whose slot and
+        // global-object property are both found through the slot caches: small
+        // enough for the engine to inline at reads in top-level functions. Any
+        // other case, including lexical bindings, accessors and cache misses,
+        // takes the complete lookup.
         fn get_variable(scope: Scope, name: i32) -> anyref {
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                if scope == (global_scope as Scope) {
+                    let slot: i32 = memory::<i32>[fs_variable_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                    if slot < scope.size {
+                        let entries: EntriesArray = scope.entries;
+                        let metadata: anyref = entries[slot * 2];
+                        if ref_test!(metadata, BindingMetadata) {
+                            let binding: BindingMetadata = metadata as BindingMetadata;
+                            let possible: i64 = fs_global_lexical_filter & ((1 as i64) << (((name ^ (name >> 9)) & 63) as i64));
+                            if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 && possible == (0 as i64) {
+                                let map: PropertyMap = (global_this as GlobalThis).properties;
+                                if ref_test!(map.shape, null) {
+                                    let index: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                                    if index < map.size {
+                                        let properties: PropertyEntriesArray = map.entries;
+                                        let property: Property = properties[index] as Property;
+                                        if property.key == name {
+                                            let value: anyref = property.value;
+                                            if !ref_test!(value, AccessorMethod) { return value; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return get_variable_slow(scope, name);
+        }
+
+        fn get_variable_slow(scope: Scope, name: i32) -> anyref {
             let mut current_scope: Nullable<Scope> = scope;
             let slot: i32;
 
