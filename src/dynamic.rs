@@ -98,6 +98,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         "$fs_direct_eval_scope",
         "$fs_direct_eval_var_scope",
         "$fs_direct_eval_this",
+        "$fs_direct_eval_new_target",
     ] {
         global(module, name, T::Anyref, true, W::ref_null_any());
     }
@@ -333,7 +334,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          call $fs_dynamic_compile",
     );
     // eval(...) where `eval` resolved to %eval%: PerformEval with the
-    // caller's environments; otherwise an ordinary call.
+    // caller's environments; otherwise an ordinary call. Code running with a
+    // home object may use super properties (flag bit 6). Raw bodies are
+    // joined into lines, so they must not contain `;;` comments.
     crate::ecmascript::raw(
         module,
         "fs_direct_eval",
@@ -343,6 +346,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ("$scope", T::r#ref("$Scope")),
             ("$var_scope", T::r#ref("$Scope")),
             ("$this", T::Anyref),
+            ("$new_target", T::Anyref),
             ("$flags", T::I32),
         ],
         Some(T::Anyref),
@@ -357,6 +361,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $scope global.set $fs_direct_eval_scope
              local.get $var_scope global.set $fs_direct_eval_var_scope
              local.get $this global.set $fs_direct_eval_this
+             local.get $new_target global.set $fs_direct_eval_new_target
+             global.get $current_home_object ref.is_null i32.eqz i32.const 6 i32.shl
+             local.get $flags i32.or local.set $flags
              i32.const 5 local.get $flags i32.const 8 i32.shl i32.or
              i32.const -1 i32.const 0 call $new_static_string local.get $x
              call $fs_dynamic_compile return
@@ -685,6 +692,11 @@ fn compile(
             strict_caller: flags & 1 != 0,
             in_function: flags & 2 != 0,
             in_parameters: flags & 4 != 0,
+            in_derived_constructor: flags & 8 != 0,
+            in_field_initializer: flags & 16 != 0,
+            has_new_target: flags & 32 != 0,
+            in_method: flags & 64 != 0,
+            in_class: flags & 128 != 0,
             parameters: parameters.clone(),
             body: body.clone(),
             names: names.clone(),
@@ -693,7 +705,10 @@ fn compile(
         };
         let unit = match compiler(variant, options, request)? {
             Ok(unit) => unit,
-            Err(DynamicError::Syntax(_)) => return Err(Failure::Report(SYNTAX_ERROR)),
+            Err(DynamicError::Syntax(message)) => {
+                crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
+                return Err(Failure::Report(SYNTAX_ERROR));
+            }
             Err(DynamicError::Unsupported(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source: {message}"));
                 return Err(Failure::Report(UNSUPPORTED));

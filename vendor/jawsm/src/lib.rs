@@ -1168,6 +1168,7 @@ pub struct EvalEnvironment {
     pub scope: String,
     pub var_scope: String,
     pub this: String,
+    pub new_target: String,
     /// Whether the variable environment is the global one.
     pub global: bool,
 }
@@ -1310,6 +1311,9 @@ pub struct WasmTranslator {
     /// arrow (and so has its own `arguments`). Direct eval there declares
     /// into the parameter environment.
     parameter_context: Option<bool>,
+    /// Lowering a class field initializer (or an arrow within one), where
+    /// eval code may not refer to `arguments`.
+    in_field_initializer: bool,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1404,6 +1408,7 @@ impl WasmTranslator {
             direct_eval: false,
             eval_environment: None,
             parameter_context: None,
+            in_field_initializer: false,
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -1514,6 +1519,15 @@ impl WasmTranslator {
         let mut var_names: Vec<_> = boa_ast::operations::var_declared_names(script).into_iter().collect();
         var_names.sort_by_key(|name| name.to_interned_string(&self.interner));
         let environment = self.eval_environment.clone();
+        if let Some(environment) = &environment {
+            // Lowered super accesses and new.target read these locals.
+            self.current_function().add_local_exact("$this", WasmType::Anyref);
+            self.current_function().add_local_exact("$new_target", WasmType::Anyref);
+            self.current_function().add_instructions(vec![
+                W::global_get(&environment.this), W::local_set("$this"),
+                W::global_get(&environment.new_target), W::local_set("$new_target"),
+            ]);
+        }
         if self.eval_code {
             let caller_scope = |name: &str| vec![W::global_get(name), W::ref_cast(WasmType::r#ref("$Scope"))];
             if self.strict {
@@ -1914,7 +1928,23 @@ impl WasmTranslator {
         let in_function = self.current_function().name != "init"
             || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
         let in_parameters = self.parameter_context == Some(true);
-        let flags = i32::from(self.strict) | (i32::from(in_function) << 1) | (i32::from(in_parameters) << 2);
+        let derived_constructor = self.derived_constructor_frames.last() == Some(&true)
+            || self.derived_lexical_context_frames.last() == Some(&true);
+        // new.target is available where the function has its own; at top
+        // level of direct eval code, the eval's caller's is passed on.
+        let new_target = if self.current_function().locals.contains_key("$new_target") {
+            Some(vec![W::local_get("$new_target")])
+        } else {
+            None
+        };
+        let in_class = self.private_name_environments.iter().any(|names| !names.is_empty());
+        let flags = i32::from(self.strict)
+            | (i32::from(in_function) << 1)
+            | (i32::from(in_parameters) << 2)
+            | (i32::from(derived_constructor) << 3)
+            | (i32::from(self.in_field_initializer) << 4)
+            | (i32::from(new_target.is_some()) << 5)
+            | (i32::from(in_class) << 7);
         instructions.extend([
             W::local_get(&callee),
             W::local_get(&arguments),
@@ -1923,15 +1953,18 @@ impl WasmTranslator {
         ]);
         instructions.extend(var_scope);
         instructions.extend(this);
+        instructions.extend(new_target.unwrap_or_else(|| vec![W::ref_null_any()]));
         instructions.extend([W::i32_const(flags), W::call("$fs_direct_eval")]);
         instructions
     }
 
     fn arrow_contains_lexical_context<N: VisitWith>(node: &N) -> bool {
+        // Direct eval code may refer to any of them.
         [
             boa_ast::operations::ContainsSymbol::This,
             boa_ast::operations::ContainsSymbol::Super,
             boa_ast::operations::ContainsSymbol::NewTarget,
+            boa_ast::operations::ContainsSymbol::DirectEval,
         ]
         .iter()
         .any(|symbol| boa_ast::operations::contains(node, *symbol))
@@ -2963,6 +2996,8 @@ impl WasmTranslator {
         let strict = i32::from(self.strict);
         let enclosing_tail_barrier_depth = self.tail_call_barrier_depth;
         self.tail_call_barrier_depth = 0;
+        let enclosing_field_initializer = self.in_field_initializer;
+        self.in_field_initializer &= !own_arguments;
         let resource_depth = self.resource_stack_locals.len();
         let function_name =
             self.gen_function_name(name.clone().map(|i| i.to_interned_string(&self.interner)));
@@ -3377,6 +3412,7 @@ impl WasmTranslator {
         self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
         self.annex_b_lexical_scopes = outer_annex_b_lexical_scopes;
         self.strict = enclosing_strict;
+        self.in_field_initializer = enclosing_field_initializer;
 
         vec![
             W::local_get("$scope"),
@@ -4646,13 +4682,16 @@ impl WasmTranslator {
     fn translate_aync_arrow_function(&mut self, f: &AsyncArrowFunction) -> InstructionsList {
         let captures_lexical_context = Self::arrow_contains_lexical_context(f.parameters())
             || Self::arrow_contains_lexical_context(f.body());
-        let captures_new_target = boa_ast::operations::contains(
-            f.parameters(),
+        // Direct eval code in the arrow may read new.target too.
+        let captures_new_target = [
             boa_ast::operations::ContainsSymbol::NewTarget,
-        ) || boa_ast::operations::contains(
-            f.body(),
-            boa_ast::operations::ContainsSymbol::NewTarget,
-        );
+            boa_ast::operations::ContainsSymbol::DirectEval,
+        ]
+        .iter()
+        .any(|symbol| {
+            boa_ast::operations::contains(f.parameters(), *symbol)
+                || boa_ast::operations::contains(f.body(), *symbol)
+        });
         let in_derived_constructor = self
             .derived_constructor_frames
             .last()
@@ -5504,7 +5543,10 @@ impl WasmTranslator {
                 }
                 ClassElement::FieldDefinition(class_field_definition) => {
                     let assign = if let Some(expr) = class_field_definition.field() {
-                        self.translate_expression_in_function(&constructor_function_name, expr)
+                        let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
+                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        self.in_field_initializer = enclosing;
+                        assign
                     } else {
                         vec![W::ref_null_any()]
                     };
@@ -6957,13 +6999,16 @@ impl WasmTranslator {
     fn translate_arrow_function(&mut self, function: &ArrowFunction) -> InstructionsList {
         let captures_lexical_context = Self::arrow_contains_lexical_context(function.parameters())
             || Self::arrow_contains_lexical_context(function.body());
-        let captures_new_target = boa_ast::operations::contains(
-            function.parameters(),
+        // Direct eval code in the arrow may read new.target too.
+        let captures_new_target = [
             boa_ast::operations::ContainsSymbol::NewTarget,
-        ) || boa_ast::operations::contains(
-            function.body(),
-            boa_ast::operations::ContainsSymbol::NewTarget,
-        );
+            boa_ast::operations::ContainsSymbol::DirectEval,
+        ]
+        .iter()
+        .any(|symbol| {
+            boa_ast::operations::contains(function.parameters(), *symbol)
+                || boa_ast::operations::contains(function.body(), *symbol)
+        });
         let in_derived_constructor = self
             .derived_constructor_frames
             .last()
@@ -7516,7 +7561,9 @@ impl WasmTranslator {
         let previous_frame = self.static_initialization_frame;
         self.in_static_initialization = true;
         self.static_initialization_frame = self.function_stack.len();
+        let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
         let result = self.translate_expression(expression, true);
+        self.in_field_initializer = enclosing;
         self.in_static_initialization = previous;
         self.static_initialization_frame = previous_frame;
         result

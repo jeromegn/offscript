@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -335,6 +335,7 @@ impl Runtime {
             },
         )?;
         let mut manifest = manifest.context("runtime manifest")?;
+        dump("runtime", &artifact.wat);
         manifest.id = format!("{:016x}", fnv(&artifact.wasm));
         manifest.names = state
             .names
@@ -776,6 +777,7 @@ fn finish_unit(
         Entry::Program { data: &bytes, variant: runtime.variant },
     )?;
     let wat = crate::exceptions::modernize(&wat)?;
+    dump("unit", &wat);
     let wasm = wat::parse_str(&wat)?;
     Ok(crate::Artifact {
         legacy_wat: String::new(),
@@ -1066,6 +1068,14 @@ pub struct DynamicRequest {
     pub in_function: bool,
     /// The call is in a non-arrow function's parameter list.
     pub in_parameters: bool,
+    /// The caller's function context: a derived constructor (super calls),
+    /// a class field initializer (no `arguments`), its own new.target, a
+    /// home object (super properties), an enclosing class (private names).
+    pub in_derived_constructor: bool,
+    pub in_field_initializer: bool,
+    pub has_new_target: bool,
+    pub in_method: bool,
+    pub in_class: bool,
     pub parameters: String,
     pub body: String,
     /// Names the program has already made canonical: its units' and earlier
@@ -1147,8 +1157,21 @@ impl Runtime {
             let script = parser
                 .parse_eval(true, &mut interner)
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            // PerformEval's early errors for the caller's context.
             if contains(&script, ContainsSymbol::NewTarget) && !request.in_function {
                 return Err(DynamicError::Syntax("new.target outside a function".into()));
+            }
+            if contains(&script, ContainsSymbol::SuperProperty) && !request.in_method {
+                return Err(DynamicError::Syntax("super property outside a method".into()));
+            }
+            if contains(&script, ContainsSymbol::SuperCall) && !request.in_derived_constructor {
+                return Err(DynamicError::Syntax("super call outside a derived constructor".into()));
+            }
+            if request.in_field_initializer && boa_ast::operations::contains_arguments(&script) {
+                return Err(DynamicError::Syntax("arguments in a class field initializer".into()));
+            }
+            if !all_private_identifiers_valid(&script, Vec::new()) && !request.in_class {
+                return Err(DynamicError::Syntax("undeclared private name".into()));
             }
             // A sloppy direct eval in parameter expressions may not declare
             // `arguments`, which the function's own arguments object owns.
@@ -1162,11 +1185,11 @@ impl Runtime {
             }
             // These need the caller's function or class context, which a
             // unit does not receive yet.
-            if contains(&script, ContainsSymbol::NewTarget)
-                || contains(&script, ContainsSymbol::Super)
+            if (contains(&script, ContainsSymbol::NewTarget) && !request.has_new_target)
+                || contains(&script, ContainsSymbol::SuperCall)
                 || !all_private_identifiers_valid(&script, Vec::new())
             {
-                return Err(DynamicError::Unsupported("eval code needs its caller's function context".into()));
+                return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
             return compile_dynamic_unit(self, request, &script, interner).map_err(unsupported);
@@ -1191,7 +1214,8 @@ impl Runtime {
 
 const COMPLETION: &str = "$fs_completion";
 /// A direct eval unit's copies of its caller's context.
-const EVAL_ENVIRONMENT: [&str; 3] = ["$fs_eval_scope", "$fs_eval_var_scope", "$fs_eval_this"];
+const EVAL_ENVIRONMENT: [&str; 4] =
+    ["$fs_eval_scope", "$fs_eval_var_scope", "$fs_eval_this", "$fs_eval_new_target"];
 
 fn compile_dynamic_unit(
     runtime: &Runtime,
@@ -1236,6 +1260,7 @@ fn compile_dynamic_unit(
             scope: EVAL_ENVIRONMENT[0].into(),
             var_scope: EVAL_ENVIRONMENT[1].into(),
             this: EVAL_ENVIRONMENT[2].into(),
+            new_target: EVAL_ENVIRONMENT[3].into(),
             global: !request.in_function,
         });
     }
@@ -1294,7 +1319,8 @@ fn compile_dynamic_unit(
     let context = if direct {
         "global.get $fs_direct_eval_scope global.set $fs_eval_scope
          global.get $fs_direct_eval_var_scope global.set $fs_eval_var_scope
-         global.get $fs_direct_eval_this global.set $fs_eval_this"
+         global.get $fs_direct_eval_this global.set $fs_eval_this
+         global.get $fs_direct_eval_new_target global.set $fs_eval_new_target"
     } else {
         ""
     };
@@ -1329,8 +1355,18 @@ fn compile_dynamic_unit(
     module.add_function(entry);
     let wat = print_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
     let wat = crate::exceptions::modernize(&wat)?;
+    dump("unit", &wat);
     let wasm = wat::parse_str(&wat)?;
     Ok(DynamicUnit { wasm, data, names })
+}
+
+/// Write a runtime's or unit's WAT to `$FERROSCRIPT_UNITS_DUMP`, for debugging.
+fn dump(kind: &str, wat: &str) {
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_DUMP") {
+        let path = std::path::Path::new(&directory)
+            .join(format!("{kind}-{:016x}.wat", fnv(wat.as_bytes())));
+        let _ = std::fs::write(path, wat);
+    }
 }
 
 /// Report why a program was compiled whole when `FERROSCRIPT_UNITS_DEBUG` is set.
@@ -1640,6 +1676,16 @@ mod tests {
                var caught = ""; try { h(); } catch (e) { caught = e.constructor.name; }
                var top = 5;
                print(f(3) + " " + g() + " " + caught + " " + eval("top + 1") + " " + typeof added);"#,
+            // The caller's function context: new.target (also through an
+            // arrow), super properties, and the early errors without them.
+            r#"function F() { return (() => eval("new.target"))(); }
+               var base = { m() { return "base"; } };
+               var derived = { __proto__: base, m() { return eval("super.m()") + "!"; } };
+               function plain() { return eval("super.m"); }
+               var caught = ""; try { plain(); } catch (e) { caught = e.constructor.name; }
+               class C { x = () => eval("arguments"); }
+               try { new C().x(); } catch (e) { caught += " " + e.constructor.name; }
+               print((new F() === F) + " " + derived.m() + " " + caught);"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1652,6 +1698,7 @@ mod tests {
                 "42 anonymous nestedundefined SyntaxError 3\n",
                 "6 true undefined Object 3 1undefined\n",
                 "11 SyntaxError SyntaxError 6 undefined\n",
+                "true base! SyntaxError SyntaxError\n",
                 "EvalError\n",
             ]
         );
