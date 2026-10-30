@@ -40,7 +40,13 @@ ExecuteAsyncModule, GatherAvailableAncestors, AsyncModuleExecutionFulfilled
 and Rejected, ResolveExport, GetModuleNamespace and the dynamic-import
 continuation. Writing them once in the runtime makes every host run the same
 code; hosts only implement the loader below. Whole modules that use no module
-syntax do not contain the prelude.
+syntax do not contain the prelude. The prelude runs inside one function, so
+none of its names are properties of globalThis (`tests/js/prelude_globals.js`
+checks this for R, which `run` links every script against). Its entry points
+(`module_register`, `module_import`, `module_link_entry`, ...) and the natives
+it compiles and binds through (`module_compile`, `module_native`) are
+properties of the private `__es` object, which adds no global name; the
+`Function` constructors' helper (`src/dynamic.js`) lives there too.
 
 A module record is a prelude object holding the static fields the compiler
 computed (requested modules with attributes, import entries, local, indirect
@@ -58,7 +64,7 @@ A module is parsed with `parse_module` (strict, `await` reserved at top
 level, early errors for duplicate exports and unresolvable local exports).
 Its import and export entries come from the parser (`import_entries`,
 `export_entries`, `requests`). The unit's top-level code does not run the
-body; it calls the runtime's `__fsModuleRegister` with the static record
+body; it calls the runtime's `__es.module_register` with the static record
 fields (constant data) and a *wrapper*: the module body as the body of a
 generator function, or of an async generator function when it contains
 top-level await. That reuses the function machinery for the module
@@ -209,7 +215,7 @@ and TypeScript keep today's path, byte for byte.
 input with `--module`, is a module; `run` compiles a program unit that is only
 
 ```
-__fsModuleLinkEntry(path, source); __fsModuleEvaluateEntry(); __fsDrain(); __fsModuleCheck();
+__es.module_link_entry(path, source); __es.module_evaluate_entry(); __fsDrain(); __es.module_check();
 ```
 
 against the cached script runtime, as the Test262 executor does, and the
@@ -242,8 +248,8 @@ be known at compile time:
    drain. Registration only creates environments and hoisted functions, so
    registering all modules first is unobservable.
 3. Replace the host loader with a table built at compile time: (referrer
-   key, specifier, type) to module key. The prelude's `__fsModuleCompile`
-   becomes a lookup in it, so `import()` of a bundled module behaves as in
+   key, specifier, type) to module key. The bundle installs a lookup in it
+   as the prelude's compiler (`__es.module_set_compile`), so `import()` of a bundled module behaves as in
    `run`, and any other specifier rejects with a TypeError ("module not
    bundled").
 4. Keys are paths relative to the entry's directory, so the loader does
@@ -280,16 +286,26 @@ its sources.
 front-end restrictions), but the CLI now has it emit ES modules (`module:
 esnext`) instead of CommonJS (`modules::bundle_native`), and compiles the
 emitted modules on the native records: one whole module through
-`module_bundle::compile_graph`, or a linked unit with `--link runtime`. Keys
-are the emitter's virtual module names; the table holds exactly the emitted
-import and re-export edges, so type-only imports stay erased. The CommonJS
-`bundle_file` remains for the HTTP runtime and as the reference the
-emission is tested against: a library test runs the module tests' graphs
-both ways and requires the same acceptance, rejections and output. Scripts
-without imports keep the script path, byte for byte. Lifting the bundler's
-restrictions (cycles, namespace imports, top-level await, `import()`,
-`import.meta`) is now a front-end change only, left for a separate step
-since the existing `modules` tests assert them.
+`module_bundle::compile_graph`, or a linked unit with `--link runtime` (the
+default of `run`). Keys are paths relative to the entry's directory, which
+also give `import.meta.url` (the checker sees `interface ImportMeta { url:
+string }`); the table holds exactly the emitted import, re-export and
+string-literal `import()` edges, so type-only imports stay erased. Other
+`import()` specifiers resolve lexically at run time among the graph's
+modules. The ES-module emission accepts what the module records support:
+runtime cycles (the graph is every module the entry reaches; the records
+order evaluation), namespace imports and re-exports, top-level await,
+`import()` and `import.meta`; the front end still rejects import attributes,
+`import()` type queries, namespace declarations and the CommonJS forms. The
+CommonJS `bundle_file` remains for the HTTP runtime, with its restrictions,
+and as the reference the emission is tested against: a library test runs
+graphs both ways and requires the same acceptance, rejections and output,
+except for the forms only the records support, which the CommonJS bundle
+must reject and the records must run. `tests/modules.rs` runs every graph on
+the records and, where the CommonJS bundle accepts it, compares the two.
+Scripts without imports or exports keep the script path, byte for byte, and
+cannot call `import()` (that would change their global declarations,
+sloppy mode and `this`).
 
 **Tests.** `js_regressions` runs single scripts; module graphs would live in
 `tests/js/<name>/main.mjs` with `<name>/main.stdout`, run through `run` in
@@ -325,10 +341,10 @@ that uses `import.meta` declares `*import.meta*`, which the runtime
 initializes with a null-prototype object when it registers the module (the
 object is unobservable before first use, so creating it then is
 equivalent); HostGetImportMetaProperties adds nothing in Test262, and `url`
-in the browser and the CLI. `import(x)` becomes `__fsModuleImport(referrer,
+in the browser and the CLI. `import(x)` becomes `__es.module_import(referrer,
 x)`, where `referrer` reads `*referrer*`, the module's key, in module code,
 and is undefined in scripts, which resolve against the key the host set with
-`__fsModuleSetReferrer`. The prelude applies ToString to `x`, loads, links
+`__es.module_set_referrer`. The prelude applies ToString to `x`, loads, links
 and evaluates the graph, and resolves the promise with the namespace
 (adopting a `then` export, as the specification's resolve function does);
 any failure rejects it.
@@ -342,7 +358,7 @@ object, `options.with` undefined or an object whose enumerable own values
 are strings, and `type` is the only supported key (any other is a
 SyntaxError). `type: "json"` loads a JSON module and `type: "text"` a text
 module: the host checks the file is JSON, then compiles the synthesized
-module `export default __fsModuleParse("…")` (the prelude's captured
+module `export default __es.module_parse("…")` (the prelude's captured
 `JSON.parse`, so `__proto__` is an own property as JSON requires), or
 `export default "…"` for text. They are keyed apart from a JavaScript module
 at the same path (`json:` and `text:` prefixes). The parser does not accept

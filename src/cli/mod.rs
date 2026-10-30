@@ -25,16 +25,23 @@ Usage:
 INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
 TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
 and emits JavaScript for the generic Wasm backend; it never falls back silently.
-JavaScript uses the generic backend. JavaScript and --mode js TypeScript support
-static relative imports of local .ts/.js files. Native mode remains single-file.
+JavaScript uses the generic backend. JavaScript and --mode js TypeScript scripts
+can import local .ts/.js files by relative path, running on native ES module
+records: cycles, namespace imports and re-exports, top-level await, import()
+and import.meta work. HTTP programs bundle static, acyclic named imports only.
+Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
 (JavaScript scripts only); run links it, but other Ferroscript builds cannot.
-Run accepts source directly or a previously compiled Ferroscript core Wasm file;
-run --link runtime compiles a script as such a unit instead of a whole module.
-A .mjs input, or any JavaScript input with --module, is an ES module: run loads
-its graph (relative paths and file: URLs) with native module records as linked
-units; compile does not bundle module graphs yet.
+Run accepts source directly or a previously compiled Ferroscript core Wasm file.
+Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
+executable's cached runtime by default; --link whole compiles them as one module
+(native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
+The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
+~/.cache/ferroscript; an unusable cache only costs time.
+A .mjs input, or any JavaScript input with --module, is an ES module loaded
+without the TypeScript front end: run loads its graph (relative paths and file:
+URLs, JSON modules) from the file system as linked units; compile bundles it.
 In --mode js, TypeScript types also guide code generation as run-time-checked
 hints; --no-type-hints compiles the emitted JavaScript without them.
 A script's microtasks run in one checkpoint after its last statement, so run
@@ -96,8 +103,11 @@ struct Options {
     /// The input is an ES module (`.mjs` or `--module`): a module graph with
     /// the native module records (docs/modules.md).
     module: bool,
-    /// --link was given; `run` of a module links unless it says whole.
+    /// --link was given; otherwise `run` links JavaScript-mode scripts and
+    /// modules against the cached runtime, and `compile` emits whole modules.
     link_explicit: bool,
+    /// The command is `run`.
+    run: bool,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
@@ -132,6 +142,7 @@ impl Options {
             link_runtime: false,
             module: false,
             link_explicit: false,
+            run: command == "run",
             regexp_engine: None,
             normalizer: None,
             embed_source: false,
@@ -325,18 +336,27 @@ impl Options {
                 || (mode == Mode::Js && self.runtime == Runtime::Script && !self.link_runtime),
             "--regexp-engine and --normalizer apply to JavaScript-mode scripts linked whole"
         );
+        // run links JavaScript-mode scripts and modules against the cached
+        // runtime unless --link says otherwise (or a whole-module option is
+        // given); native TypeScript and HTTP programs always run whole.
+        let link = self.link_runtime
+            || (self.run
+                && !self.link_explicit
+                && mode == Mode::Js
+                && self.runtime == Runtime::Script
+                && self.regexp_engine.is_none()
+                && self.normalizer.is_none());
         if self.is_module() {
             ensure!(
                 language == Language::Js && mode == Mode::Js && self.runtime == Runtime::Script,
                 "modules are JavaScript scripts for the script runtime"
             );
-            // run links units that load the graph from the file system,
-            // unless --link whole; compile bundles the graph into one module.
-            let run = output.is_none();
-            if run && !(self.link_explicit && !self.link_runtime) {
+            // run links units that load the graph from the file system;
+            // compile embeds it in a linked unit or bundles it whole.
+            if link && self.run {
                 return ferroscript::units::compile_module_entry(path);
             }
-            if self.link_runtime {
+            if link {
                 return ferroscript::module_bundle::compile_linked(path);
             }
             return ferroscript::module_bundle::compile(
@@ -370,7 +390,7 @@ impl Options {
                         output.display()
                     );
                 }
-                if self.link_runtime {
+                if link {
                     return ferroscript::module_bundle::compile_graph_linked(graph);
                 }
                 return ferroscript::module_bundle::compile_graph(
@@ -416,7 +436,7 @@ impl Options {
                 bail!("HTTP requires building ferroscript with --features http");
             }
         }
-        if self.link_runtime {
+        if link {
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
         ferroscript::compile_javascript_with_hints(

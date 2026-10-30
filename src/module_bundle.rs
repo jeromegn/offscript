@@ -36,7 +36,7 @@ fn typed_key(key: &str, kind: u8) -> String {
 }
 
 /// `path` relative to `base`, with `/` separators.
-fn relative(base: &Path, path: &Path) -> String {
+pub(crate) fn relative(base: &Path, path: &Path) -> String {
     let base: Vec<_> = base.components().collect();
     let path: Vec<_> = path.components().collect();
     let common = base.iter().zip(&path).take_while(|(a, b)| a == b).count();
@@ -114,7 +114,7 @@ fn synthesized(kind: u8, text: String, path: &Path) -> Result<String> {
         1 => {
             serde_json::from_str::<serde_json::Value>(&text)
                 .with_context(|| format!("{}: not JSON", path.display()))?;
-            format!("export default __fsModuleParse({});", serde_json::Value::String(text))
+            format!("export default __es.module_parse({});", serde_json::Value::String(text))
         }
         2 => format!("export default {};", serde_json::Value::String(text)),
         _ => text,
@@ -207,9 +207,11 @@ fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, Str
 /// relative specifiers against the referrer's key for computed `import()`.
 fn loader(table: &BTreeMap<String, String>, base: &str) -> Result<String> {
     Ok(format!(
-        r#"var __fsBundleTable = {table};
+        r#"(function () {{
+var __fsBundleTable = {table};
+var __fsModuleMap = __es.module_map;
 {resolve}
-function __fsModuleCompile(kind, referrer, specifier) {{
+__es.module_set_compile(function (kind, referrer, specifier) {{
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsModuleMap[referrer];
   var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
@@ -220,8 +222,9 @@ function __fsModuleCompile(kind, referrer, specifier) {{
   }}
   if (key === undefined || !(key in __fsModuleMap)) throw new TypeError('The module ' + specifier + ' is not in this bundle');
   return key;
-}}
-__fsModuleSetFileUrls({base});"#,
+}});
+__es.module_set_file_urls({base});
+}})();"#,
         table = serde_json::to_string(table)?,
         resolve = RESOLVE,
         base = serde_json::to_string(base)?,
@@ -257,9 +260,11 @@ pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
 fn linked(modules: Vec<Module>, table: BTreeMap<String, String>, base: &str) -> Result<crate::Artifact> {
     let sources: BTreeMap<&str, &str> = modules.iter().map(|m| (m.key.as_str(), m.source.as_str())).collect();
     let loader = format!(
-        r#"var __fsBundleTable = {table};
+        r#"(function () {{
+var __fsBundleTable = {table};
 var __fsBundleSources = {sources};
-var __fsBundleCompile = __fsModuleCompile;
+var __fsModuleMap = __es.module_map;
+var __fsBundleCompile;
 {resolve}
 function __fsBundleLoad(key, specifier) {{
   if (key in __fsModuleMap) return key;
@@ -267,7 +272,7 @@ function __fsBundleLoad(key, specifier) {{
   if (source === undefined) throw new TypeError('The module ' + specifier + ' is not in this bundle');
   return __fsBundleCompile(6, key, source);
 }}
-__fsModuleCompile = function (kind, referrer, specifier) {{
+__fsBundleCompile = __es.module_set_compile(function (kind, referrer, specifier) {{
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsBundleLoad(referrer, referrer);
   var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
@@ -278,20 +283,21 @@ __fsModuleCompile = function (kind, referrer, specifier) {{
   }}
   if (key === undefined) throw new TypeError('The module ' + specifier + ' is not in this bundle');
   return __fsBundleLoad(key, specifier);
-}};
-__fsModuleSetFileUrls({base});"#,
+}});
+__es.module_set_file_urls({base});
+}})();"#,
         table = serde_json::to_string(&table)?,
         sources = serde_json::to_string(&sources)?,
         resolve = RESOLVE,
         base = serde_json::to_string(&base)?,
     );
-    let link = format!("__fsModuleLinkEntry({}, '');", serde_json::to_string(&modules[0].key)?);
+    let link = format!("__es.module_link_entry({}, '');", serde_json::to_string(&modules[0].key)?);
     crate::units::compile_script_unit(&[
         loader.as_str(),
         link.as_str(),
-        "__fsModuleEvaluateEntry();",
+        "__es.module_evaluate_entry();",
         "__fsDrain();",
-        "__fsModuleCheck();",
+        "__es.module_check();",
     ])
 }
 
@@ -312,10 +318,12 @@ pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate:
 pub struct Graph {
     pub modules: Vec<(String, String)>,
     pub edges: BTreeMap<(String, String), String>,
+    /// The directory keys are relative to, for import.meta.url.
+    pub base: Option<String>,
 }
 
 impl Graph {
-    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
         let mut needs = Needs::default();
         let mut modules = Vec::new();
         for (key, source) in self.modules {
@@ -327,20 +335,20 @@ impl Graph {
             .into_iter()
             .map(|((referrer, specifier), key)| (format!("{referrer}\0{specifier}\00"), key))
             .collect();
-        Ok((modules, table, needs))
+        Ok((modules, table, needs, self.base.unwrap_or_default()))
     }
 }
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph.prepare(false)?;
-    compile_whole(modules, table, needs, "", options)
+    let (modules, table, needs, base) = graph.prepare(false)?;
+    compile_whole(modules, table, needs, &base, options)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
 pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph.prepare(true)?;
-    linked(modules, table, "")
+    let (modules, table, _, base) = graph.prepare(true)?;
+    linked(modules, table, &base)
 }
 
 fn compile_whole(
@@ -357,7 +365,7 @@ fn compile_whole(
         .collect();
     let prelude = crate::dynamic::modules_source(&sections);
     let loader = loader(&table, base)?;
-    let link = format!("__fsModuleLinkEntry({}, '');", serde_json::to_string(&modules[0].key)?);
+    let link = format!("__es.module_link_entry({}, '');", serde_json::to_string(&modules[0].key)?);
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("ferroscript-bundle".into())
@@ -375,7 +383,7 @@ fn compile_whole(
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
                 sources.extend(modules.iter().map(|_| ""));
-                sources.extend([link.as_str(), "__fsModuleEvaluateEntry();", "__fsDrain();", "__fsModuleCheck();"]);
+                sources.extend([link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"]);
                 let mut failure = None;
                 let mut translator = crate::backend::start_scripts_with_driver(
                     &sources,

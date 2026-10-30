@@ -335,3 +335,76 @@ fn compile_bundles_es_module_graphs_into_one_whole_module() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("broken.mjs"));
 }
+
+#[test]
+fn run_links_scripts_by_default_and_whole_on_request() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.js"),
+        "var t = 0; for (var i = 0; i < 10; i++) t += i; console.log(t, typeof eval, eval('t * 2'));\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("plain.js"), "console.log([1, 2, 3].map(x => x * 2).join());\n").unwrap();
+    let run = |args: &[&str], cache: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Linked by default: eval works, and the runtime lands in the cache.
+    assert_eq!(success(run(&["run", "app.js"], &cache)), "45 function 90\n");
+    assert!(fs::read_dir(cache.join("runtimes")).unwrap().count() > 0);
+    assert_eq!(success(run(&["run", "app.js"], &cache)), "45 function 90\n");
+    // Whole on request prints the same where whole modules can run it.
+    assert_eq!(success(run(&["run", "plain.js", "--link", "whole"], &cache)), "2,4,6\n");
+    assert_eq!(success(run(&["run", "plain.js"], &cache)), "2,4,6\n");
+    // An unusable cache directory only costs the cache.
+    assert_eq!(success(run(&["run", "plain.js"], &dir.0.join("missing/deeper"))), "2,4,6\n");
+    // compile stays whole by default.
+    success(run(&["compile", "plain.js", "-o", "plain.wasm"], &cache));
+    assert_eq!(success(run(&["run", "plain.wasm"], &cache)), "2,4,6\n");
+}
+
+#[test]
+fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("main.ts"),
+        "import {answer, read} from './other';\nimport * as ns from './other';\nexport const value: number = 1;\nconst later = await import('./later');\nconsole.log(read(), ns.answer(), later.word, import.meta.url.endsWith('/main.ts'));\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("other.ts"),
+        "import {value} from './main';\nexport function read(): number { return value; }\nexport function answer(): number { return value + 41; }\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("later.ts"), "export const word: string = 'later';\n").unwrap();
+    let ferroscript = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", dir.0.join("cache"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let expected = "1 42 later true\n";
+    assert_eq!(success(ferroscript(&["run", "main.ts", "--mode", "js"])), expected);
+    assert_eq!(success(ferroscript(&["run", "main.ts", "--mode", "js", "--link", "whole"])), expected);
+    success(ferroscript(&["compile", "main.ts", "--mode", "js", "-o", "main.wasm"]));
+    assert_eq!(success(ferroscript(&["run", "main.wasm"])), expected);
+    // HTTP programs keep the CommonJS bundle, which rejects these forms.
+    #[cfg(feature = "http")]
+    {
+        let output = ferroscript(&["compile", "main.ts", "--mode", "js", "--runtime", "http", "-o", "server.wasm"]);
+        assert!(!output.status.success());
+    }
+}
