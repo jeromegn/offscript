@@ -684,6 +684,8 @@ pub fn generate_module() -> WatModule {
         // in the global object's map, epoch), private to these reads. See
         // get_variable.
         static fs_global_reads_offset: i32 = 0;
+        // Returned by fs_read_inherited_at when a cached chain no longer holds.
+        static fs_inherited_miss: Number = Number { value: 0.0 };
         static mut fs_global_read_epoch: i32 = 1;
         // Names of a separately compiled script unit (docs/runtime-split.md):
         // its sorted offset/length table, its hash index and its first data
@@ -21570,9 +21572,15 @@ pub fn generate_module() -> WatModule {
             return fs_read_named_property_miss(target, name, site);
         }
 
-        // The site's second cell hints where a plain Object's direct
-        // prototype holds the name, for reads that miss the receiver's own
-        // compact properties exactly (methods and shared constants).
+        // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
+        // own compact slot hint (fs_read_named_property_at); then, for names a
+        // plain Object inherits, the holder's slot hint, the receiver shape
+        // id + 1, the shape ids + 1 of up to two prototypes in between, and
+        // the holder's depth (1 to 3). A compact shape fixes its keys, so
+        // matching shapes prove absence at every level the read passes, and
+        // the holder hint is validated against the holder's keys or entries.
+        // The cell never depends on other names or sites, unlike the shared
+        // slot cache and key filters, whose collisions follow data offsets.
         fn fs_read_named_property_miss(target: anyref, name: i32, site: i32) -> anyref {
             if fs_lookup_cache_enabled && name > 0 {
                 if ref_test!(target, Object) {
@@ -21580,57 +21588,107 @@ pub fn generate_module() -> WatModule {
                     if ref_test!(object.value, null) {
                         let map: PropertyMap = object.properties;
                         if !ref_test!(map.shape, null) {
-                            let slot: i32 = fs_compact_slot(map, name);
-                            if slot >= 0 {
-                                memory::<i32>[site] = slot;
-                                let values: PropertyValuesArray = map.values;
-                                return values[slot];
-                            }
-                            let prototype: anyref = object.own_prototype;
-                            if ref_test!(prototype, Object) {
-                                let holder: Object = prototype as Object;
-                                if ref_test!(holder.value, null) {
-                                    let held: PropertyMap = holder.properties;
-                                    let hint: i32 = memory::<i32>[site + 4];
-                                    if !ref_test!(held.shape, null) {
-                                        let keys: I32Array = (held.shape as PropertyShape).keys;
-                                        // Conditions are not short-circuiting.
-                                        let stale: i32 = hint >= held.size;
-                                        if !stale { stale = keys[hint] != name; }
-                                        if stale {
-                                            hint = fs_compact_slot(held, name);
-                                            if hint >= 0 { memory::<i32>[site + 4] = hint; }
-                                        }
-                                        if hint >= 0 {
-                                            let held_values: PropertyValuesArray = held.values;
-                                            return held_values[hint];
-                                        }
-                                    } else {
-                                        let entries: PropertyEntriesArray = held.entries;
-                                        let stale: i32 = hint >= held.size;
-                                        if !stale { stale = (entries[hint] as Property).key != name; }
-                                        if stale {
-                                            hint = 0;
-                                            while hint < held.size {
-                                                if (entries[hint] as Property).key == name { break; }
-                                                hint += 1;
-                                            }
-                                            if hint < held.size { memory::<i32>[site + 4] = hint; }
-                                        }
-                                        if hint < held.size {
-                                            let property: Property = entries[hint] as Property;
-                                            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
-                                                return property.value;
-                                            }
-                                        }
-                                    }
+                            let shape: PropertyShape = map.shape as PropertyShape;
+                            if memory::<i32>[site + 8] == shape.id + 1 {
+                                let found: anyref = fs_read_inherited_at(object, name, site);
+                                if !ref_test!(found, Number) { return found; }
+                                if !((found as Number) == fs_inherited_miss) { return found; }
+                            } else {
+                                let slot: i32 = fs_compact_slot(map, name);
+                                if slot >= 0 {
+                                    memory::<i32>[site] = slot;
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
                                 }
                             }
+                            return fs_read_inherited_fill(object, shape, name, site);
                         }
                     }
                 }
             }
             return fs_read_named_property_slow(target, name);
+        }
+
+        // Follows the cached chain from a receiver whose shape lacks `name`;
+        // fs_inherited_miss unless every level still matches.
+        fn fs_read_inherited_at(object: Object, name: i32, site: i32) -> anyref {
+            let depth: i32 = memory::<i32>[site + 20];
+            if depth == 0 { return fs_inherited_miss; }
+            let current: anyref = object.own_prototype;
+            let level: i32 = 1;
+            while level < depth {
+                if !ref_test!(current, Object) { return fs_inherited_miss; }
+                let passed: Object = current as Object;
+                if !ref_test!(passed.value, null) { return fs_inherited_miss; }
+                let passed_shape: Nullable<PropertyShape> = passed.properties.shape;
+                if ref_test!(passed_shape, null) { return fs_inherited_miss; }
+                if (passed_shape as PropertyShape).id + 1 != memory::<i32>[site + 8 + level * 4] { return fs_inherited_miss; }
+                current = passed.own_prototype;
+                level += 1;
+            }
+            if !ref_test!(current, Object) { return fs_inherited_miss; }
+            let holder: Object = current as Object;
+            if !ref_test!(holder.value, null) { return fs_inherited_miss; }
+            let held: PropertyMap = holder.properties;
+            let hint: i32 = memory::<i32>[site + 4];
+            if hint >= held.size { return fs_inherited_miss; }
+            if !ref_test!(held.shape, null) {
+                let keys: I32Array = (held.shape as PropertyShape).keys;
+                if keys[hint] != name { return fs_inherited_miss; }
+                let values: PropertyValuesArray = held.values;
+                return values[hint];
+            }
+            let entries: PropertyEntriesArray = held.entries;
+            let property: Property = entries[hint] as Property;
+            if property.key != name { return fs_inherited_miss; }
+            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return fs_inherited_miss; }
+            return property.value;
+        }
+
+        // Records the chain for a receiver whose shape lacks `name`: up to
+        // two compact prototypes without it, then a plain Object holding it
+        // as a data property. Anything else takes the complete lookup.
+        fn fs_read_inherited_fill(object: Object, shape: PropertyShape, name: i32, site: i32) -> anyref {
+            memory::<i32>[site + 8] = shape.id + 1;
+            memory::<i32>[site + 20] = 0;
+            let current: anyref = object.own_prototype;
+            let level: i32 = 1;
+            while level <= 3 {
+                if !ref_test!(current, Object) { break; }
+                let holder: Object = current as Object;
+                if !ref_test!(holder.value, null) { break; }
+                let held: PropertyMap = holder.properties;
+                if !ref_test!(held.shape, null) {
+                    let slot: i32 = fs_compact_slot(held, name);
+                    if slot >= 0 {
+                        memory::<i32>[site + 4] = slot;
+                        memory::<i32>[site + 20] = level;
+                        let values: PropertyValuesArray = held.values;
+                        return values[slot];
+                    }
+                    if level == 3 { break; }
+                    memory::<i32>[site + 8 + level * 4] = (held.shape as PropertyShape).id + 1;
+                } else {
+                    let entries: PropertyEntriesArray = held.entries;
+                    let index: i32 = 0;
+                    while index < held.size {
+                        if (entries[index] as Property).key == name { break; }
+                        index += 1;
+                    }
+                    if index < held.size {
+                        let property: Property = entries[index] as Property;
+                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                            memory::<i32>[site + 4] = index;
+                            memory::<i32>[site + 20] = level;
+                            return property.value;
+                        }
+                    }
+                    break;
+                }
+                current = holder.own_prototype;
+                level += 1;
+            }
+            return fs_read_named_property_slow(object, name);
         }
 
         fn fs_read_named_property_slow(target: anyref, name: i32) -> anyref {
