@@ -1,4 +1,6 @@
-//! GC-stable key hashing and hidden collection backing; no host calls.
+//! Map and Set keys: SameValueZero hashing and lookup, which the runtime's
+//! Map and Set tables call (vendor/jawsm/src/wasm.rs, docs/collections.md),
+//! and the hidden backing of WeakRef and FinalizationRegistry; no host calls.
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
 use tarnik_ast::{
@@ -22,7 +24,13 @@ fn raw(
         f.add_local_exact(*name, ty.clone());
     }
     f.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
-    m.add_function(f);
+    // The runtime declares the functions it calls as stubs; replace those.
+    match m.get_function_mut(name) {
+        Some(stub) => stub.replace(f),
+        None => {
+            m.add_function(f);
+        }
+    }
 }
 fn utf16(s: &str) -> Vec<u8> {
     s.encode_utf16().flat_map(u16::to_le_bytes).collect()
@@ -160,6 +168,102 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       local.get $a local.get $b call $strict_equal i31.get_s
     "#,
     );
+    // The entry position whose key is SameValueZero to $key, or -1. The key
+    // is classified once: numbers compare by value (any NaN equals any NaN,
+    // +0 equals -0), strings by their code units, BigInts by digits, and
+    // everything else by identity. Deleted entries hold 3i31, which matches
+    // no key. Tables of up to 7 entries have no index and are scanned.
+    let matches = r#"
+          i32.const 0 local.set $m
+          local.get $class i32.eqz if
+            local.get $candidate ref.cast (ref null eq) local.get $same ref.eq local.set $m
+          else
+            local.get $class i32.const 1 i32.eq if
+              local.get $candidate ref.test (ref $Number) if
+                local.get $candidate ref.cast (ref $Number) struct.get $Number $value local.tee $value
+                local.get $number f64.eq
+                local.get $nan local.get $value local.get $value f64.ne i32.and i32.or local.set $m
+              end
+            else
+              local.get $class i32.const 2 i32.eq if
+                local.get $candidate ref.test (ref $String) local.get $candidate ref.test (ref $StaticString) i32.or if
+                  local.get $candidate local.get $key call $strict_equal i31.get_s local.set $m
+                end
+              else
+                local.get $candidate ref.test (ref $BigInt) if
+                  local.get $candidate local.get $key call $fs_collection_equal local.set $m
+                end
+              end
+            end
+          end
+          local.get $m if local.get $i return end
+    "#;
+    raw(
+        m,
+        "fs_collection_find",
+        &[
+            ("$table", T::r#ref("$CollectionTable")),
+            ("$key", T::Anyref),
+            ("$hash", T::I32),
+        ],
+        T::I32,
+        &[
+            ("$entries", T::r#ref("$AnyrefArray")),
+            ("$index", T::r#ref("$I32Array")),
+            ("$stride", T::I32),
+            ("$class", T::I32),
+            ("$i", T::I32),
+            ("$n", T::I32),
+            ("$m", T::I32),
+            ("$nan", T::I32),
+            ("$buckets", T::I32),
+            ("$candidate", T::Anyref),
+            ("$same", T::Ref("eq".into(), Nullable::True)),
+            ("$number", T::F64),
+            ("$value", T::F64),
+        ],
+        &format!(
+            r#"
+      local.get $table struct.get $CollectionTable $entries local.set $entries
+      local.get $table struct.get $CollectionTable $index local.set $index
+      i32.const 2 local.get $table struct.get $CollectionTable $flags i32.const 1 i32.and i32.sub local.set $stride
+      local.get $key ref.test (ref $Number) if
+        i32.const 1 local.set $class
+        local.get $key ref.cast (ref $Number) struct.get $Number $value local.tee $number
+        local.get $number f64.ne local.set $nan
+      else
+        local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
+          i32.const 2 local.set $class
+        else
+          local.get $key ref.test (ref $BigInt) if
+            i32.const 3 local.set $class
+          else
+            local.get $key ref.cast (ref null eq) local.set $same
+          end
+        end
+      end
+      local.get $index array.len i32.eqz if
+        local.get $table struct.get $CollectionTable $used local.set $n
+        block $scan_end loop $scan
+          local.get $i local.get $n i32.ge_u br_if $scan_end
+          local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate
+          {matches}
+          local.get $i i32.const 1 i32.add local.set $i br $scan
+        end end
+        i32.const -1 return
+      end
+      local.get $index array.len local.get $entries array.len local.get $stride i32.div_u i32.sub local.set $buckets
+      local.get $index local.get $hash local.get $buckets i32.const 1 i32.sub i32.and array.get $I32Array local.set $i
+      block $chain_end loop $chain
+        local.get $i i32.const 0 i32.lt_s br_if $chain_end
+        local.get $entries local.get $i local.get $stride i32.mul array.get $AnyrefArray local.set $candidate
+        {matches}
+        local.get $index local.get $buckets local.get $i i32.add array.get $I32Array local.set $i br $chain
+      end end
+      i32.const -1
+    "#
+        ),
+    );
     raw(
         m,
         "fs_collection_bind",
@@ -167,6 +271,10 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         T::Anyref,
         &[],
         r#"
+      local.get $object ref.test (ref $Object) i32.eqz if call $fs_collection_bound_error end
+      local.get $object ref.cast (ref $Object) struct.get $Object $value ref.is_null i32.eqz if
+        call $fs_collection_bound_error
+      end
       local.get $object ref.cast (ref $Object) local.get $data struct.new $CollectionBacking struct.set $Object $value
       local.get $data
     "#,
@@ -189,8 +297,6 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     let mut setup = WatFunction::new("fs_collection_install");
     let namespace = m.add_data(utf16("JAWSM")).0;
     for (name, helper, count, boxing) in [
-        ("collectionHash", "fs_collection_hash", 1, 0),
-        ("collectionEqual", "fs_collection_equal", 2, 1),
         ("collectionBind", "fs_collection_bind", 2, 2),
         ("collectionState", "fs_collection_state", 1, 2),
     ] {
@@ -518,5 +624,108 @@ mod weak_entry_collection {
         eprintln!("registry: {output:?} live {live} capacity {capacity}");
         assert_eq!(output, format!("{expected_count} {expected_sum}\n"));
         assert!(capacity <= 128 * 1024 * 1024, "the GC heap grew to {capacity} bytes");
+    }
+}
+
+/// Map and Set storage, measured on the live heap after a full collection
+/// (docs/collections.md). Run the report with
+/// `scripts/agent-cargo.sh test --lib collection_layout -- --ignored --nocapture`.
+#[cfg(test)]
+mod collection_layout {
+    /// Live GC heap bytes once `source` has run as a unit and a full
+    /// collection has finished.
+    fn live_bytes(source: &str) -> usize {
+        let unit = crate::units::testing::unit(source);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
+        store.gc(None).unwrap();
+        store.gc_heap_allocated_bytes()
+    }
+
+    const KEYS: &[(&str, &str)] = &[
+        ("int", "i"),
+        ("string", "'key' + i"),
+        ("object", "{i: i}"),
+        ("function", "function () { return i; }"),
+        ("arrow", "() => i"),
+    ];
+
+    /// Bytes per entry of a Map (or Set) of `n` keys, beyond the keys and
+    /// values, which a baseline program allocates and retains too.
+    fn per_entry(kind: &str, key: &str, n: usize, copies: usize) -> f64 {
+        let program = |fill: &str| {
+            format!(
+                "var K = [], held = []; for (var i = 0; i < {n}; i++) K.push({key});\n\
+                 for (var c = 0; c < {copies}; c++) {{ {fill} }}"
+            )
+        };
+        let insert = if kind == "Map" { "m.set(K[i], K[i])" } else { "m.add(K[i])" };
+        let base = live_bytes(&program(""));
+        let filled = live_bytes(&program(&format!(
+            "var m = new {kind}(); for (var i = 0; i < {n}; i++) {insert}; held.push(m);"
+        )));
+        (filled as f64 - base as f64) / (n * copies) as f64
+    }
+
+    #[test]
+    #[ignore]
+    fn collection_layout_report() {
+        println!("{:<6} {:<8} {:>12} {:>12} {:>12}", "kind", "keys", "n=10", "n=1000", "n=100000");
+        for kind in ["Map", "Set"] {
+            for (name, key) in KEYS {
+                println!(
+                    "{:<6} {:<8} {:>12.1} {:>12.1} {:>12.1}",
+                    kind,
+                    name,
+                    per_entry(kind, key, 10, 1000),
+                    per_entry(kind, key, 1000, 10),
+                    per_entry(kind, key, 100_000, 1)
+                );
+            }
+        }
+        let count = 10_000;
+        let base = live_bytes(&format!("var held = []; for (var i = 0; i < {count}; i++) held.push(null);"));
+        for (label, make) in [
+            ("new Map()", "new Map()"),
+            ("new Set()", "new Set()"),
+            ("Map, 1 entry", "new Map([[1, 1]])"),
+            ("Set, 1 entry", "new Set([1])"),
+            ("Set, 5 entries", "new Set([1, 2, 3, 4, 5])"),
+            ("Map, 5 entries", "new Map([[1, 1], [2, 2], [3, 3], [4, 4], [5, 5]])"),
+        ] {
+            let bytes = live_bytes(&format!(
+                "var held = []; for (var i = 0; i < {count}; i++) held.push({make});"
+            ));
+            println!("{label:<16} {:>8.1} bytes each, keys included", (bytes as f64 - base as f64) / count as f64);
+        }
+    }
+
+    /// Churn through a long-lived Map leaves storage proportional to its live
+    /// entries; a waiting iterator retains a few bytes per deletion.
+    #[test]
+    fn churn_keeps_storage_proportional_to_live_entries() {
+        let churn = |iterator: &str| {
+            format!(
+                "var map = new Map(), keys = []; for (var i = 0; i < 400; i++) {{ keys.push({{i: i}}); map.set(keys[i], i); }}\n\
+                 {iterator}\n\
+                 for (var round = 0; round < 50; round++) {{\n\
+                   for (var j = 0; j < 2000; j++) map.set('temporary' + j, j);\n\
+                   for (var j = 0; j < 2000; j++) map.delete('temporary' + j);\n\
+                 }}\n\
+                 for (var j = 0; j < 400; j++) if (map.get(keys[j]) !== j) throw new Error('lost ' + j);"
+            )
+        };
+        let quiet = live_bytes(&churn(""));
+        let iterated = live_bytes(&churn("var it = map.keys(); it.next();"));
+        let base = live_bytes(
+            "var map = new Map(), keys = []; for (var i = 0; i < 400; i++) { keys.push({i: i}); map.set(keys[i], i); }",
+        );
+        eprintln!("400 live entries after churn: {quiet} bytes; with a live iterator {iterated}; before churn {base}");
+        // 100,000 insertions and deletions: what is left is the 400 entries'
+        // table, at most a few kilobytes more than before the churn.
+        assert!(quiet <= base + 16 * 1024, "{quiet} {base}");
+        // An iterator that waits keeps the positions each compaction removed
+        // (4 bytes per deleted entry) and the replaced tables, until it moves.
+        assert!(iterated <= base + 100_000 * 6, "{iterated} {base}");
     }
 }
