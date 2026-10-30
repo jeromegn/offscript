@@ -196,7 +196,6 @@
     var IS_SOME = TYPE === 3;
     var IS_EVERY = TYPE === 4;
     var IS_FIND_INDEX = TYPE === 6;
-    var IS_FILTER_REJECT = TYPE === 7;
     var NO_HOLES = TYPE === 5 || IS_FIND_INDEX;
     return function ($this, callbackfn, that) {
       var O = toObject($this);
@@ -214,7 +213,7 @@
       // (see JAWSM.ArraySpeciesDefaultResult). Its element stores then create own data properties
       // exactly as CreateDataPropertyOrThrow does; user code never receives target.
       var direct = false;
-      if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
+      if (IS_MAP || IS_FILTER) {
         var targetLength = IS_MAP ? length : 0;
         // arraySpeciesDefaultResult reads O.constructor and Array[@@species] once, before any callback runs.
         target = arraySpeciesDefaultResult(O, targetLength);
@@ -238,9 +237,8 @@
               case 5: return value;             // find
               case 6: return index;             // findIndex
               case 2: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filter
-            } else switch (TYPE) {
-              case 4: return false;             // every
-              case 7: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filterReject
+            } else if (TYPE === 4 && !result) {
+              return false;                     // every
             }
           }
         }
@@ -358,10 +356,12 @@
       while (i < length) {
         j = i;
         element = array[i];
+        // The working list is internal: its writes are defines, which never reach an inherited setter.
         while (j && comparefn(array[j - 1], element) > 0) {
-          array[j] = array[--j];
+          createResultProperty(array, j, array[j - 1]);
+          j--;
         }
-        if (j !== i++) array[j] = element;
+        if (j !== i++) createResultProperty(array, j, element);
       }
     } else {
       // merge sort
@@ -374,9 +374,11 @@
       var rindex = 0;
 
       while (lindex < llength || rindex < rlength) {
-        array[lindex + rindex] = (lindex < llength && rindex < rlength)
+        var target = lindex + rindex;
+        var merged = (lindex < llength && rindex < rlength)
           ? comparefn(left[lindex], right[rindex]) <= 0 ? left[lindex++] : right[rindex++]
           : lindex < llength ? left[lindex++] : right[rindex++];
+        createResultProperty(array, target, merged);
       }
     }
 
@@ -512,14 +514,6 @@
     value: ({ findIndex(callbackFn, thisArg = undefined) {
       return findIndex(this, callbackFn, thisArg);
     } }).findIndex
-  });
-
-  let filterReject = createIterationMethod(7);
-  Object.defineProperty(Array.prototype, "filterReject", {
-    writable: true, configurable: true,
-    value: ({ filterReject(callbackFn, thisArg = undefined) {
-      return filterReject(this, callbackFn, thisArg);
-    } }).filterReject
   });
 
   Object.defineProperty(Array.prototype, "push", {
@@ -738,12 +732,15 @@
 
       var argCount = arguments.length;
       doesNotExceedSafeInteger(len + argCount);
-      for (var i = len - 1; i >= 0; i--) {
-        if (i in O) O[i + argCount] = O[i];
-        else deletePropertyOrThrow(O, i + argCount);
-      }
-      for (var j = 0; j < argCount; j++) {
-        O[j] = arguments[j];
+      // With no items nothing moves; only the length is written (Set(O, "length", len, true)).
+      if (argCount > 0) {
+        for (var i = len - 1; i >= 0; i--) {
+          if (i in O) O[i + argCount] = O[i];
+          else deletePropertyOrThrow(O, i + argCount);
+        }
+        for (var j = 0; j < argCount; j++) {
+          O[j] = arguments[j];
+        }
       }
       setArrayLength(O, len + argCount);
       return len + argCount;
@@ -805,9 +802,13 @@
       var items = [];
       var arrayLength = lengthOfArrayLike(array);
       var itemsLength, index;
+      var itemCount = 0;
 
       for (index = 0; index < arrayLength; index++) {
-        if (index in array) push(items, array[index]);
+        if (index in array) {
+          createResultProperty(items, itemCount, array[index]);
+          itemCount++;
+        }
       }
 
       sort(items, getSortCompare(comparefn));
