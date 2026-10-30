@@ -53,7 +53,7 @@ compiler, the shared-memory host), which are null until the host sets them.
 Two shapes of output exist:
 
 - **Whole module.** One self-contained module. It carries the runtime, the
-  preludes and the program. It imports the 35 functions of the first four
+  preludes and the program. It imports the 33 functions of the first three
   tables below (more when the program reaches Temporal, and Intl on the
   branch). `eval`, `Function` and `import()` are unsupported in whole modules:
   eval is a compile error ("unsupported JavaScript lowering: eval"), and
@@ -62,8 +62,8 @@ Two shapes of output exist:
   The runtime (one Wasm module, 1.9 MB at this commit, one per compiler build)
   is instantiated once per store, and each program, page script or dynamic
   piece of code is a small unit module that imports the runtime's functions,
-  globals, tables, tags and memory by name. The runtime imports 44 functions
-  (the 35, Temporal's 8 and `ferroscript:engines` `load`); a unit imports only
+  globals, tables, tags and memory by name. The runtime imports 46 functions
+  (the 33, Temporal's 8, Intl's 4 and `ferroscript:engines` `load`); a unit imports only
   from the runtime. Only this
   shape has dynamic code and modules.
 
@@ -103,7 +103,7 @@ not tested here, and compile time and heap growth will differ.
 
 ## Always-present imports
 
-These 35 appear in every module, whole or runtime, however small the program
+These 33 appear in every module, whole or runtime, however small the program
 (`print(1)` imports exactly these). Memory is always the instance's own
 exported `memory`; a host function that reads or writes guest memory gets it
 with `caller.get_export("memory")`.
@@ -151,39 +151,17 @@ implementations are `ecma_number_exponentiate` and `ecmascript_atan2` in
 | `log`, `log2`, `log10`, `exp`, `cbrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `expm1`, `log1p`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` | `(x f64) -> f64` |
 | `atan2` | `(y f64, x f64) -> f64`, with ECMAScript's special cases |
 | `pow` | `(base f64, exponent f64) -> f64`, with `Number::exponentiate`'s special cases (`1 ** NaN` is `NaN`, `(-1) ** Infinity` is `NaN`, ...) |
-| `format` | `(value f64, digits f64, mode f64, out i32) -> i32`, below |
+| `hypot` | `(x f64, y f64) -> f64` (`Math.hypot` of two arguments) |
 
-`format` backs `toFixed`, `toPrecision` and `toExponential`. `mode` is 0 fixed
-(`digits` fraction digits), 1 precision (`digits` significant digits, 1 to
-100), 2 exponential with `digits` fraction digits, and 3 exponential with the
-shortest round-trip digits (`digits` ignored). It writes the ASCII result at
-`out` (the runtime's scratch area), growing memory first if `out + length`
-passes the end, and returns the length. `NaN` and the infinities format as
-`"NaN"`, `"Infinity"` and `"-Infinity"`. The reference is `format_number` in
-`src/javascript.rs`.
+Number formatting needs no host: `Number::toString` (shortest round-trip
+digits), `toFixed`, `toPrecision`, `toExponential` and radix `toString` are
+computed in the runtime (`docs/number-format.md`), as is decimal parsing
+(`JSON.parse`, `Number()`, `parseFloat`). The former `ferroscript:js`
+`format` and `ferroscript:http` `parse_decimal` and `format_decimal` imports
+are gone, and with them Bowser's two-mode `format` drift.
 
-**Known drift.** `../bowser/vendor/ferroscript-runtime-host` (a snapshot of the
-uncommitted `crates/runtime-host` in the main checkout) implements `format`
-with a boolean `precision` instead of the four modes, so `toExponential` would
-be wrong there; trunk added modes 2 and 3 in `9898b84d`. Refresh the snapshot
-from trunk's `format_number(value, digits, mode)`.
-
-The third `ferroscript:js` import, `script_source`, is `Function.prototype.toString`'s
+The remaining `ferroscript:js` import, `script_source`, is `Function.prototype.toString`'s
 source fetch; see its own section.
-
-### `ferroscript:http`: decimal conversion
-
-The module name is historical; every module imports these two, and a browser
-needs them.
-
-| Import | Signature | Meaning |
-| --- | --- | --- |
-| `parse_decimal` | `(ptr i32, len i32) -> f64` | Parses `len` bytes of ASCII at `ptr` (guest memory; the guest narrows each UTF-16 unit of the token to one byte) and returns the correctly rounded double. `JSON.parse` calls it for number tokens. The guest executes `unreachable` if the token is longer than 16,384 units. |
-| `format_decimal` | `(value f64, out i32) -> i32` | Writes `Number::toString(value)` in radix 10 (shortest round-trip digits, ECMAScript's exponent thresholds) as ASCII at `out` and returns its length, at most 32. Called for values that are not safe integers; integers are formatted in Wasm. |
-
-Both buffers (the `ptr` of `parse_decimal`, the `out` of `format_decimal`, 32
-bytes) are blocks the guest allocated with its own `cabi_realloc` and frees with
-`canonical_abi_free`; the host only reads or writes them.
 
 ### `ferroscript:weak`: weak collections and finalization
 
@@ -239,7 +217,7 @@ Exports of every module:
 | `ferroscript.max_call_depth` | func `(i32)` | See "The call depth limit and the native stack". |
 | `ferroscript.shared.alloc`, `.host`, `.memory`, `.copy` | mutable funcref globals | Shared memory; see its section. |
 | `ferroscript.temporal.memory` | memory | The Temporal engine's memory (modules that contain Temporal). |
-| `cabi_realloc`, `canonical_abi_free` | funcs | Allocator pair used for the two `ferroscript:http` buffers and the HTTP variant; a browser needs neither. |
+| `cabi_realloc`, `canonical_abi_free` | funcs | Allocator pair used by the HTTP variant; a browser needs neither. |
 | `func/…`, `global/…`, `table/…`, `tag/…` | various | The runtime of "Runtime and linked units" only. |
 
 Other exports (`ferroscript.setup`, `ferroscript.benchmark`, `ferroscript.inspect`,
@@ -451,7 +429,7 @@ Engine entry points take and return numbers only and have at most one result.
 
 Without the import (`load` not defined) the runtime does not instantiate. The
 runtime still imports the eight `ferroscript:temporal` functions too (checked on
-a built trunk runtime: 44 imports, 35 + 8 + 1), because the same runtime serves
+a built trunk runtime: 46 imports, 33 + 8 + 4 + 1), because the same runtime serves
 whole-module linking; the Temporal engine, when loaded, gets the host's own
 implementations of them (`Spec::host`), so a host defines them once and both
 paths use them.
@@ -989,12 +967,11 @@ names the feature as the engine's `Spec` does; not run).
    `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
    lower `ferroscript.max_call_depth` to match) and run it on a thread with at
    least 2 MiB more native stack than that.
-2. **The 35 always-present imports.**
+2. **The 33 always-present imports.**
    - `fd_write` to the page console (fd 1 and 2; any iovec count, 2 per argument).
    - `proc_exit`, `poll`, `subscribe-duration`: stubs for now (see 8).
-   - `ferroscript:js` numbers: the 19 unary functions, `atan2`, `pow`, `now`,
-     `random` and `format` with its four modes (refresh Bowser's snapshot).
-   - `ferroscript:http` `parse_decimal`/`format_decimal`.
+   - `ferroscript:js` numbers: the 19 unary functions, `atan2`, `pow`, `hypot`,
+     `now` and `random`. Number formatting and parsing need no import.
    - `ferroscript:weak`: `null`/`-1`/no-op is valid.
    - `ferroscript:js` `script_source`: answer from the page source you already
      cache, keyed by `(hash, length)`, or return -1 and live with native-code
@@ -1042,7 +1019,7 @@ names the feature as the engine's `Spec` does; not run).
 ## How this was verified
 
 - The import list of a built module and of the runtime was read from the Wasm
-  import section (a whole-module `print(1)` has 35 imports and the current trunk runtime 44)
+  import section (a whole-module `print(1)` has 33 imports and the current trunk runtime 46)
   and the exports from its export section.
 - Each signature was read from its definition: `#[import(...)]` in
   `vendor/jawsm/src/wasm.rs`, `add_import` in `src/javascript.rs`,
