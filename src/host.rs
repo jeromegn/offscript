@@ -271,7 +271,10 @@ pub fn runtime_config() -> Config {
         .gc_heap_initial_size(8 * 1024 * 1024)
         // Lets a SharedArrayBuffer create the cluster's shared memory; no
         // generated code changes (docs/atomics.md).
-        .shared_memory(true);
+        .shared_memory(true)
+        // Hosts call guest functions only through exports, so other functions
+        // need no host entry trampolines (docs/large-scripts.md).
+        .ferroscript_host_entries_for_exports_only(true);
     config
 }
 

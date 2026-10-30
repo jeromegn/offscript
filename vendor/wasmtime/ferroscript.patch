@@ -971,3 +971,222 @@
  /// The index of a function (of any kind: Wasm function, trampoline, or
  /// etc...) in our list of unlinked outputs.
  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+--- a/src/compile.rs
++++ b/src/compile.rs
+@@ -29,8 +29,8 @@
+ use std::{any::Any, borrow::Cow, mem, ops::Range};
+ use wasmtime_environ::{
+     Abi, CompiledFunctionBody, CompiledFunctionsTable, CompiledFunctionsTableBuilder,
+-    CompiledModuleInfo, Compiler, DefinedFuncIndex, FilePos, FinishedObject, FuncKey,
+-    FunctionBodyData, Inlining, InliningCompiler, ModuleEnvironment, ModuleTranslation,
++    CompiledModuleInfo, Compiler, DefinedFuncIndex, EntityIndex, FilePos, FinishedObject, FuncIndex,
++    FuncKey, FunctionBodyData, Inlining, InliningCompiler, ModuleEnvironment, ModuleTranslation,
+     ModuleTypes, ModuleTypesBuilder, ObjectKind, PrimaryMap, StaticModuleIndex, Tunables,
+     graphs::{EntityGraph, Graph as _},
+ };
+@@ -88,7 +88,12 @@
+     prepare_translation(engine, compiler, &mut translation, &mut types);
+     let functions = mem::take(&mut translation.function_body_inputs);
+ 
+-    let compile_inputs = CompileInputs::for_module(&types, &translation, functions);
++    let compile_inputs = CompileInputs::for_module(
++        &types,
++        &translation,
++        functions,
++        engine.config().host_entries_for_exports_only,
++    );
+     let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
+     let PreLinkOutput {
+         needs_gc_heap,
+@@ -309,11 +314,16 @@
+         types: &'a ModuleTypesBuilder,
+         translation: &'a ModuleTranslation<'a>,
+         functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
++        host_entries_for_exports_only: bool,
+     ) -> Self {
+         let mut ret = CompileInputs { inputs: vec![] };
+ 
+         let module_index = StaticModuleIndex::from_u32(0);
+-        ret.collect_inputs_in_translations(types, [(module_index, translation, functions)]);
++        ret.collect_inputs_in_translations(
++            types,
++            [(module_index, translation, functions)],
++            host_entries_for_exports_only,
++        );
+ 
+         ret
+     }
+@@ -337,7 +347,7 @@
+ 
+         let mut ret = CompileInputs { inputs: vec![] };
+ 
+-        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations);
++        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false);
+         let tunables = engine.tunables();
+ 
+         for i in component
+@@ -478,8 +488,21 @@
+                 PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
+             ),
+         >,
++        host_entries_for_exports_only: bool,
+     ) {
+         for (module, translation, functions) in translations {
++            // Ferroscript: see `Config::ferroscript_host_entries_for_exports_only`.
++            let exported: Option<HashSet<FuncIndex>> = host_entries_for_exports_only.then(|| {
++                translation
++                    .module
++                    .exports
++                    .values()
++                    .filter_map(|entity| match entity {
++                        EntityIndex::Function(func) => Some(*func),
++                        _ => None,
++                    })
++                    .collect()
++            });
+             for (def_func_index, func_body_data) in functions {
+                 self.push_input(move |compiler| {
+                     let key = FuncKey::DefinedWasmFunction(module, def_func_index);
+@@ -521,7 +544,9 @@
+                 });
+ 
+                 let func_index = translation.module.func_index(def_func_index);
+-                if translation.module.functions[func_index].is_escaping() {
++                if translation.module.functions[func_index].is_escaping()
++                    && exported.as_ref().is_none_or(|exported| exported.contains(&func_index))
++                {
+                     self.push_input(move |compiler| {
+                         let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
+                         let func_index = translation.module.func_index(def_func_index);
+--- a/src/compile/code_builder.rs
++++ b/src/compile/code_builder.rs
+@@ -859,6 +859,7 @@
+         self.0.tunables().hash(hasher);
+         self.0.features().hash(hasher);
+         config.wmemcheck.hash(hasher);
++        config.host_entries_for_exports_only.hash(hasher);
+ 
+         // Catch accidental bugs of reusing across crate versions.
+         config.module_version.hash(hasher);
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -194,6 +194,7 @@
+     pub(crate) memory_guaranteed_dense_image_size: u64,
+     pub(crate) force_memory_init_memfd: bool,
+     pub(crate) wmemcheck: bool,
++    pub(crate) host_entries_for_exports_only: bool,
+     #[cfg(feature = "coredump")]
+     pub(crate) coredump_on_trap: bool,
+     pub(crate) macos_use_mach_ports: bool,
+@@ -307,6 +308,7 @@
+             memory_guaranteed_dense_image_size: 16 << 20,
+             force_memory_init_memfd: false,
+             wmemcheck: false,
++            host_entries_for_exports_only: false,
+             #[cfg(feature = "coredump")]
+             coredump_on_trap: false,
+             macos_use_mach_ports: !cfg!(miri),
+@@ -2248,6 +2250,22 @@
+         Ok(self)
+     }
+ 
++    /// Ferroscript: compile the host entry (array-to-wasm trampoline) only of
++    /// a module's exported functions.
++    ///
++    /// Every function that escapes (exported, in a table or element segment,
++    /// or named by `ref.func`) normally gets one, so that the host can call it
++    /// through a `Func`, about 200 bytes of machine code each. An embedder
++    /// whose host calls guest functions only through exports does not need
++    /// the others; a reference to such a function that the host nevertheless
++    /// calls aborts the process. Calls from Wasm (`call_ref`,
++    /// `call_indirect`) do not use the host entry. Native code only: Pulley
++    /// has no such stub. The default is `false`.
++    pub fn ferroscript_host_entries_for_exports_only(&mut self, enable: bool) -> &mut Self {
++        self.host_entries_for_exports_only = enable;
++        self
++    }
++
+     /// Configure whether wasmtime should compile a module using multiple
+     /// threads.
+     ///
+--- a/src/runtime/code.rs
++++ b/src/runtime/code.rs
+@@ -435,4 +435,11 @@
+         let range = self.module.compiled_module().function_range(key);
+         &self.store_code.text()[range]
+     }
++
++    /// `function`, for a key that may have no compiled function.
++    #[inline]
++    pub fn try_function(&self, key: FuncKey) -> Option<&[u8]> {
++        let range = self.module.compiled_module().try_function_range(key)?;
++        Some(&self.store_code.text()[range])
++    }
+ }
+--- a/src/runtime/instantiate.rs
++++ b/src/runtime/instantiate.rs
+@@ -131,6 +131,15 @@
+         start..end
+     }
+ 
++    /// `function_range`, for a key that may have no compiled function.
++    #[inline]
++    pub fn try_function_range(&self, key: FuncKey) -> Option<Range<usize>> {
++        let loc = self.index.func_loc(key)?;
++        let start = usize::try_from(loc.start).unwrap();
++        let end = usize::try_from(loc.start + loc.length).unwrap();
++        Some(start..end)
++    }
++
+     /// Get the Wasm-to-array trampoline for the given signature, as a
+     /// range in the text segment.
+     ///
+--- a/src/runtime/vm/instance.rs
++++ b/src/runtime/vm/instance.rs
+@@ -19,6 +19,7 @@
+ };
+ use crate::store::{InstanceId, StoreId, StoreInstanceId, StoreOpaque, StoreResourceLimiter};
+ use crate::vm::{VMWasmCallFunction, ValRaw};
++use crate::runtime::vm::vmcontext::VMArrayCallFunction;
+ use alloc::sync::Arc;
+ use core::alloc::Layout;
+ use core::marker;
+@@ -953,8 +954,17 @@
+         )
+         .expect("module not in store");
+ 
+-        let array_call =
+-            VmPtr::from(NonNull::from(module_with_code.function(array_to_wasm_key)).cast());
++        // Ferroscript: a module compiled with
++        // `Config::ferroscript_host_entries_for_exports_only` has no host
++        // entry for unexported functions.
++        let array_call = match module_with_code.try_function(array_to_wasm_key) {
++            Some(code) => VmPtr::from(NonNull::from(code).cast()),
++            None => VmPtr::from(
++                NonNull::new(host_entry_unavailable as *mut u8)
++                    .unwrap()
++                    .cast::<VMArrayCallFunction>(),
++            ),
++        };
+ 
+         let wasm_call = Some(VmPtr::from(
+             NonNull::new(
+@@ -1887,3 +1897,18 @@
+         &mut self.elements
+     }
+ }
++
++/// Ferroscript: the host entry of a function compiled without one (see
++/// `Config::ferroscript_host_entries_for_exports_only`).
++unsafe extern "C" fn host_entry_unavailable(
++    _callee: NonNull<VMOpaqueContext>,
++    _caller: NonNull<VMContext>,
++    _args_and_results: NonNull<ValRaw>,
++    _len: usize,
++) -> bool {
++    eprintln!(
++        "wasmtime: the host called a function compiled without a host entry \
++         (Config::ferroscript_host_entries_for_exports_only)"
++    );
++    std::process::abort()
++}

@@ -274,7 +274,8 @@
     "Limit large-callee inlining to250 IR instructions while preserving small-callee and combined-size rules",
     "Opt-in event-level GC timing/reclamation/growth counters and read-only copying semi-space ranges",
     "Inline VMGcHeader::matches_kind and the copying heap's vmmemory; check the GC heap is unshared when attached, not on every access (the threads feature made that a match)",
-    "Bound inlining compile memory: release pooled Cranelift contexts after each step and finish functions that cannot take part in inlining as soon as they are translated, keeping the call graph and every decision unchanged"
+    "Bound inlining compile memory: release pooled Cranelift contexts after each step and finish functions that cannot take part in inlining as soon as they are translated, keeping the call graph and every decision unchanged",
+    "Opt-in Config::ferroscript_host_entries_for_exports_only: compile array-to-wasm trampolines (host entries) only for exported functions; other function references get an aborting host-entry stub"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -285,9 +286,14 @@
     "src/runtime/vm/gc/gc_runtime.rs",
     "src/runtime/vm/gc.rs",
     "src/runtime/vm/memory.rs",
-    "src/compile.rs"
+    "src/compile.rs",
+    "src/compile/code_builder.rs",
+    "src/config.rs",
+    "src/runtime/code.rs",
+    "src/runtime/instantiate.rs",
+    "src/runtime/vm/instance.rs"
   ],
-  "patch_sha256": "bab387cf18c7ad271bfe4b82f1504137f3e0f908700918df1c1325e9afe7df73",
+  "patch_sha256": "7d67381ddb7ec95325329957de649286e4e9a4d83eab5de9ee70244f32576608",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/store/gc.rs": "219c9a350fb5f5ad40300e57700670d94a5ff159db1209c5fc4206e9cc5d07c3",
@@ -296,6 +302,11 @@
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
     "src/runtime/vm/gc.rs": "ca9ad7ba4bc8aef927b3ad5e668c72666b170bab0cb7d1f7e91360601db4642e",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
-    "src/compile.rs": "9f81e1f362aa9afd13c47d0d40f36b532133b5cb956700643764fce20a92938a"
+    "src/compile.rs": "af4824ce9330c4da36beb9b1229baaecb877d83c9c3fc6aec5da492c3634a61e",
+    "src/compile/code_builder.rs": "253641f646a5e7fd0c8ce8bf8d594bbf834f3d8c970da22b0578a5d0288e9814",
+    "src/config.rs": "49154b8ea493d0cc6adb6fca99d3eeccea626d2835708317cce38d25d0c0363d",
+    "src/runtime/code.rs": "1fd726caf3369445159d5c48ee481d89de148d75aec31cbeb786230d331e356b",
+    "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
+    "src/runtime/vm/instance.rs": "ecbfa188b85682962a38a30d80a75190e3283356c0747508f944403f2b5b0810"
   }
 }
