@@ -897,6 +897,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_uint32array_constructor: Nullable<Function> = null;
         static mut fs_float32array_constructor: Nullable<Function> = null;
         static mut fs_float64array_constructor: Nullable<Function> = null;
+        static mut fs_float16array_constructor: Nullable<Function> = null;
         static mut fs_bigint64array_constructor: Nullable<Function> = null;
         static mut fs_biguint64array_constructor: Nullable<Function> = null;
         static mut fs_uint8clampedarray_constructor: Nullable<Function> = null;
@@ -914,6 +915,7 @@ pub fn generate_module() -> WatModule {
         static mut global_uint32array_prototype: Nullable<Object> = null;
         static mut global_float32array_prototype: Nullable<Object> = null;
         static mut global_float64array_prototype: Nullable<Object> = null;
+        static mut global_float16array_prototype: Nullable<Object> = null;
         static mut global_bigint64array_prototype: Nullable<Object> = null;
         static mut global_biguint64array_prototype: Nullable<Object> = null;
         static mut global_uint8clampedarray_prototype: Nullable<Object> = null;
@@ -7874,7 +7876,7 @@ pub fn generate_module() -> WatModule {
         fn Uint8Array_setFromBase64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: Uint8ArrayRecord = fs_uint8array_record(this);
-            if (target.length_tracking & 1022 != 0) {
+            if (target.length_tracking & 2046 != 0) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
             }
             let text: anyref = first_argument_or_null(arguments);
@@ -7963,7 +7965,7 @@ pub fn generate_module() -> WatModule {
         fn Uint8Array_toBase64(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
-            if view.length_tracking & 1022 != 0 {
+            if view.length_tracking & 2046 != 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
             }
             let options: anyref = first_argument_or_null(arguments);
@@ -8087,7 +8089,7 @@ pub fn generate_module() -> WatModule {
         fn Uint8Array_setFromHex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: Uint8ArrayRecord = fs_uint8array_record(this);
-            if target.length_tracking & 1022 != 0 {
+            if target.length_tracking & 2046 != 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
             }
             let target_length: i32 = fs_uint8array_length(target);
@@ -8124,7 +8126,7 @@ pub fn generate_module() -> WatModule {
         fn Uint8Array_toHex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
-            if view.length_tracking & 1022 != 0 {
+            if view.length_tracking & 2046 != 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array receiver required")));
             }
             let byte_length: i32 = fs_uint8array_length(view);
@@ -8149,7 +8151,9 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(output, string_length, 1);
         }
         // The view record remains shared by integer typed-array constructors.
-        // Bits 4-7 encode element width and floating-point formats; low bits
+        // Bits 4-7 encode element width and floating-point formats (16: two
+        // bytes, 32: four, 64: binary32, 128: binary64), bits 8-9 BigInt
+        // kinds and bit 10 binary16 (Float16Array is 16 | 1024); low bits
         // retain tracking, signedness, clamped-byte behavior, and DataView kind.
         fn fs_uint8array_element_size(view: Uint8ArrayRecord) -> i32 {
             if view.length_tracking & 768 != 0 { return 8; }
@@ -8170,7 +8174,7 @@ pub fn generate_module() -> WatModule {
         // The kind bits of a typed-array view: element format, signedness and
         // clamping, without the tracking and DataView bits.
         fn fs_typedarray_kind(view: Uint8ArrayRecord) -> i32 {
-            return view.length_tracking & 1014;
+            return view.length_tracking & 2038;
         }
         // Returns -1 when the view is out of bounds. Tracking views become
         // valid again if the resizable buffer grows back.
@@ -8439,6 +8443,7 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_bits_number(bits: i64, kind: i32) -> f64 {
             if kind & 128 != 0 { return f64_from_bits!(bits); }
             if kind & 64 != 0 { return f32_from_bits!(bits as i32) as f64; }
+            if kind & 1024 != 0 { return fs_dataview_float16_to_f64(bits as i32); }
             if kind & 2 != 0 {
                 let signed: i32 = bits as i32;
                 if kind & 16 != 0 { return ((signed << 16) >> 16) as f64; }
@@ -8454,6 +8459,8 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_number_bits(value: f64, kind: i32) -> i64 {
             if kind & 128 != 0 { return f64_to_bits!(value); }
             if kind & 64 != 0 { return f32_to_bits!(value as f32) as i64; }
+            // binary16, rounding half to even; NaN stores the quiet 0x7E00.
+            if kind & 1024 != 0 { return fs_dataview_number_to_float16_bits(value) as i64; }
             let converted: i64 = 0 as i64;
             if kind & 4 != 0 {
                 if value != value || value <= 0.0 { return 0 as i64; }
@@ -8526,7 +8533,7 @@ pub fn generate_module() -> WatModule {
                                 let low_bits: i64 = 4294967295 as i64;
                                 return ((quad as i64) & low_bits) as f64;
                             }
-                        } else if flags & 1008 == 0 {
+                        } else if flags & 2032 == 0 {
                             if ref_test!(storage, ArrayBufferBytes) {
                                 let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
                                 let size: i32 = len!(bytes);
@@ -8618,7 +8625,7 @@ pub fn generate_module() -> WatModule {
                                 quads[(view.byte_offset >> 2) + i] = fs_typedarray_number_bits(value, flags) as i32;
                                 return;
                             }
-                        } else if flags & 1008 == 0 {
+                        } else if flags & 2032 == 0 {
                             if ref_test!(storage, ArrayBufferBytes) {
                                 let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
                                 let size: i32 = len!(bytes);
@@ -8731,7 +8738,7 @@ pub fn generate_module() -> WatModule {
             let target_storage: anyref = fs_view_storage(target, target_buffer);
             let source_storage: anyref = fs_view_storage(source, source_buffer);
             target_storage = fs_view_storage(target, target_buffer);
-            let same_type: i32 = (target.length_tracking & 1014) == (source.length_tracking & 1014);
+            let same_type: i32 = (target.length_tracking & 2038) == (source.length_tracking & 2038);
             // BigInt64 and BigUint64 differ only in interpretation: their
             // modulo-2^64 byte representation is identical for typed-array set.
             if same_type || target_is_bigint {
@@ -8871,6 +8878,7 @@ pub fn generate_module() -> WatModule {
             if kind == 34 { fallback = global_int32array_prototype; }
             if kind == 64 { fallback = global_float32array_prototype; }
             if kind == 128 { fallback = global_float64array_prototype; }
+            if kind == 1040 { fallback = global_float16array_prototype; }
             if kind == 258 { fallback = global_bigint64array_prototype; }
             if kind == 512 { fallback = global_biguint64array_prototype; }
             let element_size: i32 = fs_typedarray_element_size(kind);
@@ -8898,7 +8906,7 @@ pub fn generate_module() -> WatModule {
                 // rejecting typed arrays with different content types.
                 if source_is_bigint != target_is_bigint { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types"))); }
                 let source_storage: anyref = fs_view_storage(source_view, source_buffer);
-                if source_is_bigint || (source_view.length_tracking & 1014) == (kind & 1014) {
+                if source_is_bigint || (source_view.length_tracking & 2038) == (kind & 2038) {
                     fs_storage_copy(storage, 0, source_storage, source_view.byte_offset, byte_length, element_size);
                 } else {
                     let source_element_size: i32 = fs_uint8array_element_size(source_view);
@@ -8967,6 +8975,7 @@ pub fn generate_module() -> WatModule {
         }
         fn Float32Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 64); }
         fn Float64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 128); }
+        fn Float16Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 1040); }
         fn BigInt64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 258); }
         fn BigUint64Array_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref { return fs_bytearray_constructor(arguments, meta, 512); }
         fn Uint8ClampedArray_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -9118,6 +9127,7 @@ pub fn generate_module() -> WatModule {
                 let view: Uint8ArrayRecord = fs_uint8array_record(this);
                 if view.length_tracking & 64 != 0 { return new_static_string(data!("Float32Array"), 12); }
                 if view.length_tracking & 128 != 0 { return new_static_string(data!("Float64Array"), 12); }
+                if view.length_tracking & 1024 != 0 { return new_static_string(fs_shared_text(44), 12); }
                 if view.length_tracking & 258 == 258 { return new_static_string(data!("BigInt64Array"), 13); }
                 if view.length_tracking & 512 != 0 { return new_static_string(data!("BigUint64Array"), 14); }
                 if view.length_tracking & 32 != 0 {
@@ -9914,6 +9924,7 @@ pub fn generate_module() -> WatModule {
             if kind & 768 != 0 { if kind & 2 != 0 { return global_bigint64array_prototype; } return global_biguint64array_prototype; }
             if kind & 128 != 0 { return global_float64array_prototype; }
             if kind & 64 != 0 { return global_float32array_prototype; }
+            if kind & 1024 != 0 { return global_float16array_prototype; }
             if kind & 32 != 0 { if kind & 2 != 0 { return global_int32array_prototype; } return global_uint32array_prototype; }
             if kind & 16 != 0 { if kind & 2 != 0 { return global_int16array_prototype; } return global_uint16array_prototype; }
             if kind & 4 != 0 { return global_uint8clampedarray_prototype; }
@@ -9924,6 +9935,7 @@ pub fn generate_module() -> WatModule {
             if kind & 768 != 0 { if kind & 2 != 0 { return fs_bigint64array_constructor; } return fs_biguint64array_constructor; }
             if kind & 128 != 0 { return fs_float64array_constructor; }
             if kind & 64 != 0 { return fs_float32array_constructor; }
+            if kind & 1024 != 0 { return fs_float16array_constructor; }
             if kind & 32 != 0 { if kind & 2 != 0 { return fs_int32array_constructor; } return fs_uint32array_constructor; }
             if kind & 16 != 0 { if kind & 2 != 0 { return fs_int16array_constructor; } return fs_uint16array_constructor; }
             if kind & 4 != 0 { return fs_uint8clampedarray_constructor; }
@@ -9998,7 +10010,7 @@ pub fn generate_module() -> WatModule {
                 if source.length_tracking & 768 != 0 { fs_typedarray_write_bigint_bits(result_bytes, (actual_index as i32) * size, replacement_bigint_bits); }
                 else { fs_typedarray_write_value(result_bytes, (actual_index as i32) * size, source.length_tracking, replacement); }
             }
-            return fs_uint8array_wrap(result_buffer, 0, byte_length, source.length_tracking & 1022, fs_typedarray_prototype_for_kind(source.length_tracking & 1022));
+            return fs_uint8array_wrap(result_buffer, 0, byte_length, source.length_tracking & 2046, fs_typedarray_prototype_for_kind(source.length_tracking & 2046));
         }
         fn TypedArray_toReversed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -10025,7 +10037,7 @@ pub fn generate_module() -> WatModule {
                 output_index += 1;
             }
 
-            let kind: i32 = source.length_tracking & 1022;
+            let kind: i32 = source.length_tracking & 2046;
             return fs_uint8array_wrap(result_buffer, 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
         }
         // TypedArraySpeciesCreate for a TypedArray receiver. The default
@@ -10074,7 +10086,7 @@ pub fn generate_module() -> WatModule {
             let count: i32 = end_index - begin_index;
             if count < 0 { count = 0; }
 
-            let source_kind: i32 = source.length_tracking & 1022;
+            let source_kind: i32 = source.length_tracking & 2046;
             let result: anyref = fs_typedarray_species_create(this, source_kind, count);
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
 
@@ -10110,7 +10122,7 @@ pub fn generate_module() -> WatModule {
             // The ordinary path copies packed bytes directly. A same-type
             // overlapping species view that starts ahead copies bytes in
             // ascending order, so writes may affect later source bytes.
-            if source_kind == (target.length_tracking & 1022) &&
+            if source_kind == (target.length_tracking & 2046) &&
                 source_current_length >= begin_index + count {
                 // The views have one element size; storage is re-read after
                 // the source's in case they share a buffer that converts.
@@ -10133,7 +10145,7 @@ pub fn generate_module() -> WatModule {
                 let i: i32 = 0;
                 while i < count {
                     let value: anyref = fs_uint8array_get_index(source, (begin_index + i) as f64);
-                    fs_typedarray_write_value(fs_view_storage(target, target_buffer), target_start + i * target_size, target.length_tracking & 1022, value);
+                    fs_typedarray_write_value(fs_view_storage(target, target_buffer), target_start + i * target_size, target.length_tracking & 2046, value);
                     i += 1;
                 }
             }
@@ -10173,11 +10185,11 @@ pub fn generate_module() -> WatModule {
             let constructor: anyref = get_property_value(this, data!("constructor"));
             let species: anyref = null;
             if ref_test!(constructor, null) {
-                species = fs_typedarray_constructor_for_kind(source.length_tracking & 1022);
+                species = fs_typedarray_constructor_for_kind(source.length_tracking & 2046);
             } else {
                 if !is_object(constructor) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray constructor must be an object"))); }
                 species = get_property_value_sym(constructor, symbol_species as Symbol);
-                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source.length_tracking & 1022); }
+                if is_null_or_undefined(species) { species = fs_typedarray_constructor_for_kind(source.length_tracking & 2046); }
                 if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
             }
 
@@ -10489,7 +10501,7 @@ pub fn generate_module() -> WatModule {
         // converted first, which can run user code, and only then is the
         // index checked; an index that is no longer valid is ignored.
         fn fs_typedarray_set_element(target: Uint8ArrayRecord, index: i32, value: anyref) {
-            let kind: i32 = target.length_tracking & 1022;
+            let kind: i32 = target.length_tracking & 2046;
             if kind & 768 != 0 {
                 let bigint_bits: i64 = fs_dataview_bigint_bits(value);
                 if index < fs_uint8array_length(target) {
@@ -10516,7 +10528,7 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
             let callback_this: anyref = null;
             if len!(arguments) > 1 { callback_this = arguments[1]; }
-            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 1022, length);
+            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 2046, length);
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
             let index: i32 = 0;
             while index < length {
@@ -10561,7 +10573,7 @@ pub fn generate_module() -> WatModule {
                 }
                 index += 1;
             }
-            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 1022, captured);
+            let result: anyref = fs_typedarray_species_create(this, view.length_tracking & 2046, captured);
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
             let n: i32 = 0;
             while n < captured {
@@ -10743,7 +10755,7 @@ pub fn generate_module() -> WatModule {
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             // TypedArrayCreateSameType: the default constructor for the
             // element type, not the species constructor.
-            let kind: i32 = source.length_tracking & 1022;
+            let kind: i32 = source.length_tracking & 2046;
             let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
             let result: anyref = fs_uint8array_wrap(fs_typedarray_new_buffer(byte_length, kind), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
@@ -11076,6 +11088,22 @@ pub fn generate_module() -> WatModule {
             set_property(float64array_prototype, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(8)));
             set_property(float64array_prototype, data!("constructor"), Property { value: float64array, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, data!("Float64Array"), float64array, VARIABLE_VAR);
+
+            // The name is a late text (shared_memory::TEXTS): a wasm! literal
+            // here would move every later name's data offset.
+            let float16_name: i32 = fs_shared_text(44);
+            let float16array: Function = fs_named_builtin(new_function(global_scope as Scope, Float16Array_constructor, null), float16_name, 3);
+            fs_float16array_constructor = float16array;
+            float16array.builtin = 1;
+            float16array.own_prototype = typedarray;
+            let float16array_prototype: Object = create_object();
+            float16array_prototype.own_prototype = typedarray_prototype;
+            global_float16array_prototype = float16array_prototype;
+            set_property(float16array, data!("prototype"), create_bare_property(float16array_prototype));
+            set_property(float16array, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(2)));
+            set_property(float16array_prototype, data!("BYTES_PER_ELEMENT"), create_bare_property(new_number(2)));
+            set_property(float16array_prototype, data!("constructor"), Property { value: float16array, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, float16_name, float16array, VARIABLE_VAR);
 
             let bigint64array: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt64Array_constructor, null), data!("BigInt64Array"), 3);
             fs_bigint64array_constructor = bigint64array;
@@ -20119,6 +20147,7 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_int32array_constructor as Function ||
                 constructor == fs_float32array_constructor as Function ||
                 constructor == fs_float64array_constructor as Function ||
+                constructor == fs_float16array_constructor as Function ||
                 constructor == fs_bigint64array_constructor as Function ||
                 constructor == fs_biguint64array_constructor as Function ||
                 constructor == fs_uint8clampedarray_constructor as Function ||
@@ -20191,6 +20220,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_int32array_constructor as Function { return global_int32array_prototype; }
             if constructor == fs_float32array_constructor as Function { return global_float32array_prototype; }
             if constructor == fs_float64array_constructor as Function { return global_float64array_prototype; }
+            if constructor == fs_float16array_constructor as Function { return global_float16array_prototype; }
             if constructor == fs_bigint64array_constructor as Function { return global_bigint64array_prototype; }
             if constructor == fs_biguint64array_constructor as Function { return global_biguint64array_prototype; }
             if constructor == fs_uint8clampedarray_constructor as Function { return global_uint8clampedarray_prototype; }
@@ -29707,6 +29737,7 @@ pub fn generate_module() -> WatModule {
             if kind & 768 != 0 { return fs_bigint_from_64_bits(bits, kind & 2 != 0); }
             if kind & 128 != 0 { return new_number(f64_from_bits!(bits)); }
             if kind & 64 != 0 { return new_number(f32_from_bits!(bits as i32) as f64); }
+            if kind & 1024 != 0 { return new_number(fs_dataview_float16_to_f64(bits as i32)); }
             let value: i32 = bits as i32;
             if kind & 2 != 0 {
                 if kind & 16 != 0 { if value >= 32768 { value -= 65536; } }
@@ -29774,7 +29805,7 @@ pub fn generate_module() -> WatModule {
             let buffer: Object = fs_uint8array_new_buffer(byte_length);
             if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), fs_shared_text(14), 33); }
             let result: Object = fs_uint8array_wrap(buffer, 0, byte_length, kind, prototype);
-            if kind & 768 != 0 || (source.length_tracking & 1014) == (kind & 1014) {
+            if kind & 768 != 0 || (source.length_tracking & 2038) == (kind & 2038) {
                 fs_shared_copy(0, fs_buffer_bytes(fs_arraybuffer_record(buffer)), 0, fs_shared_address(source, 0), byte_length);
             } else {
                 let target: Uint8ArrayRecord = result.value as Uint8ArrayRecord;
@@ -29800,7 +29831,7 @@ pub fn generate_module() -> WatModule {
             let byte_count: i32 = source_length * size;
             let target_shared: i32 = fs_is_shared_buffer(target.buffer);
             let source_shared: i32 = fs_is_shared_buffer(source.buffer);
-            if target_is_bigint || (target.length_tracking & 1014) == (source.length_tracking & 1014) {
+            if target_is_bigint || (target.length_tracking & 2038) == (source.length_tracking & 2038) {
                 // Same element type: raw bytes (NaN payloads included); a
                 // shared-to-shared copy is a memmove, as the source clone is.
                 if target_shared && source_shared {
@@ -29829,7 +29860,7 @@ pub fn generate_module() -> WatModule {
             let count: i32 = end - begin;
             let i: i32 = 0;
             if count <= 0 { return result; }
-            if (source.length_tracking & 1022) == (target.length_tracking & 1022) {
+            if (source.length_tracking & 2046) == (target.length_tracking & 2046) {
                 // Raw bytes, NaN payloads included. Two shared views may
                 // overlap: copy in ascending order, as the specification does.
                 let byte_count: i32 = count * fs_uint8array_element_size(source);
@@ -29880,7 +29911,7 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_to_reversed(source: Uint8ArrayRecord) -> anyref {
             let length: i32 = fs_shared_view_length(source);
             if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
-            let kind: i32 = source.length_tracking & 1022;
+            let kind: i32 = source.length_tracking & 2046;
             let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
             let result: Object = fs_uint8array_wrap(fs_uint8array_new_buffer(byte_length), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
             let target: Uint8ArrayRecord = result.value as Uint8ArrayRecord;
@@ -29976,10 +30007,10 @@ pub fn generate_module() -> WatModule {
             if !fs_is_uint8array(value) { fs_shared_throw(data!("TypeError"), fs_shared_text(20), 36); }
             let view: Uint8ArrayRecord = fs_uint8array_record(value);
             if fs_typedarray_live_length(view) < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
-            let kind: i32 = view.length_tracking & 1022;
+            let kind: i32 = view.length_tracking & 2046;
             if waitable {
                 if kind != 34 && kind != 258 { fs_shared_throw(data!("TypeError"), fs_shared_text(21), 44); }
-            } else if kind & 196 != 0 {
+            } else if kind & 1220 != 0 {
                 fs_shared_throw(data!("TypeError"), fs_shared_text(20), 36);
             }
             return view;
