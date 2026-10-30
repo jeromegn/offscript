@@ -690,7 +690,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
          pointer: i32|
          -> wasmtime::Result<i32> {
             caller.data_mut().import_calls += 1;
-            let text = format_number(value, digits, precision != 0.0)
+            let text = format_number(value, digits, precision as i32)
                 .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
             let memory = caller
                 .get_export("memory")
@@ -803,8 +803,11 @@ fn compare_with_power_of_ten(value: f64, power: i32) -> std::cmp::Ordering {
     }
 }
 
-fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
+// mode: 0 fixed, 1 precision, 2 exponential with `digits` fraction digits,
+// 3 exponential with the shortest round-trip digits (digits ignored).
+fn format_number(value: f64, digits: f64, mode: i32) -> Result<String> {
     let digits = if digits.is_nan() { 0 } else { digits as i32 };
+    let precision = mode == 1;
     anyhow::ensure!(
         (if precision { 1 } else { 0 }..=100).contains(&digits),
         "invalid formatting digits"
@@ -820,7 +823,17 @@ fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
         .into());
     }
     let sign = if value < 0.0 { "-" } else { "" };
-    if precision {
+    if mode == 3 {
+        if value == 0.0 {
+            return Ok("0e+0".into());
+        }
+        let text = format!("{:e}", value.abs());
+        let (mantissa, exponent) = text.split_once('e').context("missing decimal exponent")?;
+        return Ok(format!("{sign}{mantissa}e{:+}", exponent.parse::<i32>()?));
+    }
+    if precision || mode == 2 {
+        // Exponential output rounds to digits + 1 significant digits.
+        let digits = if mode == 2 { digits + 1 } else { digits };
         let mut exponent = if value == 0.0 {
             0
         } else {
@@ -855,7 +868,7 @@ fn format_number(value: f64, digits: f64, precision: bool) -> Result<String> {
         while rounded.len() < digits as usize {
             rounded.insert(0, '0');
         }
-        if exponent < -6 || exponent >= digits {
+        if mode == 2 || exponent < -6 || exponent >= digits {
             let fraction = if digits > 1 {
                 format!(".{}", &rounded[1..])
             } else {

@@ -15,6 +15,12 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
     include_str!("case_mapping.js"),
     "\n",
+    include_str!("locale_compare.js"),
+    "\n",
+    include_str!("string_match_all.js"),
+    "\n",
+    include_str!("string_normalize.js"),
+    "\n",
     include_str!("promises.js"),
     "\n",
     include_str!("async_disposable_stack.js"),
@@ -58,6 +64,15 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
                 mutable: false,
             },
         ]),
+    );
+    // Brand for JSON.rawJSON objects, stored in the object's value slot.
+    m.add_type(
+        "$RawJSONRecord",
+        T::Struct(vec![StructField {
+            name: Some("$brand_tag".into()),
+            ty: T::I32,
+            mutable: false,
+        }]),
     );
     numbers::install(m);
     strings::install(m);
@@ -233,6 +248,16 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "json_is_boxed_bigint",
             vec![T::Anyref],
             "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $BigInt) else i32.const 0 end call $new_boolean",
+        ),
+        (
+            "json_raw_json_mark",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) i32.const 0 struct.new $RawJSONRecord struct.set $Object $value ref.null any",
+        ),
+        (
+            "json_is_raw_json",
+            vec![T::Anyref],
+            "local.get $a0 ref.test (ref $Object) if (result i32) local.get $a0 ref.cast (ref $Object) struct.get $Object $value ref.test (ref $RawJSONRecord) else i32.const 0 end call $new_boolean",
         ),
         (
             "json_unbox_boolean",

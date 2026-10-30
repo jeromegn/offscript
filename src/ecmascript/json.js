@@ -13,7 +13,7 @@ JSON.parse = (function () {
   var floor = Math.floor;
   var parseDecimal = __es.parse_decimal;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
-  return function (source, reviver) {
+  return ({ parse(source, reviver) {
   var text = toString(source), at = 0, depth = 0;
   var scanJSONstring = __es.json_string;
   function fail() { throw new SyntaxError('Invalid JSON at ' + at); }
@@ -139,7 +139,7 @@ JSON.parse = (function () {
     return left !== left && right !== right;
   }
   return internalize(root, '', rootNode);
-  };
+  }}).parse;
 })();
 JSON.stringify = (function () {
   var invoke = Function.prototype.call.bind(Function.prototype.call);
@@ -149,6 +149,7 @@ JSON.stringify = (function () {
   var stringCharCodeAt = String.prototype.charCodeAt;
   var floor = Math.floor;
   var isBoxedString = __es.json_is_boxed_string, isBoxedNumber = __es.json_is_boxed_number;
+  var isRawJSONRecord = __es.json_is_raw_json;
   var isBoxedBoolean = __es.json_is_boxed_boolean, isBoxedBigInt = __es.json_is_boxed_bigint;
   var unboxBoolean = __es.json_unbox_boolean, unboxBigInt = __es.json_unbox_bigint;
   var toString = __es.to_string, toNumber = __es.to_number;
@@ -163,7 +164,7 @@ JSON.stringify = (function () {
     if (length >= 9007199254740991) return 9007199254740991;
     return floor(length);
   }
-  return function (value, replacer, space) {
+  return ({ stringify(value, replacer, space) {
   var stack = [];
   var jsonQuote = __es.json_quote;
   var propertyList = null, gap = '';
@@ -228,6 +229,8 @@ JSON.stringify = (function () {
     }
     if (typeof replacer === 'function') v = invoke(replacer, holder, key, v);
     if (v !== null && typeof v === 'object') {
+      // JSON.rawJSON objects serialize as their raw text, unquoted.
+      if (isRawJSONRecord(v)) return v.rawJSON;
       if (isBoxedString(v)) v = toString(v);
       else if (isBoxedNumber(v)) v = toNumber(v);
       else if (isBoxedBoolean(v)) v = unboxBoolean(v);
@@ -258,5 +261,43 @@ JSON.stringify = (function () {
   }
   var wrapper = { '': value };
   return encode(wrapper, '');
-  };
+  }}).stringify;
 })();
+
+// rawJSON and isRawJSON. The rawJSON objects are branded in Wasm; the parser
+// used to validate the text is captured so later changes to JSON.parse do not
+// affect it.
+(function () {
+  var parseJSON = JSON.parse, isRawJSONRecord = __es.json_is_raw_json;
+  var markRawJSON = __es.json_raw_json_mark;
+  var rawJSON = ({ rawJSON(text) {
+    'use strict';
+    var jsonString = __es.to_string(text);
+    var length = jsonString.length;
+    if (length === 0) throw new SyntaxError('Invalid rawJSON text');
+    var first = jsonString[0], last = jsonString[length - 1];
+    if (first === '\t' || first === '\n' || first === '\r' || first === ' ' ||
+        last === '\t' || last === '\n' || last === '\r' || last === ' ') {
+      throw new SyntaxError('Invalid rawJSON text');
+    }
+    var parsed = parseJSON(jsonString);
+    if (parsed !== null && typeof parsed === 'object') throw new SyntaxError('Invalid rawJSON text');
+    var raw = Object.create(null);
+    Object.defineProperty(raw, 'rawJSON', {value: jsonString, writable: false, enumerable: true, configurable: false});
+    markRawJSON(raw);
+    Object.preventExtensions(raw);
+    return raw;
+  }}).rawJSON;
+  var isRawJSON = ({ isRawJSON(value) {
+    'use strict';
+    return isRawJSONRecord(value);
+  }}).isRawJSON;
+  Object.defineProperty(JSON, 'rawJSON', {value: rawJSON, writable: true, enumerable: false, configurable: true});
+  Object.defineProperty(JSON, 'isRawJSON', {value: isRawJSON, writable: true, enumerable: false, configurable: true});
+}());
+
+// The methods above are non-constructors with spec names; the properties are
+// non-enumerable, and JSON carries @@toStringTag.
+Object.defineProperty(JSON, 'parse', {enumerable: false});
+Object.defineProperty(JSON, 'stringify', {enumerable: false});
+Object.defineProperty(JSON, Symbol.toStringTag, {value: 'JSON', writable: false, enumerable: false, configurable: true});

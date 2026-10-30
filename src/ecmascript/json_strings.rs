@@ -46,6 +46,7 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$width", T::I32),
             ("$pair", T::I32),
             ("$pass", T::I32),
+            ("$esc", T::I32),
         ],
         r#"
         local.get $value call $ToString local.tee $text struct.get $String $data local.set $data
@@ -57,11 +58,19 @@ pub(crate) fn install(module: &mut WatModule) {
             block $done loop $chars
                 local.get $i local.get $length i32.ge_u br_if $done
                 local.get $data local.get $i array.get $I32Array local.set $c
+                local.get $c local.set $esc
                 i32.const 1 local.set $width i32.const 0 local.set $pair
                 local.get $c i32.const 34 i32.eq local.get $c i32.const 92 i32.eq i32.or
                 if i32.const 2 local.set $width
                 else
-                    local.get $c i32.const 32 i32.lt_u if i32.const 6 local.set $width end
+                    local.get $c i32.const 32 i32.lt_u if
+                        i32.const 6 local.set $width
+                        local.get $c i32.const 8 i32.eq if i32.const 2 local.set $width i32.const 98 local.set $esc end
+                        local.get $c i32.const 9 i32.eq if i32.const 2 local.set $width i32.const 116 local.set $esc end
+                        local.get $c i32.const 10 i32.eq if i32.const 2 local.set $width i32.const 110 local.set $esc end
+                        local.get $c i32.const 12 i32.eq if i32.const 2 local.set $width i32.const 102 local.set $esc end
+                        local.get $c i32.const 13 i32.eq if i32.const 2 local.set $width i32.const 114 local.set $esc end
+                    end
                     local.get $c i32.const 55296 i32.ge_u local.get $c i32.const 57343 i32.le_u i32.and
                     if
                         i32.const 6 local.set $width
@@ -84,7 +93,7 @@ pub(crate) fn install(module: &mut WatModule) {
                         else
                             local.get $out ref.as_non_null local.get $n i32.const 92 array.set $I32Array
                             local.get $width i32.const 2 i32.eq if
-                                local.get $out ref.as_non_null local.get $n i32.const 1 i32.add local.get $c array.set $I32Array
+                                local.get $out ref.as_non_null local.get $n i32.const 1 i32.add local.get $esc array.set $I32Array
                             else
                                 local.get $out ref.as_non_null local.get $n i32.const 1 i32.add i32.const 117 array.set $I32Array
                                 local.get $out ref.as_non_null local.get $n i32.const 2 i32.add local.get $c i32.const 12 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit array.set $I32Array

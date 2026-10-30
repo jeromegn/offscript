@@ -189,10 +189,28 @@
       writer.finish(callFunction(stringSlice, input, runStart, length));
   }}).toLowerCase;
 
+  // No locale-specific tailoring is implemented, so the locale-sensitive
+  // methods use the default mappings (the locales argument is ignored).
+  var toLocaleUpperCase = ({ toLocaleUpperCase() {
+    'use strict';
+    return callFunction(toUpperCase, this);
+  }}).toLocaleUpperCase;
+
+  var toLocaleLowerCase = ({ toLocaleLowerCase() {
+    'use strict';
+    return callFunction(toLowerCase, this);
+  }}).toLocaleLowerCase;
+
   defineProperty(stringPrototype, 'toUpperCase', {
     value: toUpperCase, writable: true, enumerable: false, configurable: true
   });
   defineProperty(stringPrototype, 'toLowerCase', {
     value: toLowerCase, writable: true, enumerable: false, configurable: true
+  });
+  defineProperty(stringPrototype, 'toLocaleUpperCase', {
+    value: toLocaleUpperCase, writable: true, enumerable: false, configurable: true
+  });
+  defineProperty(stringPrototype, 'toLocaleLowerCase', {
+    value: toLocaleLowerCase, writable: true, enumerable: false, configurable: true
   });
 }());

@@ -793,9 +793,25 @@ var Date = (function () {
       if (precision < 1 || precision > 100) throw new RangeErrorIntrinsic("Invalid precision");
       return hostFormat(number, precision, 1);
     },
+    toLocaleString() {
+      // No locale data is available, so the default number formatting applies.
+      return "" + thisNumberValue(this);
+    },
+    toExponential(fractionDigits) {
+      // Step order follows Number.prototype.toExponential: the receiver, then
+      // ToIntegerOrInfinity (which may call user code), then finiteness.
+      var number = thisNumberValue(this);
+      var fractionCount = toIntegerOrInfinity(fractionDigits);
+      if (number !== number || number === Infinity || number === -Infinity) return "" + number;
+      if (fractionCount < 0 || fractionCount > 100) throw new RangeErrorIntrinsic("Invalid fraction digits");
+      if (fractionDigits === undefined) return hostFormat(number, 0, 3);
+      return hostFormat(number, fractionCount, 2);
+    },
   };
   Number.prototype.toFixed = methods.toFixed;
   Number.prototype.toPrecision = methods.toPrecision;
+  Number.prototype.toExponential = methods.toExponential;
+  Number.prototype.toLocaleString = methods.toLocaleString;
 })();
 // The runtime's Number prototype may not predeclare these host-backed methods.
 // Assignment creates enumerable properties when that is the case; normalize
@@ -804,4 +820,6 @@ var Date = (function () {
   var defineProperty = Object.defineProperty;
   defineProperty(Number.prototype, "toFixed", { enumerable: false });
   defineProperty(Number.prototype, "toPrecision", { enumerable: false });
+  defineProperty(Number.prototype, "toExponential", { enumerable: false });
+  defineProperty(Number.prototype, "toLocaleString", { enumerable: false });
 })();
