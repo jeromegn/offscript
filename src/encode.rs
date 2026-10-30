@@ -1,0 +1,740 @@
+//! Binary Wasm from the Tarnik AST without printing and parsing its code.
+//!
+//! The text path prints the module as WAT, rewrites its legacy `try` blocks
+//! (`exceptions::modernize`) and parses the text with `wat`; that took about
+//! half of every compile. Here only the module's declarations (imports,
+//! memories, tags, types, tables and their element segments, globals,
+//! exports) are printed and parsed, exactly as the text path prints them.
+//! Function bodies and data segments become `wast` syntax trees directly,
+//! with legacy `try` blocks built as the adapter rewrites them, and `wast`
+//! resolves and encodes the whole module, so the binary is the one the text
+//! path produces (`FERROSCRIPT_CHECK_ENCODE=1` compares them on every
+//! compile). Anything the conversion does not expect, such as a numeric
+//! branch label or a legacy exception instruction in raw text, is an error,
+//! and callers then take the text path.
+use anyhow::{Context, Result, bail, ensure};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use tarnik_ast::{InstructionsList, Nullable, WasmType as T, WatFunction, WatInstruction as W};
+use wast::core::{self as ast, Instruction as I};
+use wast::token::{F32, F64, Id, Index, Span};
+
+/// A data segment.
+pub(crate) enum Segment<'a> {
+    /// Copied to memory 0 at `offset` when the module is instantiated.
+    Active { offset: usize, bytes: Cow<'a, [u8]> },
+    /// Named `$name` (`name` without the `$`), copied by `memory.init`.
+    Passive { name: &'a str, bytes: &'a [u8] },
+}
+
+/// Whether to encode modules without printing their code (on unless
+/// `FERROSCRIPT_ENCODE=text`, or when every name is kept: label names
+/// differ, since the text path names every block).
+pub(crate) fn enabled() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static STATE: AtomicU8 = AtomicU8::new(0);
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var_os("FERROSCRIPT_ENCODE").is_none_or(|value| value != "text")
+                && !crate::wasm_names::keep_all();
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Whether to also take the text path and require the same bytes
+/// (`FERROSCRIPT_CHECK_ENCODE=1`).
+pub(crate) fn check() -> bool {
+    std::env::var_os("FERROSCRIPT_CHECK_ENCODE").is_some_and(|value| value != "0")
+}
+
+/// Report why a module took the text path (`FERROSCRIPT_ENCODE_DEBUG=1`).
+pub(crate) fn report(error: &anyhow::Error) {
+    if std::env::var_os("FERROSCRIPT_ENCODE_DEBUG").is_some() {
+        eprintln!("ferroscript: encoding through text: {error:#}");
+    }
+}
+
+/// Require the text path's bytes (`check`); with `FERROSCRIPT_ENCODE_DEBUG`
+/// set, a mismatch writes both modules to the temporary directory.
+/// Label names differ (the text path names every block), and local and
+/// label names are dropped from both (`wasm_names::prune`).
+pub(crate) fn compare(encoded: &[u8], text: &[u8]) -> Result<()> {
+    let encoded = crate::wasm_names::prune(encoded.to_vec())?;
+    let text = crate::wasm_names::prune(text.to_vec())?;
+    if encoded != text {
+        if std::env::var_os("FERROSCRIPT_ENCODE_DEBUG").is_some() {
+            let directory = std::env::temp_dir();
+            let _ = std::fs::write(directory.join("ferroscript-encoded.wasm"), &encoded);
+            let _ = std::fs::write(directory.join("ferroscript-text.wasm"), &text);
+        }
+        bail!("the encoded module differs from its text ({} and {} bytes)", encoded.len(), text.len());
+    }
+    Ok(())
+}
+
+fn span() -> Span {
+    Span::from_offset(0)
+}
+
+/// The module's names, each stored once for the syntax tree to borrow.
+#[derive(Default)]
+struct Names {
+    stored: RefCell<HashSet<Box<str>, std::hash::BuildHasherDefault<Fnv>>>,
+}
+
+impl Names {
+    /// `name` (without `$`) as the syntax tree's identifier.
+    fn id(&self, name: &str) -> Result<Id<'_>> {
+        let mut stored = self.stored.borrow_mut();
+        let text: *const str = match stored.get(name) {
+            Some(text) => &**text,
+            None => {
+                // The text path would lex anything else differently.
+                ensure!(
+                    !name.is_empty()
+                        && name.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || b"!#$%&'*+-./:<=>?@\\^_`|~".contains(&byte)
+                        }),
+                    "identifier ${name} is not a WAT identifier"
+                );
+                let text: Box<str> = name.into();
+                let pointer: *const str = &*text;
+                stored.insert(text);
+                pointer
+            }
+        };
+        // SAFETY: entries are never removed or changed while `self` lives,
+        // and a boxed string's bytes stay where they are when the set
+        // reallocates.
+        Ok(Id::new(unsafe { &*text }, span()))
+    }
+
+    /// A reference: `$name`, or an index.
+    fn index(&self, name: &str) -> Result<Index<'_>> {
+        match name.strip_prefix('$') {
+            Some(name) => Ok(Index::Id(self.id(name)?)),
+            None => Ok(Index::Num(name.parse().with_context(|| format!("invalid index {name}"))?, span())),
+        }
+    }
+
+    /// A definition's identifier, which the text path prints with its `$`.
+    fn definition(&self, name: &str) -> Result<Id<'_>> {
+        self.id(name.strip_prefix('$').with_context(|| format!("definition {name} without $"))?)
+    }
+
+    fn heap(&self, name: &str) -> Result<ast::HeapType<'_>> {
+        use ast::AbstractHeapType as A;
+        let ty = match name {
+            "func" => A::Func,
+            "extern" => A::Extern,
+            "any" => A::Any,
+            "eq" => A::Eq,
+            "struct" => A::Struct,
+            "array" => A::Array,
+            "i31" => A::I31,
+            "none" => A::None,
+            "nofunc" => A::NoFunc,
+            "noextern" => A::NoExtern,
+            "exn" => A::Exn,
+            "noexn" => A::NoExn,
+            _ if name.starts_with('$') => return Ok(ast::HeapType::Concrete(self.index(name)?)),
+            _ => bail!("unknown heap type {name}"),
+        };
+        Ok(ast::HeapType::Abstract { shared: false, ty })
+    }
+
+    fn reference(&self, ty: &T) -> Result<ast::RefType<'_>> {
+        let abstract_type = |nullable, ty| ast::RefType {
+            nullable,
+            heap: ast::HeapType::Abstract { shared: false, ty },
+        };
+        Ok(match ty {
+            T::Anyref => abstract_type(true, ast::AbstractHeapType::Any),
+            T::NullRef => abstract_type(true, ast::AbstractHeapType::None),
+            T::I31Ref => abstract_type(true, ast::AbstractHeapType::I31),
+            T::Ref(name, nullable) => ast::RefType {
+                nullable: *nullable == Nullable::True,
+                heap: self.heap(name)?,
+            },
+            other => bail!("not a reference type: {other:?}"),
+        })
+    }
+
+    fn value(&self, ty: &T) -> Result<ast::ValType<'_>> {
+        Ok(match ty {
+            T::I32 => ast::ValType::I32,
+            T::I64 => ast::ValType::I64,
+            T::F32 => ast::ValType::F32,
+            T::F64 => ast::ValType::F64,
+            other => ast::ValType::Ref(self.reference(other)?),
+        })
+    }
+}
+
+/// FNV-1a, for the name set: short keys, no adversary.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl std::hash::Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Raw instruction text in `list` and the lists nested in it, in order.
+fn raw_text(list: &[W], out: &mut Vec<String>) {
+    for instruction in list {
+        match instruction {
+            W::Identifier(text) => out.push(text.clone()),
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => raw_text(&instructions.borrow(), out),
+            W::If { then, r#else } => {
+                raw_text(&then.borrow(), out);
+                if let Some(list) = r#else {
+                    raw_text(&list.borrow(), out);
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                raw_text(&try_block.borrow(), out);
+                for (_, list) in catches {
+                    raw_text(&list.borrow(), out);
+                }
+                if let Some(list) = catch_all {
+                    raw_text(&list.borrow(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Raw text the conversion supports: the text path names numeric branch
+/// targets line by line, and rewrites legacy exception handling.
+fn check_raw(instructions: &[I<'_>]) -> Result<()> {
+    let numeric = |index: &Index<'_>| matches!(index, Index::Num(..));
+    for instruction in instructions {
+        let supported = match instruction {
+            I::br(label) | I::br_if(label) | I::br_on_null(label) | I::br_on_non_null(label) => !numeric(label),
+            I::br_table(table) => !table.labels.iter().any(numeric) && !numeric(&table.default),
+            I::br_on_cast(cast) => !numeric(&cast.label),
+            I::br_on_cast_fail(cast) => !numeric(&cast.label),
+            I::try_table(table) => !table.catches.iter().any(|catch| numeric(&catch.label)),
+            I::try_(_) | I::catch(_) | I::catch_all | I::delegate(_) | I::rethrow(_) => false,
+            _ => true,
+        };
+        ensure!(supported, "unsupported raw instruction {instruction:?}");
+    }
+    Ok(())
+}
+
+struct Body<'a, 'r> {
+    names: &'a Names,
+    raw: &'r mut std::vec::IntoIter<ast::Expression<'a>>,
+    out: Vec<I<'a>>,
+}
+
+impl<'a> Body<'a, '_> {
+    fn block_type(&self, label: &str) -> Result<Box<ast::BlockType<'a>>> {
+        let label = match label {
+            "" => None,
+            label => Some(self.names.definition(label)?),
+        };
+        Ok(Box::new(ast::BlockType {
+            label,
+            label_name: None,
+            ty: ast::TypeUse { index: None, inline: None },
+        }))
+    }
+
+    fn memory(&self, label: &Option<String>, align: u64) -> Result<ast::MemArg<'a>> {
+        Ok(ast::MemArg {
+            align,
+            offset: 0,
+            memory: match label {
+                Some(label) => self.names.index(label)?,
+                None => Index::Num(0, span()),
+            },
+        })
+    }
+
+    fn list(&mut self, list: &InstructionsList) -> Result<()> {
+        list.iter().try_for_each(|instruction| self.instruction(instruction))
+    }
+
+    /// A legacy `try` as `exceptions::modernize` rewrites it: a block for
+    /// the whole, one block per handler (innermost first) receiving its
+    /// payload, and a `try_table` branching to them.
+    fn r#try(
+        &mut self,
+        body: &InstructionsList,
+        handlers: &[(Option<&str>, &InstructionsList)],
+    ) -> Result<()> {
+        ensure!(!handlers.is_empty(), "unterminated try or try without catches");
+        let count = handlers.len();
+        let empty = || Box::new(ast::BlockType { label: None, label_name: None, ty: ast::TypeUse { index: None, inline: None } });
+        self.out.push(I::block(empty()));
+        for (tag, _) in handlers.iter().rev() {
+            let payload = match *tag {
+                Some("$JSException" | "$GeneratorReturn") => Some(ast::ValType::Ref(self.names.reference(&T::Anyref)?)),
+                Some("$InternalException") => Some(ast::ValType::I32),
+                None => None,
+                Some(tag) => bail!("unknown exception tag {tag}"),
+            };
+            self.out.push(I::block(Box::new(ast::BlockType {
+                label: None,
+                label_name: None,
+                ty: ast::TypeUse {
+                    index: None,
+                    inline: payload.map(|ty| ast::FunctionType { params: Box::new([]), results: Box::new([ty]) }),
+                },
+            })));
+        }
+        let catches = handlers
+            .iter()
+            .enumerate()
+            .map(|(depth, (tag, _))| {
+                Ok(ast::TryTableCatch {
+                    kind: match tag {
+                        Some(tag) => ast::TryTableCatchKind::Catch(self.names.index(tag)?),
+                        None => ast::TryTableCatchKind::CatchAll,
+                    },
+                    label: Index::Num(depth as u32, span()),
+                })
+            })
+            .collect::<Result<_>>()?;
+        self.out.push(I::try_table(ast::TryTable { block: empty(), catches }));
+        self.list(body)?;
+        // Inside the try_table: it, the handler blocks, then the whole.
+        self.out.push(I::br(Index::Num(count as u32 + 1, span())));
+        self.out.push(I::end(None));
+        self.out.push(I::unreachable);
+        for (index, (_, handler)) in handlers.iter().enumerate() {
+            self.out.push(I::end(None));
+            self.list(handler)?;
+            self.out.push(I::br(Index::Num((count - 1 - index) as u32, span())));
+        }
+        self.out.push(I::end(None));
+        Ok(())
+    }
+
+    fn instruction(&mut self, instruction: &W) -> Result<()> {
+        let names = self.names;
+        let index = |name: &str| names.index(name);
+        let converted = match instruction {
+            W::Block { label, instructions, .. } => {
+                self.out.push(I::block(self.block_type(label)?));
+                self.list(&instructions.borrow())?;
+                I::end(None)
+            }
+            W::Loop { label, instructions } => {
+                self.out.push(I::loop_(self.block_type(label)?));
+                self.list(&instructions.borrow())?;
+                I::end(None)
+            }
+            W::If { then, r#else } => {
+                self.out.push(I::if_(self.block_type("")?));
+                self.list(&then.borrow())?;
+                if let Some(list) = r#else {
+                    self.out.push(I::else_(None));
+                    self.list(&list.borrow())?;
+                }
+                I::end(None)
+            }
+            W::Try { try_block, catches, catch_all } => {
+                let catches: Vec<_> = catches.iter().map(|(tag, list)| (tag, list.borrow())).collect();
+                let catch_all = catch_all.as_ref().map(|list| list.borrow());
+                let mut handlers: Vec<(Option<&str>, &InstructionsList)> =
+                    catches.iter().map(|(tag, list)| (Some(tag.as_str()), &**list)).collect();
+                if let Some(list) = &catch_all {
+                    handlers.push((None, &**list));
+                }
+                return self.r#try(&try_block.borrow(), &handlers);
+            }
+            W::Identifier(_) => {
+                let expression = self.raw.next().context("raw text out of order")?;
+                self.out.extend(expression.instrs.into_vec());
+                return Ok(());
+            }
+            W::Empty => return Ok(()),
+            W::Nop => I::nop,
+            W::GlobalGet(name) => I::global_get(index(name)?),
+            W::GlobalSet(name) => I::global_set(index(name)?),
+            W::LocalGet(name) => I::local_get(index(name)?),
+            W::LocalSet(name) => I::local_set(index(name)?),
+            W::LocalTee(name) => I::local_tee(index(name)?),
+            W::Call(name) => I::call(index(name)?),
+            W::Log => I::call(index("$log")?),
+            W::CallRef(name) => I::call_ref(index(name)?),
+            W::CallIndirect { table, signature } => I::call_indirect(Box::new(ast::CallIndirect {
+                table: index(table)?,
+                ty: ast::TypeUse { index: Some(index(signature)?), inline: None },
+            })),
+            W::Return => I::return_,
+            W::ReturnCall(name) => I::return_call(index(name)?),
+            W::Br(label) | W::BrIf(label) => {
+                ensure!(label.starts_with('$'), "numeric branch label {label}");
+                if matches!(instruction, W::Br(_)) { I::br(index(label)?) } else { I::br_if(index(label)?) }
+            }
+            W::Throw(tag) => I::throw(index(tag)?),
+            W::Drop => I::drop,
+            W::I32Const(value) => I::i32_const(*value),
+            W::I64Const(value) => I::i64_const(*value),
+            W::F32Const(value) => {
+                ensure!(!value.is_nan(), "f32 NaN constant");
+                I::f32_const(F32 { bits: value.to_bits() })
+            }
+            W::F64Const(value) => {
+                ensure!(!value.is_nan(), "f64 NaN constant");
+                I::f64_const(F64 { bits: value.to_bits() })
+            }
+            W::F64Inf => I::f64_const(F64 { bits: f64::INFINITY.to_bits() }),
+            W::F64NegInf => I::f64_const(F64 { bits: f64::NEG_INFINITY.to_bits() }),
+            W::F64Nan => I::f64_const(F64 { bits: 0x7ff8_0000_0000_0000 }),
+            W::F32Floor => I::f32_floor,
+            W::F64Floor => I::f64_floor,
+            W::F32Trunc => I::f32_trunc,
+            W::F64Trunc => I::f64_trunc,
+            W::F32Neg => I::f32_neg,
+            W::F64Neg => I::f64_neg,
+            W::I32Eqz => I::i32_eqz,
+            W::I64Eqz => I::i64_eqz,
+            W::I32Eq => I::i32_eq,
+            W::I64Eq => I::i64_eq,
+            W::F32Eq => I::f32_eq,
+            W::F64Eq => I::f64_eq,
+            W::I32Ne => I::i32_ne,
+            W::I64Ne => I::i64_ne,
+            W::F32Ne => I::f32_ne,
+            W::F64Ne => I::f64_ne,
+            W::I32Add => I::i32_add,
+            W::I64Add => I::i64_add,
+            W::F32Add => I::f32_add,
+            W::F64Add => I::f64_add,
+            W::I32Sub => I::i32_sub,
+            W::I64Sub => I::i64_sub,
+            W::F32Sub => I::f32_sub,
+            W::F64Sub => I::f64_sub,
+            W::I32Mul => I::i32_mul,
+            W::I64Mul => I::i64_mul,
+            W::F32Mul => I::f32_mul,
+            W::F64Mul => I::f64_mul,
+            W::I32DivS => I::i32_div_s,
+            W::I64DivS => I::i64_div_s,
+            W::I32DivU => I::i32_div_u,
+            W::I64DivU => I::i64_div_u,
+            W::F32Div => I::f32_div,
+            W::F64Div => I::f64_div,
+            W::I32RemS => I::i32_rem_s,
+            W::I64RemS => I::i64_rem_s,
+            W::I32RemU => I::i32_rem_u,
+            W::I64RemU => I::i64_rem_u,
+            W::I32And => I::i32_and,
+            W::I64And => I::i64_and,
+            W::I32Or => I::i32_or,
+            W::I64Or => I::i64_or,
+            W::I32Xor => I::i32_xor,
+            W::I64Xor => I::i64_xor,
+            W::I32LtS => I::i32_lt_s,
+            W::I64LtS => I::i64_lt_s,
+            W::I32LtU => I::i32_lt_u,
+            W::I64LtU => I::i64_lt_u,
+            W::F32Lt => I::f32_lt,
+            W::F64Lt => I::f64_lt,
+            W::I32LeS => I::i32_le_s,
+            W::I64LeS => I::i64_le_s,
+            W::I32LeU => I::i32_le_u,
+            W::I64LeU => I::i64_le_u,
+            W::F32Le => I::f32_le,
+            W::F64Le => I::f64_le,
+            W::I32GeS => I::i32_ge_s,
+            W::I64GeS => I::i64_ge_s,
+            W::I32GeU => I::i32_ge_u,
+            W::I64GeU => I::i64_ge_u,
+            W::F32Ge => I::f32_ge,
+            W::F64Ge => I::f64_ge,
+            W::I32GtS => I::i32_gt_s,
+            W::I64GtS => I::i64_gt_s,
+            W::I32GtU => I::i32_gt_u,
+            W::I64GtU => I::i64_gt_u,
+            W::F32Gt => I::f32_gt,
+            W::F64Gt => I::f64_gt,
+            W::I32Shl => I::i32_shl,
+            W::I64Shl => I::i64_shl,
+            W::I32ShrS => I::i32_shr_s,
+            W::I64ShrS => I::i64_shr_s,
+            W::I32ShrU => I::i32_shr_u,
+            W::I64ShrU => I::i64_shr_u,
+            W::I64ExtendI32S => I::i64_extend_i32_s,
+            W::I32WrapI64 => I::i32_wrap_i64,
+            W::F64PromoteF32 => I::f64_promote_f32,
+            W::F32DemoteF64 => I::f32_demote_f64,
+            W::F32ConvertI32S => I::f32_convert_i32_s,
+            W::F32ConvertI32U => I::f32_convert_i32_u,
+            W::F32ConvertI64S => I::f32_convert_i64_s,
+            W::F32ConvertI64U => I::f32_convert_i64_u,
+            W::F64ConvertI32S => I::f64_convert_i32_s,
+            W::F64ConvertI32U => I::f64_convert_i32_u,
+            W::F64ConvertI64S => I::f64_convert_i64_s,
+            W::F64ConvertI64U => I::f64_convert_i64_u,
+            W::I32TruncF32S => I::i32_trunc_f32_s,
+            W::I32TruncF32U => I::i32_trunc_f32_u,
+            W::I32TruncF64S => I::i32_trunc_f64_s,
+            W::I32TruncF64U => I::i32_trunc_f64_u,
+            W::I64TruncF32S => I::i64_trunc_f32_s,
+            W::I64TruncF32U => I::i64_trunc_f32_u,
+            W::I64TruncF64S => I::i64_trunc_f64_s,
+            W::I64TruncF64U => I::i64_trunc_f64_u,
+            W::I32ReinterpretF32 => I::i32_reinterpret_f32,
+            W::F32ReinterpretI32 => I::f32_reinterpret_i32,
+            W::I64ReinterpretF64 => I::i64_reinterpret_f64,
+            W::F64ReinterpretI64 => I::f64_reinterpret_i64,
+            W::I31GetS => I::i31_get_s,
+            W::I31GetU => I::i31_get_u,
+            W::I32Store(label) => I::i32_store(self.memory(label, 4)?),
+            W::I64Store(label) => I::i64_store(self.memory(label, 8)?),
+            W::F32Store(label) => I::f32_store(self.memory(label, 4)?),
+            W::F64Store(label) => I::f64_store(self.memory(label, 8)?),
+            W::I32Store8(label) => I::i32_store8(self.memory(label, 1)?),
+            W::I32Store16(label) => I::i32_store16(self.memory(label, 2)?),
+            W::I64Store8(label) => I::i64_store8(self.memory(label, 1)?),
+            W::I64Store16(label) => I::i64_store16(self.memory(label, 2)?),
+            W::I64Store32(label) => I::i64_store32(self.memory(label, 4)?),
+            W::I32Load(label) => I::i32_load(self.memory(label, 4)?),
+            W::I64Load(label) => I::i64_load(self.memory(label, 8)?),
+            W::F32Load(label) => I::f32_load(self.memory(label, 4)?),
+            W::F64Load(label) => I::f64_load(self.memory(label, 8)?),
+            W::I32Load8S(label) => I::i32_load8_s(self.memory(label, 1)?),
+            W::I32Load8U(label) => I::i32_load8_u(self.memory(label, 1)?),
+            W::I32Load16S(label) => I::i32_load16_s(self.memory(label, 2)?),
+            W::I32Load16U(label) => I::i32_load16_u(self.memory(label, 2)?),
+            W::I64Load8S(label) => I::i64_load8_s(self.memory(label, 1)?),
+            W::I64Load8U(label) => I::i64_load8_u(self.memory(label, 1)?),
+            W::I64Load16S(label) => I::i64_load16_s(self.memory(label, 2)?),
+            W::I64Load16U(label) => I::i64_load16_u(self.memory(label, 2)?),
+            W::I64Load32S(label) => I::i64_load32_s(self.memory(label, 4)?),
+            W::I64Load32U(label) => I::i64_load32_u(self.memory(label, 4)?),
+            W::StructNew(name) => I::struct_new(index(name)?),
+            W::StructGet(name, field) => I::struct_get(ast::StructAccess { r#struct: index(name)?, field: index(field)? }),
+            W::StructSet(name, field) => I::struct_set(ast::StructAccess { r#struct: index(name)?, field: index(field)? }),
+            W::ArrayNew(name) => I::array_new(index(name)?),
+            W::ArrayNewFixed(name, length) => {
+                I::array_new_fixed(ast::ArrayNewFixed { array: index(name)?, length: u32::from(*length) })
+            }
+            W::ArrayLen => I::array_len,
+            W::ArrayGet(name) => I::array_get(index(name)?),
+            W::ArrayGetU(name) => I::array_get_u(index(name)?),
+            W::ArraySet(name) => I::array_set(index(name)?),
+            W::ArrayCopy(destination, source) => {
+                I::array_copy(ast::ArrayCopy { dest_array: index(destination)?, src_array: index(source)? })
+            }
+            W::ArrayFill(name) => I::array_fill(ast::ArrayFill { array: index(name)? }),
+            W::RefNull(ty) => I::ref_null(match ty {
+                T::I31Ref => names.heap("i31")?,
+                T::Anyref => names.heap("any")?,
+                T::Ref(name, _) => names.heap(name)?,
+                other => bail!("ref.null of {other:?}"),
+            }),
+            W::RefCast(ty) => I::ref_cast(ast::RefCast { r#type: names.reference(ty)? }),
+            W::RefTest(ty) => I::ref_test(ast::RefTest { r#type: names.reference(ty)? }),
+            W::RefFunc(name) => I::ref_func(index(name)?),
+            W::RefI31 => I::ref_i31,
+            W::RefEq => I::ref_eq,
+            W::Local { .. } | W::Ref(_) | W::Type(_) | W::F32Eqz | W::F64Eqz => {
+                bail!("no binary form for {instruction:?}")
+            }
+        };
+        self.out.push(converted);
+        Ok(())
+    }
+}
+
+/// A function as the text path prints it, with its body converted.
+fn function<'a>(
+    names: &'a Names,
+    raw: &mut std::vec::IntoIter<ast::Expression<'a>>,
+    function: &WatFunction,
+) -> Result<ast::Func<'a>> {
+    let params = function
+        .params
+        .iter()
+        .map(|(name, ty)| {
+            let id = name.as_deref().map(|name| names.definition(name)).transpose()?;
+            Ok((id, None, names.value(ty)?))
+        })
+        .collect::<Result<Box<[_]>>>()?;
+    let results = function.results.iter().map(|ty| names.value(ty)).collect::<Result<Box<[_]>>>()?;
+    let locals = function
+        .locals
+        .iter()
+        .map(|(name, ty)| Ok(ast::Local { id: Some(names.definition(name)?), name: None, ty: names.value(ty)? }))
+        .collect::<Result<Box<[_]>>>()?;
+    let mut body = Body { names, raw, out: Vec::new() };
+    body.list(&function.body.borrow())?;
+    // As parsed: without parameters or results there is no inline type.
+    let inline = (!params.is_empty() || !results.is_empty()).then_some(ast::FunctionType { params, results });
+    Ok(ast::Func {
+        span: span(),
+        id: Some(names.id(&function.name)?),
+        name: None,
+        exports: ast::InlineExport { names: Vec::new() },
+        kind: ast::FuncKind::Inline {
+            locals,
+            expression: ast::Expression {
+                instrs: body.out.into_boxed_slice(),
+                branch_hints: Box::new([]),
+                instr_spans: None,
+            },
+        },
+        ty: ast::TypeUse { index: None, inline },
+    })
+}
+
+/// Encode a module: `declarations` is its text without functions and data
+/// (`(module ...)`), `functions` its functions in order, `data` its data
+/// segments in order.
+pub(crate) fn encode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>]) -> Result<Vec<u8>> {
+    let mut texts = Vec::new();
+    for function in functions {
+        raw_text(&function.body.borrow(), &mut texts);
+    }
+    let buffers = texts
+        .iter()
+        .map(|text| wast::parser::ParseBuffer::new(text))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut raw = Vec::with_capacity(buffers.len());
+    for buffer in &buffers {
+        let expression = wast::parser::parse::<ast::Expression>(buffer)?;
+        check_raw(&expression.instrs)?;
+        raw.push(expression);
+    }
+    let mut raw = raw.into_iter();
+    let names = Names::default();
+    let buffer = wast::parser::ParseBuffer::new(declarations)?;
+    let wast::Wat::Module(mut module) = wast::parser::parse::<wast::Wat>(&buffer)? else {
+        bail!("declarations are not a module");
+    };
+    let ast::ModuleKind::Text(fields) = &mut module.kind else {
+        bail!("declarations are not a text module");
+    };
+    // Appended after the declarations: the relative order of each index
+    // space, and of the uses that create implicit types, is the text's.
+    for item in functions {
+        fields.push(ast::ModuleField::Func(function(&names, &mut raw, item)?));
+    }
+    ensure!(raw.next().is_none(), "raw text out of order");
+    for segment in data {
+        let (id, kind, bytes) = match segment {
+            Segment::Active { offset, bytes } => (
+                None,
+                ast::DataKind::Active {
+                    memory: Index::Num(0, span()),
+                    offset: ast::Expression::one(I::i32_const(i32::try_from(*offset)?)),
+                },
+                &**bytes,
+            ),
+            Segment::Passive { name, bytes } => (Some(names.id(name)?), ast::DataKind::Passive, *bytes),
+        };
+        fields.push(ast::ModuleField::Data(ast::Data {
+            span: span(),
+            id,
+            name: None,
+            kind,
+            data: vec![ast::DataVal::String(bytes)],
+        }));
+    }
+    Ok(module.encode()?)
+}
+
+/// A whole module's declarations as `WatModule`'s `Display` prints them,
+/// without functions and data.
+fn declarations(module: &tarnik_ast::WatModule) -> String {
+    use std::fmt::Write as _;
+    let mut f = String::from("(module\n");
+    for (namespace, name, ty) in &module.imports {
+        let ty = match ty {
+            T::Func { name, signature } => {
+                let params = signature
+                    .params
+                    .iter()
+                    .map(|(_, ty)| format!("(param {ty})"))
+                    .collect::<Vec<String>>()
+                    .join(" ");
+                let result = signature.result.as_ref().map(|result| format!("(result {result})"));
+                let signature = [name.clone(), Some(params), result]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<String>>()
+                    .join(" ");
+                format!("(func {signature})")
+            }
+            _ => ty.to_string(),
+        };
+        let _ = writeln!(f, "  (import \"{namespace}\" \"{name}\" {ty})");
+    }
+    let mut memories: Vec<_> = module.memories.iter().collect();
+    memories.sort_unstable_by_key(|(label, _)| (label.as_str() != "$memory", label.as_str()));
+    for (label, (size, max_size)) in memories {
+        let max_size = max_size.map(|size| size.to_string()).unwrap_or_default();
+        let _ = writeln!(f, "  (memory {label} {size} {max_size})");
+    }
+    for (label, typeidx) in &module.tags {
+        let _ = writeln!(f, "  (tag {label} (type {typeidx}))");
+    }
+    for ty in &module.types {
+        let _ = writeln!(f, "  {ty}");
+    }
+    for (name, table) in &module.function_tables {
+        let count = table.functions.len();
+        if module.growable_tables {
+            let _ = writeln!(f, "  (table {name} {count} (ref null {}))", table.signature);
+        } else {
+            let _ = writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature);
+        }
+        let _ = write!(f, "  (elem (table {name}) (i32.const 0) (ref {})", table.signature);
+        for function in &table.functions {
+            let _ = write!(f, " (ref.func {function})");
+        }
+        f.push_str(")\n");
+    }
+    let mut globals: Vec<_> = module.globals.iter().collect();
+    globals.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    for (name, global) in globals {
+        let ty = &global.ty;
+        let init = global.init.iter().map(|i| i.to_string()).collect::<Vec<String>>().join(" ");
+        let ty = if global.mutable { format!("(mut {ty})") } else { format!("{ty}") };
+        let _ = writeln!(f, "  (global {name} {ty} {init})");
+    }
+    for function in &module.functions() {
+        let _ = writeln!(f, "  (elem declare func ${})", function.name);
+    }
+    for (name, export_type, internal_name) in &module.exports {
+        let _ = writeln!(f, "  (export \"{name}\" ({export_type} {internal_name}))");
+    }
+    f.push_str(")\n");
+    f
+}
+
+/// Encode a whole module as `wat::parse_str(&exceptions::modernize(&module.to_string()))` would.
+pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
+    let declarations = crate::timings::time("print declarations", || declarations(module));
+    let functions = module.functions();
+    let data: Vec<_> = tarnik_ast::merged_data_segments(&module.data)
+        .into_iter()
+        .map(|(offset, bytes)| Segment::Active { offset, bytes })
+        .collect();
+    crate::timings::time("encode", || encode(&declarations, &functions, &data))
+}

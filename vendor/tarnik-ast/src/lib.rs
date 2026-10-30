@@ -1729,7 +1729,7 @@ const DATA_GAP_FILL: usize = 8;
 /// correct when no segment overlaps another, since a gap's zeros would then
 /// overwrite an earlier segment's bytes, so with any overlap the segments are
 /// kept as they are.
-fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borrow::Cow<'_, [u8]>)> {
+pub fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borrow::Cow<'_, [u8]>)> {
     use std::borrow::Cow;
     let mut order: Vec<&(usize, Vec<u8>)> = data.iter().filter(|(_, bytes)| !bytes.is_empty()).collect();
     order.sort_by_key(|(offset, _)| *offset);
