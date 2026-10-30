@@ -24,15 +24,18 @@ fn batch_rejects_empty_or_oversized_requests() {
 
 #[test]
 fn preflight_matches_single_case_parse_and_unsupported_results() {
+    // Units lower regular expression literals, direct eval, import() and
+    // with statements; super() in an arrow of a constructor whose class
+    // has fields is still unsupported.
+    const UNSUPPORTED: &str = "class A extends Object { x = 1; constructor() { (() => super())(); } }";
+    let nested = format!("function f() {{ {UNSUPPORTED} }}");
     let mut requests: Vec<_> = [
         ("", "let = ;"),
         ("let = ;", "let x = 1;"),
-        // Units lower regular expression literals, direct eval and import();
-        // with statements are still unsupported.
-        ("", "function f() { with ({}) {} }"),
-        ("", "with ({}) {}"),
-        ("with ({}) {}", "eval('1');"),
-        ("with ({}) {}", "let = ;"),
+        ("", nested.as_str()),
+        ("", UNSUPPORTED),
+        (UNSUPPORTED, "eval('1');"),
+        (UNSUPPORTED, "let = ;"),
         ("", "let x = 1;"),
     ]
     .into_iter()
@@ -44,9 +47,11 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
         ..Default::default()
     })
     .collect();
+    // A SyntaxError when "use strict" is prepended; raw, sloppy code that
+    // does not lower.
     for raw in [false, true] {
         requests.push(super::Request {
-            source: "with ({}) {}".into(),
+            source: format!("with ({{}}) {{}} {UNSUPPORTED}"),
             harness: String::new(),
             strict: true,
             raw,

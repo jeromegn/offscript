@@ -420,6 +420,39 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          end
          local.get $callee ref.null any local.get $arguments ref.null any call $call_function",
     );
+    // `eval(...)` inside `with`: a reference that resolved to an object
+    // environment calls a function other than %eval% with that object as
+    // this (docs/with-statement.md).
+    crate::ecmascript::raw(
+        module,
+        "fs_direct_eval_with_base",
+        &[
+            ("$callee", T::Anyref),
+            ("$receiver", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$scope", T::r#ref("$Scope")),
+            ("$var_scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$new_target", T::Anyref),
+            ("$flags", T::I32),
+        ],
+        Some(T::Anyref),
+        &[],
+        "local.get $receiver ref.is_null i32.eqz
+         if
+           local.get $callee ref.test (ref eq) global.get $fs_intrinsic_eval ref.test (ref eq) i32.and
+           if
+             local.get $callee ref.cast (ref eq) global.get $fs_intrinsic_eval ref.cast (ref eq) ref.eq
+             i32.eqz if
+               local.get $callee local.get $receiver local.get $arguments ref.null any call $call_function return
+             end
+           else
+             local.get $callee local.get $receiver local.get $arguments ref.null any call $call_function return
+           end
+         end
+         local.get $callee local.get $arguments local.get $scope local.get $var_scope
+         local.get $this local.get $new_target local.get $flags call $fs_direct_eval",
+    );
     // EvalDeclarationInstantiation: a sloppy direct eval's var may not hoist
     // over a let, const or class declared between the call and the variable
     // environment. Catch parameters may be shadowed (Annex B.3.4).
@@ -516,6 +549,72 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::call("$fs_binding_metadata"),
         W::ref_null_any(),
         W::call("$variablemap_set"),
+    ]);
+    // Host-supplied object environments (docs/with-statement.md): compile a
+    // function whose scope is objects[first..], outermost first, as object
+    // environments in front of the global environment, as an inline event
+    // handler's (document, form owner, element). The parameters and body
+    // are checked as the Function constructor checks them. A host calls
+    // fs_scoped_function with an argument list it made (create_arguments_3,
+    // for example); script hosts call __fsScopedFunction(parameters, body,
+    // ...objects). The unit copies the context when it starts, so the chain
+    // is not kept in the runtime's context globals afterwards.
+    crate::ecmascript::raw(
+        module,
+        "fs_scoped_function",
+        &[
+            ("$objects", T::r#ref("$JSArgs")),
+            ("$first", T::I32),
+            ("$parameters", T::Anyref),
+            ("$body", T::Anyref),
+        ],
+        Some(T::Anyref),
+        &[("$chain", T::r#ref("$Scope")), ("$i", T::I32), ("$result", T::Anyref)],
+        "local.get $parameters call $ToString local.set $parameters
+         local.get $body call $ToString local.set $body
+         global.get $global_scope ref.cast (ref $Scope) local.set $chain
+         local.get $first local.set $i
+         block $done loop $next
+           local.get $i local.get $objects array.len i32.ge_s br_if $done
+           local.get $chain local.get $objects local.get $i array.get $JSArgs call $ToObject
+           call $fs_with_scope local.set $chain
+           local.get $i i32.const 1 i32.add local.set $i br $next
+         end end
+         local.get $chain global.set $fs_direct_eval_scope
+         global.get $global_scope global.set $fs_direct_eval_var_scope
+         ref.null any global.set $fs_direct_eval_this
+         ref.null any global.set $fs_direct_eval_new_target
+         i32.const 9 local.get $parameters local.get $body call $fs_dynamic_compile local.set $result
+         ref.null any global.set $fs_direct_eval_scope
+         ref.null any global.set $fs_direct_eval_var_scope
+         local.get $result",
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_scoped_function_builtin",
+        &js,
+        Some(T::Anyref),
+        &[],
+        "local.get $arguments i32.const 2
+         local.get $arguments i32.const 0 call $get_arguments_element
+         local.get $arguments i32.const 1 call $get_arguments_element
+         call $fs_scoped_function",
+    );
+    let (scoped_name, _) = module.add_data(utf16("__fsScopedFunction"));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(scoped_name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_scoped_function_builtin"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(scoped_name as i32),
+        W::i32_const(2),
+        W::call("$fs_named_builtin"),
+        W::global_get("$VARIABLE_VAR"),
+        W::call("$declare_variable"),
     ]);
     module.add_function(setup);
     module
@@ -1046,6 +1145,7 @@ fn compile(
             has_new_target: flags & 32 != 0,
             in_method: flags & 64 != 0,
             in_class: flags & 128 != 0,
+            in_with: flags & 256 != 0,
             parameters: parameters.clone(),
             body: body.clone(),
             names: names.clone(),
