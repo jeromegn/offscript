@@ -193,7 +193,7 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod function_source;
-pub use function_source::{ShownSource, script_identity};
+pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources, script_identity};
 mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
@@ -1402,16 +1402,15 @@ pub struct WasmTranslator {
     /// context cell. Ordinary functions deliberately start a new context.
     pending_derived_arrow_context: bool,
     derived_lexical_context_frames: Vec<bool>,
-    /// Descriptors for the functions of the script being translated, when its
-    /// source was supplied (`translate_script_with_source`).
+    /// The script being translated, when its source was supplied
+    /// (`translate_script_with_source`).
     function_sources: Option<function_source::FunctionSources>,
     /// The source range of the class whose constructor is about to be lowered:
     /// a constructor's text is the whole class.
     source_override: Option<boa_ast::Span>,
-    /// Identity (hash, length in UTF-16 units) of each script whose functions
-    /// read their text from the host: the scripts a host must be able to
-    /// supply, in translation order.
-    pub referenced_scripts: Vec<(u64, u32)>,
+    /// The descriptors handed out to functions so far, placed by
+    /// `resolve_function_sources` when the module's data is final.
+    pub source_table: SourceTable,
 }
 
 /// A JavaScript name as part of a generated WAT identifier. WAT identifiers
@@ -1444,6 +1443,7 @@ impl WasmTranslator {
             .into_iter()
             .map(|(o, s)| (s, o as i32))
             .collect();
+        let source_table = SourceTable::new(module.function_keys().len());
         Self {
             module,
             function_stack: vec![function],
@@ -1509,7 +1509,7 @@ impl WasmTranslator {
             derived_lexical_context_frames: Vec::new(),
             function_sources: None,
             source_override: None,
-            referenced_scripts: Vec::new(),
+            source_table,
         }
     }
 
@@ -1577,15 +1577,12 @@ impl WasmTranslator {
         source: &str,
         shown: Option<ShownSource<'_>>,
     ) -> Result<Option<(u64, u32)>, &'static str> {
-        self.function_sources = function_source::prepare(&mut self.module, script, source, shown);
-        if let Some(sources) = &self.function_sources {
-            if !self.referenced_scripts.contains(&sources.identity) {
-                self.referenced_scripts.push(sources.identity);
-            }
-        }
-        let identity = self.function_sources.as_ref().map(|sources| sources.identity);
+        self.function_sources = Some(function_source::FunctionSources::new(source, shown));
         let result = self.translate_script(script);
-        self.function_sources = None;
+        let identity = self
+            .function_sources
+            .take()
+            .and_then(|sources| sources.identity(&self.source_table));
         result.map(|()| identity)
     }
 
@@ -3680,21 +3677,36 @@ impl WasmTranslator {
         self.strict = enclosing_strict;
         self.in_field_initializer = enclosing_field_initializer;
 
-        let source_bits = source_span
-            .zip(self.function_sources.as_ref())
-            .and_then(|(span, sources)| sources.bits(span))
-            .unwrap_or(0);
-        vec![
+        let site = match (source_span, self.function_sources.as_mut()) {
+            (Some(span), Some(sources)) => {
+                Some(sources.placeholder(&mut self.source_table, span, expected_arguments))
+            }
+            _ => None,
+        };
+        let mut creation = vec![
             W::local_get("$scope"),
             W::ref_func(format!("${function_name}")),
             W::ref_null_any(),
             W::call("$new_function"),
-            // Strictness in the low bits; the source descriptor above them.
-            W::i32_const(strict | source_bits),
-            W::call("$fs_function_with_strict"),
-            W::i32_const(expected_arguments),
-            W::call("$fs_function_with_length"),
-        ]
+        ];
+        if let Some(site) = site {
+            // A function with source text keeps its arity in the descriptor
+            // that locates the text. The operand is a placeholder until the
+            // module's data is final (function_source.rs).
+            creation.extend([
+                W::i32_const(strict),
+                W::i32_const(site),
+                W::call("$fs_function_with_site"),
+            ]);
+        } else {
+            creation.extend([
+                W::i32_const(strict),
+                W::call("$fs_function_with_strict"),
+                W::i32_const(expected_arguments),
+                W::call("$fs_function_with_length"),
+            ]);
+        }
+        creation
     }
 
     fn translate_function(&mut self, fun: &FunctionExpression) -> InstructionsList {

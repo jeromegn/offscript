@@ -173,3 +173,27 @@ eq(annotate(function ($scope, $http) {}).join(), '$scope,$http', 'parameter list
 // A function's text stays the same after properties are added to it.
 declared.extra = 1;
 eq(declared.toString().slice(0, 21), 'function /* a */ decl', 'unchanged by own properties');
+
+// A function with source text keeps its arity in the descriptor that locates
+// the text; length must not change.
+function twoArgs(a, b) {}
+function withDefault(a, b = 1, c) {}
+function withRest(a, ...rest) {}
+function withPattern({ a }, [b], c) {}
+eq(twoArgs.length, 2, 'declaration length');
+eq(withDefault.length, 1, 'length stops at the first default');
+eq(withRest.length, 1, 'length excludes rest');
+eq(withPattern.length, 3, 'destructuring parameters count');
+eq(((a, b, c) => 0).length, 3, 'arrow length');
+eq((async (a) => 0).length, 1, 'async arrow length');
+eq((function* (a, b) {}).length, 2, 'generator length');
+eq(Explicit.length, 1, 'class length is its constructor parameter count');
+eq(Implicit.length, 0, 'implicit constructor length');
+eq(object.method.length, 1, 'method length');
+eq(Object.getOwnPropertyDescriptor(object, 'value').set.length, 1, 'setter length');
+var lengthDescriptor = Object.getOwnPropertyDescriptor(twoArgs, 'length');
+eq(lengthDescriptor.value + ',' + lengthDescriptor.writable + ',' + lengthDescriptor.enumerable + ',' + lengthDescriptor.configurable,
+   '2,false,false,true', 'length descriptor');
+eq(twoArgs.bind(null, 1).length, 1, 'bound length');
+function manyParameters(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19) {}
+eq(manyParameters.length, 20, 'twenty parameters');

@@ -621,6 +621,10 @@ pub(crate) fn finish_with_partition(
     if let Partition::Runtime(_) = partition {
         crate::dynamic::reserve(&mut module)?;
     }
+    // The functions' source descriptors go after every name, string and table,
+    // so that no literal's address depends on them (jawsm::function_source).
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     crate::lookups::reserve_scratch(&mut module)?;
     if let Partition::Runtime(_) = partition {
         // Each unit registers its own names when it starts.
@@ -725,7 +729,7 @@ pub(crate) fn finish_with_partition(
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
     }
     let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
-    let wasm = crate::script_sources::embed(wasm, &translator.referenced_scripts);
+    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     Ok(crate::Artifact {
         legacy_wat,
         wat,

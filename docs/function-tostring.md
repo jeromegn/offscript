@@ -21,22 +21,51 @@ Test262 executor) already holds that text. So a compiled module carries
 only *where* each function is, and the host supplies the text the first time
 it is needed.
 
-Per function: a 12-byte descriptor in the module's data, and nothing else. The
-closure creation sequence passes the descriptor's address in the flag word it
-already stores (`Function.strict`, bits 4..31; bits 0..3 are strictness, the
-derived-constructor mark and the intrinsic cache), so creating a closure does
-no extra work and allocates nothing, and a `Function` object is not larger.
-Only a larger `i32.const` operand (up to four more bytes of code per closure
-site) is added.
+Per function: a 16-byte descriptor in the module's data, and nothing else:
+`(start, end, distance back to its script's header, arity)`, offsets in UTF-16
+code units. The closure is created by `fs_function_with_site` instead of
+`fs_function_with_strict` plus `fs_function_with_length`: it sets bit 4 of
+`Function.strict` (bits 0..3 are strictness, the derived-constructor mark and
+the intrinsic cache; bits 8..31 are the realm tag, `docs/realms.md`) and stores
+the descriptor's word address in bits 6..28 of `Function.builtin`, the 23 bits
+that otherwise hold the arity. The arity moves into the descriptor, which
+`fs_function_properties` reads when `length` is first observed. So creating a
+closure costs the same one call it cost before, allocates nothing, and a
+`Function` object is not larger. Functions without source text keep their
+packed arity.
 
-Per script that has functions: one data entry holding a 16-byte header (the
-script's 64-bit FNV-1a hash over its UTF-16 units, and its length in units)
-followed by its descriptors `(start, end, distance back to the header)`, all
-offsets in UTF-16 code units. The entry does not depend on where it is placed,
-and identical scripts share one. It is one more entry in the module's name
-table, like the Unicode tables the runtime already stores that way.
+Per script that has functions: a 16-byte header, the script's 64-bit FNV-1a
+hash over its UTF-16 units and its length in units, before its descriptors.
+Identical scripts share one header, and descriptors are shared by equal
+`(script, start, end, arity)`.
 
 The compiler never copies source text into the module.
+
+### Where the descriptors go
+
+Last. Names, property keys and string literals are addressed by their data
+offsets, and the runtime hashes those offsets: a property map's key filter
+(`fs_property_key_bit`) and its 512-entry lookup cache are indexed by
+`key ^ (key >> 9)`. Which hot property names collide, and so how many
+instructions a lookup takes, depends on where each name lands. A first version
+put each script's descriptors in the data as it translated the script, ahead of
+every later literal, and moved the instruction count of two Zoo workloads by
++12% and +17% against the unchanged trunk (the third and fourth at +0.1% to
++0.4%), with the generated code otherwise the same. Anything that shifts the
+runtime's own data literals does it too: replacing the one `data!` literal that
+`Function.prototype.toString` used with two array literals gave raytrace +8%.
+
+So the translator hands out a placeholder operand (the complement of a site
+index) when it creates a function, collects the sites in a `SourceTable`, and
+`jawsm::resolve_function_sources` places every descriptor after the module's
+last name, string and table, then patches each `i32.const` placeholder before a
+`call $fs_function_with_site`. `backend::finish_with_partition`, `finish_unit`
+and the dynamic unit compiler call it where their data is final; a call it
+cannot patch is an error, not a silent loss of source text. No other literal's
+address changes: against trunk the Zoo workloads' instruction counts are within
+the gate's budget (see Costs), and the descriptors are not in the name table.
+`Function_toString` still returns the `data!` literal it has always returned for
+a function with no usable name, in the place in the runtime's data it had.
 
 ## Compile time
 
@@ -46,11 +75,11 @@ The compiler never copies source text into the module.
   `FunctionBody::source_span()` for everything with a body (a method's span
   excludes `static`), and in `ClassDeclaration`/`ClassExpression`. The spans
   are metadata and never take part in AST equality (`SourceSpan`).
-* `vendor/jawsm/src/function_source.rs` collects the spans of a script with a
-  visitor, converts the parser's line/column positions to UTF-16 offsets
-  (the lexer counts code points and ends lines at `\n`, `\r`, `\r\n`, U+2028 and
-  U+2029), and adds the data entry. `translate_script_with_source` is the entry
-  point; `translate_script` (no source) leaves functions native.
+* `vendor/jawsm/src/function_source.rs` converts the parser's line/column
+  positions to UTF-16 offsets (the lexer counts code points and ends lines at
+  `\n`, `\r`, `\r\n`, U+2028 and U+2029) as each function is translated, and
+  records its site. `translate_script_with_source` is the entry point;
+  `translate_script` (no source) leaves functions native.
 * A class constructor reports the class's range: `translate_class` passes it
   down as `source_override`, including for the implicit constructor.
 * Which scripts keep their text is decided in `backend::translate_script`:
@@ -61,7 +90,8 @@ The compiler never copies source text into the module.
 
 ## Run time
 
-`Function_toString` reads the descriptor from the flag word, then asks the host
+`Function_toString` reads the descriptor's address from `builtin` (when bit 4 of
+`strict` says it is there), then asks the host
 for the text through one import:
 
     (import "ferroscript:js" "script_source"

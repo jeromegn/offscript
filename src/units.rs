@@ -756,6 +756,10 @@ fn finish_unit(
         }
         None => None,
     };
+    // After every name and table: no literal's address depends on the
+    // functions' source descriptors (jawsm::function_source).
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -810,7 +814,7 @@ fn finish_unit(
     let wat = crate::exceptions::modernize(&wat)?;
     dump("unit", &wat);
     let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
-    let wasm = crate::script_sources::embed(wasm, &translator.referenced_scripts);
+    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     Ok(crate::Artifact {
         legacy_wat: String::new(),
         wat,
@@ -1366,6 +1370,8 @@ fn compile_dynamic_unit(
     let options = runtime.options;
     let mut module = unit_passes(&mut translator, options)?;
     lower_tables(&mut module, manifest, options, request.table_length)?;
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     let data_start = request.data_start as usize;
     let names: Vec<(u32, Vec<u8>)> = module
         .data
