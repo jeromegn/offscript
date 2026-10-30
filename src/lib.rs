@@ -40,6 +40,8 @@ mod lexical_locals;
 mod lookups;
 mod lower;
 pub mod modules;
+mod musl_math;
+mod musl_math_tables;
 pub mod native_allocator;
 mod numeric_helpers;
 mod numeric_locals;
