@@ -6,6 +6,7 @@ mod array_storage;
 mod arrays;
 mod backend;
 mod benchmark;
+mod binding_report;
 mod bindings;
 mod bounds;
 mod buffers;

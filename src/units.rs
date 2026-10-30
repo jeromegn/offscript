@@ -925,6 +925,9 @@ fn unit_passes(
             .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
+        if crate::binding_report::enabled() {
+            crate::binding_report::record_declarations(&mut module, &translator.translated_functions);
+        }
         crate::lexical_locals::promote(
             &mut module,
             &translator.localized_lexicals,
@@ -956,6 +959,9 @@ fn unit_passes(
     AsyncFunctionsTransformer::new(&mut module, translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
     drop(suspending);
+    if options.optimize_bindings && crate::binding_report::enabled() {
+        crate::binding_report::report(&mut module, &translator.translated_functions, true);
+    }
     if options.optimize_numbers {
         time("numeric locals", || {
             crate::numeric_locals::optimize(

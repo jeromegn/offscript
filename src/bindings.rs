@@ -45,6 +45,28 @@ struct Function {
     known_scope_gets: usize,
     scope_sets: usize,
     known_scope_sets: usize,
+    /// Why the function keeps its Scope, and why it is opaque (the first
+    /// reason found; reported by binding_report).
+    why: Option<&'static str>,
+    opaque_why: Option<String>,
+    /// Calls that take the scope as an argument the pass does not model
+    /// (collected only for binding_report).
+    unfamiliar: BTreeSet<String>,
+}
+
+impl Function {
+    /// The function keeps its own Scope and its lexical/catch environments.
+    fn ineligible(&mut self, why: &'static str) {
+        self.eligible = false;
+        self.why.get_or_insert(why);
+    }
+
+    /// Its bindings may be reached by name from code the pass cannot see.
+    fn make_opaque(&mut self, why: &'static str) {
+        self.ineligible(why);
+        self.opaque = true;
+        self.opaque_why.get_or_insert_with(|| why.to_owned());
+    }
 }
 
 #[derive(Default, Debug)]
@@ -147,9 +169,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
             let list = cursor.current_instructions_list();
             if let Some(W::LocalSet(local) | W::LocalTee(local)) =
                 list.borrow().get(cursor.current_position() + 1)
-                && info.scope_snapshots.contains(local)
             {
-                info.known_scope_gets += 1;
+                if info.scope_snapshots.contains(local) {
+                    info.known_scope_gets += 1;
+                } else if crate::binding_report::enabled() {
+                    let base = local.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('-');
+                    info.unfamiliar.insert(format!("snapshot {base}"));
+                }
             }
         }
         W::LocalSet(name) if name == "$scope" => {
@@ -164,14 +190,11 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 info.known_scope_sets += 1;
             }
         }
-        W::LocalTee(name) if name == "$scope" => {
-            info.eligible = false;
-            info.opaque = true;
-        }
+        W::LocalTee(name) if name == "$scope" => info.make_opaque("scope tee"),
         W::RefFunc(name) => {
             info.children.insert(name.trim_start_matches('$').into());
         }
-        W::Try { .. } => info.eligible = false,
+        W::Try { .. } => info.ineligible("try"),
         W::Call(name) => {
             // A predeclared lexical binding holds a private uninitialized
             // sentinel until its declaration runs. Like any lexical binding it
@@ -185,13 +208,10 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 match identifier(&args).filter(|_| scope_argument(&args)) {
                     Some(id) => {
                         info.known_scope_gets += 1;
-                        info.eligible = false;
+                        info.ineligible("lexical declaration");
                         info.shadowed.insert(id);
                     }
-                    None => {
-                        info.eligible = false;
-                        info.opaque = true;
-                    }
+                    None => info.make_opaque("dynamic lexical declaration"),
                 }
                 return;
             }
@@ -207,8 +227,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 || name == "$fs_module_environment"
                 || name.starts_with("$fs_with_")
             {
-                info.eligible = false;
-                info.opaque = true;
+                info.make_opaque(match name.as_str() {
+                    "$fs_predeclare_parameter" => "parameter TDZ",
+                    "$fs_predeclare_global_lexical" => "global lexical",
+                    "$fs_direct_eval" => "direct eval",
+                    "$fs_module_environment" => "module environment",
+                    _ => "with",
+                });
                 return;
             }
             let binding = matches!(
@@ -230,6 +255,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 info.owns_arguments = true;
             }
             if !binding && !scope_operation && !resolves_binding {
+                if crate::binding_report::enabled()
+                    && cursor
+                        .get_call_arguments()
+                        .is_some_and(|args| args.iter().any(|arg| arg == &[W::local_get("$scope")]))
+                {
+                    info.unfamiliar.insert(name.clone());
+                }
                 return;
             }
             let args = cursor.get_call_arguments().unwrap();
@@ -238,14 +270,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 // Track static IDs and keep those bindings scope backed. A
                 // dynamic ID or unfamiliar scope operand cannot be modeled.
                 if args.len() != 2 || !scope_argument(&args) {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("reference in another scope");
                     return;
                 }
                 info.known_scope_gets += 1;
                 let Some(id) = identifier(&args) else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("dynamic reference");
                     return;
                 };
                 info.resolved_bindings.insert(id);
@@ -268,10 +298,15 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                         [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
                             if scope == "$scope" && info.scope_snapshots.contains(local)));
                 if block_scope {
-                    info.eligible = false;
+                    info.ineligible("block scope");
+                } else if snapshot_scope {
+                    info.ineligible("snapshot scope");
                 } else if !entry_scope {
-                    info.eligible = false;
-                    info.opaque |= !snapshot_scope;
+                    info.make_opaque(if name == "$new_scope" {
+                        "unfamiliar new scope"
+                    } else {
+                        "binding operation on another scope"
+                    });
                 }
             }
             if name == "$new_scope" || name == "$extract_parent_scope" {
@@ -280,14 +315,12 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                 {
                     info.known_scope_sets += 1;
                 } else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("scope escapes");
                 }
             }
             if binding {
                 let Some(id) = identifier(&args) else {
-                    info.eligible = false;
-                    info.opaque = true;
+                    info.make_opaque("dynamic name");
                     return;
                 };
                 if name == "$declare_variable" {
@@ -300,10 +333,10 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Func
                         }
                         // A parameter in a nested region is a catch binding.
                         if *flag == 8 && !cursor.is_in_top_level_block() {
-                            info.eligible = false;
+                            info.ineligible("catch parameter");
                         }
                     } else {
-                        info.eligible = false;
+                        info.ineligible("lexical initialization");
                         info.shadowed.insert(id);
                     }
                 } else {
@@ -492,14 +525,24 @@ pub(crate) fn optimize(
                 eligible: ordinary_entry,
                 ordinary_entry,
                 scope_snapshots,
+                why: (!ordinary_entry).then_some(if top.iter().any(|top| top == name) {
+                    "top level"
+                } else if suspended.contains(name) {
+                    "suspended"
+                } else {
+                    "entry"
+                }),
                 ..Function::default()
             };
             walk(&mut cursor, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
             if info.scope_gets != info.known_scope_gets || info.scope_sets != info.known_scope_sets
             {
-                info.eligible = false;
                 // An unfamiliar operation might expose bindings to dynamic code.
-                info.opaque = true;
+                info.make_opaque("unfamiliar scope use");
+                if !info.unfamiliar.is_empty() {
+                    let calls: Vec<_> = info.unfamiliar.iter().map(String::as_str).collect();
+                    info.opaque_why = Some(format!("scope passed to {}", calls.join(" ")));
+                }
             }
             if let Some(id) = arguments_id {
                 info.needs_arguments = info.owns_arguments
@@ -528,7 +571,7 @@ pub(crate) fn optimize(
     }
     for info in functions.values_mut() {
         if info.parents.len() != 1 {
-            info.eligible = false;
+            info.ineligible(if info.parents.is_empty() { "no parent" } else { "several parents" });
         }
     }
     // Monotone fixed point also handles unfamiliar/shared function references
@@ -539,11 +582,15 @@ pub(crate) fn optimize(
         for (name, info) in &functions {
             let mut free = info.uses.clone();
             let mut opaque = info.opaque;
+            let mut opaque_why = None;
             let mut child_needs_arguments = false;
             for child in &info.children {
                 if let Some(child) = functions.get(child) {
                     free.extend(&child.free);
-                    opaque |= child.opaque;
+                    if child.opaque && !opaque {
+                        opaque = true;
+                        opaque_why = child.opaque_why.as_ref().map(|why| format!("inner: {why}"));
+                    }
                     if let Some(id) = arguments_id {
                         child_needs_arguments |= child.free.contains(&id);
                     }
@@ -560,16 +607,19 @@ pub(crate) fn optimize(
             let needs_arguments =
                 info.needs_arguments || (info.owns_arguments && child_needs_arguments);
             if free != info.free || opaque != info.opaque || needs_arguments != info.needs_arguments {
-                changes.push((name.clone(), free, opaque, needs_arguments));
+                changes.push((name.clone(), free, opaque, opaque_why, needs_arguments));
             }
         }
         if changes.is_empty() {
             break;
         }
-        for (name, free, opaque, needs_arguments) in changes {
+        for (name, free, opaque, opaque_why, needs_arguments) in changes {
             let info = functions.get_mut(&name).unwrap();
             info.free = free;
             info.opaque = opaque;
+            if info.opaque_why.is_none() {
+                info.opaque_why = opaque_why;
+            }
             info.needs_arguments = needs_arguments;
         }
     }
@@ -779,6 +829,20 @@ pub(crate) fn optimize(
         stats.arguments_functions += usize::from(info.needs_arguments);
     }
     cache_fallback_bindings(module, &functions, arguments_id, &mut stats);
+    if crate::binding_report::enabled() {
+        for (name, info) in &functions {
+            let status = if info.eligible {
+                "optimized".to_owned()
+            } else if info.ordinary_entry && !info.opaque && info.parents.len() == 1 {
+                format!("fallback: {}", info.why.unwrap_or("?"))
+            } else if info.opaque {
+                format!("opaque: {}", info.opaque_why.as_deref().unwrap_or("?"))
+            } else {
+                format!("kept: {}", info.why.unwrap_or("?"))
+            };
+            crate::binding_report::record_function(name, info.parents.iter().next(), status);
+        }
+    }
     stats
 }
 
