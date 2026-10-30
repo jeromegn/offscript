@@ -196,7 +196,6 @@
     var IS_SOME = TYPE === 3;
     var IS_EVERY = TYPE === 4;
     var IS_FIND_INDEX = TYPE === 6;
-    var IS_FILTER_REJECT = TYPE === 7;
     var NO_HOLES = TYPE === 5 || IS_FIND_INDEX;
     return function ($this, callbackfn, that) {
       var O = toObject($this);
@@ -214,7 +213,7 @@
       // (see JAWSM.ArraySpeciesDefaultResult). Its element stores then create own data properties
       // exactly as CreateDataPropertyOrThrow does; user code never receives target.
       var direct = false;
-      if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
+      if (IS_MAP || IS_FILTER) {
         var targetLength = IS_MAP ? length : 0;
         // arraySpeciesDefaultResult reads O.constructor and Array[@@species] once, before any callback runs.
         target = arraySpeciesDefaultResult(O, targetLength);
@@ -238,9 +237,8 @@
               case 5: return value;             // find
               case 6: return index;             // findIndex
               case 2: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filter
-            } else switch (TYPE) {
-              case 4: return false;             // every
-              case 7: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filterReject
+            } else if (TYPE === 4 && !result) {
+              return false;                     // every
             }
           }
         }
@@ -512,14 +510,6 @@
     value: ({ findIndex(callbackFn, thisArg = undefined) {
       return findIndex(this, callbackFn, thisArg);
     } }).findIndex
-  });
-
-  let filterReject = createIterationMethod(7);
-  Object.defineProperty(Array.prototype, "filterReject", {
-    writable: true, configurable: true,
-    value: ({ filterReject(callbackFn, thisArg = undefined) {
-      return filterReject(this, callbackFn, thisArg);
-    } }).filterReject
   });
 
   Object.defineProperty(Array.prototype, "push", {
