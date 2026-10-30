@@ -11,14 +11,33 @@ publish = false
 [lib]
 path = "lib.rs"
 
+[features]
+# Carry every locale of ICU4X's data instead of the default set (build.rs).
+all-locales = []
+# Carry the word segmentation dictionaries and LSTM models (4 MB).
+segmenter-dictionaries = []
+
 [dependencies]
+# `sync`: the canonicalizer and expander live in process-wide statics.
+icu_provider = { version = "2.3.1", default-features = false, features = ["alloc", "sync"] }
+icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc"] }
+icu_locale = { version = "=2.3.1", default-features = false, features = ["compiled_data"] }
+icu_locale_fallback = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+# Time zones come from the system time zone database, read at run time, as
+# for Temporal (agent/temporal pins the same version and features).
+jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+
+# build.rs exports the payloads from ICU4X's compiled data: `datagen` derives
+# `Serialize` for each component's data structs, and markers.rs invokes the
+# data crates' macros.
+[build-dependencies]
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 serde = { version = "1", default-features = false }
+yoke = "0.8.4"
 icu_provider = { version = "2.3.1", default-features = false, features = ["baked", "alloc"] }
 icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc"] }
 icu_locale = { version = "=2.3.1", default-features = false, features = ["compiled_data", "datagen"] }
 icu_locale_fallback = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
-# `datagen` derives `Serialize` for each component's data structs.
 icu_decimal = { version = "=2.3.0", default-features = false, features = ["datagen", "unstable"] }
 icu_plurals = { version = "=2.3.0", default-features = false, features = ["datagen", "unstable"] }
 icu_datetime = { version = "=2.3.0", default-features = false, features = ["datagen", "unstable"] }
@@ -48,7 +67,3 @@ icu_pattern = "0.5.0"
 icu_collections = "2.3.0"
 zerovec = "0.11.7"
 zerotrie = "0.2.5"
-# Time zones come from the system time zone database, read at run time, as
-# for Temporal (agent/temporal pins the same version and features).
-jiff = { version = "=0.2.38", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-yoke = "0.8.4"

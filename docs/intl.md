@@ -509,13 +509,7 @@ Measured (shipping configuration, units):
 | `print(1)` whole module | 890,545, unchanged (as are the six Zoo workloads) |
 | `(1234.5).toLocaleString('en-US')` whole module | 1,058,125 (+167,580: engine and the lowered JavaScript layer) |
 | the same as a linked unit | 11,348 (+184 over `print(1)`) |
-| CLI binary | 101,339,120 (+20.5 MB over trunk) |
-
-The CLI carries every locale of every marker the host serves (164,
-including word segmentation dictionaries and icu_experimental's units,
-currencies, display names and relative times). Subsetting them
-(`ICU4X_DATA_DIR`, as `bench/intl/tools/subset-data` does, or a blob) is
-the next size step.
+| CLI binary | 101,339,120 (+20.5 MB over trunk; see "Host data" below for the subset) |
 
 ### Step 2: DateTimeFormat and Date's toLocale*String
 
@@ -566,6 +560,67 @@ Every whole module that reaches Intl carries the whole engine, because the
 link-time pruning measured above is not implemented yet. That is the next
 size step for whole modules: pruning to NumberFormat alone would keep about
 49 KB of the engine's code.
+
+### Host data: a default locale set
+
+The host no longer links ICU4X's compiled data for every locale.
+`crates/intl-host/build.rs` iterates that data at build time and
+serializes the payloads of a default locale set into one blob. lib.rs
+serves from the blob with ICU4X's locale fallback: binary searches, then
+the fallback chain for the marker's priority. It hands out slices of the
+blob, with no encoding, allocation or cache at run time, and no
+relocations in the binary.
+
+The default set is the languages of the 46 tags the design measured,
+each with all its regional and script variants, plus every ancestor in
+ICU4X's fallback chains. Without the variants, `ar-EG` lost its own digits
+to `ar`'s. Also included:
+
+- the language and tag of the build machine's locale (`LC_ALL`,
+  `LC_MESSAGES`, `LANG`);
+- any tags in `FERROSCRIPT_INTL_LOCALES`;
+- the root and every region-only identifier (`und-SA`).
+
+That is 132 data locales. Two Cargo features change it:
+
+- `intl-all-locales` (on `ferroscript`) keeps every locale;
+- `intl-segmenter-dictionaries` adds the word segmentation dictionaries and
+  LSTM models. They are not locale data, and only `Intl.Segmenter`'s word
+  granularity needs them, for Chinese, Japanese and the Southeast Asian
+  scripts.
+
+The available locales are the blob's locales, each also with its likely
+region (`en-US`). A script locale is also available under its region alone
+when that implies the script (`zh-TW` for `zh-Hant`).
+
+| CLI configuration | Blob | CLI binary |
+| --- | ---: | ---: |
+| default set (132 locales) | 6,127,830 | 89,122,304 |
+| `intl-all-locales` (273 locales) | 15,394,417 | 98,389,776 |
+| `intl-all-locales,intl-segmenter-dictionaries` | 19,484,361 | 102,479,632 |
+| previous step: compiled data for every locale and marker | | 101,808,656 |
+
+Intl's share of the default CLI is about 6.6 MB:
+
+- the blob (6.13 MB);
+- the embedded engine (0.24 MB);
+- the host code and locale-service data (0.22 MB: icu_locale's aliases
+  and likely subtags, the fallback data, jiff).
+
+The default blob by component (payload and key bytes, 47-tag languages):
+
+| Component | Bytes |
+| --- | ---: |
+| number, plural, date-time, time zone and calendar data (the design's 0.97 MB estimate) | 1.10 MB |
+| currency names and patterns | 1.02 MB |
+| collation (and the normalizer data it uses) | 1.06 MB |
+| display names | 0.92 MB |
+| units | 0.28 MB |
+| relative time, lists, segmenter rules, case mapping, locale | 0.23 MB |
+| index (keys and payload table) | the rest |
+
+Test262 intl402 results are the same with the default set as with every
+locale: 582 of 720 and 330 of 514.
 
 ## Fetched crates
 

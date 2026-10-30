@@ -3,102 +3,148 @@
 //! The engine linked into a program (crates/intl) carries no locale data.
 //! It asks the host for one postcard payload per (marker, identifier)
 //! through the `ferroscript:intl` imports, which src/intl.rs answers with
-//! [`serve`]. Payloads come from ICU4X's compiled data linked here (all 2.3
-//! data crates behind one `AllBaked` provider, markers.rs), with ICU4X's
-//! locale fallback, and are serialized once and kept.
+//! [`serve`]. The payloads are in a blob that build.rs exports from ICU4X's
+//! compiled data for a default set of locales (all of them with the
+//! `all-locales` feature); `serve` finds one with ICU4X's locale fallback
+//! and hands out a slice of the blob, without copying or allocating.
 //!
 //! The locale services are here too, because the host knows which locales
 //! it has: [`canonicalize`] (CanonicalizeUnicodeLocaleId with alias data),
-//! [`best_available`] (BestAvailableLocale) and [`default_locale`].
-
-extern crate alloc;
+//! [`best_available`] (BestAvailableLocale) and [`default_locale`], and the
+//! time zones of the system's IANA database.
 
 use icu_locale::{LocaleCanonicalizer, LocaleExpander};
 use icu_locale_core::{LanguageIdentifier, Locale};
+use icu_locale_fallback::LocaleFallbacker;
+use icu_provider::fallback::{LocaleFallbackConfig, LocaleFallbackPriority};
 use icu_provider::prelude::*;
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
-/// ICU4X's compiled data for every served marker.
-pub struct AllBaked;
+/// The exported payloads (build.rs).
+static BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/intl-data.bin"));
 
-mod markers;
-use markers::{icu, served_markers};
+fn u32_at(at: usize) -> u32 {
+    u32::from_le_bytes(BLOB[at..at + 4].try_into().unwrap())
+}
 
-/// The 32-bit id of a marker, as the engine sends it.
-pub const fn marker_hash(info: DataMarkerInfo) -> u32 {
-    u32::from_le_bytes(info.id.hashed().to_bytes())
+/// The blob's tables: markers (16 bytes each), entries (12), payloads (8),
+/// checksums (12) and available locales (8).
+struct Tables {
+    markers: usize,
+    marker_count: usize,
+    entries: usize,
+    payloads: usize,
+    checksums: usize,
+    checksum_count: usize,
+    available: usize,
+    available_count: usize,
+}
+
+fn tables() -> &'static Tables {
+    static TABLES: OnceLock<Tables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        assert_eq!(&BLOB[..4], b"FSI1", "unknown Intl data blob");
+        let marker_count = u32_at(4) as usize;
+        let markers = 8;
+        let entries = markers + marker_count * 16 + 4;
+        let entry_count = u32_at(entries - 4) as usize;
+        let payloads = entries + entry_count * 12 + 4;
+        let payload_count = u32_at(payloads - 4) as usize;
+        let checksums = payloads + payload_count * 8 + 4;
+        let checksum_count = u32_at(checksums - 4) as usize;
+        let available = checksums + checksum_count * 12 + 4;
+        let available_count = u32_at(available - 4) as usize;
+        Tables { markers, marker_count, entries, payloads, checksums, checksum_count, available, available_count }
+    })
 }
 
 /// A served payload: postcard bytes and the response's checksum, which
 /// some markers' consumers require (`has_checksum`).
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Payload {
-    pub bytes: Arc<[u8]>,
+    pub bytes: &'static [u8],
     pub checksum: Option<u64>,
 }
-
-fn encode<M: DataMarker>(req: DataRequest) -> Result<Payload, DataError>
-where
-    AllBaked: DataProvider<M>,
-    for<'a> <M::DataStruct as yoke::Yokeable<'a>>::Output: serde::Serialize,
-{
-    let response = AllBaked.load(req)?;
-    let bytes = postcard::to_allocvec(response.payload.get())
-        .map_err(|_| DataError::custom("cannot serialize the payload"))?;
-    Ok(Payload { bytes: bytes.into(), checksum: response.metadata.checksum })
-}
-
-macro_rules! dispatch {
-    ($($marker:path,)*) => {
-        /// Serialize marker `marker`'s payload for `req`, or `None` for a
-        /// marker this host does not serve.
-        fn dispatch(marker: u32, req: DataRequest) -> Option<Result<Payload, DataError>> {
-            $(
-                if marker == const { marker_hash(<$marker as DataMarker>::INFO) } {
-                    return Some(encode::<$marker>(req));
-                }
-            )*
-            None
-        }
-    };
-}
-served_markers!(dispatch);
 
 /// No such marker.
 pub const UNKNOWN_MARKER: i32 = -1;
 /// No locale in the identifier's fallback chain has data.
 pub const NOT_FOUND: i32 = -2;
 
-type Key = (u32, Box<str>, bool);
-
-/// Encoded payloads by request, shared by every store in the process. The
-/// set of identifiers is finite, but a program can ask for many of them, so
-/// the cache is emptied when it grows past `CACHE_BYTES`.
-struct Cache {
-    payloads: HashMap<Key, Result<Payload, i32>>,
-    bytes: usize,
+struct Marker {
+    priority: u32,
+    first: usize,
+    count: usize,
 }
 
-const CACHE_BYTES: usize = 64 << 20;
+fn marker(hash: u32) -> Option<Marker> {
+    let t = tables();
+    let (mut low, mut high) = (0, t.marker_count);
+    while low < high {
+        let mid = (low + high) / 2;
+        let found = u32_at(t.markers + mid * 16);
+        if found == hash {
+            let at = t.markers + mid * 16;
+            return Some(Marker { priority: u32_at(at + 4), first: u32_at(at + 8) as usize, count: u32_at(at + 12) as usize });
+        }
+        if found < hash { low = mid + 1 } else { high = mid }
+    }
+    None
+}
 
-fn cache() -> &'static Mutex<Cache> {
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Cache { payloads: HashMap::new(), bytes: 0 }))
+fn key(entry: usize) -> &'static [u8] {
+    let at = tables().entries + entry * 12;
+    let offset = u32_at(at) as usize;
+    &BLOB[offset..offset + u32_at(at + 4) as usize]
+}
+
+fn payload(entry: usize) -> Payload {
+    let t = tables();
+    let index = u32_at(t.entries + entry * 12 + 8);
+    let at = t.payloads + index as usize * 8;
+    let offset = u32_at(at) as usize;
+    let bytes = &BLOB[offset..offset + u32_at(at + 4) as usize];
+    let (mut low, mut high) = (0, t.checksum_count);
+    let mut checksum = None;
+    while low < high {
+        let mid = (low + high) / 2;
+        let at = t.checksums + mid * 12;
+        let found = u32_at(at);
+        if found == index {
+            checksum = Some(u64::from(u32_at(at + 4)) | (u64::from(u32_at(at + 8)) << 32));
+            break;
+        }
+        if found < index { low = mid + 1 } else { high = mid }
+    }
+    Payload { bytes, checksum }
+}
+
+/// The entry for `wanted` in a marker's sorted keys; with `prefix`, the
+/// first key that starts with it.
+fn find(marker: &Marker, wanted: &[u8], prefix: bool) -> Option<usize> {
+    let (mut low, mut high) = (marker.first, marker.first + marker.count);
+    while low < high {
+        let mid = (low + high) / 2;
+        if key(mid) < wanted { low = mid + 1 } else { high = mid }
+    }
+    if low < marker.first + marker.count {
+        let found = key(low);
+        if found == wanted || (prefix && found.starts_with(wanted)) {
+            return Some(low);
+        }
+    }
+    None
 }
 
 /// The payload for `marker` and identifier `id` (`locale`, then `\x1E` and
 /// the marker attributes if any), after locale fallback. `prefix` allows a
 /// prefix match of the attributes.
-pub fn serve(marker: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
-    let key: Key = (marker, id.into(), prefix);
-    if let Some(found) = cache().lock().unwrap().payloads.get(&key) {
-        return found.clone();
-    }
-    let result = load(marker, id, prefix);
+pub fn serve(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
+    let result = lookup(hash, id, prefix);
     if std::env::var_os("FERROSCRIPT_INTL_TRACE").is_some() {
         eprintln!(
-            "intl: marker {marker:08x} {:?}{} -> {}",
+            "intl: marker {hash:08x} {:?}{} -> {}",
             id.replace('\x1e', "/"),
             if prefix { " (prefix)" } else { "" },
             match &result {
@@ -108,32 +154,40 @@ pub fn serve(marker: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
             }
         );
     }
-    let mut cache = cache().lock().unwrap();
-    let size = result.as_ref().map_or(0, |payload| payload.bytes.len()) + id.len() + 48;
-    if cache.bytes + size > CACHE_BYTES {
-        cache.payloads.clear();
-        cache.bytes = 0;
-    }
-    cache.bytes += size;
-    cache.payloads.insert(key, result.clone());
     result
 }
 
-fn load(marker: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
+fn lookup(hash: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
+    let marker = marker(hash).ok_or(UNKNOWN_MARKER)?;
     let (locale, attributes) = id.split_once('\x1e').unwrap_or((id, ""));
-    let locale: DataLocale = locale.parse().map_err(|_| NOT_FOUND)?;
-    let attributes = DataMarkerAttributes::try_from_str(attributes).map_err(|_| NOT_FOUND)?;
-    let mut metadata = DataRequestMetadata::default();
-    metadata.attributes_prefix_match = prefix;
-    metadata.silent = true;
-    let req = DataRequest {
-        id: DataIdentifierBorrowed::for_marker_attributes_and_locale(attributes, &locale),
-        metadata,
+    let with = |locale: &str| {
+        let mut key = String::with_capacity(locale.len() + attributes.len() + 1);
+        key.push_str(locale);
+        if !attributes.is_empty() {
+            key.push('\x1e');
+            key.push_str(attributes);
+        }
+        key
     };
-    match dispatch(marker, req) {
-        None => Err(UNKNOWN_MARKER),
-        Some(Ok(payload)) => Ok(payload),
-        Some(Err(_)) => Err(NOT_FOUND),
+    if let Some(entry) = find(&marker, with(locale).as_bytes(), prefix) {
+        return Ok(payload(entry));
+    }
+    let locale: DataLocale = locale.parse().map_err(|_| NOT_FOUND)?;
+    let mut config = LocaleFallbackConfig::default();
+    config.priority = match marker.priority {
+        1 => LocaleFallbackPriority::Script,
+        2 => LocaleFallbackPriority::Region,
+        _ => LocaleFallbackPriority::Language,
+    };
+    let mut chain = LocaleFallbacker::new().for_config(config).fallback_for(locale);
+    loop {
+        if let Some(entry) = find(&marker, with(&chain.get().to_string()).as_bytes(), prefix) {
+            return Ok(payload(entry));
+        }
+        if chain.get().is_unknown() {
+            return Err(NOT_FOUND);
+        }
+        chain.step();
     }
 }
 
@@ -186,47 +240,46 @@ pub fn canonicalize(tag: &str) -> Option<String> {
     Some(locale.to_string())
 }
 
-/// The locales the host has data for: those of the markers markers.rs
-/// iterates, and each with its likely region (`en` also as `en-US`), since
-/// ICU4X's data omits a locale whose data equals its parent's.
+/// The locales the host has data for (build.rs lists them), each also with
+/// its likely region (`en` also as `en-US`, since ICU4X's data omits a
+/// locale whose data equals its parent's), and a locale with a script that
+/// its language does not default to also under its region alone (`zh-Hant`
+/// as `zh-TW`).
 fn available() -> &'static BTreeSet<String> {
     static AVAILABLE: OnceLock<BTreeSet<String>> = OnceLock::new();
     AVAILABLE.get_or_init(|| {
-        fn add<M: DataMarker>(set: &mut BTreeSet<String>)
-        where
-            AllBaked: IterableDataProvider<M>,
-        {
-            if let Ok(ids) = AllBaked.iter_ids() {
-                for id in ids {
-                    let locale = id.locale.to_string();
-                    if locale != "und" {
-                        set.insert(locale);
-                    }
-                }
-            }
-        }
+        let t = tables();
         let mut set = BTreeSet::new();
-        add::<icu_decimal::provider::DecimalSymbolsV1>(&mut set);
-        add::<icu_datetime::provider::names::DatetimeNamesMonthGregorianV1>(&mut set);
-        add::<icu_datetime::provider::semantic_skeletons::DatetimePatternsGlueV1>(&mut set);
-        add::<icu_plurals::provider::PluralsCardinalV1>(&mut set);
-        add::<icu_list::provider::ListAndV1>(&mut set);
-        add::<icu_collator::provider::CollationTailoringV1>(&mut set);
-        let mut regional = Vec::new();
+        for index in 0..t.available_count {
+            let at = t.available + index * 8;
+            let offset = u32_at(at) as usize;
+            let tag = &BLOB[offset..offset + u32_at(at + 4) as usize];
+            set.insert(String::from_utf8_lossy(tag).into_owned());
+        }
+        let mut more = Vec::new();
         for tag in &set {
             let Ok(id) = LanguageIdentifier::try_from_str(tag) else { continue };
-            if id.region.is_some() || !id.variants.is_empty() {
+            if !id.variants.is_empty() {
                 continue;
             }
             let mut max = id.clone();
             expander().maximize(&mut max);
-            if let Some(region) = max.region {
+            let Some(region) = max.region else { continue };
+            if id.region.is_none() {
                 let mut with_region = id.clone();
                 with_region.region = Some(region);
-                regional.push(with_region.to_string());
+                more.push(with_region.to_string());
+            }
+            if let Some(script) = id.script {
+                let mut regional = LanguageIdentifier::from((id.language, None, Some(region)));
+                let alone = regional.clone();
+                expander().maximize(&mut regional);
+                if regional.script == Some(script) {
+                    more.push(alone.to_string());
+                }
             }
         }
-        set.extend(regional);
+        set.extend(more);
         set
     })
 }
@@ -334,22 +387,15 @@ pub fn time_zones() -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn roundtrip<M: DataMarker>(id: &str) -> Result<(), String>
-    where
-        M::DataStruct: for<'de> yoke::Yokeable<'de>,
-        for<'de> <M::DataStruct as yoke::Yokeable<'de>>::Output: serde::Deserialize<'de>,
-    {
-        let payload = serve(marker_hash(M::INFO), id, false).map_err(|code| format!("serve: {code}"))?;
-        postcard::from_bytes::<<M::DataStruct as yoke::Yokeable<'_>>::Output>(&payload.bytes)
-            .map(drop)
-            .map_err(|error| format!("{error:?}"))
-    }
-
-    /// Every payload the engine loads must deserialize as the engine's
-    /// structs (postcard on both sides).
+    /// The blob serves the payloads the engine starts with, with fallback.
     #[test]
-    fn payloads_round_trip() {
-        roundtrip::<icu_time::provider::iana::TimezoneIdentifiersIanaCoreV1>("und").unwrap();
-        roundtrip::<icu_decimal::provider::DecimalSymbolsV1>("en").unwrap();
+    fn serves_with_fallback() {
+        // DecimalSymbolsV1's id hash (FERROSCRIPT_INTL_TRACE shows it).
+        let decimal = 0x8445_4331;
+        assert!(serve(decimal, "en-US", false).is_ok());
+        assert!(serve(decimal, "de-AT", false).is_ok());
+        assert_eq!(serve(1, "en", false).err(), Some(UNKNOWN_MARKER));
+        assert!(best_available("en-US").is_some());
+        assert!(is_available("zh-TW"));
     }
 }

@@ -35,158 +35,158 @@ const _: () = {
     use icu_normalizer_data::*;
     use icu_locale_data::*;
     icu_decimal_data::make_provider!(AllBaked);
-    impl_decimal_compact_long_v1!(AllBaked);
-    impl_decimal_compact_short_v1!(AllBaked);
-    impl_decimal_digits_v1!(AllBaked);
+    impl_decimal_compact_long_v1!(AllBaked, ITER);
+    impl_decimal_compact_short_v1!(AllBaked, ITER);
+    impl_decimal_digits_v1!(AllBaked, ITER);
     impl_decimal_symbols_v1!(AllBaked, ITER);
     impl_plurals_cardinal_v1!(AllBaked, ITER);
-    impl_plurals_ordinal_v1!(AllBaked);
-    impl_plurals_ranges_v1!(AllBaked);
-    impl_datetime_names_dayperiod_v1!(AllBaked);
-    impl_datetime_names_month_buddhist_v1!(AllBaked);
-    impl_datetime_names_month_chinese_v1!(AllBaked);
-    impl_datetime_names_month_coptic_v1!(AllBaked);
-    impl_datetime_names_month_dangi_v1!(AllBaked);
-    impl_datetime_names_month_ethiopian_v1!(AllBaked);
+    impl_plurals_ordinal_v1!(AllBaked, ITER);
+    impl_plurals_ranges_v1!(AllBaked, ITER);
+    impl_datetime_names_dayperiod_v1!(AllBaked, ITER);
+    impl_datetime_names_month_buddhist_v1!(AllBaked, ITER);
+    impl_datetime_names_month_chinese_v1!(AllBaked, ITER);
+    impl_datetime_names_month_coptic_v1!(AllBaked, ITER);
+    impl_datetime_names_month_dangi_v1!(AllBaked, ITER);
+    impl_datetime_names_month_ethiopian_v1!(AllBaked, ITER);
     impl_datetime_names_month_gregorian_v1!(AllBaked, ITER);
-    impl_datetime_names_month_hebrew_v1!(AllBaked);
-    impl_datetime_names_month_hijri_v1!(AllBaked);
-    impl_datetime_names_month_indian_v1!(AllBaked);
-    impl_datetime_names_month_japanese_v1!(AllBaked);
-    impl_datetime_names_month_persian_v1!(AllBaked);
-    impl_datetime_names_month_roc_v1!(AllBaked);
-    impl_datetime_names_weekday_v1!(AllBaked);
-    impl_datetime_names_year_buddhist_v1!(AllBaked);
-    impl_datetime_names_year_chinese_v1!(AllBaked);
-    impl_datetime_names_year_coptic_v1!(AllBaked);
-    impl_datetime_names_year_dangi_v1!(AllBaked);
-    impl_datetime_names_year_ethiopian_v1!(AllBaked);
-    impl_datetime_names_year_gregorian_v1!(AllBaked);
-    impl_datetime_names_year_hebrew_v1!(AllBaked);
-    impl_datetime_names_year_hijri_v1!(AllBaked);
-    impl_datetime_names_year_indian_v1!(AllBaked);
-    impl_datetime_names_year_japanese_v1!(AllBaked);
-    impl_datetime_names_year_persian_v1!(AllBaked);
-    impl_datetime_names_year_roc_v1!(AllBaked);
-    impl_datetime_patterns_date_buddhist_v1!(AllBaked);
-    impl_datetime_patterns_date_chinese_v1!(AllBaked);
-    impl_datetime_patterns_date_coptic_v1!(AllBaked);
-    impl_datetime_patterns_date_dangi_v1!(AllBaked);
-    impl_datetime_patterns_date_ethiopian_v1!(AllBaked);
-    impl_datetime_patterns_date_gregorian_v1!(AllBaked);
-    impl_datetime_patterns_date_hebrew_v1!(AllBaked);
-    impl_datetime_patterns_date_hijri_v1!(AllBaked);
-    impl_datetime_patterns_date_indian_v1!(AllBaked);
-    impl_datetime_patterns_date_japanese_v1!(AllBaked);
-    impl_datetime_patterns_date_persian_v1!(AllBaked);
-    impl_datetime_patterns_date_roc_v1!(AllBaked);
+    impl_datetime_names_month_hebrew_v1!(AllBaked, ITER);
+    impl_datetime_names_month_hijri_v1!(AllBaked, ITER);
+    impl_datetime_names_month_indian_v1!(AllBaked, ITER);
+    impl_datetime_names_month_japanese_v1!(AllBaked, ITER);
+    impl_datetime_names_month_persian_v1!(AllBaked, ITER);
+    impl_datetime_names_month_roc_v1!(AllBaked, ITER);
+    impl_datetime_names_weekday_v1!(AllBaked, ITER);
+    impl_datetime_names_year_buddhist_v1!(AllBaked, ITER);
+    impl_datetime_names_year_chinese_v1!(AllBaked, ITER);
+    impl_datetime_names_year_coptic_v1!(AllBaked, ITER);
+    impl_datetime_names_year_dangi_v1!(AllBaked, ITER);
+    impl_datetime_names_year_ethiopian_v1!(AllBaked, ITER);
+    impl_datetime_names_year_gregorian_v1!(AllBaked, ITER);
+    impl_datetime_names_year_hebrew_v1!(AllBaked, ITER);
+    impl_datetime_names_year_hijri_v1!(AllBaked, ITER);
+    impl_datetime_names_year_indian_v1!(AllBaked, ITER);
+    impl_datetime_names_year_japanese_v1!(AllBaked, ITER);
+    impl_datetime_names_year_persian_v1!(AllBaked, ITER);
+    impl_datetime_names_year_roc_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_buddhist_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_chinese_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_coptic_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_dangi_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_ethiopian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_gregorian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_hebrew_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_hijri_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_indian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_japanese_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_persian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_date_roc_v1!(AllBaked, ITER);
     impl_datetime_patterns_glue_v1!(AllBaked, ITER);
-    impl_datetime_patterns_range_date_buddhist_v1!(AllBaked);
-    impl_datetime_patterns_range_date_chinese_v1!(AllBaked);
-    impl_datetime_patterns_range_date_coptic_v1!(AllBaked);
-    impl_datetime_patterns_range_date_dangi_v1!(AllBaked);
-    impl_datetime_patterns_range_date_ethiopian_v1!(AllBaked);
-    impl_datetime_patterns_range_date_gregorian_v1!(AllBaked);
-    impl_datetime_patterns_range_date_hebrew_v1!(AllBaked);
-    impl_datetime_patterns_range_date_hijri_v1!(AllBaked);
-    impl_datetime_patterns_range_date_indian_v1!(AllBaked);
-    impl_datetime_patterns_range_date_japanese_v1!(AllBaked);
-    impl_datetime_patterns_range_date_persian_v1!(AllBaked);
-    impl_datetime_patterns_range_date_roc_v1!(AllBaked);
-    impl_datetime_patterns_range_glue_v1!(AllBaked);
-    impl_datetime_patterns_range_time_v1!(AllBaked);
-    impl_datetime_patterns_time_v1!(AllBaked);
-    impl_timezone_names_cities_override_v1!(AllBaked);
-    impl_timezone_names_cities_root_v1!(AllBaked);
-    impl_timezone_names_essentials_v1!(AllBaked);
-    impl_timezone_names_generic_long_v1!(AllBaked);
-    impl_timezone_names_generic_short_v1!(AllBaked);
-    impl_timezone_names_locations_override_v1!(AllBaked);
-    impl_timezone_names_locations_root_v1!(AllBaked);
-    impl_timezone_names_specific_long_v1!(AllBaked);
-    impl_timezone_names_specific_short_v1!(AllBaked);
-    impl_timezone_names_standard_long_v1!(AllBaked);
+    impl_datetime_patterns_range_date_buddhist_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_chinese_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_coptic_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_dangi_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_ethiopian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_gregorian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_hebrew_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_hijri_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_indian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_japanese_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_persian_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_date_roc_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_glue_v1!(AllBaked, ITER);
+    impl_datetime_patterns_range_time_v1!(AllBaked, ITER);
+    impl_datetime_patterns_time_v1!(AllBaked, ITER);
+    impl_timezone_names_cities_override_v1!(AllBaked, ITER);
+    impl_timezone_names_cities_root_v1!(AllBaked, ITER);
+    impl_timezone_names_essentials_v1!(AllBaked, ITER);
+    impl_timezone_names_generic_long_v1!(AllBaked, ITER);
+    impl_timezone_names_generic_short_v1!(AllBaked, ITER);
+    impl_timezone_names_locations_override_v1!(AllBaked, ITER);
+    impl_timezone_names_locations_root_v1!(AllBaked, ITER);
+    impl_timezone_names_specific_long_v1!(AllBaked, ITER);
+    impl_timezone_names_specific_short_v1!(AllBaked, ITER);
+    impl_timezone_names_standard_long_v1!(AllBaked, ITER);
     impl_calendar_japanese_modern_v1!(AllBaked);
-    impl_calendar_preferred_v1!(AllBaked);
-    impl_calendar_week_v1!(AllBaked);
+    impl_calendar_preferred_v1!(AllBaked, ITER);
+    impl_calendar_week_v1!(AllBaked, ITER);
     impl_timezone_identifiers_iana_core_v1!(AllBaked);
     impl_timezone_identifiers_iana_extended_v1!(AllBaked);
     impl_timezone_identifiers_windows_v1!(AllBaked);
     impl_timezone_periods_v1!(AllBaked);
-    impl_collation_diacritics_v1!(AllBaked);
+    impl_collation_diacritics_v1!(AllBaked, ITER);
     impl_collation_jamo_v1!(AllBaked);
-    impl_collation_metadata_v1!(AllBaked);
-    impl_collation_reordering_v1!(AllBaked);
+    impl_collation_metadata_v1!(AllBaked, ITER);
+    impl_collation_reordering_v1!(AllBaked, ITER);
     impl_collation_root_v1!(AllBaked);
     impl_collation_special_primaries_v1!(AllBaked);
     impl_collation_tailoring_v1!(AllBaked, ITER);
     impl_list_and_v1!(AllBaked, ITER);
-    impl_list_or_v1!(AllBaked);
-    impl_list_unit_v1!(AllBaked);
-    impl_currency_displayname_v1!(AllBaked);
-    impl_currency_essentials_v1!(AllBaked);
-    impl_currency_extended_data_v1!(AllBaked);
+    impl_list_or_v1!(AllBaked, ITER);
+    impl_list_unit_v1!(AllBaked, ITER);
+    impl_currency_displayname_v1!(AllBaked, ITER);
+    impl_currency_essentials_v1!(AllBaked, ITER);
+    impl_currency_extended_data_v1!(AllBaked, ITER);
     impl_currency_fractions_v1!(AllBaked);
-    impl_currency_patterns_data_v1!(AllBaked);
-    impl_currency_patterns_no_currency_v1!(AllBaked);
-    impl_currency_symbols_v1!(AllBaked);
-    impl_digital_duration_data_v1!(AllBaked);
-    impl_language_display_names_v1!(AllBaked);
-    impl_locale_display_names_v1!(AllBaked);
-    impl_long_day_relative_v1!(AllBaked);
-    impl_long_hour_relative_v1!(AllBaked);
-    impl_long_minute_relative_v1!(AllBaked);
-    impl_long_month_relative_v1!(AllBaked);
-    impl_long_quarter_relative_v1!(AllBaked);
-    impl_long_second_relative_v1!(AllBaked);
-    impl_long_week_relative_v1!(AllBaked);
-    impl_long_year_relative_v1!(AllBaked);
-    impl_narrow_day_relative_v1!(AllBaked);
-    impl_narrow_hour_relative_v1!(AllBaked);
-    impl_narrow_minute_relative_v1!(AllBaked);
-    impl_narrow_month_relative_v1!(AllBaked);
-    impl_narrow_quarter_relative_v1!(AllBaked);
-    impl_narrow_second_relative_v1!(AllBaked);
-    impl_narrow_week_relative_v1!(AllBaked);
-    impl_narrow_year_relative_v1!(AllBaked);
-    impl_percent_essentials_v1!(AllBaked);
-    impl_region_display_names_v1!(AllBaked);
-    impl_script_display_names_v1!(AllBaked);
-    impl_short_day_relative_v1!(AllBaked);
-    impl_short_hour_relative_v1!(AllBaked);
-    impl_short_minute_relative_v1!(AllBaked);
-    impl_short_month_relative_v1!(AllBaked);
-    impl_short_quarter_relative_v1!(AllBaked);
-    impl_short_second_relative_v1!(AllBaked);
-    impl_short_week_relative_v1!(AllBaked);
-    impl_short_year_relative_v1!(AllBaked);
-    impl_unit_ids_v1!(AllBaked);
-    impl_units_essentials_v1!(AllBaked);
+    impl_currency_patterns_data_v1!(AllBaked, ITER);
+    impl_currency_patterns_no_currency_v1!(AllBaked, ITER);
+    impl_currency_symbols_v1!(AllBaked, ITER);
+    impl_digital_duration_data_v1!(AllBaked, ITER);
+    impl_language_display_names_v1!(AllBaked, ITER);
+    impl_locale_display_names_v1!(AllBaked, ITER);
+    impl_long_day_relative_v1!(AllBaked, ITER);
+    impl_long_hour_relative_v1!(AllBaked, ITER);
+    impl_long_minute_relative_v1!(AllBaked, ITER);
+    impl_long_month_relative_v1!(AllBaked, ITER);
+    impl_long_quarter_relative_v1!(AllBaked, ITER);
+    impl_long_second_relative_v1!(AllBaked, ITER);
+    impl_long_week_relative_v1!(AllBaked, ITER);
+    impl_long_year_relative_v1!(AllBaked, ITER);
+    impl_narrow_day_relative_v1!(AllBaked, ITER);
+    impl_narrow_hour_relative_v1!(AllBaked, ITER);
+    impl_narrow_minute_relative_v1!(AllBaked, ITER);
+    impl_narrow_month_relative_v1!(AllBaked, ITER);
+    impl_narrow_quarter_relative_v1!(AllBaked, ITER);
+    impl_narrow_second_relative_v1!(AllBaked, ITER);
+    impl_narrow_week_relative_v1!(AllBaked, ITER);
+    impl_narrow_year_relative_v1!(AllBaked, ITER);
+    impl_percent_essentials_v1!(AllBaked, ITER);
+    impl_region_display_names_v1!(AllBaked, ITER);
+    impl_script_display_names_v1!(AllBaked, ITER);
+    impl_short_day_relative_v1!(AllBaked, ITER);
+    impl_short_hour_relative_v1!(AllBaked, ITER);
+    impl_short_minute_relative_v1!(AllBaked, ITER);
+    impl_short_month_relative_v1!(AllBaked, ITER);
+    impl_short_quarter_relative_v1!(AllBaked, ITER);
+    impl_short_second_relative_v1!(AllBaked, ITER);
+    impl_short_week_relative_v1!(AllBaked, ITER);
+    impl_short_year_relative_v1!(AllBaked, ITER);
+    impl_unit_ids_v1!(AllBaked, ITER);
+    impl_units_essentials_v1!(AllBaked, ITER);
     impl_units_info_v1!(AllBaked);
-    impl_units_names_area_core_v1!(AllBaked);
-    impl_units_names_area_extended_v1!(AllBaked);
-    impl_units_names_area_outlier_v1!(AllBaked);
-    impl_units_names_duration_core_v1!(AllBaked);
-    impl_units_names_duration_extended_v1!(AllBaked);
-    impl_units_names_duration_outlier_v1!(AllBaked);
-    impl_units_names_length_core_v1!(AllBaked);
-    impl_units_names_length_extended_v1!(AllBaked);
-    impl_units_names_length_outlier_v1!(AllBaked);
-    impl_units_names_mass_core_v1!(AllBaked);
-    impl_units_names_mass_extended_v1!(AllBaked);
-    impl_units_names_mass_outlier_v1!(AllBaked);
-    impl_units_names_volume_core_v1!(AllBaked);
-    impl_units_names_volume_extended_v1!(AllBaked);
-    impl_units_names_volume_outlier_v1!(AllBaked);
-    impl_variant_display_names_v1!(AllBaked);
+    impl_units_names_area_core_v1!(AllBaked, ITER);
+    impl_units_names_area_extended_v1!(AllBaked, ITER);
+    impl_units_names_area_outlier_v1!(AllBaked, ITER);
+    impl_units_names_duration_core_v1!(AllBaked, ITER);
+    impl_units_names_duration_extended_v1!(AllBaked, ITER);
+    impl_units_names_duration_outlier_v1!(AllBaked, ITER);
+    impl_units_names_length_core_v1!(AllBaked, ITER);
+    impl_units_names_length_extended_v1!(AllBaked, ITER);
+    impl_units_names_length_outlier_v1!(AllBaked, ITER);
+    impl_units_names_mass_core_v1!(AllBaked, ITER);
+    impl_units_names_mass_extended_v1!(AllBaked, ITER);
+    impl_units_names_mass_outlier_v1!(AllBaked, ITER);
+    impl_units_names_volume_core_v1!(AllBaked, ITER);
+    impl_units_names_volume_extended_v1!(AllBaked, ITER);
+    impl_units_names_volume_outlier_v1!(AllBaked, ITER);
+    impl_variant_display_names_v1!(AllBaked, ITER);
     impl_segmenter_break_grapheme_cluster_v1!(AllBaked);
-    impl_segmenter_break_sentence_override_v1!(AllBaked);
+    impl_segmenter_break_sentence_override_v1!(AllBaked, ITER);
     impl_segmenter_break_sentence_v1!(AllBaked);
-    impl_segmenter_break_word_override_v1!(AllBaked);
+    impl_segmenter_break_word_override_v1!(AllBaked, ITER);
     impl_segmenter_break_word_v1!(AllBaked);
-    impl_segmenter_dictionary_auto_v1!(AllBaked);
-    impl_segmenter_dictionary_extended_v1!(AllBaked);
-    impl_segmenter_lstm_auto_v1!(AllBaked);
+    impl_segmenter_dictionary_auto_v1!(AllBaked, ITER);
+    impl_segmenter_dictionary_extended_v1!(AllBaked, ITER);
+    impl_segmenter_lstm_auto_v1!(AllBaked, ITER);
     impl_case_map_unfold_v1!(AllBaked);
     impl_case_map_v1!(AllBaked);
     impl_normalizer_nfc_v1!(AllBaked);
@@ -276,19 +276,11 @@ macro_rules! served_markers {
         icu::datetime::provider::time_zones::TimezoneNamesSpecificLongV1,
         icu::datetime::provider::time_zones::TimezoneNamesSpecificShortV1,
         icu::datetime::provider::time_zones::TimezoneNamesStandardLongV1,
-        icu::calendar::provider::CalendarJapaneseModernV1,
         icu::calendar::provider::CalendarPreferredV1,
         icu::calendar::provider::CalendarWeekV1,
-        icu::time::provider::iana::TimezoneIdentifiersIanaCoreV1,
-        icu::time::provider::iana::TimezoneIdentifiersIanaExtendedV1,
-        icu::time::provider::windows::TimezoneIdentifiersWindowsV1,
-        icu::time::provider::TimezonePeriodsV1,
         icu::collator::provider::CollationDiacriticsV1,
-        icu::collator::provider::CollationJamoV1,
         icu::collator::provider::CollationMetadataV1,
         icu::collator::provider::CollationReorderingV1,
-        icu::collator::provider::CollationRootV1,
-        icu::collator::provider::CollationSpecialPrimariesV1,
         icu::collator::provider::CollationTailoringV1,
         icu::list::provider::ListAndV1,
         icu::list::provider::ListOrV1,
@@ -296,7 +288,6 @@ macro_rules! served_markers {
         icu::experimental::dimension::provider::currency::displayname::CurrencyDisplaynameV1,
         icu::experimental::dimension::provider::currency::essentials::CurrencyEssentialsV1,
         icu::experimental::dimension::provider::currency::extended::CurrencyExtendedDataV1,
-        icu::experimental::dimension::provider::currency::fractions::CurrencyFractionsV1,
         icu::experimental::dimension::provider::currency::patterns::CurrencyPatternsDataV1,
         icu::experimental::dimension::provider::currency::no_currency::CurrencyPatternsNoCurrencyV1,
         icu::experimental::dimension::provider::currency::symbols::CurrencySymbolsV1,
@@ -332,7 +323,6 @@ macro_rules! served_markers {
         icu::experimental::relativetime::provider::ShortYearRelativeV1,
         icu::experimental::measure::provider::UnitIdsV1,
         icu::experimental::dimension::provider::units::essentials::UnitsEssentialsV1,
-        icu::experimental::units::provider::UnitsInfoV1,
         icu::experimental::dimension::provider::units::categorized_display_names::UnitsNamesAreaCoreV1,
         icu::experimental::dimension::provider::units::categorized_display_names::UnitsNamesAreaExtendedV1,
         icu::experimental::dimension::provider::units::categorized_display_names::UnitsNamesAreaOutlierV1,
@@ -349,14 +339,33 @@ macro_rules! served_markers {
         icu::experimental::dimension::provider::units::categorized_display_names::UnitsNamesVolumeExtendedV1,
         icu::experimental::dimension::provider::units::categorized_display_names::UnitsNamesVolumeOutlierV1,
         icu::experimental::displaynames::provider::VariantDisplayNamesV1,
-        icu::segmenter::provider::SegmenterBreakGraphemeClusterV1,
         icu::segmenter::provider::SegmenterBreakSentenceOverrideV1,
-        icu::segmenter::provider::SegmenterBreakSentenceV1,
         icu::segmenter::provider::SegmenterBreakWordOverrideV1,
-        icu::segmenter::provider::SegmenterBreakWordV1,
         icu::segmenter::provider::SegmenterDictionaryAutoV1,
         icu::segmenter::provider::SegmenterDictionaryExtendedV1,
         icu::segmenter::provider::SegmenterLstmAutoV1,
+        }
+    };
+}
+pub(crate) use served_markers;
+
+/// Every served singleton marker.
+macro_rules! singleton_markers {
+    ($m:ident) => {
+        $m! {
+        icu::calendar::provider::CalendarJapaneseModernV1,
+        icu::time::provider::iana::TimezoneIdentifiersIanaCoreV1,
+        icu::time::provider::iana::TimezoneIdentifiersIanaExtendedV1,
+        icu::time::provider::windows::TimezoneIdentifiersWindowsV1,
+        icu::time::provider::TimezonePeriodsV1,
+        icu::collator::provider::CollationJamoV1,
+        icu::collator::provider::CollationRootV1,
+        icu::collator::provider::CollationSpecialPrimariesV1,
+        icu::experimental::dimension::provider::currency::fractions::CurrencyFractionsV1,
+        icu::experimental::units::provider::UnitsInfoV1,
+        icu::segmenter::provider::SegmenterBreakGraphemeClusterV1,
+        icu::segmenter::provider::SegmenterBreakSentenceV1,
+        icu::segmenter::provider::SegmenterBreakWordV1,
         icu::casemap::provider::CaseMapUnfoldV1,
         icu::casemap::provider::CaseMapV1,
         icu::normalizer::provider::NormalizerNfcV1,
@@ -372,4 +381,4 @@ macro_rules! served_markers {
         }
     };
 }
-pub(crate) use served_markers;
+pub(crate) use singleton_markers;
