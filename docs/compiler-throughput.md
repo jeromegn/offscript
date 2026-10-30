@@ -64,7 +64,16 @@ then forked that view (22 M) and dropped the fork (4 M).
    instruction is the rewritten output, so a call's arguments are its tail
    and replacing them costs their own length rather than the rest of the
    list. The binding rewrite, hoisting, and string and number pooling use
-   it, with byte-identical output.
+   it, with byte-identical output; a list without a site stays as it is
+   (`rewrite_where`), since rebuilding a long list costs a fresh
+   allocation of its length. In one function with a flat block of 20,000
+   statements (one statement of the body, so function splitting does not
+   bound it), trunk took 39.5 G instructions (binding rewrite 7.6 s,
+   number pooling 1.8 s) and this 6.0 G (96 and 55 ms). Octane PdfJS
+   (1.48 MB, the benchmark lane's `octane-pdfjs`) as a unit: 41.1 G at
+   `56c5d36`, where number pooling took 6.3 s of an 8.7 s compile; 13.9 G
+   on trunk `93595ce1`, whose function splitting already bounds most of
+   its lists (pooling 184 ms); 10.2 G now (pooling 59 ms).
 4. **Binary Wasm from the syntax trees** (`src/encode.rs`). Only a module's
    declarations (imports, memories, tags, types, tables, globals, element
    segments, exports) are printed and parsed, exactly as before; function
