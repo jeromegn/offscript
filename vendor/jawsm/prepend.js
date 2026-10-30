@@ -29,6 +29,10 @@
   // Captures callback and thisArg once, then forwards the ordinary three
   // callback arguments directly from the runtime's existing JSArgs frame.
   const createCall3 = JAWSM.CreateCall3;
+  // The installed Array.prototype method for a kind: a native function that works on
+  // an Array's dense storage when nothing it skips is observable and otherwise calls
+  // the complete algorithm given here (vendor/jawsm/src/wasm.rs, Array_push and kin).
+  const nativeArrayMethod = JAWSM.ArrayNativeMethod;
   // TODO: this will differ once we implement more array types
   // ArraySpeciesCreate. Ordinary results (no species constructor) are fresh intrinsic
   // arrays that take the dense write path; species results use CreateDataPropertyOrThrow.
@@ -74,8 +78,6 @@
       createDataProperty(result, index, value);
     }
   };
-  // Dense storage for an empty ordinary result, sized in advance without changing its length.
-  const arrayReserve = JAWSM.ArrayReserve;
   // Set(A, "length", length, true) on a result array created by ArraySpeciesCreate.
   const setResultLength = function (result, length, ordinary) {
     if (ordinary) result.length = length;
@@ -209,21 +211,12 @@
       var index = 0;
       var target = undefined;
       var toIndex = 0;
-      // direct: target is the default-species result, which has no prototype while it is filled
-      // (see JAWSM.ArraySpeciesDefaultResult). Its element stores then create own data properties
-      // exactly as CreateDataPropertyOrThrow does; user code never receives target.
-      var direct = false;
+      // Arrays with the default species take the native path (Array_map and kin in
+      // vendor/jawsm/src/wasm.rs); this is the complete algorithm for everything else.
       if (IS_MAP || IS_FILTER) {
         var targetLength = IS_MAP ? length : 0;
-        // arraySpeciesDefaultResult reads O.constructor and Array[@@species] once, before any callback runs.
-        target = arraySpeciesDefaultResult(O, targetLength);
-        if (target !== undefined && target !== null) {
-          direct = true;
-          if (!IS_MAP) arrayReserve(target, length);
-        } else {
-          var C = arraySpeciesConstructor(O);
-          target = C === undefined ? new $Array(targetLength) : new C(targetLength);
-        }
+        var C = arraySpeciesConstructor(O);
+        target = C === undefined ? new $Array(targetLength) : new C(targetLength);
       }
       var value, result;
       for (;length > index; index++) {
@@ -231,19 +224,18 @@
           value = self[index];
           result = boundFunction(value, index, O);
           if (TYPE) {
-            if (IS_MAP) { if (direct) target[index] = result; else createDataProperty(target, index, result); } // map
+            if (IS_MAP) createDataProperty(target, index, result); // map
             else if (result) switch (TYPE) {
               case 3: return true;              // some
               case 5: return value;             // find
               case 6: return index;             // findIndex
-              case 2: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filter
+              case 2: createDataProperty(target, toIndex, value); toIndex++; // filter
             } else if (TYPE === 4 && !result) {
               return false;                     // every
             }
           }
         }
       }
-      if (direct) arrayRestoreDefaultPrototype(target);
       return IS_FIND_INDEX ? -1 : IS_SOME || IS_EVERY ? IS_EVERY : target;
     };
   };
@@ -318,7 +310,9 @@
     };
   };
 
-  // `FlattenIntoArray` abstract operation
+  // `FlattenIntoArray` abstract operation. src/iterables.js replaces flat and flatMap
+  // with its own complete algorithms; these remain for programs compiled without it
+  // (the native TypeScript path).
   // https://tc39.github.io/proposal-flatMap/#sec-FlattenIntoArray
   var flattenIntoArray = function (target, original, source, sourceLen, start, depth, mapper, thisArg) {
     var targetIndex = start;
@@ -330,7 +324,7 @@
       if (sourceIndex in source) {
         element = mapFn ? mapFn(source[sourceIndex], sourceIndex, original) : source[sourceIndex];
 
-        if (depth > 0 && Array.isArray(element)) {
+        if (depth > 0 && $isArray(element)) {
           elementLen = lengthOfArrayLike(element);
           targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1, undefined, undefined) - 1;
         } else {
@@ -442,7 +436,7 @@
   }.findLast;
   Object.defineProperty(Array.prototype, "findLast", {
     writable: true, configurable: true,
-    value: findLastMethod
+    value: nativeArrayMethod(13, findLastMethod)
   });
 
   let findLastIndex = createIterationFromLastMethod(1);
@@ -454,39 +448,39 @@
   }.findLastIndex;
   Object.defineProperty(Array.prototype, "findLastIndex", {
     writable: true, configurable: true,
-    value: findLastIndexMethod
+    value: nativeArrayMethod(14, findLastIndexMethod)
   });
 
   let forEach = createIterationMethod(0);
   Object.defineProperty(Array.prototype, "forEach", {
     writable: true, configurable: true,
-    value: ({ forEach(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(6, ({ forEach(callbackFn, thisArg = undefined) {
       return forEach(this, callbackFn, thisArg);
-    } }).forEach
+    } }).forEach)
   });
 
   let map = createIterationMethod(1);
   Object.defineProperty(Array.prototype, "map", {
     writable: true, configurable: true,
-    value: ({ map(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(7, ({ map(callbackFn, thisArg = undefined) {
       return map(this, callbackFn, thisArg);
-    } }).map
+    } }).map)
   });
 
   let filter = createIterationMethod(2);
   Object.defineProperty(Array.prototype, "filter", {
     writable: true, configurable: true,
-    value: ({ filter(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(8, ({ filter(callbackFn, thisArg = undefined) {
       return filter(this, callbackFn, thisArg);
-    } }).filter
+    } }).filter)
   });
 
   let some = createIterationMethod(3);
   Object.defineProperty(Array.prototype, "some", {
     writable: true, configurable: true,
-    value: ({ some(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(9, ({ some(callbackFn, thisArg = undefined) {
       return some(this, callbackFn, thisArg);
-    } }).some
+    } }).some)
   });
 
   let everyIteration = createIterationMethod(4);
@@ -497,28 +491,28 @@
   Object.defineProperty(everyMethod, "name", { value: "every", configurable: true });
   Object.defineProperty(Array.prototype, "every", {
     writable: true, configurable: true,
-    value: everyMethod
+    value: nativeArrayMethod(10, everyMethod)
   });
 
   let find = createIterationMethod(5);
   Object.defineProperty(Array.prototype, "find", {
     writable: true, configurable: true,
-    value: ({ find(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(11, ({ find(callbackFn, thisArg = undefined) {
       return find(this, callbackFn, thisArg);
-    } }).find
+    } }).find)
   });
 
   let findIndex = createIterationMethod(6);
   Object.defineProperty(Array.prototype, "findIndex", {
     writable: true, configurable: true,
-    value: ({ findIndex(callbackFn, thisArg = undefined) {
+    value: nativeArrayMethod(12, ({ findIndex(callbackFn, thisArg = undefined) {
       return findIndex(this, callbackFn, thisArg);
-    } }).findIndex
+    } }).findIndex)
   });
 
   Object.defineProperty(Array.prototype, "push", {
     writable: true, configurable: true,
-    value: ({ push(item /* , ...items */) {
+    value: nativeArrayMethod(0, ({ push(item /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -530,12 +524,12 @@
       }
       setArrayLength(O, len);
       return len;
-    } }).push
+    } }).push)
   });
 
   Object.defineProperty(Array.prototype, "pop", {
     writable: true, configurable: true,
-    value: ({ pop() {
+    value: nativeArrayMethod(1, ({ pop() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -548,12 +542,12 @@
         setArrayLength(O, len - 1);
         return value;
       }
-    } }).pop
+    } }).pop)
   });
 
   Object.defineProperty(Array.prototype, "concat", {
     writable: true, configurable: true,
-    value: ({ concat(arg) {
+    value: nativeArrayMethod(19, ({ concat(arg) {
       var O = toObject(this);
       var C = arraySpeciesConstructor(O);
       var ordinary = C === undefined;
@@ -575,7 +569,7 @@
       }
       setResultLength(A, n, ordinary);
       return A;
-    } }).concat
+    } }).concat)
   });
 
   Object.defineProperty(Array.prototype, "copyWithin", {
@@ -606,7 +600,7 @@
 
   Object.defineProperty(Array.prototype, "fill", {
     writable: true, configurable: true,
-    value: ({ fill(value /* , start = 0, end = @length */) {
+    value: nativeArrayMethod(21, ({ fill(value /* , start = 0, end = @length */) {
       "use strict";
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
@@ -616,7 +610,7 @@
       var endPos = end === undefined ? length : toAbsoluteIndex(end, length);
       while (endPos > index) O[index++] = value;
       return O;
-    } }).fill
+    } }).fill)
   });
 
   // `Array.prototype.flat` method
@@ -639,7 +633,7 @@
   // https://tc39.es/ecma262/#sec-array.prototype.flatmap
   Object.defineProperty(Array.prototype, "flatMap", {
     writable: true, configurable: true,
-    value: ({ flatMap(callbackfn /* , thisArg */) {
+    value: nativeArrayMethod(18, ({ flatMap(callbackfn /* , thisArg */) {
       var O = toObject(this);
       var sourceLen = lengthOfArrayLike(O);
       var A;
@@ -649,7 +643,7 @@
       A = ordinary ? new $Array(0) : new C(0);
       flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
       return A;
-    } }).flatMap
+    } }).flatMap)
   });
 
   // `Array.prototype.reduce` method
@@ -657,10 +651,10 @@
   const leftReduce = createReduceMethod(false);
   Object.defineProperty(Array.prototype, "reduce", {
     writable: true, configurable: true,
-    value: ({ reduce(callbackfn /* , initialValue */) {
+    value: nativeArrayMethod(15, ({ reduce(callbackfn /* , initialValue */) {
       var length = arguments.length;
       return leftReduce(this, callbackfn, length, length > 1 ? arguments[1] : undefined);
-    } }).reduce
+    } }).reduce)
   });
 
   // `Array.prototype.reduceRight` method
@@ -668,16 +662,16 @@
   const rightReduce = createReduceMethod(true);
   Object.defineProperty(Array.prototype, "reduceRight", {
     writable: true, configurable: true,
-    value: ({ reduceRight(callbackfn /* , initialValue */) {
+    value: nativeArrayMethod(16, ({ reduceRight(callbackfn /* , initialValue */) {
       return rightReduce(this, callbackfn, arguments.length, arguments.length > 1 ? arguments[1] : undefined);
-    } }).reduceRight
+    } }).reduceRight)
   });
 
   // `Array.prototype.reverse` method
   // https://tc39.es/ecma262/#sec-array.prototype.reverse
   Object.defineProperty(Array.prototype, "reverse", {
     writable: true, configurable: true,
-    value: ({ reverse() {
+    value: nativeArrayMethod(20, ({ reverse() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -695,14 +689,14 @@
         lower++;
       }
       return O;
-    } }).reverse
+    } }).reverse)
   });
 
   // `Array.prototype.shift` method
   // https://tc39.es/ecma262/#sec-array.prototype.shift
   Object.defineProperty(Array.prototype, "shift", {
     writable: true, configurable: true,
-    value: ({ shift() {
+    value: nativeArrayMethod(2, ({ shift() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -718,14 +712,14 @@
       deletePropertyOrThrow(O, len - 1);
       setArrayLength(O, len - 1);
       return result;
-    } }).shift
+    } }).shift)
   });
 
   // `Array.prototype.unshift` method
   // https://tc39.es/ecma262/#sec-array.prototype.unshift
   Object.defineProperty(Array.prototype, "unshift", {
     writable: true, configurable: true,
-    value: ({ unshift(item /* , ...items */) {
+    value: nativeArrayMethod(3, ({ unshift(item /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -744,14 +738,14 @@
       }
       setArrayLength(O, len + argCount);
       return len + argCount;
-    } }).unshift
+    } }).unshift)
   });
 
   // `Array.prototype.slice` method
   // https://tc39.es/ecma262/#sec-array.prototype.slice
   Object.defineProperty(Array.prototype, "slice", {
     writable: true, configurable: true,
-    value: ({ slice(start, end) {
+    value: nativeArrayMethod(5, ({ slice(start, end) {
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var k = toAbsoluteIndex(start, length);
@@ -774,7 +768,7 @@
       }
       setResultLength(result, n, ordinary);
       return result;
-    } }).slice
+    } }).slice)
   });
 
   var getSortCompare = function (comparefn) {
@@ -793,7 +787,7 @@
   // https://tc39.es/ecma262/#sec-array.prototype.sort
   Object.defineProperty(Array.prototype, "sort", {
     writable: true, configurable: true,
-    value: ({ sort(comparefn) {
+    value: nativeArrayMethod(17, ({ sort(comparefn) {
       "use strict";
       if (comparefn !== undefined) aCallable(comparefn);
 
@@ -820,14 +814,14 @@
       while (index < arrayLength) deletePropertyOrThrow(array, index++);
 
       return array;
-    } }).sort
+    } }).sort)
   });
 
   // `Array.prototype.splice` method
   // https://tc39.es/ecma262/#sec-array.prototype.splice
   Object.defineProperty(Array.prototype, "splice", {
     writable: true, configurable: true,
-    value: ({ splice(start, deleteCount /* , ...items */) {
+    value: nativeArrayMethod(4, ({ splice(start, deleteCount /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -876,7 +870,7 @@
       }
       setArrayLength(O, len - actualDeleteCount + insertCount);
       return A;
-    } }).splice
+    } }).splice)
   });
 
   // `Array.prototype.toSorted` method

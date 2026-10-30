@@ -510,6 +510,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         cursor.set_current_function(new)?;
         replace_dispatch(&mut cursor, explicit);
     }
+    scalar_callback_calls(module)?;
     Ok(stats)
 }
 
@@ -724,6 +725,39 @@ fn flip() -> WatFunction {
     body.push(W::local_get("$result"));
     function.set_body(body);
     function
+}
+
+/// The runtime's fixed-arity callback calls (`fs_call_callbackN(callback,
+/// this, a1 .. aN)` in vendor/jawsm/src/wasm.rs, made for every element of
+/// an Array method) pass their values in the scalar slots instead of
+/// allocating an arguments vector.
+fn scalar_callback_calls(module: &mut WatModule) -> Result<()> {
+    for arity in 2..=WIDTH {
+        let Some(function) = module.get_function_mut(&format!("fs_call_callback{arity}")) else {
+            continue;
+        };
+        ensure!(
+            function.params.len() == arity + 2
+                && function.params.iter().all(|(_, ty)| *ty == T::Anyref)
+                && function.results == [T::Anyref],
+            "unexpected fs_call_callback{arity} signature"
+        );
+        let mut body: Vec<W> = function
+            .params
+            .iter()
+            .map(|(name, _)| W::local_get(name.clone().unwrap()))
+            .collect();
+        body.extend((arity..WIDTH).map(|_| W::ref_null_any()));
+        body.extend([
+            W::i32_const(arity as i32),
+            W::ref_null_any(),
+            W::return_call("$fs_call_scalar"),
+        ]);
+        function.set_body(body);
+        function.locals.clear();
+        function.locals_counters.clear();
+    }
+    Ok(())
 }
 
 pub(crate) fn detach(body: &[W]) -> Vec<W> {

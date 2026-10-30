@@ -2759,6 +2759,806 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
+        // ---- Array.prototype on dense storage (docs/array-builtins.md) ----
+        //
+        // Each Array_* function below is the installed Array.prototype method. It
+        // works on an Array's dense storage only when everything it skips is
+        // unobservable, which it decides before any user code can run; every
+        // other receiver or argument calls the method's complete algorithm in
+        // vendor/jawsm/prepend.js, which JAWSM.ArrayNativeMethod keeps in the
+        // native function's scope, with the same receiver and arguments.
+
+        fn fs_array_generic(scope: Scope, this: anyref, arguments: JSArgs) -> anyref {
+            let entries: EntriesArray = scope.entries;
+            return fs_call_explicit(entries[0] as Function, this, arguments, null);
+        }
+
+        // Call `callback` the way the JavaScript call `callback(a, b, ...)` with
+        // receiver `this_argument` does (call_function). With the scalar call ABI,
+        // src/call_arguments.rs gives these bodies fs_call_scalar instead, which
+        // passes the values without an arguments vector.
+        fn fs_call_callback2(callback: anyref, this_argument: anyref, a: anyref, b: anyref) -> anyref {
+            return call_function(callback, this_argument, create_arguments_2(a, b), null);
+        }
+
+        fn fs_call_callback3(callback: anyref, this_argument: anyref, a: anyref, b: anyref, c: anyref) -> anyref {
+            return call_function(callback, this_argument, create_arguments_3(a, b, c), null);
+        }
+
+        fn fs_call_callback4(callback: anyref, this_argument: anyref, a: anyref, b: anyref, c: anyref, d: anyref) -> anyref {
+            return call_function(callback, this_argument, create_arguments_4(a, b, c, d), null);
+        }
+
+        // An Array whose element writes, moves, appends and deletions are plain
+        // stores into its dense storage: extensible, neither sealed nor frozen,
+        // with a writable length, inheriting from the intrinsic Array.prototype
+        // while no intrinsic prototype has an indexed property, so that no
+        // [[Set]] of an index meets a setter or a read-only inherited element. An
+        // Array without a property map is extensible; a map records it.
+        fn fs_array_plain_storage(array: Array) -> i32 {
+            if fs_array_indexed_prototype_clean == 0 || (array.length_writable & 7) != 1 { return 0; }
+            if ref_test!(global_array_prototype, null) || !ref_test!(array.own_prototype, Object) { return 0; }
+            if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
+            if ref_test!(array.properties, null) { return 1; }
+            return (array.properties as PropertyMap).identity >= 0;
+        }
+
+        // Whether indices [from, to) of a plain-storage Array are its dense cells
+        // alone. A populated cell is always an own data element; a hole is absent
+        // unless a property map holds the index, which only an Array with a map
+        // can have, so such an Array must have no hole in the range.
+        fn fs_array_dense_range(array: Array, from: i32, to: i32) -> i32 {
+            if ref_test!(array.properties, null) { return 1; }
+            return fs_array_populated_range(array, from, to);
+        }
+
+        // Whether every cell in [from, to) is populated, so that each of those
+        // indices is an own data element whatever the prototype chain holds.
+        fn fs_array_populated_range(array: Array, from: i32, to: i32) -> i32 {
+            let elements: AnyrefArray = array.array;
+            let index: i32 = from;
+            while index < to {
+                if is_empty(elements[index]) { return 0; }
+                index += 1;
+            }
+            return 1;
+        }
+
+        // HasProperty(array, k) then Get(array, k): the element, or the hole marker
+        // when the index is absent. Populated cells are own data elements; a hole,
+        // or an index past a length that callbacks shortened, is absent when the
+        // pristine chain has no indexed properties, and otherwise takes the
+        // complete lookup.
+        fn fs_array_present_element(array: Array, k: i32) -> anyref {
+            if k < array.length {
+                let elements: AnyrefArray = array.array;
+                let element: anyref = elements[k];
+                if !is_empty(element) { return element; }
+            }
+            let absent: i31ref = 3 as i31ref;
+            if fs_array_plain_hole_safe(array) { return absent; }
+            let key: String = NumberToString(new_number(k as f64), 10);
+            if !fs_has_property_key(array, key) { return absent; }
+            return get_property_or_array_value(array, new_number(k as f64));
+        }
+
+        // Get(array, k) for an index that need not be present (find and its kin).
+        fn fs_array_element_value(array: Array, k: i32) -> anyref {
+            if k < array.length {
+                let elements: AnyrefArray = array.array;
+                let element: anyref = elements[k];
+                if !is_empty(element) { return element; }
+            }
+            if fs_array_plain_hole_safe(array) { return null; }
+            return get_property_or_array_value(array, new_number(k as f64));
+        }
+
+        // A relative index argument (start, end) clamped to [0, length] as
+        // ToIntegerOrInfinity does for a Number; undefined is `absent`.
+        fn fs_array_relative_index(value: anyref, length: i32, absent: i32) -> i32 {
+            if ref_test!(value, null) { return absent; }
+            let relative: f64 = (value as Number).value;
+            if relative != relative { return 0; }
+            relative = trunc!(relative);
+            if relative < 0.0 {
+                relative = relative + (length as f64);
+                if relative < 0.0 { return 0; }
+                return relative as i32;
+            }
+            if relative > (length as f64) { return length; }
+            return relative as i32;
+        }
+
+        // An argument whose ToIntegerOrInfinity cannot run user code.
+        fn fs_array_plain_number_argument(value: anyref) -> i32 {
+            return ref_test!(value, null) || ref_test!(value, Number);
+        }
+
+        fn Array_push(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if ref_test!(this, Array) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                let count: i32 = len!(arguments);
+                if count <= 2147483647 - length && fs_array_plain_storage(array) {
+                    let elements: AnyrefArray = array.array;
+                    let new_length: i32 = length + count;
+                    // Cells past the length are always holes, so appending within
+                    // the capacity only raises the length.
+                    if new_length <= len!(elements) {
+                        array.length = new_length;
+                    } else {
+                        array_set_length(array, new_length);
+                        elements = array.array;
+                    }
+                    let i: i32 = 0;
+                    while i < count {
+                        elements[length + i] = arguments[i];
+                        i += 1;
+                    }
+                    return new_number(new_length as f64);
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_pop(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if ref_test!(this, Array) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                if (array.length_writable & 7) == 1 {
+                    if length == 0 { return null; }
+                    let elements: AnyrefArray = array.array;
+                    let value: anyref = elements[length - 1];
+                    // A populated last cell is an own configurable data element.
+                    if !is_empty(value) || fs_array_plain_hole_safe(array) {
+                        if is_empty(value) { value = null; }
+                        array_set_length(array, length - 1);
+                        return value;
+                    }
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_shift(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if ref_test!(this, Array) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                if fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                    if length == 0 { return null; }
+                    let elements: AnyrefArray = array.array;
+                    let value: anyref = elements[0];
+                    if is_empty(value) { value = null; }
+                    // Every Set(k - 1, Get(k)) and DeletePropertyOrThrow(k - 1) of
+                    // a hole is a plain move of the cell, holes included.
+                    array_copy(AnyrefArray, AnyrefArray, elements, 0, elements, 1, length - 1);
+                    array_set_length(array, length - 1);
+                    return value;
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_unshift(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if ref_test!(this, Array) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                let count: i32 = len!(arguments);
+                if count <= 2147483647 - length && fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                    if count != 0 {
+                        array_set_length(array, length + count);
+                        let elements: AnyrefArray = array.array;
+                        array_copy(AnyrefArray, AnyrefArray, elements, count, elements, 0, length);
+                        let i: i32 = 0;
+                        while i < count {
+                            elements[i] = arguments[i];
+                            i += 1;
+                        }
+                    }
+                    return new_number((length + count) as f64);
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_splice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let count: i32 = len!(arguments);
+            let start: anyref = first_argument_or_null(arguments);
+            let delete_argument: anyref = second_argument_or_null(arguments);
+            if ref_test!(this, Array) && fs_array_plain_number_argument(start) && fs_array_plain_number_argument(delete_argument) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                let actual_start: i32 = fs_array_relative_index(start, length, 0);
+                let delete_count: i32 = 0;
+                if count == 1 { delete_count = length - actual_start; }
+                if count >= 2 && ref_test!(delete_argument, Number) {
+                    // ToIntegerOrInfinity, clamped to [0, length - actualStart].
+                    let requested: f64 = (delete_argument as Number).value;
+                    requested = trunc!(requested);
+                    if requested > 0.0 {
+                        delete_count = length - actual_start;
+                        if requested < (delete_count as f64) { delete_count = requested as i32; }
+                    }
+                }
+                let insert_count: i32 = 0;
+                if count > 2 { insert_count = count - 2; }
+                if insert_count - delete_count <= 2147483647 - length
+                    && fs_array_plain_storage(array)
+                    && fs_array_dense_range(array, actual_start, length)
+                    && fs_array_species_is_default(this) {
+                    let elements: AnyrefArray = array.array;
+                    let removed: Array = create_array(delete_count);
+                    array_copy(AnyrefArray, AnyrefArray, removed.array, 0, elements, actual_start, delete_count);
+                    let tail: i32 = length - actual_start - delete_count;
+                    let new_length: i32 = length - delete_count + insert_count;
+                    if insert_count < delete_count {
+                        array_copy(AnyrefArray, AnyrefArray, elements, actual_start + insert_count, elements, actual_start + delete_count, tail);
+                        array_set_length(array, new_length);
+                    } else if insert_count > delete_count {
+                        array_set_length(array, new_length);
+                        elements = array.array;
+                        array_copy(AnyrefArray, AnyrefArray, elements, actual_start + insert_count, elements, actual_start + delete_count, tail);
+                    }
+                    elements = array.array;
+                    let i: i32 = 0;
+                    while i < insert_count {
+                        elements[actual_start + i] = arguments[i + 2];
+                        i += 1;
+                    }
+                    return removed;
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let start: anyref = first_argument_or_null(arguments);
+            let end: anyref = second_argument_or_null(arguments);
+            if ref_test!(this, Array) && fs_array_plain_number_argument(start) && fs_array_plain_number_argument(end) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                let from: i32 = fs_array_relative_index(start, length, 0);
+                let to: i32 = fs_array_relative_index(end, length, length);
+                let count: i32 = 0;
+                if to > from { count = to - from; }
+                // Holes copy as holes: CreateDataPropertyOrThrow is skipped for
+                // absent indices, and the result's length is then count anyway.
+                if (fs_array_plain_hole_safe(array) || fs_array_populated_range(array, from, to))
+                    && fs_array_species_is_default(this) {
+                    let result: Array = create_array(count);
+                    array_copy(AnyrefArray, AnyrefArray, result.array, 0, array.array, from, count);
+                    return result;
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        // forEach (0), map (1), filter (2), some (3), every (4), find (5),
+        // findIndex (6), findLast (7) and findLastIndex (8) of an Array with a
+        // callable callback. The length is read once; each step re-reads the
+        // storage, which the callback may replace, grow, shrink or fill. The map
+        // result is a fresh intrinsic Array that no user code sees before it is
+        // returned, so its elements are plain stores.
+        fn fs_array_iterate(array: Array, callback: anyref, this_argument: anyref, mode: i32) -> anyref {
+            let length: i32 = array.length;
+            let result: Nullable<Array> = null;
+            if mode == 1 { result = create_array(length); }
+            if mode == 2 { result = create_array(0); }
+            let selected: i32 = 0;
+            let k: i32 = 0;
+            let step: i32 = 1;
+            if mode >= 7 {
+                k = length - 1;
+                step = -1;
+            }
+            while k >= 0 && k < length {
+                let value: anyref = null;
+                let present: i32 = 0;
+                if k < array.length {
+                    let elements: AnyrefArray = array.array;
+                    value = elements[k];
+                    present = !is_empty(value);
+                }
+                if !present {
+                    if mode >= 5 {
+                        value = fs_array_element_value(array, k);
+                        present = 1;
+                    } else {
+                        value = fs_array_present_element(array, k);
+                        present = !is_empty(value);
+                    }
+                }
+                if present {
+                    let index: Number = new_number(k as f64);
+                    let outcome: anyref = fs_call_callback3(callback, this_argument, value, index, array);
+                    if mode == 1 {
+                        let mapped: AnyrefArray = (result as Array).array;
+                        mapped[k] = outcome;
+                    } else if mode != 0 {
+                        let truthy: i32 = cast_ref_to_i32_bool(outcome);
+                        if mode == 2 {
+                            if truthy {
+                                fs_create_array_data_property(result as Array, selected, value);
+                                selected += 1;
+                            }
+                        } else if mode == 3 {
+                            if truthy { return new_boolean(1); }
+                        } else if mode == 4 {
+                            if !truthy { return new_boolean(0); }
+                        } else if mode == 5 || mode == 7 {
+                            if truthy { return value; }
+                        } else {
+                            if truthy { return index; }
+                        }
+                    }
+                }
+                k += step;
+            }
+            if mode == 1 || mode == 2 { return result; }
+            if mode == 3 { return new_boolean(0); }
+            if mode == 4 { return new_boolean(1); }
+            if mode == 6 || mode == 8 { return new_number(-1 as f64); }
+            return null;
+        }
+
+        fn fs_array_iteration_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, mode: i32) -> anyref {
+            fs_require_call(meta);
+            let callback: anyref = first_argument_or_null(arguments);
+            if ref_test!(this, Array) && ref_test!(callback, Function) {
+                // map and filter create their result with ArraySpeciesCreate.
+                if (mode != 1 && mode != 2) || fs_array_species_is_default(this) {
+                    return fs_array_iterate(this as Array, callback, second_argument_or_null(arguments), mode);
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        fn Array_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 0);
+        }
+        fn Array_map(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 1);
+        }
+        fn Array_filter(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 2);
+        }
+        fn Array_some(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 3);
+        }
+        fn Array_every(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 4);
+        }
+        fn Array_find(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 5);
+        }
+        fn Array_findIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 6);
+        }
+        fn Array_findLast(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 7);
+        }
+        fn Array_findLastIndex(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_iteration_method(scope, this, arguments, meta, 8);
+        }
+
+        fn fs_array_reduce_method(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref, right: i32) -> anyref {
+            fs_require_call(meta);
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(this, Array) || !ref_test!(callback, Function) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            let k: i32 = 0;
+            let step: i32 = 1;
+            if right {
+                k = length - 1;
+                step = -1;
+            }
+            let accumulator: anyref = null;
+            if len!(arguments) >= 2 {
+                accumulator = arguments[1];
+            } else {
+                let found: i32 = 0;
+                while !found && k >= 0 && k < length {
+                    let first: anyref = fs_array_present_element(array, k);
+                    if !is_empty(first) {
+                        accumulator = first;
+                        found = 1;
+                    }
+                    k += step;
+                }
+                if !found {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Reduce of empty array with no initial value")));
+                }
+            }
+            while k >= 0 && k < length {
+                let value: anyref = null;
+                let present: i32 = 0;
+                if k < array.length {
+                    let elements: AnyrefArray = array.array;
+                    value = elements[k];
+                    present = !is_empty(value);
+                }
+                if !present {
+                    value = fs_array_present_element(array, k);
+                    present = !is_empty(value);
+                }
+                if present {
+                    accumulator = fs_call_callback4(callback, null, accumulator, value, new_number(k as f64), array);
+                }
+                k += step;
+            }
+            return accumulator;
+        }
+
+        fn Array_reduce(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_reduce_method(scope, this, arguments, meta, 0);
+        }
+        fn Array_reduceRight(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_array_reduce_method(scope, this, arguments, meta, 1);
+        }
+
+        // SortCompare of two values that are not undefined: the comparator's result
+        // as a Number (NaN is +0), or, without one, the code-unit order of two
+        // strings (the only values the default order sorts natively).
+        fn fs_array_sort_compare(comparator: anyref, x: anyref, y: anyref) -> f64 {
+            if ref_test!(comparator, null) { return fs_text_compare(x, y) as f64; }
+            let outcome: anyref = fs_call_callback2(comparator, null, x, y);
+            let order: f64 = 0.0;
+            if ref_test!(outcome, Number) { order = (outcome as Number).value; }
+            else { order = ToNumber(outcome).value; }
+            if order != order { return 0.0; }
+            return order;
+        }
+
+        // Stable merge sort of items[0..count): runs of 8 are insertion-sorted in
+        // place, then merged bottom-up between items and a scratch vector. Returns
+        // whichever of the two holds the result.
+        fn fs_array_merge_sort(items: AnyrefArray, count: i32, comparator: anyref) -> AnyrefArray {
+            let run: i32 = 8;
+            let begin: i32 = 0;
+            while begin < count {
+                let stop: i32 = begin + run;
+                if stop > count { stop = count; }
+                let i: i32 = begin + 1;
+                while i < stop {
+                    let item: anyref = items[i];
+                    let j: i32 = i;
+                    while j > begin && fs_array_sort_compare(comparator, items[j - 1], item) > 0.0 {
+                        items[j] = items[j - 1];
+                        j -= 1;
+                    }
+                    items[j] = item;
+                    i += 1;
+                }
+                begin = stop;
+            }
+            if count <= run { return items; }
+            let source: AnyrefArray = items;
+            let target: AnyrefArray = [null; count];
+            let width: i32 = run;
+            while width < count {
+                let left: i32 = 0;
+                while left < count {
+                    let middle: i32 = left + width;
+                    if middle > count { middle = count; }
+                    let right_end: i32 = middle + width;
+                    if right_end > count { right_end = count; }
+                    let a: i32 = left;
+                    let b: i32 = middle;
+                    let out: i32 = left;
+                    while a < middle && b < right_end {
+                        if fs_array_sort_compare(comparator, source[a], source[b]) > 0.0 {
+                            target[out] = source[b];
+                            b += 1;
+                        } else {
+                            target[out] = source[a];
+                            a += 1;
+                        }
+                        out += 1;
+                    }
+                    if a < middle { array_copy(AnyrefArray, AnyrefArray, target, out, source, a, middle - a); }
+                    if b < right_end { array_copy(AnyrefArray, AnyrefArray, target, out, source, b, right_end - b); }
+                    left = right_end;
+                }
+                let swap: AnyrefArray = source;
+                source = target;
+                target = swap;
+                width = width * 2;
+            }
+            return source;
+        }
+
+        // Array.prototype.sort of an Array with plain storage, by a comparator
+        // function or, when every value is a string, in code-unit order.
+        // SortIndexedProperties reads the present values first, so the comparator
+        // sees a private list; the values are written back with [[Set]] and the
+        // rest deleted, as stores while the storage is still plain and the length
+        // unchanged, and through the complete operations otherwise.
+        fn Array_sort(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let comparator: anyref = first_argument_or_null(arguments);
+            if !ref_test!(this, Array) || (!ref_test!(comparator, null) && !ref_test!(comparator, Function)) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            if !fs_array_plain_storage(array) || !fs_array_dense_range(array, 0, length) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let elements: AnyrefArray = array.array;
+            let items: AnyrefArray = [null; length];
+            let count: i32 = 0;
+            let undefineds: i32 = 0;
+            let k: i32 = 0;
+            while k < length {
+                let value: anyref = elements[k];
+                if !is_empty(value) {
+                    if ref_test!(value, null) {
+                        undefineds += 1;
+                    } else {
+                        // The default order converts with ToString, which can run
+                        // user code for anything but a string: those take the
+                        // complete algorithm, before any conversion.
+                        if ref_test!(comparator, null) && !is_string(value) {
+                            return fs_array_generic(scope, this, arguments);
+                        }
+                        items[count] = value;
+                        count += 1;
+                    }
+                }
+                k += 1;
+            }
+            let sorted: AnyrefArray = fs_array_merge_sort(items, count, comparator);
+            let written: i32 = count + undefineds;
+            if array.length == length && fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                elements = array.array;
+                array_copy(AnyrefArray, AnyrefArray, elements, 0, sorted, 0, count);
+                let hole: i31ref = 3 as i31ref;
+                k = count;
+                while k < length {
+                    if k < written { elements[k] = null; } else { elements[k] = hole; }
+                    k += 1;
+                }
+                return this;
+            }
+            k = 0;
+            while k < length {
+                let key: String = NumberToString(new_number(k as f64), 10);
+                if k < written {
+                    let item: anyref = null;
+                    if k < count { item = sorted[k]; }
+                    if !fs_reflect_set(this, key, item, this) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot assign to read only property")));
+                    }
+                } else if !(fs_delete_property_raw(this, key) as i32) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property")));
+                }
+                k += 1;
+            }
+            return this;
+        }
+
+        // Array.prototype.flatMap of an Array with a callable mapper and the
+        // default species: FlattenIntoArray with depth 1 into a fresh intrinsic
+        // Array, which no user code sees before it is returned, so its elements
+        // are plain stores. Mapped values that are arrays (IsArray, so proxies
+        // too) contribute their present elements.
+        fn Array_flatMap(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let mapper: anyref = first_argument_or_null(arguments);
+            if !ref_test!(this, Array) || !ref_test!(mapper, Function) || !fs_array_species_is_default(this) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let array: Array = this as Array;
+            let length: i32 = array.length;
+            let this_argument: anyref = second_argument_or_null(arguments);
+            let result: Array = create_array(0);
+            let target: i32 = 0;
+            let k: i32 = 0;
+            while k < length {
+                let value: anyref = null;
+                let present: i32 = 0;
+                if k < array.length {
+                    let elements: AnyrefArray = array.array;
+                    value = elements[k];
+                    present = !is_empty(value);
+                }
+                if !present {
+                    value = fs_array_present_element(array, k);
+                    present = !is_empty(value);
+                }
+                if present {
+                    let mapped: anyref = fs_call_callback3(mapper, this_argument, value, new_number(k as f64), array);
+                    if fs_is_array_for_tag(mapped) {
+                        target = fs_array_flatten_into(result, target, mapped);
+                    } else {
+                        fs_create_array_data_property(result, target, mapped);
+                        target += 1;
+                    }
+                }
+                k += 1;
+            }
+            return result;
+        }
+
+        // Appends the present elements of `source`, an array by IsArray, to
+        // `result` from index `target`, and returns the next index.
+        fn fs_array_flatten_into(result: Array, target: i32, source: anyref) -> i32 {
+            if ref_test!(source, Array) {
+                let inner: Array = source as Array;
+                let inner_length: i32 = inner.length;
+                let j: i32 = 0;
+                while j < inner_length {
+                    let element: anyref = fs_array_present_element(inner, j);
+                    if !is_empty(element) {
+                        fs_create_array_data_property(result, target, element);
+                        target += 1;
+                    }
+                    j += 1;
+                }
+                return target;
+            }
+            let source_length: f64 = LengthOfArrayLike(source).value;
+            let index: f64 = 0.0;
+            while index < source_length {
+                let key: String = NumberToString(new_number(index), 10);
+                if fs_has_property_key(source, key) {
+                    fs_create_array_data_property(result, target, fs_reflect_get(source, key, source));
+                    target += 1;
+                }
+                index += 1.0;
+            }
+            return target;
+        }
+
+        // Whether IsConcatSpreadable(array) is true without running user code:
+        // Get(array, @@isConcatSpreadable) finds nothing, since the Array has no
+        // property map and inherits from the intrinsic Array.prototype, which,
+        // like the intrinsic Object.prototype above it, has no such property.
+        fn fs_array_concat_spreads(array: Array) -> i32 {
+            if !ref_test!(array.properties, null) || ref_test!(global_array_prototype, null) || ref_test!(global_object_prototype, null) { return 0; }
+            if !ref_test!(array.own_prototype, Object) { return 0; }
+            let prototype: Object = global_array_prototype as Object;
+            if !((array.own_prototype as Object) == prototype) { return 0; }
+            if !ref_test!(prototype.own_prototype, Object) { return 0; }
+            if !((prototype.own_prototype as Object) == (global_object_prototype as Object)) { return 0; }
+            let symbol: Symbol = symbol_is_concat_spreadable as Symbol;
+            return ref_test!(get_own_property_sym(prototype, symbol), null)
+                && ref_test!(get_own_property_sym(global_object_prototype as Object, symbol), null);
+        }
+
+        // Array.prototype.concat of an Array with the default species, when every
+        // value is an Array whose elements and spreading are plain (see
+        // fs_array_concat_spreads) or a primitive, which never spreads: the
+        // result is the values' storage copied in order, holes as holes.
+        fn Array_concat(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if !ref_test!(this, Array) || !fs_array_species_is_default(this) {
+                return fs_array_generic(scope, this, arguments);
+            }
+            let count: i32 = len!(arguments);
+            let total: i64 = 0 as i64;
+            let i: i32 = -1;
+            while i < count {
+                let item: anyref = this;
+                if i >= 0 { item = arguments[i]; }
+                if ref_test!(item, Array) {
+                    let source: Array = item as Array;
+                    if !fs_array_concat_spreads(source) || !fs_array_plain_hole_safe(source) {
+                        return fs_array_generic(scope, this, arguments);
+                    }
+                    total = total + (source.length as i64);
+                } else {
+                    if is_object(item) { return fs_array_generic(scope, this, arguments); }
+                    total = total + (1 as i64);
+                }
+                i += 1;
+            }
+            if total > (2147483647 as i64) { return fs_array_generic(scope, this, arguments); }
+            let result: Array = create_array(total as i32);
+            let elements: AnyrefArray = result.array;
+            let next: i32 = 0;
+            i = -1;
+            while i < count {
+                let value: anyref = this;
+                if i >= 0 { value = arguments[i]; }
+                if ref_test!(value, Array) {
+                    let part: Array = value as Array;
+                    array_copy(AnyrefArray, AnyrefArray, elements, next, part.array, 0, part.length);
+                    next += part.length;
+                } else {
+                    elements[next] = value;
+                    next += 1;
+                }
+                i += 1;
+            }
+            return result;
+        }
+
+        // Array.prototype.reverse of an Array with plain storage: each pair of
+        // Sets and DeletePropertyOrThrows swaps two cells, holes included.
+        fn Array_reverse(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            if ref_test!(this, Array) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                if fs_array_plain_storage(array) && fs_array_dense_range(array, 0, length) {
+                    let elements: AnyrefArray = array.array;
+                    let lower: i32 = 0;
+                    let upper: i32 = length - 1;
+                    while lower < upper {
+                        let value: anyref = elements[lower];
+                        elements[lower] = elements[upper];
+                        elements[upper] = value;
+                        lower += 1;
+                        upper -= 1;
+                    }
+                    return this;
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        // Array.prototype.fill of an Array with plain storage and Number or
+        // undefined bounds: every Set is a store, of a hole too.
+        fn Array_fill(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let start: anyref = second_argument_or_null(arguments);
+            let end: anyref = null;
+            if len!(arguments) > 2 { end = arguments[2]; }
+            if ref_test!(this, Array) && fs_array_plain_number_argument(start) && fs_array_plain_number_argument(end) {
+                let array: Array = this as Array;
+                let length: i32 = array.length;
+                if fs_array_plain_storage(array) {
+                    let from: i32 = fs_array_relative_index(start, length, 0);
+                    let to: i32 = fs_array_relative_index(end, length, length);
+                    if to > from {
+                        array_fill(AnyrefArray, array.array, from, first_argument_or_null(arguments), to - from);
+                    }
+                    return this;
+                }
+            }
+            return fs_array_generic(scope, this, arguments);
+        }
+
+        // Array.prototype methods with a dense-storage path: the native method for
+        // `kind`, which calls `generic`, the complete algorithm, for everything else.
+        fn JAWSM_ArrayNativeMethod(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let kind: i32 = (first_argument_or_null(arguments) as Number).value as i32;
+            let closure: Scope = new_scope(null);
+            closure.entries = [second_argument_or_null(arguments); 1];
+            if kind == 0 { return fs_named_builtin(new_function(closure, Array_push, null), data!("push"), 1); }
+            if kind == 1 { return fs_named_builtin(new_function(closure, Array_pop, null), data!("pop"), 0); }
+            if kind == 2 { return fs_named_builtin(new_function(closure, Array_shift, null), data!("shift"), 0); }
+            if kind == 3 { return fs_named_builtin(new_function(closure, Array_unshift, null), data!("unshift"), 1); }
+            if kind == 4 { return fs_named_builtin(new_function(closure, Array_splice, null), data!("splice"), 2); }
+            if kind == 5 { return fs_named_builtin(new_function(closure, Array_slice, null), data!("slice"), 2); }
+            if kind == 6 { return fs_named_builtin(new_function(closure, Array_forEach, null), data!("forEach"), 1); }
+            if kind == 7 { return fs_named_builtin(new_function(closure, Array_map, null), data!("map"), 1); }
+            if kind == 8 { return fs_named_builtin(new_function(closure, Array_filter, null), data!("filter"), 1); }
+            if kind == 9 { return fs_named_builtin(new_function(closure, Array_some, null), data!("some"), 1); }
+            if kind == 10 { return fs_named_builtin(new_function(closure, Array_every, null), data!("every"), 1); }
+            if kind == 11 { return fs_named_builtin(new_function(closure, Array_find, null), data!("find"), 1); }
+            if kind == 12 { return fs_named_builtin(new_function(closure, Array_findIndex, null), data!("findIndex"), 1); }
+            if kind == 13 { return fs_named_builtin(new_function(closure, Array_findLast, null), data!("findLast"), 1); }
+            if kind == 14 { return fs_named_builtin(new_function(closure, Array_findLastIndex, null), data!("findLastIndex"), 1); }
+            if kind == 15 { return fs_named_builtin(new_function(closure, Array_reduce, null), data!("reduce"), 1); }
+            if kind == 16 { return fs_named_builtin(new_function(closure, Array_reduceRight, null), data!("reduceRight"), 1); }
+            if kind == 18 { return fs_named_builtin(new_function(closure, Array_flatMap, null), data!("flatMap"), 1); }
+            if kind == 19 { return fs_named_builtin(new_function(closure, Array_concat, null), data!("concat"), 1); }
+            if kind == 20 { return fs_named_builtin(new_function(closure, Array_reverse, null), data!("reverse"), 0); }
+            if kind == 21 { return fs_named_builtin(new_function(closure, Array_fill, null), data!("fill"), 1); }
+            return fs_named_builtin(new_function(closure, Array_sort, null), data!("sort"), 1);
+        }
+
         fn Array_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: anyref = ToObject(this);
@@ -2777,6 +3577,19 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let search: anyref = first_argument_or_null(arguments);
+            // No user code runs below for an Array whose holes are absent, so
+            // its storage is fixed: indices past its current length are holes.
+            if ref_test!(target, Array) {
+                let dense: Array = target as Array;
+                if fs_array_plain_hole_safe(dense) {
+                    let stop: i32 = dense.length;
+                    if (stop as i64) > length { stop = length as i32; }
+                    let start: i32 = index as i32;
+                    if index > (stop as i64) { start = stop; }
+                    let found: i32 = fs_array_dense_index_of(dense.array, start, stop, search);
+                    return new_number(found as f64);
+                }
+            }
             while index < length {
                 let handled: i32 = 0;
                 if ref_test!(target, Array) {
@@ -2800,6 +3613,59 @@ pub fn generate_module() -> WatModule {
                 index += 1 as i64;
             }
             return new_number(-1 as f64);
+        }
+
+        // The first index in [start, stop) of dense storage whose populated
+        // value is strictly equal to `search`, or -1; holes never match. A
+        // Number is found by comparing values only.
+        fn fs_array_dense_index_of(values: AnyrefArray, start: i32, stop: i32, search: anyref) -> i32 {
+            let index: i32 = start;
+            if ref_test!(search, Number) {
+                let wanted: f64 = (search as Number).value;
+                while index < stop {
+                    let value: anyref = values[index];
+                    if ref_test!(value, Number) {
+                        if (value as Number).value == wanted { return index; }
+                    }
+                    index += 1;
+                }
+                return -1;
+            }
+            while index < stop {
+                let value: anyref = values[index];
+                if !is_empty(value) {
+                    if strict_equal(value, search) as i32 != 0 { return index; }
+                }
+                index += 1;
+            }
+            return -1;
+        }
+
+        // Whether dense storage has a value SameValueZero to `search` in
+        // [start, stop), holes reading as undefined.
+        fn fs_array_dense_includes(values: AnyrefArray, start: i32, stop: i32, search: anyref) -> i32 {
+            let index: i32 = start;
+            if ref_test!(search, Number) {
+                let wanted: f64 = (search as Number).value;
+                let nan: i32 = wanted != wanted;
+                while index < stop {
+                    let value: anyref = values[index];
+                    if ref_test!(value, Number) {
+                        let number: f64 = (value as Number).value;
+                        if number == wanted || (nan && number != number) { return 1; }
+                    }
+                    index += 1;
+                }
+                return 0;
+            }
+            while index < stop {
+                let value: anyref = values[index];
+                if is_empty(value) {
+                    if ref_test!(search, null) { return 1; }
+                } else if fs_same_value_zero(value, search) != 0 { return 1; }
+                index += 1;
+            }
+            return 0;
         }
 
         fn Array_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -2872,6 +3738,20 @@ pub fn generate_module() -> WatModule {
             } else {
                 let relative: f64 = (length as f64) + from_index;
                 if relative > 0 as f64 { index = relative as i64; }
+            }
+
+            // As in indexOf: nothing below runs user code for an Array whose
+            // holes read as undefined, and indices past its current length do too.
+            if ref_test!(target, Array) {
+                let dense: Array = target as Array;
+                if fs_array_plain_hole_safe(dense) {
+                    let stop: i32 = dense.length;
+                    if (stop as i64) > length { stop = length as i32; }
+                    let start: i32 = index as i32;
+                    if index > (stop as i64) { start = stop; }
+                    if fs_array_dense_includes(dense.array, start, stop, search) { return new_boolean(1); }
+                    return new_boolean(ref_test!(search, null) && (stop as i64) < length && index < length);
+                }
             }
 
             while index < length {
@@ -8310,6 +9190,12 @@ pub fn generate_module() -> WatModule {
         // (Infinity) or 'N' (NaN). Other names are ordinary typed-array
         // properties, so no string is built or parsed for them. Name 0 is a
         // dynamic lookup and may be anything.
+        // An interned name (a positive data offset) whose first code unit is
+        // not a digit cannot be an array index (a canonical "0".."4294967294").
+        fn fs_name_not_array_index(name: i32) -> i32 {
+            let first: i32 = memory::<u16>[name];
+            return first < 48 || first > 57;
+        }
         fn fs_typedarray_name_may_be_index(name: i32) -> i32 {
             if name == 0 { return 1; }
             let first: i32 = memory::<u16>[name];
@@ -26974,6 +27860,17 @@ pub fn generate_module() -> WatModule {
                         current = function.own_prototype;
                         continue;
                     }
+                } else if ref_test!(current, Array) && name > 0 && name != data!("length") && fs_name_not_array_index(name) {
+                    // Methods such as push/map are inherited by arrays. An
+                    // Array's own properties other than its elements and
+                    // length are its map, which most arrays do not have.
+                    let array: Array = current as Array;
+                    if !ref_test!(array.properties, null) {
+                        let own_array_property: Nullable<Property> = propertymap_get(array.properties as PropertyMap, name);
+                        if !ref_test!(own_array_property, null) { return get_value_of_property(own_array_property, target); }
+                    }
+                    current = array.own_prototype;
+                    continue;
                 }
                 let property: Nullable<Property> = get_own_property(current, name);
                 if !ref_test!(property, null) { return get_value_of_property(property, target); }
@@ -32598,6 +33495,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_ArrayBufferCopyBytes, null));
             set_property(JAWSM, data!("CreateCall3"),
                 create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
+            set_property(JAWSM, data!("ArrayNativeMethod"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayNativeMethod, null));
             fs_install_weak_collections(JAWSM);
             set_property(JAWSM, data!("collectionInstall"),
                 create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
