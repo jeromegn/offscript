@@ -65,6 +65,38 @@ fulfilled or rejected edge according to two globals set by the drain
 (`fs_async_resume_ok`, `fs_async_resume_value`). `fs_async_await` performs
 PromiseResolve(%Promise%, value) and PerformPromiseThen without a capability.
 
+## Promise constructor
+
+`new Promise(executor)` keeps its argument checks in `promises.js` and calls
+`__es.promise_construct`, which brands the receiver and calls the executor
+with native resolving functions. A pair shares one
+`PromiseResolvingState { promise, resolved }`, passed as the captured
+receiver (the arrow bit), and has the resolving functions' metadata: anonymous,
+length 1, no [[Construct]] and no `prototype`. The PromiseResolveThenableJob
+uses the same functions when it must call a `then` method.
+
+## Async generators and async-from-sync iterators
+
+The request queue driver of `docs/async-generators-design.md` is native
+(`fs_ag_*`). Its state is in internal slots of the `AsyncGenerator` struct:
+[[AsyncGeneratorState]], the operand mode of a pending await and
+[[AsyncGeneratorQueue]] as flat `[kind, value, promise]` triples. A drained
+queue keeps at most four requests of storage. An await by the body registers
+a reaction for the generator itself (reaction kind 5, or job kind 4 for a
+settled promise or a plain value), so no settlement closures exist.
+
+`%AsyncFromSyncIteratorPrototype%` is native too (`fs_afs_*`). GetIterator
+creates the wrapper with its [[SyncIteratorRecord]] in the object's value
+slot instead of `_i` and `_n` properties, whose assignment ran any setter a
+script had defined on `Object.prototype`. AsyncFromSyncIteratorContinuation's
+unwrap and close steps are reaction kind 6, not two closures per step.
+
+`src/ecmascript/async_generators.js` now only installs these methods and
+`%AsyncIteratorPrototype%[@@asyncDispose]`, inside one closure: its 24
+`__fsAG*`/`__fsAFS*` helpers are no longer global bindings or properties of
+`globalThis`, and replacing those names has no effect
+(`tests/js/async_generator_internals.js`).
+
 ## Promise protector
 
 Some fast paths skip property reads that the specification performs. They

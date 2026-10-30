@@ -614,13 +614,29 @@ pub fn generate_module() -> WatModule {
             completed: mut i32,
         }
 
-        // The coroutine is private and has no prototype. Its own properties
-        // hold the request queue and state of the guest async generator
-        // driver (src/ecmascript/async_generators.js).
+        // The coroutine is private and has no prototype. The remaining fields
+        // are the internal slots of the native driver (fs_ag_*):
+        // [[AsyncGeneratorState]] (0 suspended-start, 1 suspended-yield,
+        // 2 executing, 3 draining-queue, 4 completed), the operand mode of
+        // a pending await (0 await, 1 yield, 2 return) and
+        // [[AsyncGeneratorQueue]] as flat [completion kind, value, promise]
+        // triples from head to tail. Completion kinds are 0 normal,
+        // 1 return and 2 throw.
         struct AsyncGenerator {
             properties: mut PropertyMap,
             own_prototype: mut anyref,
             generator: Generator,
+            state: mut i32,
+            await_mode: mut i32,
+            queue: mut AnyrefArray,
+            head: mut i32,
+            tail: mut i32,
+        }
+        // %AsyncFromSyncIteratorPrototype% objects keep [[SyncIteratorRecord]]
+        // in their value slot.
+        struct AsyncFromSyncIteratorRecord {
+            iterator: anyref,
+            next: anyref,
         }
 
         struct GeneratorResume {
@@ -652,6 +668,8 @@ pub fn generate_module() -> WatModule {
         // kind 3: a custom capability; resolve and reject are its functions.
         // kind 4: settle target with this promise's outcome (the reaction
         //         the intrinsic `then` registers for a PromiseResolveThenableJob).
+        // kind 5: an async generator's await; target is the generator.
+        // kind 6: AsyncFromSyncIteratorContinuation's unwrap and close steps.
         struct PromiseReaction {
             kind: i32,
             on_fulfilled: anyref,
@@ -664,6 +682,12 @@ pub fn generate_module() -> WatModule {
         struct PromiseReactionList {
             items: mut AnyrefArray,
             length: mut i32,
+        }
+        // [[Promise]] and [[AlreadyResolved]] shared by a pair of promise
+        // resolving functions, which receive it as their captured receiver.
+        struct PromiseResolvingState {
+            promise: Object,
+            resolved: mut i32,
         }
 
         // Types for saving primitives on the stack
@@ -769,7 +793,8 @@ pub fn generate_module() -> WatModule {
         static mut promise_prototype: Nullable<Object> = null;
         // The microtask queue: a ring of five-slot entries
         // [tag, a, b, c, owner]. The tag's low three bits are the job kind
-        // (0 await resume, 1 promise reaction, 2 call a(b), 3 thenable job)
+        // (0 await resume, 1 promise reaction, 2 call a(b), 3 thenable job,
+        // 4 async generator await)
         // and bit 3 marks a rejection. Capacity is a power of two; a drained
         // queue keeps at most 256 entries of storage.
         static mut fs_jobs: AnyrefArray = [];
@@ -796,14 +821,14 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_species_accessor: Nullable<AccessorMethod> = null;
         static mut fs_promise_species_getter: Nullable<Function> = null;
         static mut fs_promise_species_index: i32 = 0;
-        // Guest slow paths: `then` through a species constructor, and a
-        // PromiseResolveThenableJob with real resolving functions.
+        // The guest slow path of `then` through a species constructor.
         static mut fs_promise_then_slow: Nullable<Function> = null;
-        static mut fs_promise_thenable_job_function: Nullable<Function> = null;
         // An await continuation reads its outcome from these on entry.
         static mut fs_async_resume_ok: i32 = 0;
         static mut fs_async_resume_value: anyref = null;
         static fs_empty_js_args: JSArgs = [];
+        // Installed by src/ecmascript/async_generators.js.
+        static mut fs_async_from_sync_prototype: anyref = null;
         // The guest Promise shim registers once during runtime installation.
         // Keep its identity in the runtime, rather than looking up a mutable
         // global binding during Reflect.construct.
@@ -6615,9 +6640,13 @@ pub fn generate_module() -> WatModule {
             }
             let method: anyref = get_property_value_sym(target, symbol_async_iterator as Symbol);
             if is_null_or_undefined(method) {
+                // CreateAsyncFromSyncIterator.
                 let sync_iterator: anyref = get_iterator(target);
-                let wrap: Function = get_variable(global_scope as Scope, data!("__fsCreateAsyncFromSyncIterator")) as Function;
-                return call_function(wrap, null, create_arguments_1(sync_iterator), null);
+                let next: anyref = get_property_value(sync_iterator, data!("next"));
+                let wrapper: Object = create_object();
+                wrapper.own_prototype = fs_async_from_sync_prototype;
+                wrapper.value = AsyncFromSyncIteratorRecord { iterator: sync_iterator, next: next };
+                return wrapper;
             }
             if !ref_test!(method, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async iterator method is not callable")));
@@ -11648,8 +11677,10 @@ pub fn generate_module() -> WatModule {
                     fs_promise_reaction_job(a as PromiseReaction, rejected, b);
                 } else if kind == 2 {
                     call_function(a, null, create_arguments_1(b), null);
-                } else {
+                } else if kind == 3 {
                     fs_promise_thenable_job(a as Object, b, c);
+                } else {
+                    fs_ag_settled(a as AsyncGenerator, rejected, b);
                 }
             }
             fs_jobs_head = 0;
@@ -11679,6 +11710,21 @@ pub fn generate_module() -> WatModule {
             if kind == 4 {
                 if rejected { fs_promise_settle(reaction.target as Object, 2, argument); }
                 else { fs_promise_resolve(reaction.target as Object, argument); }
+                return;
+            }
+            if kind == 5 {
+                fs_ag_settled(reaction.target as AsyncGenerator, rejected, argument);
+                return;
+            }
+            if kind == 6 {
+                let target: Object = reaction.target as Object;
+                if rejected {
+                    if !ref_test!(reaction.on_rejected, null) { fs_afs_close_quietly(reaction.on_rejected); }
+                    fs_promise_settle(target, 2, argument);
+                } else {
+                    let done: i32 = reaction.on_fulfilled as i31ref as i32;
+                    fs_promise_resolve(target, fs_iterator_result(argument, done));
+                }
                 return;
             }
             let handler: anyref = reaction.on_fulfilled;
@@ -11713,11 +11759,69 @@ pub fn generate_module() -> WatModule {
             else { call_function(reaction.resolve, null, create_arguments_1(result), null); }
         }
 
+        // CreateResolvingFunctions. The functions are anonymous built-ins of
+        // length 1 without [[Construct]] (fs_promise_resolver's metadata);
+        // the arrow bit makes calls pass the shared state as the receiver.
+        fn fs_promise_resolving_function(state: PromiseResolvingState, reject: i32) -> Function {
+            let function: Function = new_function(global_scope as Scope, fs_promise_resolve_function, state);
+            if reject { function.func = fs_promise_reject_function; }
+            function.builtin = 14 | (1 << 31);
+            return function;
+        }
+
+        fn fs_promise_resolve_function(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let state: PromiseResolvingState = this as PromiseResolvingState;
+            if state.resolved { return null; }
+            state.resolved = 1;
+            let resolution: anyref = null;
+            if len!(arguments) > 0 { resolution = arguments[0]; }
+            fs_promise_resolve(state.promise, resolution);
+            return null;
+        }
+
+        fn fs_promise_reject_function(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let state: PromiseResolvingState = this as PromiseResolvingState;
+            if state.resolved { return null; }
+            state.resolved = 1;
+            let reason: anyref = null;
+            if len!(arguments) > 0 { reason = arguments[0]; }
+            fs_promise_settle(state.promise, 2, reason);
+            return null;
+        }
+
+        // Calls callback(resolve, reject) with fresh resolving functions for
+        // promise; an abrupt completion rejects unless already resolved.
+        fn fs_promise_call_with_resolvers(promise: Object, callback: anyref, receiver: anyref) {
+            let state: PromiseResolvingState = PromiseResolvingState { promise: promise, resolved: 0 };
+            let resolve: Function = fs_promise_resolving_function(state, 0);
+            let reject: Function = fs_promise_resolving_function(state, 1);
+            try {
+                if ref_test!(receiver, null) {
+                    call_function(callback, null, create_arguments_2(resolve, reject), null);
+                } else {
+                    fs_call_explicit(callback as Function, receiver, create_arguments_2(resolve, reject), null);
+                }
+            } catch(JSException, error: anyref) {
+                if !state.resolved {
+                    state.resolved = 1;
+                    fs_promise_settle(promise, 2, error);
+                }
+            }
+        }
+
+        // The Promise constructor after its new.target and executor checks:
+        // brand the receiver created from new.target and run the executor.
+        fn fs_promise_construct(receiver: anyref, executor: anyref) {
+            fs_mark_promise_object(receiver);
+            fs_promise_call_with_resolvers(receiver as Object, executor, null);
+        }
+
         // NewPromiseResolveThenableJob. When the thenable is an intrinsic
         // promise and `then` is the intrinsic method, calling it is
         // unobservable while the protector holds: its species lookups read
         // the pinned cells and its resolving functions and child promise are
-        // unreachable. Register the equivalent reaction directly.
+        // unreachable. Register the equivalent reaction directly. Otherwise
+        // call `then` with new resolving functions.
         fn fs_promise_thenable_job(promise: Object, thenable: anyref, then: anyref) {
             if ref_test!(then, Function) && !ref_test!(fs_promise_then_function, null) {
                 if (then as Function) == (fs_promise_then_function as Function) && ref_test!(thenable, Object) {
@@ -11733,7 +11837,7 @@ pub fn generate_module() -> WatModule {
                     }
                 }
             }
-            call_function(fs_promise_thenable_job_function, null, create_arguments_3(promise, thenable, then), null);
+            fs_promise_call_with_resolvers(promise, then, thenable);
         }
 
         // Pinned cell of Promise.prototype: still at its index in the map,
@@ -12031,15 +12135,344 @@ pub fn generate_module() -> WatModule {
             else { fs_promise_settle(promise as Object, 2, value); }
         }
 
+        // The async generator driver (27.6.3): AsyncGeneratorEnqueue, Resume,
+        // Yield, UnwrapYieldResumption, AwaitReturn, CompleteStep and
+        // DrainQueue over the generator's internal slots. Awaits register a
+        // reaction for the generator itself, so no closures are created.
+        fn fs_ag_enqueue(generator: AsyncGenerator, kind: i32, value: anyref, promise: Object) {
+            let queue: AnyrefArray = generator.queue;
+            let tail: i32 = generator.tail;
+            if tail + 3 > len!(queue) {
+                let head: i32 = generator.head;
+                let live: i32 = tail - head;
+                let capacity: i32 = len!(queue);
+                if live + 3 > capacity { capacity = capacity * 2; }
+                if capacity < 3 { capacity = 3; }
+                let grown: AnyrefArray = [null; capacity];
+                if live != 0 { array_copy(AnyrefArray, AnyrefArray, grown, 0, queue, head, live); }
+                generator.queue = grown;
+                generator.head = 0;
+                queue = grown;
+                tail = live;
+            }
+            queue[tail] = kind as i31ref;
+            queue[tail + 1] = value;
+            queue[tail + 2] = promise;
+            generator.tail = tail + 3;
+        }
+
+        // AsyncGeneratorCompleteStep for the first request. It leaves the
+        // queue before its promise is resolved: resolving reads `then` from
+        // the result, which may re-enter the generator through user code.
+        fn fs_ag_complete(generator: AsyncGenerator, kind: i32, value: anyref, done: i32) {
+            let queue: AnyrefArray = generator.queue;
+            let head: i32 = generator.head;
+            let promise: Object = queue[head + 2] as Object;
+            queue[head] = null;
+            queue[head + 1] = null;
+            queue[head + 2] = null;
+            head += 3;
+            if head == generator.tail {
+                head = 0;
+                generator.tail = 0;
+                // Retained capacity is bounded by the peak queue length; a
+                // drained queue keeps at most four requests of storage.
+                if len!(queue) > 12 { generator.queue = fs_empty_array_elements; }
+            }
+            generator.head = head;
+            if kind == 2 { fs_promise_settle(promise, 2, value); }
+            else { fs_promise_resolve(promise, fs_iterator_result(value, done)); }
+        }
+
+        // AsyncGeneratorResume, through AsyncGeneratorUnwrapYieldResumption.
+        fn fs_ag_resume(generator: AsyncGenerator, kind: i32, value: anyref) {
+            generator.state = 2;
+            if kind == 1 { fs_ag_await(generator, value, 2); }
+            else { fs_ag_run(generator, kind, value); }
+        }
+
+        // Runs the body until it awaits, yields or completes.
+        fn fs_ag_run(generator: AsyncGenerator, kind: i32, value: anyref) {
+            let operand: anyref = null;
+            let step: i32 = 0;
+            try {
+                operand = fs_async_generator_resume(generator.generator, kind, value);
+                step = fs_async_generator_step;
+            } catch(JSException, error: anyref) {
+                generator.state = 3;
+                fs_ag_complete(generator, 2, error, 1);
+                fs_ag_drain(generator);
+                return;
+            }
+            if step == 3 { fs_ag_await(generator, operand, 0); return; }
+            if step == 4 { fs_ag_await(generator, operand, 1); return; }
+            if step == 1 {
+                generator.state = 3;
+                fs_ag_complete(generator, 1, operand, 1);
+                fs_ag_drain(generator);
+                return;
+            }
+            fs_ag_yield(generator, operand);
+        }
+
+        // Await(value) for the generator: PromiseResolve(%Promise%, value) and
+        // a reaction without a capability. A PromiseResolve error is thrown
+        // into the body at the suspension point.
+        fn fs_ag_await(generator: AsyncGenerator, value: anyref, mode: i32) {
+            generator.await_mode = mode;
+            if !fs_promise_is_object(value) {
+                fs_job_enqueue(4, generator, value, null, fs_job_owner_get());
+                return;
+            }
+            let promise: Nullable<Object> = null;
+            try {
+                promise = fs_promise_resolve_intrinsic(value);
+            } catch(JSException, error: anyref) {
+                generator.await_mode = 0;
+                fs_ag_run(generator, 2, error);
+                return;
+            }
+            fs_ag_subscribe(generator, promise as Object);
+        }
+
+        fn fs_ag_subscribe(generator: AsyncGenerator, promise: Object) {
+            let record: PromiseRecord = promise.value as PromiseRecord;
+            let state: i32 = record.state;
+            if state == 0 {
+                fs_promise_add_reaction(record, PromiseReaction {
+                    kind: 5, on_fulfilled: null, on_rejected: null, target: generator,
+                    resolve: null, reject: null, owner: fs_job_owner_get()
+                });
+                return;
+            }
+            fs_job_enqueue(4 | ((state - 1) << 3), generator, record.result, null, fs_job_owner_get());
+        }
+
+        // The outcome of an await by the generator.
+        fn fs_ag_settled(generator: AsyncGenerator, rejected: i32, value: anyref) {
+            if generator.state == 3 {
+                // AsyncGeneratorAwaitReturn's fulfilled and rejected steps.
+                fs_ag_complete(generator, 1 + rejected, value, 1);
+                fs_ag_drain(generator);
+                return;
+            }
+            let kind: i32 = rejected * 2;
+            let mode: i32 = generator.await_mode;
+            generator.await_mode = 0;
+            if kind == 0 {
+                if mode == 1 { fs_ag_yield(generator, value); return; }
+                if mode == 2 { kind = 1; }
+            }
+            fs_ag_run(generator, kind, value);
+        }
+
+        // AsyncGeneratorYield: a queued request resumes the body at once.
+        fn fs_ag_yield(generator: AsyncGenerator, value: anyref) {
+            fs_ag_complete(generator, 0, value, 0);
+            let head: i32 = generator.head;
+            if head < generator.tail {
+                let queue: AnyrefArray = generator.queue;
+                fs_ag_resume(generator, queue[head] as i31ref as i32, queue[head + 1]);
+            } else {
+                generator.state = 1;
+            }
+        }
+
+        // AsyncGeneratorAwaitReturn for the first request.
+        fn fs_ag_await_return(generator: AsyncGenerator) {
+            let queue: AnyrefArray = generator.queue;
+            let value: anyref = queue[generator.head + 1];
+            if !fs_promise_is_object(value) {
+                fs_job_enqueue(4, generator, value, null, fs_job_owner_get());
+                return;
+            }
+            let promise: Nullable<Object> = null;
+            try {
+                promise = fs_promise_resolve_intrinsic(value);
+            } catch(JSException, error: anyref) {
+                fs_ag_complete(generator, 2, error, 1);
+                fs_ag_drain(generator);
+                return;
+            }
+            fs_ag_subscribe(generator, promise as Object);
+        }
+
+        // AsyncGeneratorDrainQueue, in state draining-queue.
+        fn fs_ag_drain(generator: AsyncGenerator) {
+            while generator.head < generator.tail {
+                let queue: AnyrefArray = generator.queue;
+                let head: i32 = generator.head;
+                let kind: i32 = queue[head] as i31ref as i32;
+                if kind == 1 {
+                    fs_ag_await_return(generator);
+                    return;
+                }
+                let value: anyref = null;
+                if kind == 2 { value = queue[head + 1]; }
+                fs_ag_complete(generator, kind, value, 1);
+            }
+            generator.state = 4;
+        }
+
+        // %AsyncGeneratorPrototype%.next (kind 0), return (1) and throw (2).
+        fn fs_ag_method(receiver: anyref, kind: i32, value: anyref) -> anyref {
+            let promise: Object = fs_promise_new();
+            if !ref_test!(receiver, AsyncGenerator) {
+                let error: anyref = null;
+                if kind == 0 {
+                    error = create_error(data!("TypeError"), create_string_from_array("AsyncGenerator.prototype.next called on incompatible receiver"));
+                } else if kind == 1 {
+                    error = create_error(data!("TypeError"), create_string_from_array("AsyncGenerator.prototype.return called on incompatible receiver"));
+                } else {
+                    error = create_error(data!("TypeError"), create_string_from_array("AsyncGenerator.prototype.throw called on incompatible receiver"));
+                }
+                fs_promise_settle(promise, 2, error);
+                return promise;
+            }
+            let generator: AsyncGenerator = receiver as AsyncGenerator;
+            let state: i32 = generator.state;
+            if kind == 0 {
+                if state == 4 {
+                    fs_promise_resolve(promise, fs_iterator_result(null, 1));
+                    return promise;
+                }
+                fs_ag_enqueue(generator, 0, value, promise);
+                if state < 2 { fs_ag_resume(generator, 0, value); }
+                return promise;
+            }
+            if kind == 1 {
+                fs_ag_enqueue(generator, 1, value, promise);
+                if state == 0 || state == 4 {
+                    generator.state = 3;
+                    fs_ag_await_return(generator);
+                } else if state == 1 {
+                    fs_ag_resume(generator, 1, value);
+                }
+                return promise;
+            }
+            if state == 0 {
+                generator.state = 4;
+                state = 4;
+            }
+            if state == 4 {
+                fs_promise_settle(promise, 2, value);
+                return promise;
+            }
+            fs_ag_enqueue(generator, 2, value, promise);
+            if state == 1 { fs_ag_resume(generator, 2, value); }
+            return promise;
+        }
+
+        // %AsyncFromSyncIteratorPrototype% (27.1.6). Its objects are created
+        // only by GetIterator(obj, async) and never exposed to scripts.
+        // IteratorClose(syncIteratorRecord, throw completion): the throw wins
+        // over any error from closing.
+        fn fs_afs_close_quietly(iterator: anyref) {
+            try {
+                let method: anyref = get_property_value(iterator, data!("return"));
+                if !is_null_or_undefined(method) {
+                    call_function(method, iterator, create_arguments_0(), null);
+                }
+            } catch(JSException, ignored: anyref) {}
+        }
+
+        // AsyncFromSyncIteratorContinuation. The unwrap step and the closing
+        // rejection handler are the kind 6 reaction: on_fulfilled holds done
+        // and on_rejected the iterator to close, if any.
+        fn fs_afs_continuation(result: anyref, promise: Object, iterator: anyref, close_on_rejection: i32) -> anyref {
+            let done: i32 = 0;
+            let value: anyref = null;
+            try {
+                done = is_true(ToBoolean(get_property_value(result, data!("done"))));
+                value = get_property_value(result, data!("value"));
+            } catch(JSException, error: anyref) {
+                fs_promise_settle(promise, 2, error);
+                return promise;
+            }
+            let wrapper: Nullable<Object> = null;
+            try {
+                wrapper = fs_promise_resolve_intrinsic(value);
+            } catch(JSException, error: anyref) {
+                if !done && close_on_rejection { fs_afs_close_quietly(iterator); }
+                fs_promise_settle(promise, 2, error);
+                return promise;
+            }
+            let close: anyref = null;
+            if !done && close_on_rejection { close = iterator; }
+            fs_promise_perform_then(wrapper as Object, PromiseReaction {
+                kind: 6, on_fulfilled: done as i31ref, on_rejected: close, target: promise,
+                resolve: null, reject: null, owner: fs_job_owner_get()
+            });
+            return promise;
+        }
+
+        fn fs_afs_reject(promise: Object, error: anyref) -> anyref {
+            fs_promise_settle(promise, 2, error);
+            return promise;
+        }
+
+        fn fs_afs_call(method: anyref, iterator: anyref, value: anyref, has_value: i32) -> anyref {
+            if has_value { return call_function(method, iterator, create_arguments_1(value), null); }
+            return call_function(method, iterator, create_arguments_0(), null);
+        }
+
+        // next (kind 0), return (1) and throw (2). has_value says whether
+        // the method received an argument.
+        fn fs_afs_method(receiver: anyref, kind: i32, value: anyref, has_value: i32) -> anyref {
+            let promise: Object = fs_promise_new();
+            let inner: anyref = null;
+            if ref_test!(receiver, Object) { inner = (receiver as Object).value; }
+            if !ref_test!(inner, AsyncFromSyncIteratorRecord) {
+                return fs_afs_reject(promise, create_error(data!("TypeError"), create_string_from_array("Not an async-from-sync iterator")));
+            }
+            let record: AsyncFromSyncIteratorRecord = inner as AsyncFromSyncIteratorRecord;
+            let iterator: anyref = record.iterator;
+            let result: anyref = null;
+            let close_on_rejection: i32 = 1;
+            try {
+                if kind == 0 {
+                    result = fs_afs_call(record.next, iterator, value, has_value);
+                } else if kind == 1 {
+                    close_on_rejection = 0;
+                    let method: anyref = get_property_value(iterator, data!("return"));
+                    if is_null_or_undefined(method) {
+                        fs_promise_resolve(promise, fs_iterator_result(value, 1));
+                        return promise;
+                    }
+                    result = fs_afs_call(method, iterator, value, has_value);
+                } else {
+                    let method: anyref = get_property_value(iterator, data!("throw"));
+                    if is_null_or_undefined(method) {
+                        // Close the iterator with a normal completion, then
+                        // report the protocol violation.
+                        let close: anyref = get_property_value(iterator, data!("return"));
+                        if !is_null_or_undefined(close) {
+                            let closed: anyref = call_function(close, iterator, create_arguments_0(), null);
+                            if !fs_promise_is_object(closed) {
+                                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+                            }
+                        }
+                        return fs_afs_reject(promise, create_error(data!("TypeError"), create_string_from_array("The iterator does not provide a throw method")));
+                    }
+                    result = fs_afs_call(method, iterator, value, has_value);
+                }
+            } catch(JSException, error: anyref) {
+                return fs_afs_reject(promise, error);
+            }
+            if !fs_promise_is_object(result) {
+                return fs_afs_reject(promise, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+            }
+            return fs_afs_continuation(result, promise, iterator, close_on_rejection);
+        }
+
         // Pins the protector's cells once promises.js has installed the
         // intrinsics. Any unexpected layout leaves the protector off.
-        fn fs_promise_protect(then_function: anyref, species_getter: anyref, then_slow: anyref, thenable_job: anyref) {
+        fn fs_promise_protect(then_function: anyref, species_getter: anyref, then_slow: anyref) {
             fs_promise_protector = 0;
-            if !ref_test!(then_slow, Function) || !ref_test!(thenable_job, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise slow paths must be functions")));
+            if !ref_test!(then_slow, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise slow path must be a function")));
             }
             fs_promise_then_slow = then_slow as Function;
-            fs_promise_thenable_job_function = thenable_job as Function;
             if ref_test!(promise_prototype, null) || ref_test!(fs_promise_shim_constructor, null) || ref_test!(symbol_species, null) { return; }
             if !ref_test!(then_function, Function) || !ref_test!(species_getter, Function) { return; }
             let map: PropertyMap = (promise_prototype as Object).properties;
@@ -17719,22 +18152,22 @@ pub fn generate_module() -> WatModule {
                 properties: create_propertymap(),
                 own_prototype: instance_prototype,
                 generator: coroutine,
+                state: 0,
+                await_mode: 0,
+                queue: fs_empty_array_elements,
+                head: 0,
+                tail: 0,
             };
             return generator;
         }
 
-        // AsyncGeneratorValidate's brand check: the private coroutine, or
-        // undefined for any other value.
-        fn fs_async_generator_inner(value: anyref) -> anyref {
-            if ref_test!(value, AsyncGenerator) { return (value as AsyncGenerator).generator; }
-            return null;
-        }
 
         // Run an async generator body until its next suspension. Kind 0
         // resumes normally, 1 with a return completion and 2 with a throw.
         // Returns the suspension operand and leaves its code in
         // fs_async_generator_step (1 when the body completed). A throw from
-        // the body propagates to the driver, which completes the generator.
+        // the body propagates to the driver (fs_ag_run), which completes the
+        // generator.
         fn fs_async_generator_resume(inner: anyref, kind: i32, value: anyref) -> anyref {
             let generator: Generator = inner as Generator;
             let mut resume_arguments: JSArgs = create_arguments_1(value);

@@ -267,8 +267,14 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ),
         (
             "promise_protect",
-            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
-            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_promise_protect ref.null any",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_promise_protect ref.null any",
+        ),
+        // The Promise constructor's body after its argument checks.
+        (
+            "promise_construct",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_promise_construct ref.null any",
         ),
         (
             "string_slice_builtin",
@@ -446,20 +452,43 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     .into_iter()
     .chain(
         [
+            // %AsyncGeneratorPrototype% methods: the native driver.
             (
-                "async_generator_inner",
+                "async_generator_next",
                 vec![T::Anyref],
-                "local.get $a0 call $fs_async_generator_inner",
+                "local.get $this i32.const 0 local.get $a0 call $fs_ag_method",
             ),
             (
-                "async_generator_resume",
-                vec![T::Anyref, T::I32, T::Anyref],
-                "local.get $a0 local.get $a1 local.get $a2 call $fs_async_generator_resume",
+                "async_generator_return",
+                vec![T::Anyref],
+                "local.get $this i32.const 1 local.get $a0 call $fs_ag_method",
             ),
             (
-                "async_generator_step",
-                vec![],
-                "global.get $fs_async_generator_step f64.convert_i32_s call $new_number",
+                "async_generator_throw",
+                vec![T::Anyref],
+                "local.get $this i32.const 2 local.get $a0 call $fs_ag_method",
+            ),
+            // %AsyncFromSyncIteratorPrototype% methods. A missing argument
+            // differs from undefined: it is not forwarded.
+            (
+                "async_from_sync_next",
+                vec![T::Anyref],
+                "local.get $this i32.const 0 local.get $a0 local.get $arguments array.len i32.const 0 i32.gt_s call $fs_afs_method",
+            ),
+            (
+                "async_from_sync_return",
+                vec![T::Anyref],
+                "local.get $this i32.const 1 local.get $a0 local.get $arguments array.len i32.const 0 i32.gt_s call $fs_afs_method",
+            ),
+            (
+                "async_from_sync_throw",
+                vec![T::Anyref],
+                "local.get $this i32.const 2 local.get $a0 local.get $arguments array.len i32.const 0 i32.gt_s call $fs_afs_method",
+            ),
+            (
+                "async_from_sync_prototype",
+                vec![T::Anyref],
+                "local.get $a0 global.set $fs_async_from_sync_prototype ref.null any",
             ),
         ]
         .into_iter()

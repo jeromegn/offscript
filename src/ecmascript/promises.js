@@ -10,14 +10,9 @@ function __fsDrain() {
 function Promise(executor) {
   if (!new.target) throw new TypeError('Promise constructor requires new');
   if (typeof executor !== 'function') throw new TypeError('Promise executor');
-  __es.mark_promise_object(this);
-  var self = this, called = false;
-  function resolve(value) { if (!called) { called = true; __es.promise_resolve(self, value); } }
-  function reject(error) { if (!called) { called = true; __es.promise_reject(self, error); } }
-  // Resolving functions are builtins without [[Construct]]. Their property
-  // descriptors are materialized by the runtime only if observed.
-  __es.promise_resolver(resolve); __es.promise_resolver(reject);
-  try { executor(resolve, reject); } catch (e) { reject(e); }
+  // Brands this and calls the executor with native resolving functions:
+  // anonymous built-ins of length 1 without [[Construct]].
+  __es.promise_construct(this, executor);
 }
 // Keep the intrinsic identity independent of the mutable global binding.
 var __fsIntrinsicPromise = Promise;
@@ -37,20 +32,6 @@ function __fsSettle(p, state, value) {
   if (state === 2) __es.promise_reject(p, value); else __es.promise_fulfill(p, value);
 }
 function __fsAdopt(p, value) { __es.promise_resolve(p, value); }
-// NewPromiseResolveThenableJob with real resolving functions, for thenables
-// the native job cannot adopt directly.
-function __fsThenableJob(p, value, then) {
-  var called = false;
-  var resolveThenable = function (v) { if (!called) { called = true; __es.promise_resolve(p, v); } };
-  var rejectThenable = function (e) { if (!called) { called = true; __es.promise_reject(p, e); } };
-  // PromiseResolveThenableJob passes the Promise Resolve Functions to
-  // the thenable. Besides their call-once behavior, these are builtins:
-  // they are anonymous, length 1 and cannot be constructed.
-  __es.promise_resolver(resolveThenable);
-  __es.promise_resolver(rejectThenable);
-  try { __es.call2(then, value, resolveThenable, rejectThenable);
-  } catch (e) { if (!called) __es.promise_reject(p, e); }
-}
 // The intrinsic @@species; see __fsIteratorSymbol in iterables.js.
 const __fsSpeciesSymbol = Symbol.species;
 function __fsSpeciesConstructor(promise) {
@@ -346,4 +327,4 @@ function __fsAsyncAwait(value, fulfilled, rejected) {
   __es.promise_await_callbacks(value, fulfilled, rejected);
 }
 // Pin the protector's cells now that the intrinsics are complete.
-__es.promise_protect(__fsThen, __fsSpeciesGetter, __fsThenSlow, __fsThenableJob);
+__es.promise_protect(__fsThen, __fsSpeciesGetter, __fsThenSlow);
