@@ -1,0 +1,242 @@
+# ECMAScript modules
+
+Status: design for the `agent/modules` lane, built on separately compiled
+units (`docs/runtime-split.md`). Scripts that use no module syntax keep
+byte-identical whole-module output.
+
+## Goal
+
+Source Text Module Records with the specification's semantics, for three
+hosts that differ only in how they find and compile source:
+
+- **Browser.** The compiler runs in the page. `<script type=module>`, import
+  maps and `import()` fetch module source over the network, compile it on
+  demand and link it into the running store.
+- **CLI.** `run` loads a module graph from the file system; `compile` emits
+  one whole module for a graph that is known at compile time.
+- **Test262.** Module tests (`flags: [module]`) and scripts calling
+  `import()` resolve specifiers relative to the test file and its
+  `_FIXTURE` files.
+
+In scope: module records, linking with live bindings across units, cyclic
+graphs and the evaluation order of ES2024 16.2.1.5.2–16.2.1.5.3, top-level
+await (async module evaluation, 16.2.1.5.3.2–16.2.1.5.3.4), `import()`,
+`import.meta`, module namespace objects, and JSON modules if the parser work
+is small. Out of scope: `import defer` and source-phase imports (Stage 3
+proposals; 97 and 2 Test262 files), `ShadowRealm`, module blocks.
+
+Test262: 832 test files carry the `module` flag and are harness-blocked
+("module realm/loader adapter not implemented"); with the scripts that call
+`import()` (`language/expressions/dynamic-import`, 1,005 files) and
+`import.meta`, about 2,200 variants are in reach.
+
+## Where the algorithms live
+
+The module algorithms are ordinary JavaScript over promises, records and
+callbacks, so they live in a runtime prelude (`src/modules.js`, lowered into
+the runtime unit R only, like the async generator driver): LoadRequestedModules,
+Link and InnerModuleLinking, Evaluate and InnerModuleEvaluation,
+ExecuteAsyncModule, GatherAvailableAncestors, AsyncModuleExecutionFulfilled
+and Rejected, ResolveExport, GetModuleNamespace and the dynamic-import
+continuation. Writing them once in the runtime makes every host run the same
+code; hosts only implement the loader below. Whole modules that use no module
+syntax do not contain the prelude.
+
+A module record is a prelude object holding the static fields the compiler
+computed (requested modules with attributes, import entries, local, indirect
+and star export entries, whether the body contains top-level await) and the
+dynamic ones the algorithms keep ([[Status]], [[DFSIndex]],
+[[DFSAncestorIndex]], [[CycleRoot]], [[AsyncEvaluation]] order,
+[[PendingAsyncDependencies]], [[AsyncParentModules]], [[EvaluationError]],
+[[TopLevelCapability]], [[Environment]], [[Namespace]], the loaded-modules
+map). The module map of the realm is a `Map` keyed by the host's resolved key
+for (referrer, specifier, attributes).
+
+## Compiling a module
+
+A module is parsed with `parse_module` (strict, `await` reserved at top
+level, early errors for duplicate exports and unresolvable local exports).
+Its import and export entries come from the parser (`import_entries`,
+`export_entries`, `requests`). The unit's top-level code does not run the
+body; it calls the runtime's `__fsModuleRegister` with the static record
+fields (constant data) and a *wrapper*: the module body as the body of a
+generator function, or of an async generator function when it contains
+top-level await. That reuses the function machinery for the module
+environment:
+
+- *InitializeEnvironment* is calling the wrapper. FunctionDeclarationInstantiation
+  creates the environment (a `Scope` whose parent is the global scope),
+  every var binding, every let, const and class binding in TDZ, and the
+  hoisted functions, and a generator call stops there without running the
+  body. The translator emits a hook at the end of that prologue that hands
+  the environment to the runtime, which then adds the import bindings.
+- *ExecuteModule* is the first `next()`: the body runs to completion (a
+  synchronous module never yields). For an async wrapper `next()` returns a
+  promise, which settles the capability of ExecuteAsyncModule; `await`
+  inside it is the existing async generator `await`.
+
+Rewrites before lowering: import declarations disappear (their bindings are
+the runtime's); `export` before a declaration or `var` statement is
+dropped; `export default` of a hoisted declaration keeps the declaration
+(an anonymous one is named "default"); `export default expression` becomes
+`const *default* = expression` with NamedEvaluation of "default"; export
+lists and re-exports have no code. The wrapper has no `arguments` object
+(module code that mentions `arguments` resolves it in the global scope), `this` is undefined, and
+module code is strict.
+
+## Live bindings
+
+Imported names are *indirect* entries of the importing module's `Scope`: the
+entry's slot holds a reference to the exporting module's environment and the
+binding's name, and a flag marks it. `get_variable`, `typeof` reads,
+`fs_resolve_binding` and the namespace's [[Get]] follow it to the target
+binding on every read, so later assignments in the exporter are visible and
+reads before its initialization throw the target's ReferenceError. Writes to
+an import throw a TypeError (imports are immutable bindings). Exporters need
+no change: their bindings stay where they are.
+
+`import * as ns` binds `ns` directly to the namespace object (an ordinary
+immutable binding). `export * as ns from` exports a namespace.
+Re-exports resolve through ResolveExport at link time, so an indirect entry
+always points at the module that owns the binding.
+
+The binding optimizer must keep every top-level binding of a module, and
+every name a module imports, in `Scope` storage: the importer reaches
+exported bindings by name through another module's environment, and imported
+names must not be cached in locals. Functions nested in modules keep their
+optimizations for their own bindings.
+
+## Namespace objects
+
+A module namespace exotic object has a sorted, fixed export list, a null
+prototype, `@@toStringTag` "Module", and internal methods that read bindings
+live, refuse writes and deletions and never extend. It is a new runtime
+object kind: the property paths that already dispatch on `Proxy`,
+`ArgumentsObject` and typed arrays get a namespace case, each delegating to a
+prelude function, so ordinary objects pay nothing. A namespace is created
+once per module, lazily (GetModuleNamespace). The translator resolves
+`ns.name` for a statically known export of a namespace import to a direct
+binding read.
+
+## Top-level await
+
+A module with top-level await, or one that depends on one, evaluates
+asynchronously as the specification describes: `execute` returns after its
+first `await`, and the prelude's AsyncModuleExecutionFulfilled and Rejected
+continue the graph in [[AsyncEvaluation]] order. Evaluate returns a promise;
+the host's entry point waits for it. Synchronous graphs settle their
+promise before Evaluate returns.
+
+## Loader interface
+
+The runtime asks the host for modules through one asynchronous hook and the
+host answers through one export, so a browser can fetch and compile without
+blocking and the CLI and Test262 can answer immediately:
+
+```
+runtime -> host   load(request, referrer, specifier, attributes)
+host -> runtime   finish(request, unit | error)
+```
+
+`referrer` is the importing record's host key (or the script's, for
+`import()` in a script), and `request` identifies the pending
+HostLoadImportedModule call. The host resolves the specifier (relative URLs,
+import maps, file paths), finds or compiles the unit, links it into the store
+and calls `finish` with the record the unit registered, or with an error that
+becomes the spec's rejection reason (a TypeError for a failed fetch, the
+SyntaxError of a parse or early error). FinishLoadingImportedModule keeps the
+result in the referrer's loaded-modules map, so the same request always gets
+the same record.
+
+The hook is asynchronous by design: in the browser, `load` starts a fetch
+and returns; `finish` comes from a later task, after the source has been
+compiled in the page. The CLI and Test262 hosts are simpler loaders that
+call `finish` before `load` returns. Static imports of modules that are not
+loaded yet and `import()` go through the same path, so compiling on demand
+is the normal case, not a special one.
+
+The host owns fetching and the unit cache. A cache entry is keyed by the
+resolved URL or path, a hash of the source, the compiler configuration and
+the runtime build, so it is valid for every store that shares that runtime.
+Reusing a compiled unit across stores needs units that do not embed one
+store's layout (next section); until then the cache holds source and parse
+results, and each store compiles its own units. Errors are the
+specification's rejection reasons: the loader turns a missing file or a
+failed fetch into a TypeError, a parse or early error into the SyntaxError
+the parser reports, and the runtime raises link errors (an unresolvable or
+ambiguous import) as SyntaxErrors itself.
+
+Hosts:
+
+- **Test262** resolves `./name` against the test file's directory, reads
+  `_FIXTURE` files, and fails anything else. The harness runs as a script
+  first in the same realm; the test then loads as the entry module, or, for
+  scripts, runs as before and resolves `import()` the same way.
+- **CLI `run`** resolves relative specifiers against the referrer's path and
+  bare specifiers as an error (no package resolution yet).
+- **CLI `compile`** bundles statically: every module the entry reaches
+  through static imports and string-literal `import()` is compiled into the
+  one whole module, and the loader is a table built at compile time; any
+  other `import()` rejects with a TypeError. A whole module has no compiler,
+  so this is the only way it can contain modules. The existing TypeScript
+  bundler (`src/modules.rs`) keeps serving TypeScript, which needs its type
+  checker, until the native path covers its cases.
+- **Browser** fetches, applies the import map, compiles in the page and
+  caches by URL.
+
+## Units that work in any store
+
+Dynamic units today embed their store's layout as constants: the data
+offsets of new names, the arena position of their data and the code-table
+indices of their functions. A unit compiled for one store therefore cannot
+be instantiated in another. For a cache shared across stores, a unit instead
+imports immutable globals for its data base, its code-table base and one
+global per name it adds, and the linker fills them when it instantiates the
+unit: a name becomes `global.get` (a load from the instance) instead of an
+immediate, and a table index an add. The cost is measured before this is
+adopted; names used as property keys are the hot case. Scripts compiled as
+whole modules are unaffected.
+
+## import.meta
+
+`import.meta` is an object created on first use per module record, with a
+null prototype and the properties HostGetImportMetaProperties returns: `url`
+in the browser and the CLI (a `file:` URL), and nothing in Test262.
+
+## Import attributes and JSON modules
+
+The parser does not accept `with { type: "json" }` yet. Supporting it means
+parsing WithClause in import declarations, export declarations and
+`import()`'s second argument, keying the module map by attributes, and a
+synthetic module record whose single default export is `JSON.parse` of the
+source. This is done last, if the parser change is small.
+
+## Test262 adapter
+
+- `scripts/test262.py`: module-flag tests are no longer blocked; their
+  request carries `module: true` and the test's path, and negative tests may
+  expect the `resolution` phase. Fixtures are not tests.
+- `src/conformance.rs`: the request's `module` and `path` fields; the
+  executor runs the harness as a script, then loads the test as the entry
+  module through the Test262 loader and waits for its evaluation promise;
+  `import()` from scripts uses the same loader.
+- Phases: a parse or early error of the entry module is `parse`; a parse
+  error of a dependency, or a resolution or link error, is `resolution`;
+  errors while evaluating are `runtime`.
+
+## Stages
+
+1. This design.
+2. Module parsing and lowering, static imports and exports with live
+   bindings, cycles and synchronous evaluation; the Test262 adapter and
+   loader. Measured on `language/module-code` and `language/import`,
+   `language/export`.
+3. Namespace objects.
+4. Top-level await.
+5. `import()` from scripts and modules; `import.meta`.
+6. CLI `run` of module graphs and `compile` by static bundling.
+7. Import attributes and JSON modules, if small; units that work in any
+   store.
+
+Each stage keeps every Test262 status of non-module tests, both
+`js_regressions` configurations and the performance gate.
