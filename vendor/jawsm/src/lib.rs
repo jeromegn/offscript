@@ -1695,7 +1695,9 @@ impl WasmTranslator {
         } else {
             None
         };
-        self.enter_lexical_function(true);
+        // A direct eval can name any binding of an enclosing scope, which
+        // Boa's escape analysis does not see from a nested function.
+        self.enter_lexical_function(!contains_eval_identifier_for_arguments_mapping(script));
         let _ = script.visit_with(self);
         self.exit_lexical_function();
         if resource_stack.is_some() {
@@ -3161,7 +3163,12 @@ impl WasmTranslator {
         self.suspendable_function_scopes.push(
             async_boundary || generator_boundary || self.async_generator_functions.contains(&function_name),
         );
-        self.enter_lexical_function(true);
+        // A direct eval anywhere inside, even in a nested function, can name
+        // this function's bindings; Boa's escape analysis misses the latter.
+        self.enter_lexical_function(
+            !contains_eval_identifier_for_arguments_mapping(params)
+                && !contains_eval_identifier_for_arguments_mapping(body),
+        );
         let self_tail_target = if ordinary
                     && own_arguments
                     && !async_boundary
