@@ -148,11 +148,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 local.get $a2 call $fs_try_create_array_data_property_any call $new_boolean",
         ),
         (
-            "json_capture_parse",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_json_capture_parse ref.null any",
-        ),
-        (
             "json_define_data_property",
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 ref.cast (ref $Object) local.get $a1 local.get $a2 call $fs_define_literal_property ref.null any",
@@ -282,10 +277,18 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 call $fs_http_json_quote",
         ),
+        // JSON.parse and JSON.stringify's plain-data path in the runtime
+        // (docs/json.md); json.js keeps the reviver walk and the general
+        // stringify algorithm.
         (
-            "json_string",
-            vec![T::Anyref, T::I32],
-            "local.get $a0 local.get $a1 call $fs_http_json_string",
+            "json_parse",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 call $ToString local.get $a1 call $cast_ref_to_i32_bool call $fs_json_parse",
+        ),
+        (
+            "json_stringify",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_json_stringify",
         ),
         (
             "parse_decimal",

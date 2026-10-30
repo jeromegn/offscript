@@ -2,93 +2,19 @@
 var JSON = {};
 JSON.parse = (function () {
   var invoke = Function.prototype.call.bind(Function.prototype.call);
-  var arrayJoin = Array.prototype.join;
-  var stringSlice = String.prototype.slice, stringIndexOf = String.prototype.indexOf;
-  var stringCharCodeAt = String.prototype.charCodeAt, stringFromCharCode = String.fromCharCode;
-  var toString = __es.to_string, defineDataProperty = __es.json_define_data_property;
-  var defineArrayDataProperty = __es.define_array_data_property;
+  var defineDataProperty = __es.json_define_data_property, parseText = __es.json_parse;
   var objectKeys = Object.keys;
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
-  var objectCreate = Object.create, arrayIsArray = Array.isArray;
+  var arrayIsArray = Array.isArray;
   var floor = Math.floor;
-  function append(list, value) { defineArrayDataProperty(list, list.length, value); }
   return ({ parse(source, reviver) {
-  var text = toString(source), at = 0, depth = 0;
-  var scanJSONstring = __es.json_string;
-  function fail() { throw new SyntaxError('Invalid JSON at ' + at); }
-  function ws() { while (at < text.length && (text[at] === ' ' || text[at] === '\n' || text[at] === '\r' || text[at] === '\t')) at++; }
-  function hex(c) { var n = invoke(stringCharCodeAt, c, 0); if (n >= 48 && n <= 57) return n - 48; if (n >= 65 && n <= 70) return n - 55; if (n >= 97 && n <= 102) return n - 87; fail(); }
-  function string() {
-    if (text[at++] !== '"') fail();
-    var result = [];
-    while (at < text.length) {
-      var c = text[at++];
-      if (c === '"') return invoke(arrayJoin, result, '');
-      if (invoke(stringCharCodeAt, c, 0) < 32) fail();
-      if (c === '\\') {
-        c = text[at++];
-        if (c === 'u') { var code = 0; for (var j = 0; j < 4; j++) { if (at >= text.length) fail(); code = code * 16 + hex(text[at++]); } c = stringFromCharCode(code); }
-        else if (c === 'b') c = '\b'; else if (c === 'f') c = '\f'; else if (c === 'n') c = '\n'; else if (c === 'r') c = '\r'; else if (c === 't') c = '\t';
-        else if (c !== '"' && c !== '\\' && c !== '/') fail();
-      } append(result, c);
-    } fail();
-  }
-  if (scanJSONstring) {
-    string = function () {
-      var scanned = scanJSONstring(text, at); at = scanned[1];
-      if (scanned[0] === undefined) fail();
-      return scanned[0];
-    };
-  }
-  var trackNodes = typeof reviver === 'function', lastNode;
-  function value() {
-    ws(); if (++depth > 128) throw new RangeError('JSON nesting limit');
-    var start = at, c = text[at], result, i;
-    var children = trackNodes ? (c === '[' || c === '{' ? invoke(objectCreate, Object, null) : null) : null;
-    if (c === '"') result = string();
-    else if (c === '{') {
-      at++; result = {}; ws();
-      if (text[at] !== '}') while (true) {
-        ws(); var key = string(); ws(); if (text[at++] !== ':') fail(); var item = value();
-        var itemNode = lastNode;
-        defineDataProperty(result, key, item);
-        if (trackNodes) defineDataProperty(children, key, itemNode);
-        ws(); if (text[at] !== ',') break; at++;
-      }
-      if (text[at++] !== '}') fail();
-    } else if (c === '[') {
-      at++; result = []; ws();
-      if (text[at] !== ']') while (true) {
-        var item = value();
-        if (trackNodes) defineDataProperty(children, '' + (result.length), lastNode);
-        append(result, item); ws(); if (text[at] !== ',') break; at++;
-      }
-      if (text[at++] !== ']') fail();
-    } else if (c === 't') { for (i = 0; i < 4; i++) if (text[at++] !== 'true'[i]) fail(); result = true; }
-    else if (c === 'f') { for (i = 0; i < 5; i++) if (text[at++] !== 'false'[i]) fail(); result = false; }
-    else if (c === 'n') { for (i = 0; i < 4; i++) if (text[at++] !== 'null'[i]) fail(); result = null; }
-    else {
-      var start = at;
-      if (text[at] === '-') at++;
-      if (text[at] === '0') at++;
-      else { if (!(text[at] >= '1' && text[at] <= '9')) fail(); while (text[at] >= '0' && text[at] <= '9') at++; }
-      if (text[at] === '.') { at++; if (!(text[at] >= '0' && text[at] <= '9')) fail(); while (text[at] >= '0' && text[at] <= '9') at++; }
-      if (text[at] === 'e' || text[at] === 'E') { at++; if (text[at] === '+' || text[at] === '-') at++; if (!(text[at] >= '0' && text[at] <= '9')) fail(); while (text[at] >= '0' && text[at] <= '9') at++; }
-      if (at - start > 16384) throw new RangeError('JSON number length limit');
-      // The token is a JSON number, a subset of the decimal literal grammar, so
-      // ToNumber gives the same exact value as Number(text) (StringToNumber).
-      var token = invoke(stringSlice, text, start, at);
-      result = +token;
-    }
-    depth--;
-    if (trackNodes) {
-      var primitive = c !== '{' && c !== '[';
-      lastNode = {value: result, source: primitive ? invoke(stringSlice, text, start, at) : undefined, children: children};
-    }
-    return result;
-  }
-  var result = value(), rootNode = lastNode; ws(); if (at !== text.length) fail();
-  if (typeof reviver !== 'function') return result;
+  // The runtime parses the text (fs_json_parse, docs/json.md). With a
+  // reviver it returns the root of a tree of {value, source, children}
+  // nodes, built only then: a container's children are an array or a
+  // null-prototype object of nodes, a primitive's source is its text.
+  // parseText performs ToString(source) itself, before parsing starts.
+  if (typeof reviver !== 'function') return parseText(source, false);
+  var rootNode = parseText(source, true), result = rootNode.value;
 
   // InternalizeJSONProperty walks children before invoking the reviver on
   // their containing value. Snapshot each object's own enumerable keys and
@@ -141,14 +67,11 @@ JSON.parse = (function () {
   return internalize(root, '', rootNode);
   }}).parse;
 })();
-// Large literals of JSON values evaluate through this parse (docs/large-scripts.md).
-__es.json_capture_parse(JSON.parse);
 JSON.stringify = (function () {
   var invoke = Function.prototype.call.bind(Function.prototype.call);
   var arrayJoin = Array.prototype.join;
   var stringSlice = String.prototype.slice, arrayIsArray = Array.isArray, objectKeys = Object.keys;
   var objectCreate = Object.create;
-  var stringCharCodeAt = String.prototype.charCodeAt;
   var floor = Math.floor;
   var isBoxedString = __es.json_is_boxed_string, isBoxedNumber = __es.json_is_boxed_number;
   var isRawJSONRecord = __es.json_is_raw_json;
@@ -166,9 +89,8 @@ JSON.stringify = (function () {
     if (length >= 9007199254740991) return 9007199254740991;
     return floor(length);
   }
+  var quote = __es.json_quote, stringifyPlain = __es.json_stringify;
   return ({ stringify(value, replacer, space) {
-  var stack = [];
-  var jsonQuote = __es.json_quote;
   var propertyList = null, gap = '';
   if (typeof replacer === 'function') {
     // The function is applied by encode, after toJSON, for every visited value.
@@ -210,19 +132,17 @@ JSON.stringify = (function () {
     if (isBoxedNumber(space)) { var count = toNumber(space); count = count !== count || count <= 0 ? 0 : count >= 10 ? 10 : floor(count); while (gap.length < count) gap += ' '; }
     else if (isBoxedString(space)) { gap = toString(space); if (gap.length > 10) gap = invoke(stringSlice, gap, 0, 10); }
   }
-  var indent = '';
-  function quote(text) {
-    var parts = ['"'], digits = '0123456789abcdef';
-    for (var i = 0; i < text.length; i++) {
-      var n = invoke(stringCharCodeAt, text, i), c = text[i];
-      if (c === '"' || c === '\\') append(parts, '\\' + c);
-      else if (n < 32 || (n >= 55296 && n <= 57343)) {
-        if (n >= 55296 && n <= 56319 && invoke(stringCharCodeAt, text, i + 1) >= 56320 && invoke(stringCharCodeAt, text, i + 1) <= 57343) { append(parts, c + text[++i]); }
-        else append(parts, '\\u' + digits[(n >> 12) & 15] + digits[(n >> 8) & 15] + digits[(n >> 4) & 15] + digits[n & 15]);
-      } else append(parts, c);
-    } append(parts, '"'); return invoke(arrayJoin, parts, '');
+  // Plain data (no replacer function or property list) is written by the
+  // runtime (fs_json_stringify, docs/json.md); null means a value on the
+  // way needs the general algorithm below, which then starts over.
+  if (propertyList === null && typeof replacer !== 'function') {
+    var plain = stringifyPlain(value, gap);
+    if (plain !== null) return plain;
   }
-  if (jsonQuote) quote = jsonQuote;
+  return serialize(value, typeof replacer === 'function' ? replacer : undefined, propertyList, gap);
+  }}).stringify;
+  function serialize(value, replacer, propertyList, gap) {
+  var stack = [], indent = '';
   // The pieces of each array and object are joined, and each wrapper is a
   // template literal: one exact allocation per piece (docs/strings.md).
   function encode(holder, key) {
@@ -265,7 +185,7 @@ JSON.stringify = (function () {
   }
   var wrapper = { '': value };
   return encode(wrapper, '');
-  }}).stringify;
+  }
 })();
 
 // rawJSON and isRawJSON. The rawJSON objects are branded in Wasm; the parser

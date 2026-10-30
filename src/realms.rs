@@ -45,9 +45,10 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_atomics_promises",
 ];
 
-/// Agent-wide prefixes: the well-known symbols, and per-site caches that
-/// script lowering adds (a unit's view of the runtime lacks the preludes').
-const AGENT_PREFIXES: &[&str] = &["$symbol_", "$fs_template_site_", "$fs_regexp_site_"];
+/// Agent-wide prefixes: the well-known symbols, per-site caches that
+/// script lowering adds (a unit's view of the runtime lacks the preludes'),
+/// and JSON's transient parse/stringify state and name caches (docs/json.md).
+const AGENT_PREFIXES: &[&str] = &["$symbol_", "$fs_template_site_", "$fs_regexp_site_", "$fs_json_"];
 
 /// Numeric globals that describe one realm's global environment. Every other
 /// numeric global is agent-wide.
