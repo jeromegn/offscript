@@ -246,8 +246,12 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>)
         );
         for (name, ty) in &mut function.locals {
             if contains_code_reference(ty) {
+                // fs_call_explicit's dispatch, and call_function's for
+                // protocol-free callees (src/call_protocol.rs).
                 ensure!(
-                    *ty == code_type && function.name == "fs_call_explicit" && name == "$js_func",
+                    *ty == code_type
+                        && matches!(function.name.as_str(), "fs_call_explicit" | "call_function")
+                        && name == "$js_func",
                     "unexpected JS code-reference local"
                 );
                 *ty = T::I32;
@@ -255,8 +259,9 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>)
             }
         }
     }
+    // A unit's view of the runtime keeps fs_call_explicit's body only.
     ensure!(
-        parameter_count == 2 && local_count == 1,
+        parameter_count == 2 && (1..=2).contains(&local_count),
         "JS code-reference storage changed"
     );
 

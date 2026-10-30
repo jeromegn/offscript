@@ -33,6 +33,12 @@ is never lost or leaked by exceptions, generators (each resume is a call),
 async continuations (jobs run from the queue at the shallowest depth) or
 re-entry from the host, and a stray imbalance would heal at the next return.
 
+Calls of functions marked protocol-free (docs/call-protocol.md) skip
+`fs_call_explicit`; their bodies take the level themselves
+(`fs_call_enter`/`fs_call_leave`), and every landing pad, rather than every
+frame, restores its own level after an exception
+(`call_protocol::landing_pads`). The depths below are unchanged.
+
 The failing call throws before it changes any state. Building the error is
 itself a counted call (the `RangeError` constructor), so `fs_call_depth_exceeded`
 lends it a few levels past the limit and puts the budget back before throwing.

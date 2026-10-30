@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -93,6 +93,9 @@ pub struct Manifest {
     pub name_bytes: String,
     pub data_end: u32,
     pub memory_pages: u32,
+    /// Runtime functions that can observe the call protocol's state, whose
+    /// bodies units do not see (src/call_protocol.rs).
+    pub call_observers: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -661,7 +664,9 @@ fn describe(
         .map(|definition| (type_names(definition), type_text(definition)))
         .collect();
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    let call_observers = crate::call_protocol::runtime_observers(module);
     Ok(Manifest {
+        call_observers,
         version: VERSION,
         variant: variant.name().into(),
         options: option_bits(options),
@@ -922,6 +927,7 @@ fn lower_tables(
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             crate::call_arguments::lower(module, Some(base))?;
         }
+        crate::call_protocol::mark(module, Some(base), &manifest.call_observers)?;
     }
     Ok(())
 }
@@ -998,6 +1004,9 @@ fn finish_unit(
     drop(tables);
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    // Units of a runtime that marks calls (it then has the counting helpers).
+    let counts = manifest.functions.get("$fs_call_enter").is_some();
+    crate::timings::time("landing pads", || crate::call_protocol::landing_pads(&mut module, counts));
     if crate::timings::enabled() {
         eprintln!("[timings] function splitting: {split:?}; late cleanup: {cleanup:?}");
     }
