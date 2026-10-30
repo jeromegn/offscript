@@ -68,6 +68,12 @@ def test262(selection, output):
     return results(output)
 
 
+# Timed scores swing tens of percent on this shared, busy host while the
+# instruction counts barely move, so scores are reported, not gated.
+SCORES = ['--score-budget', os.environ.get('FERROSCRIPT_MERGE_SCORE_BUDGET', '10'),
+          '--repetitions', os.environ.get('FERROSCRIPT_MERGE_SCORE_REPETITIONS', '1')]
+
+
 class Rejected(Exception):
     pass
 
@@ -110,7 +116,7 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
         for attempt in range(2):  # Rerun once: shared-host noise is a few percent.
             perf = work / f'perf-{attempt}.json'
             if run(sys.executable, SCRIPTS / 'perf-gate.py', '--ferro', ferro, '--reference', reference,
-                   '--output', perf, *budgets, check=False).returncode == 0:
+                   '--output', perf, *SCORES, *budgets, check=False).returncode == 0:
                 break
             failed = {row['metric'] for row in json.loads(perf.read_text())['comparison'] if row['failed']}
             if failed <= set(accepted):
