@@ -29945,40 +29945,66 @@ pub fn generate_module() -> WatModule {
         }
 
         fn mod_op(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return new_number(fs_number_rem((arg1 as Number).value, (arg2 as Number).value));
+            }
             arg1 = ToNumeric(arg1);
             arg2 = ToNumeric(arg2);
             if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
-                let dividend: f64 = (arg1 as Number).value;
-                let divisor: f64 = (arg2 as Number).value;
-                if dividend != dividend || divisor != divisor || divisor == 0.0 || dividend == f64::INFINITY || dividend == f64::NEG_INFINITY {
-                    return new_number(f64::NAN);
-                }
-                if dividend == 0.0 || divisor == f64::INFINITY || divisor == f64::NEG_INFINITY {
-                    return new_number(dividend);
-                }
-                let mut remaining: f64 = dividend;
-                let mut step: f64 = divisor;
-                if remaining < 0.0 { remaining = -remaining; }
-                if step < 0.0 { step = -step; }
-                let minimum_step: f64 = step;
-                // Binary long division avoids an overflowing quotient and the
-                // rounding/cancellation of x - trunc(x/y)*y. Every subtraction
-                // is exact, including for subnormal operands.
-                while step <= remaining / 2.0 {
-                    step = step * 2.0;
-                }
-                while step >= minimum_step {
-                    if remaining >= step { remaining = remaining - step; }
-                    if step == minimum_step { break; }
-                    step = step / 2.0;
-                }
-                if dividend < 0.0 { remaining = -remaining; }
-                return new_number(remaining);
-            }
-            if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
+                return new_number(fs_number_rem((arg1 as Number).value, (arg2 as Number).value));
+            } else if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
                 return fs_bigint_rem(arg1 as BigInt, arg2 as BigInt);
             }
-            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for remainder, use explicit conversion")));
+
+            let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mixed different types for remainder, use explicit conversion"));
+            throw!(JSException, error);
+        }
+
+        // Number::remainder: the result has the dividend's sign and is exact.
+        fn fs_number_rem(dividend: f64, divisor: f64) -> f64 {
+            if dividend != dividend || divisor != divisor || divisor == 0.0 || dividend == f64::INFINITY || dividend == f64::NEG_INFINITY {
+                return f64::NAN;
+            }
+            if dividend == 0.0 || divisor == f64::INFINITY || divisor == f64::NEG_INFINITY {
+                return dividend;
+            }
+            // Integral int32 operands: the remainder of the integers, which
+            // i32.rem_s computes (INT_MIN % -1 is 0), with -0 for a zero
+            // remainder of a negative dividend.
+            let high: f64 = 2147483647.0;
+            let low: f64 = -high - 1.0;
+            let in_range: i32 = 0;
+            if dividend >= low && dividend <= high {
+                if divisor >= low && divisor <= high { in_range = 1; }
+            }
+            if in_range != 0 {
+                let a: i32 = dividend as i32;
+                let b: i32 = divisor as i32;
+                if (a as f64) == dividend && (b as f64) == divisor {
+                    let r: i32 = a % b;
+                    let result: f64 = r as f64;
+                    if r == 0 && dividend < 0.0 { result = -result; }
+                    return result;
+                }
+            }
+            let mut remaining: f64 = dividend;
+            let mut step: f64 = divisor;
+            if remaining < 0.0 { remaining = -remaining; }
+            if step < 0.0 { step = -step; }
+            let minimum_step: f64 = step;
+            // Binary long division avoids an overflowing quotient and the
+            // rounding/cancellation of x - trunc(x/y)*y. Every subtraction
+            // is exact, including for subnormal operands.
+            while step <= remaining / 2.0 {
+                step = step * 2.0;
+            }
+            while step >= minimum_step {
+                if remaining >= step { remaining = remaining - step; }
+                if step == minimum_step { break; }
+                step = step / 2.0;
+            }
+            if dividend < 0.0 { remaining = -remaining; }
+            return remaining;
         }
 
         fn fs_exp_mixed_type_error() -> anyref {

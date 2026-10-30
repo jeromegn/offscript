@@ -699,6 +699,7 @@ const READ_BODIES: &[&str] = &[
     "sub",
     "mul",
     "div",
+    "mod_op",
     "fs_bitwise",
     "fs_bit_and",
     "fs_bit_or",
