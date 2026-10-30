@@ -1,3 +1,4 @@
+'use strict';
 // Runtime additions for the diagnostic classic-JavaScript compiler.
 // The input script itself is appended without changes.
 function print(value) { console.log(value); }
