@@ -4,9 +4,11 @@
 Each benchmark here declares `var N = <count>;`. The script compiles it twice,
 with N and with N = 0, and reports user-space instructions of the first minus
 the second (`perf stat -e instructions:u`), so compilation, Wasmtime start-up
-and setup cancel out. A third run of the N program with FERROSCRIPT_TIMINGS=1
-reads the collector's counters (collections, bytes that survived them, time in
-the collector, heap capacity) and the GC heap's resident size at exit.
+and setup cancel out. Every CLI gets a private native-code cache, warmed by
+one uncounted run of each program, so counted runs never compile. A third
+run of the N program with FERROSCRIPT_TIMINGS=1 reads the collector's
+counters (collections, bytes that survived them, time in the collector, heap
+capacity) and the GC heap's resident size at exit.
 `--zoo` adds the performance gate's fixed-iteration Zoo drivers (iterations
 against zero iterations, as scripts/perf-gate.py counts them).
 
@@ -60,19 +62,22 @@ def run(command, cpu, env=None):
     return stdout, stderr, usage.ru_maxrss
 
 
-def instructions(ferro, wasm, heap, cpu):
+def instructions(ferro, wasm, heap, cpu, env):
     with tempfile.NamedTemporaryFile('r', suffix='.csv') as stat:
         run(['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', stat.name, '--',
-             str(ferro), 'run', str(wasm), '--gc-heap-mib', str(heap)], cpu)
+             str(ferro), 'run', str(wasm), '--gc-heap-mib', str(heap)], cpu, env)
         for line in pathlib.Path(stat.name).read_text().splitlines():
             fields = line.split(',')
             if len(fields) > 2 and fields[2].startswith('instructions'):
-                return int(fields[0])
+                count = int(fields[0])
+                if count <= 0:
+                    sys.exit(f'{wasm}: nonpositive instruction count')
+                return count
     sys.exit(f'{wasm}: no instruction count')
 
 
-def collector(ferro, wasm, heap, cpu):
-    env = dict(os.environ, FERROSCRIPT_TIMINGS='1')
+def collector(ferro, wasm, heap, cpu, env):
+    env = dict(env, FERROSCRIPT_TIMINGS='1')
     _, stderr, _ = run([str(ferro), 'run', str(wasm), '--gc-heap-mib', str(heap)], cpu, env)
     line = next((l for l in stderr.splitlines() if l.startswith('[timings] gc ')), '')
     counters = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
@@ -111,10 +116,19 @@ def main():
                     wasm[label] = tmp / f'{name}-{label}-{index}.wasm'
                     subprocess.run([ferro, 'compile', str(js), '-o', str(wasm[label])], check=True,
                                    capture_output=True)
-                count = (instructions(ferro, wasm['n'], args.gc_heap_mib, args.cpu)
-                         - instructions(ferro, wasm['zero'], args.gc_heap_mib, args.cpu))
-                gc = collector(ferro, wasm['n'], args.gc_heap_mib, args.cpu)
-                setup = collector(ferro, wasm['zero'], args.gc_heap_mib, args.cpu)
+                # `run` caches each .wasm program's native code: give every
+                # CLI a private cache and count warm runs only, so both
+                # counts exclude compilation alike.
+                env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(tmp / f'cache-{index}'))
+                for label in wasm:
+                    run([str(ferro), 'run', str(wasm[label]), '--gc-heap-mib', str(args.gc_heap_mib)],
+                        args.cpu, env)
+                count = (instructions(ferro, wasm['n'], args.gc_heap_mib, args.cpu, env)
+                         - instructions(ferro, wasm['zero'], args.gc_heap_mib, args.cpu, env))
+                if count <= 0:
+                    sys.exit(f'{name}: nonpositive instruction difference {count}')
+                gc = collector(ferro, wasm['n'], args.gc_heap_mib, args.cpu, env)
+                setup = collector(ferro, wasm['zero'], args.gc_heap_mib, args.cpu, env)
                 print(f'{name:15} {pathlib.Path(ferro).name[-14:]:>14} {count / 1e6:>9.1f} '
                       f'{gc.get("collections", 0):>5} {setup.get("collections", 0):>9} '
                       f'{gc.get("surviving_bytes", 0) / 1e6:>10.1f} '
