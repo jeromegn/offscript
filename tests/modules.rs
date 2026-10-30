@@ -552,3 +552,130 @@ console.log(add.length, sum.length, maker.length, maker(1).length);
          2 1 1 1\n"
     );
 }
+
+#[test]
+fn typed_array_hints_keep_every_element_access_exact() {
+    // Element reads become Numbers with `undefined` as NaN only where the
+    // value is converted with ToNumber anyway. Out-of-bounds, non-integer
+    // and -0 indices, NaN elements, a subclass overriding `length`, a
+    // resized and a detached buffer mid-loop, other element kinds, a
+    // prototype getter on an index, and values that are not typed arrays
+    // (an Array, an object with valueOf, a BigInt64Array, a DataView, a
+    // Proxy) all behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function total(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + x[i]!; }
+    return s;
+}
+function scaled(dst: Float64Array, src: Float64Array, k: number): void {
+    for (let i = 0; i < dst.length; i++) { dst[i]! = src[i]! * k; }
+}
+function probe(x: Float64Array, i: number): string {
+    const v = x[i];
+    const w = x[i]!;
+    return [v === undefined, typeof x[i], w * 2, "s" + x[i], x[i]! > -1, x[i]! | 0, -x[i]!, x[i] ? "t" : "f"].join(" ");
+}
+function shrink(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        if (i === 2) { (x.buffer as any).resize(16); }
+        s = s + x[i]!;
+        x[i]! = s;
+    }
+    return s;
+}
+function detach(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        if (i === 1) { (x.buffer as any).transfer(); }
+        s = s + (x[i]! + 1);
+        x[i]! = 7;
+    }
+    return s;
+}
+function mix(x: Float32Array, y: Uint32Array, z: Int16Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { z[i]! = y[i]! + x[i]!; s = s + z[i]! + y[i]!; }
+    return s;
+}
+const out: string[] = [];
+const a = new Float64Array([1.5, 2.5, NaN, -0, 4]);
+out.push(String(total(a, 5)), String(total(a, 6)), String(total(a, 2)));
+for (const i of [0, 2, 3, 4, 5, -1, 1.5, -0, NaN, Infinity, 2 ** 32]) out.push(probe(a, i));
+class Sub extends Float64Array { get length(): number { return 2; } }
+const sub = new Sub([1, 2, 3]);
+out.push(String(total(sub, 3)));
+const b = new Float64Array(5);
+scaled(b, a, 2); out.push(Array.from(b).join(","));
+scaled(sub, a, 3); out.push(Array.from(sub).join(","));
+out.push(String(total([1, 2, "3"] as any, 3)), String(total({ length: 2, 0: 1, 1: { valueOf() { out.push("valueOf"); return 5; } } } as any, 2)));
+try { total(new BigInt64Array([1n, 2n]) as any, 2); } catch (e) { out.push((e as Error).constructor.name); }
+out.push(String(total(new DataView(new ArrayBuffer(16)) as any, 2)));
+const logged = new Proxy(new Float64Array([9, 8]), { get(t, k, r) { out.push("get " + String(k)); return Reflect.get(t, k); } });
+out.push(String(total(logged as any, 2)));
+Object.defineProperty(Float64Array.prototype, "7", { get() { out.push("proto getter"); return 100; }, configurable: true });
+out.push(String(total(a, 8)));
+delete (Float64Array.prototype as any)[7];
+const grow = new Float64Array(new (ArrayBuffer as any)(32, { maxByteLength: 64 }));
+grow.set([1, 2, 3, 4]);
+out.push(String(shrink(grow, 4)), Array.from(grow).join(","));
+out.push(String(detach(new Float64Array([1, 2, 3]), 3)));
+const f = new Float32Array([0.1, 1e40, -2]);
+const u = new Uint32Array([4294967295, 1, 2]);
+const z = new Int16Array(3);
+out.push(String(mix(f, u, z, 4)), Array.from(z).join(","));
+out.push(String(total(new Uint8ClampedArray([255, 1]) as any, 2)), String(total(new Int8Array([-1, -128]) as any, 3)));
+console.log(out.join("\n"));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 5);
+    assert!(reported(&hinted.wat, "element_accesses") >= 10);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(
+        output,
+        "NaN\n\
+         NaN\n\
+         4\n\
+         false number 3 s1.5 true 1 -1.5 t\n\
+         false number NaN sNaN false 0 NaN f\n\
+         false number 0 s0 true 0 0 f\n\
+         false number 8 s4 true 4 -4 t\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         false number 3 s1.5 true 1 -1.5 t\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         6\n\
+         3,5,NaN,0,8\n\
+         4.5,7.5,3\n\
+         valueOf\n\
+         33\n\
+         6\n\
+         TypeError\n\
+         NaN\n\
+         get 0\n\
+         get 1\n\
+         17\n\
+         NaN\n\
+         NaN\n\
+         1,3\n\
+         NaN\n\
+         NaN\n\
+         -1,0,0\n\
+         256\n\
+         NaN\n"
+    );
+}

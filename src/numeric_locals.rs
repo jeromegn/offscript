@@ -42,6 +42,8 @@ pub(crate) struct Stats {
     pub typed_functions: usize,
     /// Call sites passing proven Numbers through the typed-call ABI.
     pub typed_calls: usize,
+    /// Element reads and writes of hinted typed arrays done unboxed.
+    pub element_accesses: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +59,18 @@ struct Value {
     tagged: bool,
     /// An element read, whose producer can return a split pair instead.
     element: bool,
+    /// With `number`: a Number or `undefined` (an element of a hinted typed
+    /// array, possibly out of bounds), held as a Number with `undefined` as
+    /// NaN. Only consumers that convert it with ToNumber/ToNumeric and run
+    /// no user code for `undefined` may take it so
+    /// (`accepts_undefined`); every other consumer takes the value itself.
+    undefined: bool,
+    /// An element read of a hinted typed array (`undefined` is set): the
+    /// producer of its receiver, the array's local.
+    read: Option<usize>,
+    /// An i32 known to be 1: a type test of a proven Number, or a local
+    /// just set to one.
+    known_true: bool,
 }
 
 struct Pass<'a> {
@@ -91,7 +105,20 @@ struct Pass<'a> {
     /// The name id each local last received (flow-insensitive: this only
     /// selects which call sites try a typed call).
     callee_locals: BTreeMap<String, i32>,
+    /// Hinted typed-array locals of a typed entry and their element records.
+    views: Option<&'a BTreeMap<String, String>>,
+    /// Numeric locals that may hold `undefined` as NaN (see
+    /// `Value::undefined`); every read of them must accept it.
+    undefined: &'a BTreeSet<String>,
+    /// Numeric locals written with a value that may be `undefined`.
+    written_undefined: BTreeSet<String>,
 }
+
+/// `(ref $Uint8ArrayRecord, f64) -> f64`: a typed array's element at an
+/// index, NaN when there is none (`undefined`).
+pub(crate) const ELEMENT_GET: &str = "$fs_typedarray_get_f64";
+/// `(ref $Uint8ArrayRecord, f64, f64)`: store a Number element.
+pub(crate) const ELEMENT_SET: &str = "$fs_typedarray_set_f64";
 
 /// The name id in a JS binding local's name, as the binding passes number it.
 fn binding_name(local: &str) -> Option<i32> {
@@ -177,6 +204,58 @@ fn helper_name(name: &str, mask: u8) -> String {
 }
 
 impl Pass<'_> {
+    /// The element record of the hinted typed array a value is: a read of
+    /// a parameter or of a temporary holding it, once assigned.
+    fn view(
+        &self,
+        value: &Value,
+        groups: &[InstructionsList],
+        assigned: &BTreeSet<String>,
+    ) -> Option<String> {
+        match groups[value.producer].as_slice() {
+            [W::LocalGet(local)] if assigned.contains(local) => self.views?.get(local).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Whether `w` may take its `index`th operand as a Number when it is
+    /// `undefined`: it converts that operand with ToNumber/ToNumeric (NaN
+    /// for `undefined`, running no user code) or stores it in a local that
+    /// does the same everywhere it is read. `+` qualifies only when no
+    /// operand can be a string, and equality never does.
+    fn accepts_undefined(
+        &self,
+        w: &W,
+        index: usize,
+        args: &[Value],
+        groups: &[InstructionsList],
+        assigned: &BTreeSet<String>,
+    ) -> bool {
+        match w {
+            W::LocalSet(name) | W::LocalTee(name) => self.numbers.contains(name),
+            W::Drop => true,
+            W::Call(name) => match name.as_str() {
+                "$sub"
+                | "$mul"
+                | "$div"
+                | "$less_than"
+                | "$less_than_or_equal"
+                | "$greater_than"
+                | "$greater_than_or_equal"
+                | "$ToNumeric"
+                | "$ToNumber"
+                | "$ToInt32"
+                | "$fs_bit_not" => true,
+                "$add" => args.iter().all(|value| value.number),
+                "$set_property_or_array_value" => {
+                    index == 2 && args[1].number && self.view(&args[0], groups, assigned).is_some()
+                }
+                _ => bitwise(name).is_some(),
+            },
+            _ => false,
+        }
+    }
+
     // Deliberately whitelist the instructions understood by the analysis.
     // Unsupported control flow (including exception/suspension machinery)
     // leaves the entire function on its existing path.
@@ -267,6 +346,20 @@ impl Pass<'_> {
 
     fn unbox(&mut self, value: Value, groups: &mut [InstructionsList]) {
         assert!(value.number);
+        if let Some(receiver) = value.read {
+            // Read the element as a Number, NaN for `undefined`.
+            let [W::LocalGet(local)] = groups[receiver].as_slice() else {
+                unreachable!("element read receiver");
+            };
+            let view = self.views.unwrap()[local].clone();
+            groups[receiver] = vec![W::local_get(view)];
+            assert_eq!(groups[value.producer], [W::call("$fs_get_numeric_index")]);
+            groups[value.producer] = vec![W::call(ELEMENT_GET)];
+            self.stats.element_accesses += 1;
+            self.stats.direct += 1;
+            self.stats.removed_boxes += 1;
+            return;
+        }
         let producer = &mut groups[value.producer];
         if producer.last() == Some(&W::call("$new_number")) {
             producer.pop();
@@ -335,7 +428,57 @@ impl Pass<'_> {
         // Keep each producer's output together. A later numeric consumer can
         // remove its box without moving operands, calls, tees or side effects.
         let mut groups = Vec::<InstructionsList>::new();
-        for w in input {
+        // i32 locals known to be 1 here (`Value::known_true`), in this list
+        // only: forgotten after any nested block or branch.
+        let mut flags = BTreeSet::<String>::new();
+        // The input in order, then (first) the arms taken in place, last
+        // instruction first.
+        let mut next = 0;
+        let mut inlined: Vec<W> = Vec::new();
+        loop {
+            let owned;
+            let w = match inlined.pop() {
+                Some(w) => {
+                    owned = w;
+                    &owned
+                }
+                None if next < input.len() => {
+                    next += 1;
+                    &input[next - 1]
+                }
+                None => break,
+            };
+            // JAWSM's compound assignment to `a[k]` tests once whether the key
+            // is a Number and branches on that flag for its read and write.
+            // For a proven Number key the generic arm cannot run: take the
+            // other arm's code in place (it has no branches whose targets
+            // would move), so what it assigns stays known after it. Only in
+            // typed entries with typed-array parameters, whose element
+            // writes need it.
+            if let W::If { then, .. } = w
+                && self.views.is_some_and(|views| !views.is_empty())
+                && stack.len() == 1
+                && let Some(condition) = stack.last()
+                && condition.known_true
+                && matches!(groups[condition.producer].as_slice(), [W::LocalGet(_)])
+                && !branches(&then.borrow())
+            {
+                let condition = stack.pop().unwrap();
+                groups[condition.producer].clear();
+                inlined.extend(then.borrow().iter().rev().cloned());
+                continue;
+            }
+            if matches!(
+                w,
+                W::Block { .. }
+                    | W::Loop { .. }
+                    | W::If { .. }
+                    | W::Br(_)
+                    | W::Return
+                    | W::Throw(_)
+            ) {
+                flags.clear();
+            }
             let block = match w {
                 W::Block {
                     label,
@@ -389,7 +532,34 @@ impl Pass<'_> {
                 stack.len() >= takes && produces <= 1,
                 "unsupported operand stack"
             );
-            let args = stack.split_off(stack.len() - takes);
+            let mut args = stack.split_off(stack.len() - takes);
+            // A consumer that cannot take `undefined` as NaN takes the value
+            // itself: an element read stays generic, and a local that may
+            // hold `undefined` cannot be numeric.
+            // Decide for all operands before changing any (`+` looks at
+            // both). Nothing is allocated unless an operand may be undefined.
+            let refused: Vec<usize> = if args.iter().any(|value| value.undefined) {
+                (0..args.len())
+                    .filter(|&index| {
+                        args[index].undefined
+                            && !self.accepts_undefined(w, index, &args, &groups, &assigned)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            for index in refused {
+                if let Some(W::LocalGet(name) | W::LocalTee(name)) =
+                    groups[args[index].producer].first()
+                    && self.numbers.contains(name)
+                {
+                    debug_assert!(!self.rewrite, "{name} may hold undefined");
+                    self.bad.insert(name.clone());
+                }
+                args[index].number = false;
+                args[index].undefined = false;
+                args[index].read = None;
+            }
             if !self.rewrite {
                 let assignment = |value: &Value| match groups[value.producer].first() {
                     Some(W::LocalGet(name)) if name.starts_with("$assigned-") => Some(name.clone()),
@@ -402,7 +572,9 @@ impl Pass<'_> {
                             "$set_property_or_array_value"
                                 | "$set_property"
                                 | "$set_property_value"
-                        ) =>
+                        ) && !(name == "$set_property_or_array_value"
+                            && args[1].number
+                            && self.view(&args[0], &groups, &assigned).is_some()) =>
                     {
                         if let Some(name) = args.last().and_then(assignment) {
                             self.sharing.property_values.insert(name);
@@ -420,11 +592,23 @@ impl Pass<'_> {
             let mut number = false;
             let mut addition = None;
             let mut tagged = false;
+            let mut undefined = false;
+            let mut read = None;
+            let mut known_true = false;
             let mut alias_producer = None;
             let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value");
             match w {
+                W::RefTest(T::Ref(name, _)) if name == "$Number" && args[0].number => {
+                    known_true = true;
+                    if self.rewrite {
+                        self.unbox(args[0], &mut groups);
+                        code = vec![W::Drop, W::I32Const(1)];
+                    }
+                }
                 W::LocalGet(name) => {
+                    known_true = flags.contains(name);
                     number = self.numbers.contains(name);
+                    undefined = number && self.undefined.contains(name);
                     if number && !assigned.contains(name) {
                         self.bad.insert(name.clone());
                     }
@@ -432,18 +616,22 @@ impl Pass<'_> {
                         code.push(W::call("$new_number"));
                     }
                 }
-                // A proven JS Number is a $Number: the type test is known, so the
-                // value is never boxed for it (the box is removed, not read).
-                W::RefTest(T::Ref(name, _)) if self.rewrite && name == "$Number" && args[0].number => {
-                    self.unbox(args[0], &mut groups);
-                    code = vec![W::Drop, W::I32Const(1)];
-                }
                 W::LocalSet(name) | W::LocalTee(name) => {
+                    if args[0].known_true {
+                        flags.insert(name.clone());
+                    } else {
+                        flags.remove(name);
+                    }
+                    known_true = args[0].known_true;
                     if !args[0].number {
                         self.bad.insert(name.clone());
                     }
                     assigned.insert(name.clone());
                     number = args[0].number;
+                    undefined = args[0].undefined;
+                    if undefined {
+                        self.written_undefined.insert(name.clone());
+                    }
                     if self.rewrite && self.unboxed.contains(name) {
                         self.unbox(args[0], &mut groups);
                         if matches!(w, W::LocalTee(_)) {
@@ -461,7 +649,11 @@ impl Pass<'_> {
                         || (matches!(name.as_str(), "$increment_number" | "$decrement_number")
                             && args[0].number)
                         || bitwise_number(name, &args);
-                    if self.rewrite && name == "$ToNumeric" && args[0].number {
+                    if self.rewrite && name == "$ToNumeric" && args[0].undefined {
+                        // NaN for `undefined`: a Number now.
+                        self.unbox(args[0], &mut groups);
+                        code = vec![W::call("$new_number")];
+                    } else if self.rewrite && name == "$ToNumeric" && args[0].number {
                         // ToNumeric is identity on a proven Number. Keep its
                         // original producer so downstream unboxing can still
                         // eliminate the input box as it did before updates.
@@ -625,6 +817,36 @@ impl Pass<'_> {
                         code = vec![W::call(typed_call_name(false, mask))];
                         tagged = true;
                         self.stats.typed_calls += 1;
+                    } else if name == "$get_property_or_array_value"
+                        && args[1].number
+                        && self.view(&args[0], &groups, &assigned).is_some()
+                    {
+                        // A hinted typed array's element: a Number or
+                        // `undefined`, read without running user code. Its
+                        // consumer decides whether it is read unboxed.
+                        number = true;
+                        undefined = true;
+                        read = Some(args[0].producer);
+                        if self.rewrite {
+                            self.unbox(args[1], &mut groups);
+                            code = vec![W::call("$fs_get_numeric_index")];
+                            self.stats.indices += 1;
+                        }
+                    } else if self.rewrite
+                        && name == "$set_property_or_array_value"
+                        && args[1].number
+                        && args[2].number
+                        && let Some(view) = self.view(&args[0], &groups, &assigned)
+                    {
+                        // TypedArraySetElement of a Number: no conversion
+                        // runs user code.
+                        groups[args[0].producer] = vec![W::local_get(view)];
+                        self.unbox(args[1], &mut groups);
+                        self.unbox(args[2], &mut groups);
+                        code = vec![W::call(ELEMENT_SET)];
+                        self.stats.element_accesses += 1;
+                        self.stats.direct += 1;
+                        self.stats.removed_boxes += 1;
                     } else if self.rewrite
                         && matches!(
                             name.as_str(),
@@ -692,6 +914,9 @@ impl Pass<'_> {
                     callee,
                     tagged,
                     element,
+                    undefined: number && undefined,
+                    read,
+                    known_true,
                 });
             }
             // Do not derive initialization facts from unreachable instructions.
@@ -994,6 +1219,8 @@ impl Context<'_> {
         boxed: Option<&'b BTreeSet<String>>,
         typed_calls: bool,
         tagged_return: bool,
+        views: Option<&'b BTreeMap<String, String>>,
+        undefined: &'b BTreeSet<String>,
     ) -> Pass<'b> {
         Pass {
             calls: self.calls,
@@ -1016,6 +1243,9 @@ impl Context<'_> {
             tagged_return,
             typed_names: self.typed_names,
             callee_locals: BTreeMap::new(),
+            views,
+            undefined,
+            written_undefined: BTreeSet::new(),
         }
     }
 
@@ -1030,38 +1260,73 @@ impl Context<'_> {
         boxed: Option<&BTreeSet<String>>,
         typed_calls: bool,
         tagged_return: bool,
+        views: Option<&BTreeMap<String, String>>,
     ) -> std::result::Result<Outcome, String> {
         let mut numbers: BTreeSet<_> = locals
             .iter()
             .filter(|(name, ty)| **ty == T::Anyref || boxed.is_some_and(|b| b.contains(*name)))
             .map(|(n, _)| n.clone())
             .collect();
-        let sharing = loop {
-            let (bad, sharing) = {
-                let mut analysis = self.pass(&numbers, &numbers, false, returns, boxed, typed_calls, tagged_return);
+        // Locals that may hold `undefined` as NaN grow as the numeric
+        // locals shrink; both are finite, so this terminates.
+        let mut undefined = BTreeSet::new();
+        let shared = loop {
+            let (bad, sharing, written) = {
+                let mut analysis = self.pass(
+                    &numbers,
+                    &numbers,
+                    false,
+                    returns,
+                    boxed,
+                    typed_calls,
+                    tagged_return,
+                    views,
+                    &undefined,
+                );
                 analysis
                     .list(input, BTreeSet::new())
                     .map_err(|error| error.to_string())?;
-                (analysis.bad, analysis.sharing)
+                (analysis.bad, analysis.sharing, analysis.written_undefined)
             };
-            let previous = numbers.len();
+            let previous = (numbers.len(), undefined.len());
             numbers.retain(|n| !bad.contains(n));
-            if numbers.len() == previous {
-                break sharing;
+            undefined.extend(written.into_iter().filter(|n| numbers.contains(n)));
+            undefined.retain(|n| numbers.contains(n));
+            if (numbers.len(), undefined.len()) != previous {
+                continue;
             }
+            // JAWSM's assignment-result temporaries feeding property stores
+            // need a box anyway. Preserve it along their copy chain so the
+            // expression result can share it. Purely numeric compound
+            // assignments still use f64 storage. Numeric facts are
+            // independent of this storage choice; but a local that may hold
+            // `undefined` as NaN has no box to keep, so it is not numeric.
+            let shared = sharing.connected();
+            if undefined.iter().any(|n| shared.contains(n)) {
+                numbers.retain(|n| !(undefined.contains(n) && shared.contains(n)));
+                undefined.retain(|n| numbers.contains(n));
+                continue;
+            }
+            break shared;
         };
-        // JAWSM's assignment-result temporaries feeding property stores need
-        // a box anyway. Preserve it along their copy chain so the expression
-        // result can share it. Purely numeric compound assignments still use
-        // f64 storage. Numeric facts are independent of this storage choice.
-        let shared = sharing.connected();
         let unboxed: BTreeSet<_> = numbers
             .iter()
             .filter(|name| !shared.contains(*name) && !boxed.is_some_and(|b| b.contains(*name)))
             .cloned()
             .collect();
+        debug_assert!(undefined.iter().all(|n| unboxed.contains(n)));
         let (output, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls) = {
-            let mut rewrite = self.pass(&numbers, &unboxed, true, returns, boxed, typed_calls, tagged_return);
+            let mut rewrite = self.pass(
+                &numbers,
+                &unboxed,
+                true,
+                returns,
+                boxed,
+                typed_calls,
+                tagged_return,
+                views,
+                &undefined,
+            );
             let output = rewrite
                 .list(input, BTreeSet::new())
                 .map_err(|error| error.to_string())?;
@@ -1143,11 +1408,13 @@ pub(crate) fn optimize(
     } else {
         BTreeSet::new()
     };
-    let calls = module
+    let mut calls: BTreeMap<String, (usize, usize)> = module
         .all_functions()
         .iter()
         .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
         .collect();
+    // Installed below when a typed entry uses it.
+    calls.insert(crate::type_hints::NUMBER_ELEMENTS_TEST.into(), (1, 1));
     let mut structs = BTreeMap::new();
     for definition in &module.types {
         let types = match definition {
@@ -1191,12 +1458,12 @@ pub(crate) fn optimize(
             }
             let input = function.body.borrow().clone();
             let Ok(plain) =
-                context.analyze(&function.locals, function.results.len(), &input, None, false, false)
+                context.analyze(&function.locals, function.results.len(), &input, None, false, false, None)
             else {
                 continue;
             };
             if context
-                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true)
+                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true, None)
                 .is_ok_and(|specialized| {
                     specialized.score().saturating_sub(typed.setup_score)
                         >= plain.score() + size_margin(typed.copied)
@@ -1237,6 +1504,8 @@ pub(crate) fn optimize(
     };
     let mut typed_functions = Vec::new();
     let mut typed_entries: Vec<(String, String, u8)> = Vec::new();
+    // Whether an accepted typed entry tests for typed arrays.
+    let mut number_elements = false;
     let mut needed_calls = BTreeSet::new();
     for name in names {
         let Some(function) = module.get_function_mut(name) else {
@@ -1251,6 +1520,7 @@ pub(crate) fn optimize(
             None,
             typed_caller,
             false,
+            None,
         ) {
             Ok(outcome) => outcome,
             Err(reason) => {
@@ -1274,6 +1544,7 @@ pub(crate) fn optimize(
                     None,
                     typed_caller,
                     true,
+                    None,
                 ) {
                     let gain = specialized.score().saturating_sub(typed.setup_score);
                     let mut typed_function = WatFunction::new(format!("{}_typed", function.name));
@@ -1312,15 +1583,19 @@ pub(crate) fn optimize(
                 // The typed copy must do better than a plain copy of the body
                 // would, by a margin that grows with its size: compare its
                 // share of the work with the plain analysis of the same code.
-                if let Ok(specialized) = context.analyze(
+                let attempt = context.analyze(
                     &locals,
                     function.results.len(),
                     &typed.body,
                     Some(&typed.boxed),
                     typed_caller,
                     false,
-                ) && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
+                    Some(&typed.views),
+                );
+                if let Ok(specialized) = attempt
+                    && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
                 {
+                    number_elements |= !typed.views.is_empty();
                     stats.hinted_functions += 1;
                     stats.hinted_instructions += typed.copied;
                     function.locals = locals;
@@ -1343,6 +1618,9 @@ pub(crate) fn optimize(
     }
     for function in typed_functions {
         module.add_function(function);
+    }
+    if number_elements {
+        module.add_function(number_elements_test());
     }
     for mask in needed_calls {
         module.add_function(typed_call(false, mask));
@@ -1389,6 +1667,49 @@ fn add_stats(stats: &mut Stats, outcome: &Outcome) {
     stats.unboxed_elements += outcome.stats.unboxed_elements;
     stats.direct += outcome.stats.direct;
     stats.typed_calls += outcome.stats.typed_calls;
+    stats.element_accesses += outcome.stats.element_accesses;
+}
+
+/// Whether a list has a branch instruction at any depth.
+fn branches(list: &[W]) -> bool {
+    list.iter().any(|w| match w {
+        W::Br(_) | W::BrIf(_) => true,
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+            branches(&instructions.borrow())
+        }
+        W::If { then, r#else } => {
+            branches(&then.borrow()) || r#else.as_ref().is_some_and(|e| branches(&e.borrow()))
+        }
+        W::Try { .. } => true,
+        _ => false,
+    })
+}
+
+/// `anyref -> i32`: a typed entry's guard for a typed-array parameter. A
+/// typed array is an Object whose value is its element record; the BigInt
+/// kinds (flags 256 and 512) and DataView (flag 8) share the record type.
+fn number_elements_test() -> WatFunction {
+    let mut function =
+        WatFunction::new(crate::type_hints::NUMBER_ELEMENTS_TEST.trim_start_matches('$'));
+    function.add_param("$value", &T::Anyref);
+    function.add_result(T::I32);
+    function.add_local_exact("$record", T::Anyref);
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(
+        "local.get $value
+        ref.test (ref $Object)
+        if
+            local.get $value ref.cast (ref $Object) struct.get $Object $value
+            local.tee $record ref.test (ref $Uint8ArrayRecord)
+            if
+                local.get $record ref.cast (ref $Uint8ArrayRecord)
+                struct.get $Uint8ArrayRecord $length_tracking
+                i32.const 776 i32.and i32.eqz
+                return
+            end
+        end
+        i32.const 0",
+    )));
+    function
 }
 
 /// After the prologue of a function with a typed function: when the

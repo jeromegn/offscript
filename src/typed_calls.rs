@@ -397,15 +397,21 @@ fn inline(list: &[W], flags: usize) -> Vec<W> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     /// Allocations while running a checked TypeScript program, compiled with
     /// or without its type hints.
-    fn allocations(source: &str, hints: bool) -> (String, i64) {
+    pub(crate) fn allocations(source: &str, hints: bool) -> (String, i64) {
         let (javascript, facts) = crate::checked_javascript_with_hints(source, false).unwrap();
         let facts = if hints { facts } else { Default::default() };
         let artifact =
             crate::compile_javascript_with_hints(&javascript, Default::default(), &facts).unwrap();
-        assert_eq!(artifact.wat.contains(";; JS typed calls:"), hints);
+        let hinted_functions: usize = artifact
+            .wat
+            .split("hinted_functions: ")
+            .nth(1)
+            .and_then(|rest| rest.split([',', ' ']).next()?.parse().ok())
+            .unwrap();
+        assert_eq!(hinted_functions != 0, hints);
         let wasm = crate::regex_engine::link(
             wat::parse_str(crate::benchmark::instrument_allocations(&artifact.wat)).unwrap(),
         )
