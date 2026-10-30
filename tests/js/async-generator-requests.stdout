@@ -1,0 +1,18 @@
+created
+body 1
+body 10
+shape [object AsyncGenerator],AsyncGeneratorFunction,true,true,true,true,true,1,next,function,function
+received 5
+h threw unstarted
+l true
+a {"value":1,"done":false}
+e {"value":10,"done":false}
+g {"value":"unstarted","done":true}
+cleanup
+i {"value":"caught rejected return","done":false}
+b {"value":10,"done":false}
+j {"value":"after","done":true}
+c {"value":101,"done":true}
+d {"done":true}
+f {"value":"stop","done":true}
+k {"value":"boom!","done":false}

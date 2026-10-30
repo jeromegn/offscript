@@ -4,7 +4,6 @@ use boa_interner::Interner;
 use boa_parser::{Parser, Source};
 use jawsm::{
     WasmTranslator, async_functions_transformer::AsyncFunctionsTransformer,
-    async_generator_functions_transformer::AsyncGeneratorFunctionsTransformer,
     await_keyword_transformer::AwaitKeywordTransformer,
     generator_functions_transformer::GeneratorFunctionsTransformer,
     hoisting_transformer::HoistingTransformer,
@@ -184,6 +183,18 @@ pub(crate) fn start_scripts_with_hook(
     for script in &scripts {
         crate::syntax_support::check(script, &interner)?;
     }
+    // The async generator driver is runtime code only scripts with async
+    // iteration need. Lower it right after prepend.js, before any caller
+    // script, without renumbering the caller's script indices.
+    let async_iteration = scripts
+        .iter()
+        .any(crate::syntax_support::uses_async_iteration)
+        .then(|| {
+            Parser::new(Source::from_bytes(crate::ecmascript::ASYNC_ITERATION_SOURCE))
+                .parse_script(&Scope::default(), &mut interner)
+                .map_err(|e| anyhow!("JAWSM parse: {e}"))
+        })
+        .transpose()?;
     let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
     translator.optimize_argument_forwarding = forwarding;
     translator.optimize_scalar_arguments = scalar_arguments;
@@ -196,6 +207,13 @@ pub(crate) fn start_scripts_with_hook(
         translator
             .translate_script(&script)
             .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+        if index == 0 {
+            if let Some(prelude) = &async_iteration {
+                translator
+                    .translate_script(prelude)
+                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+            }
+        }
     }
     Ok(translator)
 }
@@ -344,7 +362,6 @@ pub(crate) fn finish_with_partition(
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended)
     });
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
-    AsyncGeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
     if module.get_function("fs_http_async_start").is_some() {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();

@@ -38,11 +38,13 @@ impl<'a> GeneratorFunctionsTransformer<'a> {
                 let constructor_local =
                     func.add_local("$constructor", WasmType::ref_null("$Function"));
                 let locals = func.locals.clone();
+                let asynchronous = self.translator.async_generator_functions.contains(&name);
                 let function = transform_generator_function(
                     constructor_local,
                     locals,
                     &mut cursor,
                     self.translator,
+                    asynchronous,
                 );
                 let name = function.name.clone();
                 cursor.add_function(function);
@@ -81,6 +83,7 @@ fn transform_generator_function(
     locals: IndexMap<String, WasmType>,
     cursor: &mut InstructionsCursor,
     translator: &mut WasmTranslator,
+    asynchronous: bool,
 ) -> WatFunction {
     // TODO: I really need to change the implementation to always use $ prefixed names
     let callback_name = translator.gen_function_name(Some("generator-callback".to_string()));
@@ -92,12 +95,13 @@ fn transform_generator_function(
     function.add_result(WasmType::Anyref);
 
     // The source function's prologue is not part of the generator callback body
-    // copied below. Seed its per-try scope locals in the callback itself, since a
-    // yield before entering a later try snapshots every local.
+    // copied below. A yield snapshots every local, including the non-nullable
+    // scope locals of a try, loop, switch or class that has not been entered
+    // yet, so seed them all in the callback itself.
     let try_scope_locals: Vec<String> = locals
-        .keys()
-        .filter(|name| name.starts_with("$try_scope"))
-        .cloned()
+        .iter()
+        .filter(|(name, ty)| *name != "$scope" && **ty == WasmType::r#ref("$Scope"))
+        .map(|(name, _)| name.clone())
         .collect();
     function.locals = locals;
 
@@ -123,7 +127,13 @@ fn transform_generator_function(
         W::call("$new_function"),
         W::global_get("$current_home_object"),
         W::call("$fs_set_function_execution_context"),
-        W::call("$create_generator_from_current_function"),
+        // An async generator wraps the same coroutine in an AsyncGenerator
+        // object whose request queue is driven by the shared promise runtime.
+        W::call(if asynchronous {
+            "$fs_create_async_generator"
+        } else {
+            "$create_generator_from_current_function"
+        }),
     ];
 
     let old_body = cursor

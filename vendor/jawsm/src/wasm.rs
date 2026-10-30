@@ -504,13 +504,6 @@ pub fn generate_module() -> WatModule {
             }
         }
 
-        struct AsyncGenerator {
-            properties: mut PropertyMap,
-            own_prototype: mut anyref,
-            // TODO: not sure if this has to be a Function, maybe just a reference would be enough?
-            next_callback: mut Function,
-        }
-
         struct Generator {
             properties: mut PropertyMap,
             own_prototype: mut anyref,
@@ -519,6 +512,15 @@ pub fn generate_module() -> WatModule {
             executing: mut i32,
             started: mut i32,
             completed: mut i32,
+        }
+
+        // The coroutine is private and has no prototype. Its own properties
+        // hold the request queue and state of the guest async generator
+        // driver (src/ecmascript/async_generators.js).
+        struct AsyncGenerator {
+            properties: mut PropertyMap,
+            own_prototype: mut anyref,
+            generator: Generator,
         }
 
         struct GeneratorResume {
@@ -618,6 +620,10 @@ pub fn generate_module() -> WatModule {
         static mut async_function_prototype: Nullable<Object> = null;
         static mut global_async_function_constructor: Nullable<Function> = null;
         static mut async_generator_prototype: Nullable<Object> = null;
+        static mut async_generator_function_prototype: Nullable<Object> = null;
+        static mut async_iterator_prototype: Nullable<Object> = null;
+        // Result code of the last async generator coroutine step.
+        static mut fs_async_generator_step: i32 = 0;
         static mut global_generator_constructor: Nullable<Function> = null;
         static mut current_generator_function: Nullable<Function> = null;
         // The active callable is invocation state, restored on normal and
@@ -1064,16 +1070,54 @@ pub fn generate_module() -> WatModule {
             return object;
         }
 
-        fn create_async_generator_prototype() -> Object {
-            let object: Object = create_object();
-
-            set_property(object, data!("next"),
-                create_property_function(global_scope as Scope, AsyncGenerator_next, null));
-
-            set_property(object, data!("constructor"),
-                create_property_function(global_scope as Scope, AsyncGenerator_constructor, null));
-
-            return object;
+        // %AsyncIteratorPrototype%, %AsyncGeneratorPrototype% and
+        // %AsyncGeneratorFunction.prototype%. The request methods are guest
+        // builtins installed by the async generator driver when a script uses
+        // async iteration; nothing else can reach these objects.
+        fn create_async_generator_intrinsics() {
+            let iterator: Object = create_object();
+            set_property_sym(iterator, symbol_async_iterator as Symbol, Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Iterator_identity, null), data!("[Symbol.asyncIterator]"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            async_iterator_prototype = iterator;
+            let prototype: Object = create_object();
+            prototype.own_prototype = iterator;
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("AsyncGenerator"), 14),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            async_generator_prototype = prototype;
+            let function_prototype: Object = create_object();
+            function_prototype.own_prototype = global_function_prototype;
+            set_property(function_prototype, data!("constructor"), Property {
+                value: global_async_generator_constructor as Function,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(function_prototype, data!("prototype"), Property {
+                value: prototype,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property_sym(function_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("AsyncGeneratorFunction"), 22),
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            async_generator_function_prototype = function_prototype;
+            set_property(prototype, data!("constructor"), Property {
+                value: function_prototype,
+                flags: PROPERTY_CONFIGURABLE,
+                key: 0,
+            });
+            set_property(global_async_generator_constructor as Function, data!("prototype"), Property {
+                value: function_prototype,
+                flags: 0,
+                key: 0,
+            });
         }
 
         fn create_promise_prototype() -> Object {
@@ -6067,6 +6111,61 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
             }
             return result;
+        }
+
+        // GetIterator(obj, async). A sync iterator is wrapped by the guest
+        // %AsyncFromSyncIteratorPrototype% helper, which exists whenever a
+        // script uses async iteration.
+        fn fs_get_async_iterator(target: anyref) -> anyref {
+            if is_null_or_undefined(target) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Value is not async iterable")));
+            }
+            let method: anyref = get_property_value_sym(target, symbol_async_iterator as Symbol);
+            if is_null_or_undefined(method) {
+                let sync_iterator: anyref = get_iterator(target);
+                let wrap: Function = get_variable(global_scope as Scope, data!("__fsCreateAsyncFromSyncIterator")) as Function;
+                return call_function(wrap, null, create_arguments_1(sync_iterator), null);
+            }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async iterator method is not callable")));
+            }
+            let iterator: anyref = call_function(method, target, create_arguments_0(), null);
+            if !is_object(iterator) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async iterator is not an object")));
+            }
+            return iterator;
+        }
+
+        // Async iteration awaits a protocol method's result before checking
+        // that it is an object.
+        fn fs_async_iterator_call(iterator: anyref, method: anyref, arguments: JSArgs) -> anyref {
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
+            }
+            return call_function(method, iterator, arguments, null);
+        }
+
+        fn fs_async_iterator_result(result: anyref) -> anyref {
+            if !is_object(result) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
+            }
+            return result;
+        }
+
+        // AsyncIteratorClose before its Await: the result of calling return,
+        // or the internal hole marker when there is no return method.
+        fn fs_async_iterator_return(iterator: anyref) -> anyref {
+            let method: anyref = get_property_value(iterator, data!("return"));
+            if is_null_or_undefined(method) { let absent: i31ref = 3 as i31ref; return absent; }
+            if !ref_test!(method, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator return is not callable")));
+            }
+            return call_function(method, iterator, create_arguments_0(), null);
+        }
+
+        fn fs_async_iterator_has_result(value: anyref) -> i32 {
+            if ref_test!(value, i31ref) { return (value as i31ref) as i32 != 3; }
+            return 1;
         }
 
         fn fs_yield_star_missing_throw() {
@@ -15747,52 +15846,6 @@ pub fn generate_module() -> WatModule {
             return new_promise;
         }
 
-        fn instantiate_promise(resolve: Function) -> Promise {
-            let constructor: Function = get_variable(global_scope as Scope, data!("Promise")) as Function;
-            let arguments: JSArgs = create_arguments_1(resolve);
-            let promise: Promise = call_function(constructor, null, arguments, null) as Promise;
-
-            return return_new_instance_result(promise, null, promise_prototype, constructor) as Promise;
-        }
-
-        fn AsyncGenerator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // this here is generator
-            let generator: AsyncGenerator = this as AsyncGenerator;
-
-            let callback: Function = generator.next_callback;
-
-            let callback_scope: Scope = callback.scope;
-
-            // set "special" variables (not accessible from JS), but accessible through our custom
-            // generated code
-            declare_variable(callback_scope, -1, generator, VARIABLE_VAR);
-            // yield result
-            declare_variable(callback_scope, -2, first_argument_or_null(arguments), VARIABLE_VAR);
-
-            callback.scope = callback_scope;
-
-            let promise: Promise = instantiate_promise(callback);
-
-            return promise;
-            // let generator_result: GeneratorResult = call_function(callback, null, arguments) as GeneratorResult;
-            //
-            // let result: Object = create_object();
-            //
-            // let done: i31ref;
-            // if generator_result.done {
-            //     done = 1 as i31ref;
-            // } else {
-            //     done = 0 as i31ref;
-            // }
-            // set_property_value(result, data!("done"), done);
-            //
-            // set_property_value(result, data!("value"), generator_result.result);
-            //
-            // generator.next_callback = generator_result.next_callback;
-            //
-            // return result;
-        }
-
         fn Generator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return Generator_resume(scope, this, arguments, meta, 0);
         }
@@ -15975,11 +16028,6 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
-        fn AsyncGenerator_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            // TODO: implement it
-            return null;
-        }
-
         fn Promise_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !is_new_target(meta) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise constructor requires new")));
@@ -16081,62 +16129,16 @@ pub fn generate_module() -> WatModule {
             return result;
         }
 
-        // TODO: very similar to resolve_generator_callback, we could use this one but pass
-        // null when needed
-        fn resolve_custom_generator_callback(return_value: anyref, scope: Scope, resolve: Function, callback: Function) -> anyref {
-            let generator: AsyncGenerator = get_variable(scope, -1) as AsyncGenerator;
-            let result: Object = create_object();
-
-            let done: i31ref = 0 as i31ref;
-            set_property_value(result, data!("done"), done);
-            set_property_value(result, data!("value"), return_value);
-
-            generator.next_callback = callback;
-
-            call_function(resolve, null, create_arguments_1(result), null);
-
-            return null;
+        // Async generator coroutine suspensions: 3 awaits the operand and 4
+        // awaits it before yielding. Codes 0 and 1 keep their generator meaning.
+        fn fs_generator_suspend_await(callback: Function, value: anyref) -> anyref {
+            let result: GeneratorResult = GeneratorResult { next_callback: callback, result: value, done: 3 };
+            return result;
         }
 
-        // TODO: very similar to resolve_empty_generator_callback, we could use this one but pass
-        // null when needed
-        fn resolve_generator_callback(return_value: anyref, scope: Scope, resolve: Function) -> anyref {
-            let generator: AsyncGenerator = get_variable(scope, -1) as AsyncGenerator;
-            let callback: Function = new_function(global_scope as Scope, empty_async_generator_callback, null);
-
-            let result: Object = create_object();
-
-            let done: i31ref = 1 as i31ref;
-            set_property_value(result, data!("done"), done);
-            set_property_value(result, data!("value"), return_value);
-
-            generator.next_callback = callback;
-
-            call_function(resolve, null, create_arguments_1(result), null);
-
-            return null;
-        }
-
-        fn empty_async_generator_callback(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            let resolve: Function = first_argument_or_null(arguments) as Function;
-            return resolve_empty_generator_callback(scope, resolve);
-        }
-
-        fn resolve_empty_generator_callback(scope: Scope, resolve: Function) -> anyref {
-            let generator: AsyncGenerator = get_variable(scope, -1) as AsyncGenerator;
-            let callback: Function = new_function(global_scope as Scope, empty_async_generator_callback, null);
-
-            let result: Object = create_object();
-
-            let done: i31ref = 1 as i31ref;
-            set_property_value(result, data!("done"), done);
-            set_property_value(result, data!("value"), null);
-
-            generator.next_callback = callback;
-
-            call_function(resolve, null, create_arguments_1(result), null);
-
-            return null;
+        fn fs_generator_suspend_async_yield(callback: Function, value: anyref) -> anyref {
+            let result: GeneratorResult = GeneratorResult { next_callback: callback, result: value, done: 4 };
+            return result;
         }
 
         fn create_arguments_0() -> JSArgs {
@@ -16196,14 +16198,61 @@ pub fn generate_module() -> WatModule {
             return create_generator(callback, prototype);
         }
 
-        fn create_async_generator(callback: Function) -> anyref {
+        // OrdinaryCreateFromConstructor(F, "%AsyncGeneratorPrototype%") after
+        // FunctionDeclarationInstantiation, around a private coroutine.
+        fn fs_create_async_generator(callback: Function) -> anyref {
+            let prototype: anyref = null;
+            if !ref_test!(current_generator_function, null) {
+                prototype = get_property_value(current_generator_function as Function, data!("prototype"));
+            }
+            let instance_prototype: anyref = async_generator_prototype;
+            if is_object(prototype) { instance_prototype = prototype; }
+            let coroutine: Generator = Generator {
+                properties: create_propertymap(),
+                own_prototype: null,
+                next_callback: callback,
+                executing: 0,
+                started: 0,
+                completed: 0,
+            };
             let generator: AsyncGenerator = AsyncGenerator {
                 properties: create_propertymap(),
-                own_prototype: async_generator_prototype,
-                next_callback: callback,
+                own_prototype: instance_prototype,
+                generator: coroutine,
             };
-            set_property(generator, data!("constructor"), create_bare_property(global_async_generator_constructor as Function));
             return generator;
+        }
+
+        // AsyncGeneratorValidate's brand check: the private coroutine, or
+        // undefined for any other value.
+        fn fs_async_generator_inner(value: anyref) -> anyref {
+            if ref_test!(value, AsyncGenerator) { return (value as AsyncGenerator).generator; }
+            return null;
+        }
+
+        // Run an async generator body until its next suspension. Kind 0
+        // resumes normally, 1 with a return completion and 2 with a throw.
+        // Returns the suspension operand and leaves its code in
+        // fs_async_generator_step (1 when the body completed). A throw from
+        // the body propagates to the driver, which completes the generator.
+        fn fs_async_generator_resume(inner: anyref, kind: i32, value: anyref) -> anyref {
+            let generator: Generator = inner as Generator;
+            let mut resume_arguments: JSArgs = create_arguments_1(value);
+            if kind != 0 {
+                let packet: GeneratorResume = GeneratorResume { kind: kind, value: value };
+                resume_arguments = create_arguments_1(packet);
+            }
+            let mut maybe_result: Nullable<GeneratorResult> = null;
+            try {
+                maybe_result = call_function(generator.next_callback, null, resume_arguments, null) as GeneratorResult;
+            } catch(GeneratorReturn, return_value: anyref) {
+                fs_async_generator_step = 1;
+                return return_value;
+            }
+            let result: GeneratorResult = maybe_result as GeneratorResult;
+            generator.next_callback = result.next_callback;
+            fs_async_generator_step = result.done;
+            return result.result;
         }
 
         fn initialize_instance_prototype(instance: Object, prototype: anyref) {
@@ -16694,6 +16743,14 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // Bit 29 marks the async generator kind on top of the generator bit;
+        // its lazy prototype inherits from %AsyncGeneratorPrototype%.
+        fn fs_async_generator_function(function: Function) -> Function {
+            function.builtin = function.builtin | 2 | (1 << 30) | (1 << 29);
+            function.own_prototype = async_generator_function_prototype;
+            return function;
+        }
+
         fn fs_constructible_property(property: Property) -> Property {
             let function: Function = property.value as Function;
             function.builtin = function.builtin & 1;
@@ -16908,12 +16965,12 @@ pub fn generate_module() -> WatModule {
 
         // Store common arities in the existing function flags so ordinary
         // closures allocate nothing until their properties are observed.
-        // Bit 5 marks packed arity; bits 6..29 carry its nonnegative value.
-        // Bit 30 is reserved for generator functions. The rare larger arity
+        // Bit 5 marks packed arity; bits 6..28 carry its nonnegative value.
+        // Bits 29 and 30 are reserved for function kinds. The rare larger arity
         // uses a property map and bit 6 as a deferred prototype marker, with
         // bit 5 clear to disambiguate the encoding.
         fn fs_function_with_length(function: Function, length: i32) -> Function {
-            if length <= 16777215 {
+            if length <= 8388607 {
                 function.builtin = function.builtin | 32 | (length << 6);
             } else {
                 let properties: PropertyMap = create_propertymap();
@@ -16961,7 +17018,7 @@ pub fn generate_module() -> WatModule {
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
-                    let length: i32 = (function.builtin >> 6) & 16777215;
+                    let length: i32 = (function.builtin >> 6) & 8388607;
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 4 != 0 {
                     propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });
@@ -16971,7 +17028,7 @@ pub fn generate_module() -> WatModule {
                 propertymap_set(properties, data!("name"), Property { value: function_name, flags: PROPERTY_CONFIGURABLE, key: 0 });
                 if function.builtin & (1 << 30) != 0 {
                     let prototype: Object = create_object();
-                    prototype.own_prototype = generator_prototype as Object;
+                    prototype.own_prototype = fs_generator_instance_prototype(function);
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
                     let prototype: Object = create_object();
@@ -16987,7 +17044,7 @@ pub fn generate_module() -> WatModule {
                     let properties: PropertyMap = function.properties as PropertyMap;
                     let prototype: Object = create_object();
                     if function.builtin & (1 << 30) != 0 {
-                        prototype.own_prototype = generator_prototype as Object;
+                        prototype.own_prototype = fs_generator_instance_prototype(function);
                         propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     } else {
                         propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
@@ -16998,6 +17055,11 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return function.properties as PropertyMap;
+        }
+
+        fn fs_generator_instance_prototype(function: Function) -> Object {
+            if function.builtin & (1 << 29) != 0 { return async_generator_prototype as Object; }
+            return generator_prototype as Object;
         }
 
         fn fs_promise_resolver(function: Function) {
@@ -24162,7 +24224,14 @@ pub fn generate_module() -> WatModule {
             // still exposed through generator functions.
             generator_constructor.builtin = generator_constructor.builtin & -3;
             global_generator_constructor = generator_constructor;
-            let async_generator_constructor: Function = new_function(global_scope as Scope, AsyncGenerator_constructor, null);
+            let async_generator_constructor: Function = fs_named_builtin(
+                new_function(global_scope as Scope, Generator_constructor, null),
+                data!("AsyncGeneratorFunction"), 1,
+            );
+            // Dynamic source compilation is unsupported; the intrinsic still
+            // provides the constructor identity and prototype descriptors.
+            async_generator_constructor.builtin = async_generator_constructor.builtin & -3;
+            async_generator_constructor.own_prototype = fs_function_constructor;
             global_async_generator_constructor = async_generator_constructor;
             // Object is a constructor, so clear the non-constructible bit that
             // fs_named_builtin sets; its length and name are materialized in
@@ -24294,7 +24363,6 @@ pub fn generate_module() -> WatModule {
 
             promise_prototype = create_promise_prototype();
             generator_prototype = create_generator_prototype();
-            async_generator_prototype = create_async_generator_prototype();
             global_array_prototype = create_array_prototype();
             global_number_prototype = create_number_prototype();
             set_property(global_number_prototype as Object, data!("constructor"), Property {
@@ -24335,6 +24403,7 @@ pub fn generate_module() -> WatModule {
             declare_variable(global_scope as Scope, data!("Iterator"), iterator_constructor, VARIABLE_VAR);
             generator_prototype.own_prototype = global_iterator_prototype as Object;
             generator_function_prototype = create_generator_function_prototype();
+            create_async_generator_intrinsics();
             set_property(generator_constructor, data!("prototype"), Property {
                 value: generator_function_prototype as Object,
                 flags: 0,
@@ -24370,7 +24439,6 @@ pub fn generate_module() -> WatModule {
             });
 
             set_property(promise_constructor, data!("prototype"), create_bare_property(promise_prototype));
-            set_property(async_generator_constructor, data!("prototype"), create_bare_property(async_generator_prototype));
             set_property(object_constructor, data!("prototype"), create_bare_property(global_object_prototype));
             set_property(global_object_prototype as Object, data!("constructor"), Property {
                 value: object_constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0

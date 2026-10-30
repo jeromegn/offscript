@@ -31,15 +31,14 @@ pub(crate) const SOURCE: &str = concat!(
     "\n",
 );
 
+/// Async generator driver; compiled only into scripts using async iteration.
+pub(crate) const ASYNC_ITERATION_SOURCE: &str = include_str!("async_generators.js");
+
 pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()> {
-    anyhow::ensure!(
-        translator.async_generator_functions.is_empty(),
-        "async generators are not supported by the shared promise runtime"
-    );
-    anyhow::ensure!(
-        !translator.has_async_iteration,
-        "for-await-of is not supported by the shared promise runtime"
-    );
+    // The async generator driver is compiled only into scripts that use
+    // async iteration (see uses_async_iteration), and so are its helpers.
+    let async_iteration =
+        !translator.async_generator_functions.is_empty() || translator.has_async_iteration;
     let m = &mut translator.module;
     // Keep this shape distinct from Number and source-lowerable records. The
     // nullable Function reference is a GC type no guest closed record can name.
@@ -375,7 +374,29 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 call $fs_async_stack_move ref.null any",
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        [
+            (
+                "async_generator_inner",
+                vec![T::Anyref],
+                "local.get $a0 call $fs_async_generator_inner",
+            ),
+            (
+                "async_generator_resume",
+                vec![T::Anyref, T::I32, T::Anyref],
+                "local.get $a0 local.get $a1 local.get $a2 call $fs_async_generator_resume",
+            ),
+            (
+                "async_generator_step",
+                vec![],
+                "global.get $fs_async_generator_step f64.convert_i32_s call $new_number",
+            ),
+        ]
+        .into_iter()
+        .filter(|_| async_iteration),
+    ) {
         let mut function = WatFunction::new(format!("fs_es_{name}"));
         for (name, ty) in [
             ("$scope", scope.clone()),

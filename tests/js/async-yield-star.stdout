@@ -1,0 +1,19 @@
+a {"value":"i1","done":false}
+inner received x
+b {"value":"i2","done":false}
+inner caught t
+c {"value":"i3","done":false}
+inner finally
+d {"value":"s1","done":false}
+e {"value":"s2","done":false}
+f {"value":"outer result","done":true}
+g {"done":true}
+h {"value":"early","done":true}
+manual next 1 undefined
+i true false
+manual next 1 second
+j {"done":true}
+noThrow return
+k threw TypeError
+l {"value":"kept","done":true}
+m threw TypeError

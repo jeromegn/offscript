@@ -193,7 +193,6 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod argument_forwarding;
-pub mod async_generator_functions_transformer;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
@@ -286,6 +285,41 @@ impl<'ast> Visitor<'ast> for AnnexBBlockFunctionDetector {
     fn visit_class_expression(&mut self, _: &'ast boa_ast::function::ClassExpression) -> ControlFlow<Self::BreakTy> {
         ControlFlow::Continue(())
     }
+}
+
+/// AsyncIteratorClose(iteratorRecord, completion) for an abrupt completion of
+/// kind `kind` (2 is a throw). The return() result is awaited even when the
+/// completion is a throw, but then every error from closing is discarded.
+/// `scratch` is a free reference local; both locals are cleared afterwards.
+fn async_iterator_close(iterator: &str, scratch: &str, kind: &str, await_used: &W, await_dropped: &W) -> InstructionsList {
+    let call_return = vec![
+        W::local_get(iterator), W::call("$fs_async_iterator_return"), W::local_tee(scratch),
+        W::call("$fs_async_iterator_has_result"),
+    ];
+    let quiet = W::r#try(
+        vec![
+            ..call_return.clone(),
+            W::r#if(vec![W::local_get(scratch), W::ref_null_any(), W::local_set(scratch), await_dropped.clone()], None),
+        ],
+        vec![("$JSException".into(), vec![W::Drop])],
+        None,
+    );
+    let checked = vec![
+        ..call_return,
+        W::r#if(
+            vec![
+                W::local_get(scratch), W::ref_null_any(), W::local_set(scratch), await_used.clone(),
+                W::call("$fs_async_iterator_result"), W::Drop,
+            ],
+            None,
+        ),
+    ];
+    vec![
+        W::local_get(kind), W::i32_const(2), W::I32Eq,
+        W::r#if(vec![quiet], Some(checked)),
+        W::ref_null_any(), W::local_set(scratch),
+        W::ref_null_any(), W::local_set(iterator),
+    ]
 }
 
 fn has_annex_b_block_function<N: VisitWith>(node: &N) -> bool {
@@ -1610,6 +1644,24 @@ impl WasmTranslator {
         }
     }
 
+    /// Async generator bodies run as synchronous generator coroutines, so
+    /// their awaits are suspensions which the async generator driver settles.
+    fn in_async_generator(&self) -> bool {
+        self.function_stack
+            .last()
+            .is_some_and(|function| self.async_generator_functions.contains(&function.name))
+    }
+
+    /// The marker for an await in the current function body.
+    fn await_marker(&self, used: bool) -> W {
+        match (self.in_async_generator(), used) {
+            (true, true) => W::call("$__yield_await__"),
+            (true, false) => W::call("$__yield_await_drop__"),
+            (false, true) => W::call("$__await__"),
+            (false, false) => W::call("$__await_drop__"),
+        }
+    }
+
     fn uses_derived_lexical_this_cell(&self) -> bool {
         self.derived_lexical_context_frames
             .last()
@@ -2022,6 +2074,11 @@ impl WasmTranslator {
         let mut instructions = Vec::new();
         if let Some(target) = ret.target() {
             instructions.append(&mut self.translate_expression(target, true));
+            // An explicit async generator return awaits its operand inside
+            // the body (13.10.1), so a rejection is catchable at the return.
+            if self.in_async_generator() {
+                instructions.push(self.await_marker(true));
+            }
         } else {
             instructions.push(W::ref_null_any());
         }
@@ -5806,15 +5863,13 @@ impl WasmTranslator {
             vec![W::ref_null_any()]
         };
 
-        let current_function_name = self.current_function().name.clone();
-        let yield_instr = if self
-            .async_generator_functions
-            .contains(&current_function_name)
-        {
+        // An async generator yield awaits its operand before yielding; the
+        // driver performs both steps for one suspension.
+        let yield_instr = if self.in_async_generator() {
             if will_use_return {
-                W::call("$__async_yield__")
+                W::call("$__yield_async__")
             } else {
-                W::call("$__async_yield_drop__")
+                W::call("$__yield_async_drop__")
             }
         } else if will_use_return {
             W::call("$__yield__")
@@ -5833,6 +5888,9 @@ impl WasmTranslator {
         let Some(target) = yield_expression.target() else {
             return vec![W::ref_null_any()];
         };
+        if self.in_async_generator() {
+            return self.translate_async_yield_star_expression(target, will_use_return);
+        }
 
         let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
         let next_method = self.current_function().add_local("$yield_star_next", WasmType::Anyref);
@@ -5872,14 +5930,7 @@ impl WasmTranslator {
             ),
         ];
 
-        let current_generator_name = self.current_function().name.clone();
-        let yield_call = if self.async_generator_functions.contains(&current_generator_name) {
-            // Async yield* uses AsyncFromSyncIterator/async-iterator awaits;
-            // its result-object path is lowered separately from sync delegation.
-            "$__async_yield__"
-        } else {
-            "$__yield_delegate__"
-        };
+        let yield_call = "$__yield_delegate__";
         let yield_catches = vec![
             (
                 "$JSException".to_string(),
@@ -5948,6 +5999,128 @@ impl WasmTranslator {
         instructions
     }
 
+    /// Async `yield*` (15.5.5 with generatorKind async). Every delegate result
+    /// is awaited before it is checked; its value is yielded without a further
+    /// await, and resumption completions are forwarded to next/throw/return.
+    fn translate_async_yield_star_expression(
+        &mut self,
+        target: &Expression,
+        will_use_return: bool,
+    ) -> InstructionsList {
+        let iterator = self.current_function().add_local("$yield_star_iterator", WasmType::Anyref);
+        let next_method = self.current_function().add_local("$yield_star_next", WasmType::Anyref);
+        let step = self.current_function().add_local("$yield_star_step", WasmType::Anyref);
+        let resume_value = self.current_function().add_local("$yield_star_resume", WasmType::Anyref);
+        let mode = self.current_function().add_local("$yield_star_mode", WasmType::I32);
+        let loop_label = format!("$yield_star_loop{iterator}");
+        let break_label = format!("$yield_star_break{iterator}");
+        let awaited = self.await_marker(true);
+
+        let call = |method: Vec<W>| {
+            vec![
+                W::local_get(&iterator), ..method, W::local_get(&resume_value), W::call("$create_arguments_1"),
+                W::call("$fs_async_iterator_call"), W::local_set(&step),
+            ]
+        };
+        let normal_step = call(vec![W::local_get(&next_method)]);
+        let throwing_step = vec![
+            W::local_get(&iterator), W::call("$fs_get_iterator_throw_method"), W::local_set(&step),
+            W::local_get(&step), W::call("$is_null_or_undefined"),
+            W::r#if(
+                vec![
+                    // Give the delegate a chance to clean up, then report the
+                    // protocol violation (AsyncIteratorClose, normal completion).
+                    W::local_get(&iterator), W::call("$fs_async_iterator_return"), W::local_tee(&step),
+                    W::call("$fs_async_iterator_has_result"),
+                    W::r#if(
+                        vec![
+                            W::local_get(&step), awaited.clone(),
+                            W::call("$fs_async_iterator_result"), W::Drop,
+                        ],
+                        None,
+                    ),
+                    W::call("$fs_yield_star_missing_throw"),
+                ],
+                Some(call(vec![W::local_get(&step)])),
+            ),
+        ];
+        let returning_step = vec![
+            W::local_get(&iterator), W::call("$fs_get_iterator_return_method"), W::local_set(&step),
+            W::local_get(&step), W::call("$is_null_or_undefined"),
+            W::r#if(
+                vec![W::local_get(&resume_value), awaited.clone(), W::throw("$GeneratorReturn")],
+                Some(call(vec![W::local_get(&step)])),
+            ),
+        ];
+        // IteratorValue errors propagate from yield*; only the suspension
+        // itself is inside the resumption handler.
+        let yield_site = W::r#try(
+            vec![
+                W::local_get(&resume_value), W::ref_null_any(), W::local_set(&resume_value),
+                W::call("$__yield__"), W::local_set(&resume_value),
+            ],
+            vec![
+                (
+                    "$JSException".to_string(),
+                    vec![W::local_set(&resume_value), W::i32_const(1), W::local_set(&mode)],
+                ),
+                (
+                    "$GeneratorReturn".to_string(),
+                    vec![W::local_set(&resume_value), W::i32_const(2), W::local_set(&mode)],
+                ),
+            ],
+            None,
+        );
+        let iteration = vec![
+            W::local_get(&mode), W::i32_eqz(),
+            W::r#if(normal_step, Some(vec![
+                W::local_get(&mode), W::i32_const(1), W::I32Eq,
+                W::r#if(throwing_step, Some(returning_step)),
+            ])),
+            W::ref_null_any(), W::local_set(&resume_value),
+            W::local_get(&step), W::ref_null_any(), W::local_set(&step), awaited,
+            W::call("$fs_async_iterator_result"), W::local_tee(&step),
+            W::call("$is_iterator_done"),
+            W::r#if(
+                vec![
+                    W::local_get(&mode), W::i32_const(2), W::I32Eq,
+                    W::r#if(
+                        vec![
+                            W::local_get(&step), W::call("$get_iterator_result_value"),
+                            W::throw("$GeneratorReturn"),
+                        ],
+                        Some(vec![
+                            W::local_get(&step), W::call("$get_iterator_result_value"),
+                            W::local_set(&step), W::br(&break_label),
+                        ]),
+                    ),
+                ],
+                Some(vec![
+                    W::i32_const(0), W::local_set(&mode),
+                    W::local_get(&step), W::call("$get_iterator_result_value"), W::local_set(&resume_value),
+                    W::ref_null_any(), W::local_set(&step),
+                    yield_site,
+                    W::br(&loop_label),
+                ]),
+            ),
+        ];
+
+        let mut instructions = self.translate_expression(target, true);
+        instructions.extend([
+            W::call("$fs_get_async_iterator"), W::local_set(&iterator),
+            W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
+            W::ref_null_any(), W::local_set(&resume_value),
+            W::i32_const(0), W::local_set(&mode),
+            W::block(&break_label, Signature::default(), vec![W::r#loop(&loop_label, iteration)]),
+            W::ref_null_any(), W::local_set(&iterator),
+            W::ref_null_any(), W::local_set(&next_method),
+        ]);
+        if will_use_return {
+            instructions.push(W::local_get(&step));
+        }
+        instructions
+    }
+
     fn translate_await_expression(
         &mut self,
         await_expression: &Await,
@@ -5957,11 +6130,7 @@ impl WasmTranslator {
         // the promise
         let await_instructions = self.translate_expression(await_expression.target(), true);
 
-        let await_instr = if will_use_return {
-            W::call("$__await__")
-        } else {
-            W::call("$__await_drop__")
-        };
+        let await_instr = self.await_marker(will_use_return);
         vec![..await_instructions, await_instr]
     }
 
@@ -7227,8 +7396,11 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let next_name = self.next_function_name(name.map(|i| i.to_interned_string(&self.interner)));
         self.async_generator_functions.push(next_name);
-        let mut result = self.translate_function_body(name, params, body, false, true, false, false, false);
-        result.push(W::call("$fs_nonconstructible"));
+        let mut result = self.translate_function_body(name, params, body, false, true, false, true, false);
+        let added_function_name = self.module.functions().last().unwrap().name.clone();
+        debug_assert!(self.async_generator_functions.contains(&added_function_name));
+        self.generator_functions.push(added_function_name);
+        result.push(W::call("$fs_async_generator_function"));
         result
     }
 
@@ -7348,9 +7520,9 @@ impl WasmTranslator {
         result
     }
 
-    // TODO: handle await variant of for loop
     fn translate_for_of_loop(&mut self, for_of_loop: &ForOfLoop) -> InstructionsList {
-        self.has_async_iteration |= for_of_loop.r#await();
+        let asynchronous = for_of_loop.r#await();
+        self.has_async_iteration |= asynchronous;
         self.enter_block();
         let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
 
@@ -7526,9 +7698,20 @@ impl WasmTranslator {
             ),
         };
 
+        let step = if asynchronous {
+            // ForIn/OfBodyEvaluation awaits each next() result before
+            // checking that it is an object.
+            vec![
+                W::local_get(&iterator), W::local_get(&next_method), W::call("$create_arguments_0"),
+                W::call("$fs_async_iterator_call"),
+                self.await_marker(true),
+                W::call("$fs_async_iterator_result"),
+            ]
+        } else {
+            vec![W::local_get(&iterator), W::local_get(&next_method), W::call("$get_iterator_next")]
+        };
         let mut block_instructions = vec![
-            W::local_get(&iterator), W::local_get(&next_method),
-            W::call("$get_iterator_next"),
+            ..step,
             W::local_tee(&iterator_result),
             W::call("$is_iterator_done"),
             W::br_if(&current_loop_break_name),
@@ -7617,7 +7800,7 @@ impl WasmTranslator {
         evaluation.extend(target);
         evaluation.extend([
             W::local_set(&iterable), W::local_get(&outer), W::local_set("$scope"), W::local_get(&iterable),
-            W::call("$get_iterator"),
+            W::call(if asynchronous { "$fs_get_async_iterator" } else { "$get_iterator" }),
             W::local_set(&iterator),
             W::ref_null_any(), W::local_set(&iterable),
             W::local_get(&iterator), W::call("$get_iterator_next_method"), W::local_set(&next_method),
@@ -7636,6 +7819,15 @@ impl WasmTranslator {
         // item was obtained, including break and a branch to an outer label.
         // Completion kind 2 is passed only as the original-throw precedence
         // flag; it does not decide whether close is performed.
+        let awaits = asynchronous.then(|| (self.await_marker(true), self.await_marker(false)));
+        let close = |kind: &str| match &awaits {
+            Some((used, dropped)) => async_iterator_close(&iterator, &iterator_result, kind, used, dropped),
+            None => vec![
+                W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
+                W::local_get(kind), W::i32_const(2), W::I32Eq,
+                W::call("$fs_iterator_close"),
+            ],
+        };
         let result = vec![W::local_get("$scope"), W::local_set(&outer),
             ..finally::lower_with_completion(self.current_function(), evaluation, |kind| vec![
                 W::local_get(&outer), W::local_set("$scope"),
@@ -7644,11 +7836,7 @@ impl WasmTranslator {
                 W::ref_null_any(), W::local_set(&iterator_result),
                 W::ref_null_any(), W::local_set(&next_method),
                 W::local_get(&close_needed),
-                W::r#if(vec![
-                    W::local_get(&iterator), W::ref_null_any(), W::local_set(&iterator),
-                    W::local_get(kind), W::i32_const(2), W::I32Eq,
-                    W::call("$fs_iterator_close"),
-                ], Some(vec![W::ref_null_any(), W::local_set(&iterator)])),
+                W::r#if(close(kind), Some(vec![W::ref_null_any(), W::local_set(&iterator)])),
             ])];
 
         self.exit_block();

@@ -497,7 +497,40 @@ pub enum WatInstruction {
     RefEq,
 }
 
+/// Copy instructions with fresh nested lists. `Clone` shares the nested
+/// `Rc` lists, so mutating one copy of a block would also change the other.
+pub fn deep_clone_instructions(list: &[WatInstruction]) -> InstructionsList {
+    list.iter().map(WatInstruction::deep_clone).collect()
+}
+
 impl WatInstruction {
+    pub fn deep_clone(&self) -> WatInstruction {
+        let copy = |list: &InstructionsListWrapped| {
+            Rc::new(RefCell::new(deep_clone_instructions(&list.borrow())))
+        };
+        match self {
+            WatInstruction::Block { label, signature, instructions } => WatInstruction::Block {
+                label: label.clone(),
+                signature: signature.clone(),
+                instructions: copy(instructions),
+            },
+            WatInstruction::Loop { label, instructions } => WatInstruction::Loop {
+                label: label.clone(),
+                instructions: copy(instructions),
+            },
+            WatInstruction::If { then, r#else } => WatInstruction::If {
+                then: copy(then),
+                r#else: r#else.as_ref().map(copy),
+            },
+            WatInstruction::Try { try_block, catches, catch_all } => WatInstruction::Try {
+                try_block: copy(try_block),
+                catches: catches.iter().map(|(tag, arm)| (tag.clone(), copy(arm))).collect(),
+                catch_all: catch_all.as_ref().map(copy),
+            },
+            other => other.clone(),
+        }
+    }
+
     pub fn local(name: impl Into<String>, ty: WasmType) -> Self {
         Self::Local {
             name: name.into(),
