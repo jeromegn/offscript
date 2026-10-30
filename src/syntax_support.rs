@@ -277,12 +277,6 @@ fn check_node<N: boa_ast::visitor::VisitWith>(
             self.derived_constructor = outer_constructor;
             result
         }
-        fn visit_statement(&mut self, value: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-            match value {
-                Statement::With(_) => ControlFlow::Break("with statements"),
-                _ => value.visit_with(self),
-            }
-        }
         fn visit_function_expression(
             &mut self,
             value: &'ast boa_ast::function::FunctionExpression,

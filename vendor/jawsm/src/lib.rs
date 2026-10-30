@@ -23,7 +23,7 @@ use boa_ast::{
     scope::Scope,
     statement::{
         Block, Catch, DoWhileLoop, Finally, ForInLoop, ForLoop, ForOfLoop, If, Return, Statement,
-        Switch, Throw, Try, WhileLoop,
+        Switch, Throw, Try, WhileLoop, With,
     },
     visitor::{Visitor, VisitWith},
     StatementListItem,
@@ -1369,6 +1369,14 @@ pub struct WasmTranslator {
     /// Lowering a class field initializer (or an arrow within one), where
     /// eval code may not refer to `arguments`.
     in_field_initializer: bool,
+    /// How many object environments may lie between the code being lowered
+    /// and its function's own scope chain: the `with` statements around it,
+    /// across function boundaries, plus one for direct eval code called
+    /// inside `with` (object_environments.rs). Above zero, identifier
+    /// references resolve through the binding objects.
+    pub with_depth: usize,
+    /// Functions whose `with` bodies are rewritten when they are finished.
+    with_functions: HashSet<String>,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1505,6 +1513,8 @@ impl WasmTranslator {
             eval_environment: None,
             parameter_context: None,
             in_field_initializer: false,
+            with_depth: 0,
+            with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -1898,7 +1908,9 @@ impl WasmTranslator {
     /// frame mapping its names to themselves, so references always resolve
     /// to the innermost binding of a name.
     fn lexicals_localizable(&mut self, scope: Option<&Scope>, names: &[Identifier]) -> bool {
-        if !self.localize_lexicals || names.is_empty()
+        // A renamed binding lives in the current Scope, which inside `with`
+        // may be the object environment itself.
+        if !self.localize_lexicals || names.is_empty() || self.with_depth > 0
             || !self.lexical_functions.last().is_some_and(|function| function.allow_renames)
             || self.suspendable_function_scopes.last().copied().unwrap_or(false)
         {
@@ -2226,7 +2238,13 @@ impl WasmTranslator {
 
     pub fn exit_function(&mut self) {
         let function = self.function_stack.pop().unwrap();
+        let name = function.name.clone();
         self.module.add_function(function);
+        if self.with_depth > 0 {
+            object_environments::rewrite(&mut self.module, &name, true);
+        } else if self.with_functions.remove(&name) {
+            object_environments::rewrite(&mut self.module, &name, false);
+        }
     }
 
     fn enter_block(&mut self) {
@@ -2760,6 +2778,22 @@ impl WasmTranslator {
         pattern: &Pattern,
         var_type: Option<VarType>,
     ) -> InstructionsList {
+        if self.with_depth > 0 && matches!(var_type, Some(VarType::Var)) {
+            // Inside `with`, a var binding pattern initializes each name as
+            // PutValue(ResolveBinding(name)), in an assignment pattern's
+            // order: a computed key, then the reference, then the value.
+            // Hoisting still declares the names.
+            let mut result = Vec::new();
+            for name in boa_ast::operations::bound_names(pattern) {
+                let offset = self.add_identifier(&name);
+                result.extend([
+                    W::local_get("$scope"), W::i32_const(offset), W::ref_null_any(),
+                    W::i32_const(VAR_WITHOUT_INITIALIZER), W::call("$declare_variable"),
+                ]);
+            }
+            result.extend(self.translate_pattern(var_instructions, assign, pattern, None));
+            return result;
+        }
         // Without object rest, there is nothing to exclude or copy: every
         // property must be read from the original receiver, including repeats.
         let object_without_rest = match pattern {
@@ -4220,6 +4254,13 @@ impl WasmTranslator {
         //     call.function().to_interned_string(&self.interner)
         // );
         let function_name = call.function().to_interned_string(&self.interner);
+        // Inside `with`, `console` and `setTimeout` may resolve through an
+        // object: call them as written.
+        let function_name = if self.with_depth > 0 && matches!(function_name.as_str(), "console.log" | "setTimeout") {
+            String::new()
+        } else {
+            function_name
+        };
         let has_spread = call.args().iter().any(|argument| matches!(argument, Expression::Spread(_)));
         let mut instructions = Vec::new();
 
@@ -4362,6 +4403,10 @@ impl WasmTranslator {
                         } else {
                             call_this = W::local_get("$this");
                         }
+                    } else if let (Expression::Identifier(identifier), true) = (callee, self.with_depth > 0) {
+                        let (callee, receiver) = self.with_identifier_callee(identifier);
+                        instructions.extend(callee);
+                        call_this = receiver;
                     } else {
                         instructions.extend(self.translate_expression(call.function(), true));
                     }
@@ -6208,6 +6253,10 @@ impl WasmTranslator {
                 additional_constructor_instructions,
             );
         }
+        if self.with_depth > 0 {
+            // Field initializers joined the constructor after it was finished.
+            object_environments::rewrite(&mut self.module, &constructor_function_name, true);
+        }
 
         if let Some(name_offset) = class_name_binding {
             // A named class expression has a private immutable name binding.
@@ -6331,6 +6380,22 @@ impl WasmTranslator {
         result
     }
 
+    /// The callee of a call inside `with` that is an identifier: GetValue of
+    /// its reference, and the reference's this value, the binding object
+    /// when it resolved to an object environment (object_environments.rs).
+    fn with_identifier_callee(&mut self, identifier: &Identifier) -> (InstructionsList, W) {
+        let offset = self.add_identifier(identifier);
+        let reference = self.current_function().add_local("$call_reference", WasmType::ref_null("$Scope"));
+        let receiver = self.current_function().add_local("$call_receiver", WasmType::Anyref);
+        let callee = vec![
+            W::local_get("$scope"), W::i32_const(offset), W::call("$fs_with_resolve_binding"),
+            W::local_tee(&reference), W::call("$fs_with_reference_this"), W::local_set(&receiver),
+            W::local_get(&reference), W::i32_const(offset), W::call("$fs_with_get_binding_reference"),
+            W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&reference),
+        ];
+        (callee, W::local_get(&receiver))
+    }
+
     fn translate_tagged_template(&mut self, template: &TaggedTemplate, tail_target: Option<&TailSelfTarget>) -> InstructionsList {
         use boa_ast::expression::access::PropertyAccessField;
 
@@ -6387,6 +6452,10 @@ impl WasmTranslator {
             let receiver = self.current_function().add_local("$template_receiver", WasmType::Anyref);
             result.extend(self.translate_optional(optional, Some(&receiver), false));
             call_this = W::local_get(&receiver);
+        } else if let (Expression::Identifier(identifier), true) = (callee, self.with_depth > 0) {
+            let (callee, receiver) = self.with_identifier_callee(identifier);
+            result.extend(callee);
+            call_this = receiver;
         } else {
             result.extend(self.translate_expression(callee, true));
         }
@@ -9312,7 +9381,8 @@ impl WasmTranslator {
             | Statement::ForInLoop(_)
             | Statement::ForOfLoop(_)
             | Statement::Switch(_)
-            | Statement::Try(_) => {
+            | Statement::Try(_)
+            | Statement::With(_) => {
                 let mut instructions = vec![W::ref_null_any(), W::global_set(&completion)];
                 instructions.extend(self.translate_statement_inner(statement));
                 instructions
@@ -9366,8 +9436,53 @@ impl WasmTranslator {
             Statement::Labelled(labelled) => self.translate_labelled_statement(labelled),
             Statement::Throw(throw) => self.translate_throw(throw),
             Statement::Try(r#try) => self.translate_try(r#try),
-            Statement::With(_with) => todo!(),
+            Statement::With(with) => self.translate_with(with),
         }
+    }
+
+    /// `with (object) body`: the body runs with an object environment for
+    /// ToObject(object) in front of the current scope. Its binding
+    /// operations resolve through the object; they are rewritten when the
+    /// function is finished (object_environments.rs), so the body is kept
+    /// in a block that marks it.
+    fn translate_with(&mut self, with: &With) -> InstructionsList {
+        let object = self.current_function().add_local("$with_object", WasmType::Anyref);
+        let outer = self.current_function().add_local("$with_outer_scope", WasmType::r#ref("$Scope"));
+        let mut result = self.translate_expression(with.expression(), true);
+        result.extend([W::call("$ToObject"), W::local_set(&object)]);
+        self.with_depth += 1;
+        let body = self.translate_statement(with.statement());
+        self.with_depth -= 1;
+        if self.with_depth == 0 {
+            // Outermost in a function that is not itself inside `with`.
+            let name = self.current_function().name.clone();
+            self.with_functions.insert(name);
+        }
+        // Unique within the function, like the local's name.
+        let label = format!(
+            "{}{}",
+            object_environments::BODY_LABEL,
+            outer.trim_start_matches("$with_outer_scope")
+        );
+        let body = vec![W::block(&label, Signature::default(), body)];
+        result.extend([
+            W::local_get("$scope"), W::local_set(&outer),
+            W::local_get("$scope"), W::local_get(&object), W::call("$fs_with_scope"), W::local_set("$scope"),
+            W::ref_null_any(), W::local_set(&object),
+        ]);
+        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
+        let suspendable = self.suspendable_function_scopes.last().copied().unwrap_or(false);
+        if suspendable || finally::branches_out(&body) {
+            // A break or continue leaves for an enclosing construct, which
+            // expects the object environment to have been exited.
+            result.extend(finally::lower(self.current_function(), body, cleanup));
+        } else {
+            // A return leaves the function, and an exception is handled only
+            // by an enclosing try statement, which restores its own scope.
+            result.extend(body);
+            result.extend(cleanup);
+        }
+        result
     }
 
     fn translate_catch(
