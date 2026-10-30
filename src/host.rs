@@ -18,6 +18,10 @@ pub(crate) struct Host {
     /// Link state for source compiled while the program runs.
     pub dynamic: Option<Box<crate::dynamic::State>>,
     pub weak: std::sync::Arc<WeakDeaths>,
+    /// SharedArrayBuffer support (docs/atomics.md); empty until used.
+    pub shared: crate::shared_memory::State,
+    /// Test262's `$262.agent` (src/test262_agents.rs).
+    pub agent: Option<crate::test262_agents::Role>,
     /// The named time zones a program's Temporal objects use (src/temporal.rs).
     pub temporal: Option<Box<crate::temporal::Zones>>,
 }
@@ -167,6 +171,8 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                 let (runtime, unit) =
                     crate::units::instantiate(&mut store, &linker, &runtime, &module)?;
+                crate::shared_memory::enable(&mut store, &runtime)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                 crate::dynamic::enable(
                     &mut store,
                     runtime,
@@ -178,6 +184,8 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             }
             None => {
                 let instance = linker.instantiate(&mut store, &module)?;
+                crate::shared_memory::enable(&mut store, &instance)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
                 (instance, instance)
             }
         };
@@ -250,7 +258,10 @@ pub fn runtime_config() -> Config {
         .wasm_function_references(true)
         .wasm_exceptions(true)
         .compiler_inlining(wasmtime::Inlining::Yes)
-        .gc_heap_initial_size(8 * 1024 * 1024);
+        .gc_heap_initial_size(8 * 1024 * 1024)
+        // Lets a SharedArrayBuffer create the cluster's shared memory; no
+        // generated code changes (docs/atomics.md).
+        .shared_memory(true);
     config
 }
 
@@ -282,6 +293,8 @@ pub(crate) fn initialize_with_deadline(
         store.set_fuel(FUEL_LIMIT)?;
     }
     let instance = linker.instantiate(&mut store, module)?;
+    crate::shared_memory::enable(&mut store, &instance)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")?;
     let code = run.call(&mut store, ()).with_context(|| {
         format!(
@@ -304,6 +317,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     crate::javascript::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
+    crate::test262_agents::link(&mut linker)?;
     crate::temporal::link_host(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",

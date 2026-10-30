@@ -53,6 +53,7 @@ impl VMGcHeader {
     ///
     /// False for a header whose kind bits do not name a valid kind, since
     /// headers come out of the untrusted GC heap.
+    #[inline]
     pub fn matches_kind(&self, kind: VMGcKind) -> bool {
         self.kind().is_some_and(|k| k.matches(kind))
     }

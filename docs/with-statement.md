@@ -167,8 +167,10 @@ runtime and its dynamic units, `src/dynamic.rs` and `src/units.rs`):
   compiled from `(function (parameters\n) {\nbody\n})` in it. A Rust host
   builds the argument list with the runtime's own exports
   (`create_arguments_3(document, form, element)`).
-- `__fsScopedFunction(parameters, body, ...objects)`, the same for hosts
-  whose glue is script (the preludes of a browser runtime).
+- `__es.scoped_function(parameters, body, ...objects)`, the same for hosts
+  whose glue is script (the preludes of a browser runtime). It is a
+  property of the runtime's private `__es` object, not a global, so scripts
+  do not see it on globalThis (`tests/js/prelude_globals.js`).
 
 Internally this is `DynamicKind::ScopedFunction` (9): the parameters and the
 body are each checked as the Function constructor checks them (so neither

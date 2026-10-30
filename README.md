@@ -40,7 +40,18 @@ target/release/ferroscript repl --lang ts --mode js
 ```
 
 `run` and `serve` accept source directly; compilation beforehand is optional.
-`compile` writes validated core Wasm without executing the application. Loading
+`run` of a JavaScript-mode program (`.js`, `.mjs`, `.ts --mode js`) links it
+against a separately compiled runtime that this executable builds once and
+caches, natively compiled, under `$FERROSCRIPT_CACHE_DIR`,
+`$XDG_CACHE_HOME/ferroscript` or `~/.cache/ferroscript` (a private 0700
+directory; entries are keyed by the executable build and its options, so
+another build never reuses them and replaces those of older builds of the same
+executable, and an unusable directory only costs the cache).
+`print(1)` then starts in about 0.1 s instead of several seconds and 1 GB.
+`run --link whole` compiles the whole program instead, as native TypeScript
+and HTTP programs always are. `compile` writes validated core Wasm without
+executing the application, whole by default; `compile --link runtime` emits a
+small unit that only this executable can run. Loading
 `.wasm` still involves Wasmtime machine-code compilation. These files use
 Ferroscript host imports and Wasm GC; they are not standalone WASI components.
 No untrusted native `.cwasm` deserialization is exposed by this CLI.
@@ -97,6 +108,15 @@ separate module scopes. Canonical paths deduplicate symlink aliases. Type-only
 dependencies are checked but not initialized. TypeScript's normal import/type
 elision applies; use a side-effect import when initialization is required.
 
+Script programs (`run`, `compile`) emit ES modules that run on the runtime's
+native module records, so they also support runtime dependency cycles (with
+the specification's evaluation order and uninitialized-binding errors),
+namespace imports (`import * as ns`) and re-exports (`export * as ns`),
+top-level await, `import.meta.url` (the module's `file:` URL at compile time)
+and `import()`. A string-literal `import()` specifier joins the checked graph;
+any other specifier resolves at run time among the graph's modules. A classic
+script (no imports or exports) stays a script and cannot call `import()`.
+
 Paths must start with `./` or `../`. Explicit `.ts` and `.js` paths select existing
 files exactly; a missing `.js` file may resolve to its `.ts` source. Extensionless
 paths look for `.ts`, `.js`, `/index.ts`, and `/index.js`; multiple matches are an
@@ -104,11 +124,13 @@ error rather than an implicit preference. Resolution is shared by checking and
 bundling, so the checker cannot validate a different file than the runtime uses.
 Compilation refuses to overwrite any input, including dependencies.
 
-This first module subset rejects runtime dependency cycles, namespace imports
-(`import * as ns`), namespace re-exports, dynamic imports, top-level await,
-`import.meta`, import attributes, CommonJS source, namespace declarations, and
-triple-slash references. Type-only cycles are allowed. Bare/npm/URL imports and
-`tsconfig` path aliases are not implemented. Module-level `arguments`, direct
+HTTP programs still bundle modules as CommonJS, which rejects runtime
+dependency cycles, namespace imports and re-exports, dynamic imports,
+top-level await and `import.meta`. Both reject import attributes (`.mjs` and `--module` graphs, which
+skip the TypeScript front end, support JSON modules; see `docs/modules.md`),
+`import()` type queries, CommonJS source,
+namespace declarations, and triple-slash references. Type-only cycles are
+allowed. Bare/npm/URL imports and `tsconfig` path aliases are not implemented. Module-level `arguments`, direct
 `eval`, and bindings/references using `require`, `exports`, `__createBinding`,
 `__exportStar`, or the `__ferroscript_bundle_` prefix are reserved; ordinary object
 properties with those names remain usable. The existing runtime's JavaScript
@@ -116,8 +138,10 @@ coverage limits still apply.
 
 Native TypeScript stays the default and does not silently switch to this path.
 Native linking across files and REPL imports are not implemented yet. Embedders
-can call `modules::bundle_file` and pass its JavaScript to the existing script or
-HTTP compiler; the source-string compiler APIs do not read dependencies.
+can call `modules::bundle_native` and compile its graph with
+`module_bundle::compile_graph`, or call `modules::bundle_file` and pass its
+JavaScript to the existing script or HTTP compiler; the source-string compiler
+APIs do not read dependencies.
 
 The initial REPL shares live GC state, memory, exception tags, and closures across
 separately compiled cells. Earlier cells are **never replayed**. Expressions print

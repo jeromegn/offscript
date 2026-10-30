@@ -41,6 +41,8 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_direct_eval_this",
     "$fs_direct_eval_new_target",
     "$fs_module_environment",
+    // Atomics.waitAsync promises pending in this agent, by host id.
+    "$fs_atomics_promises",
 ];
 
 /// Agent-wide prefixes: the well-known symbols, and per-site caches that

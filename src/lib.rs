@@ -10,6 +10,7 @@ mod bindings;
 mod bounds;
 mod buffers;
 mod call_arguments;
+mod construction;
 mod collections;
 #[cfg(test)]
 mod compact_properties;
@@ -47,6 +48,8 @@ mod scalar;
 pub mod script_sources;
 mod scope_storage;
 mod shapes;
+mod shared_memory;
+mod test262_agents;
 mod stateful;
 mod string_lengths;
 mod syntax_support;

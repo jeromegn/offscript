@@ -1,5 +1,5 @@
 //! Lower a parsed module to the script a module unit runs (docs/modules.md):
-//! `__fsModuleRegister(info, function* () { body })`, whose completion value
+//! `__es.module_register(info, function* () { body })`, whose completion value
 //! is the module record. `info` carries the record's static fields; binding
 //! names are passed as the canonical keys the translator gives them. The
 //! parser names an anonymous default declaration "default" and binds it
@@ -251,9 +251,16 @@ pub(crate) fn script(
     };
     translator.module_wrapper = true;
     translator.module_code = true;
-    let register = Identifier::from(translator.interner.get_or_intern("__fsModuleRegister"));
+    // __es.module_register (src/modules.js), off globalThis.
+    let es = Expression::Identifier(Identifier::from(translator.interner.get_or_intern("__es")));
+    let register = boa_ast::expression::access::PropertyAccess::from(
+        boa_ast::expression::access::SimplePropertyAccess::new(
+            es,
+            translator.interner.get_or_intern("module_register"),
+        ),
+    );
     let info = Expression::Literal(Literal::String(translator.interner.get_or_intern(info.as_str())));
-    let call = Call::new(Expression::Identifier(register), vec![info, wrapper].into_boxed_slice());
+    let call = Call::new(Expression::PropertyAccess(register), vec![info, wrapper].into_boxed_slice());
     if requests.len() > u16::MAX as usize {
         bail!("too many module requests");
     }

@@ -1,4 +1,4 @@
-use ferroscript::modules::{Language, bundle_file};
+use ferroscript::modules::{Language, bundle_file, bundle_native};
 use std::{
     fs,
     path::PathBuf,
@@ -26,18 +26,54 @@ impl Project {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
-    fn bundle(&self, name: &str) -> anyhow::Result<ferroscript::modules::Bundle> {
-        bundle_file(
-            &self.0.join(name),
-            if name.ends_with(".ts") {
-                Language::TypeScript
-            } else {
-                Language::JavaScript
-            },
-            false,
-        )
+    fn language(name: &str) -> Language {
+        if name.ends_with(".ts") {
+            Language::TypeScript
+        } else {
+            Language::JavaScript
+        }
     }
+    /// The CommonJS bundle, which HTTP programs use.
+    fn bundle(&self, name: &str) -> anyhow::Result<ferroscript::modules::Bundle> {
+        bundle_file(&self.0.join(name), Self::language(name), false)
+    }
+    /// The ES-module emission that script programs run on the module
+    /// records; `None` for a classic script.
+    fn native(
+        &self,
+        name: &str,
+    ) -> anyhow::Result<Option<(ferroscript::module_bundle::Graph, Vec<PathBuf>)>> {
+        bundle_native(&self.0.join(name), Self::language(name))
+    }
+    /// Whether script programs reject the graph (a classic script falls
+    /// back to the CommonJS front end); HTTP's CommonJS bundle must agree.
+    fn rejected(&self, name: &str) -> bool {
+        let bundle = self.bundle(name).is_err();
+        let script = match self.native(name) {
+            Err(_) => true,
+            Ok(Some(_)) => false,
+            Ok(None) => bundle,
+        };
+        assert!(!script || bundle, "{name}: rejected only by the module records");
+        script
+    }
+    /// Runs a script program as `run` does, on the module records, and
+    /// checks that the CommonJS bundle prints the same when it accepts it.
     fn run(&self, name: &str) -> String {
+        let output = match self.native(name).unwrap() {
+            Some((graph, _)) => {
+                let artifact =
+                    ferroscript::module_bundle::compile_graph(graph, Default::default()).unwrap();
+                ferroscript::execute_javascript(&artifact.wasm).unwrap()
+            }
+            None => self.run_bundle(name),
+        };
+        if self.bundle(name).is_ok() {
+            assert_eq!(self.run_bundle(name), output, "{name} as a CommonJS bundle");
+        }
+        output
+    }
+    fn run_bundle(&self, name: &str) -> String {
         let bundle = self.bundle(name).unwrap();
         let artifact = ferroscript::compile_javascript(&bundle.javascript).unwrap();
         ferroscript::execute_javascript(&artifact.wasm).unwrap()
@@ -67,6 +103,7 @@ fn checked_modules_preserve_live_bindings_and_run_shared_dependencies_once() {
         ),
     ]);
     assert_eq!(p.bundle("main.ts").unwrap().runtime_modules, 4);
+    assert_eq!(p.native("main.ts").unwrap().unwrap().0.modules.len(), 4);
     assert_eq!(p.run("main.ts"), "counter\nmain\n40\n41\n41\n");
 }
 
@@ -98,41 +135,57 @@ fn errors_in_dependencies_and_invalid_module_links_fail_before_wasm() {
         ),
         ("lib.ts", "export const answer:number='wrong';"),
     ]);
-    let error = p.bundle("main.ts").err().unwrap().to_string();
-    assert!(
-        error.contains("lib.ts") && error.contains("not assignable"),
-        "{error}"
-    );
+    for error in [
+        p.bundle("main.ts").err().unwrap().to_string(),
+        p.native("main.ts").err().unwrap().to_string(),
+    ] {
+        assert!(
+            error.contains("lib.ts") && error.contains("not assignable"),
+            "{error}"
+        );
+    }
     p.write("lib.ts", "export const answer=42;");
     for source in [
         "import {missing} from './lib'; console.log(missing);",
         "import {answer} from './lib'; answer=0;",
         "export {missing} from './lib';",
+        "import * as lib from './lib'; console.log(lib.missing);",
     ] {
         for name in ["main.ts", "main.js"] {
             p.write(name, source);
-            assert!(p.bundle(name).is_err(), "accepted {name}: {source}");
+            if name == "main.js" && source.contains("lib.missing") {
+                // Plain JavaScript is not type checked: a missing namespace
+                // property reads undefined.
+                assert!(p.native(name).is_ok(), "{source}");
+                continue;
+            }
+            assert!(p.rejected(name), "accepted {name}: {source}");
         }
     }
 }
 
 #[test]
-fn runtime_cycles_are_rejected_but_type_only_cycles_are_erased() {
+fn runtime_cycles_run_on_the_module_records_and_type_only_cycles_are_erased() {
     let p = Project::new(&[
         (
             "main.ts",
-            "import {answer} from './other'; export const value=1; console.log(answer);",
+            "import {answer, early} from './other'; export const value=1; export function hoisted():string{return 'hoisted';} console.log('main', early, answer());",
         ),
         (
             "other.ts",
-            "import {value} from './main'; export const answer=value;",
+            "import {value, hoisted} from './main'; export const early=hoisted(); let seen='none'; try { seen=String(value); } catch (e) { seen=(e as Error).constructor.name; } console.log('other', seen); export function answer():number{return value+41;}",
         ),
     ]);
+    // The dependency runs first and sees the importer's hoisted function
+    // but not its uninitialized binding.
+    assert_eq!(p.run("main.ts"), "other ReferenceError\nmain hoisted 42\n");
+    // HTTP programs use the CommonJS bundle, which still rejects cycles.
     let error = p.bundle("main.ts").err().unwrap().to_string();
     assert!(error.contains("cycle"), "{error}");
     p.write("main.ts","import type {Other} from './other'; export type Main={other?:Other}; console.log('only main');");
     p.write("other.ts","import type {Main} from './main'; export type Other={main?:Main}; console.log('must not run');");
     assert_eq!(p.bundle("main.ts").unwrap().runtime_modules, 1);
+    assert_eq!(p.native("main.ts").unwrap().unwrap().0.modules.len(), 1);
     assert_eq!(p.run("main.ts"), "only main\n");
 }
 
@@ -147,18 +200,63 @@ fn unsupported_module_forms_and_ambiguous_paths_are_diagnostics() {
         "import {value} from './lib'; console.log(value);",
         "import {value} from 'package'; console.log(value);",
         "import './missing.js';",
+        "export {}; console.log(arguments);",
+        "export {}; const f=()=>arguments;",
+        "export {}; import('./missing.ts');",
+        "import data from './lib.ts' with {type: 'json'}; console.log(data);",
+        // A classic script keeps script semantics, so it cannot import().
+        "import('./lib.ts');",
+    ] {
+        p.write("main.ts", source);
+        assert!(p.rejected("main.ts"), "accepted {source}");
+    }
+}
+
+#[test]
+fn namespaces_top_level_await_dynamic_import_and_import_meta_run_on_the_module_records() {
+    let p = Project::new(&[
+        (
+            "lib.ts",
+            "console.log('lib'); export const value: number = 1; export function twice(n: number): number { return n * 2; }",
+        ),
+        ("again.ts", "export * as lib from './lib.ts'; export const tag: string = 'again';"),
+        (
+            "late.ts",
+            "console.log('late'); export const ready: string = await Promise.resolve('ready');",
+        ),
+        (
+            "main.ts",
+            "import * as lib from './lib.ts';\n\
+             import {lib as same, tag} from './again';\n\
+             console.log(Object.keys(lib).join(), lib.twice(lib.value), same === lib, tag);\n\
+             const value = await Promise.resolve(3);\n\
+             const late = await import('./late.ts');\n\
+             console.log(value, late.ready, (await import('./lib')) === lib);\n\
+             console.log(import.meta.url.startsWith('file://'), import.meta.url.endsWith('/main.ts'));\n\
+             const name = './late.ts';\n\
+             import(name).then(m => { console.log(m === late); });\n",
+        ),
+    ]);
+    assert_eq!(
+        p.run("main.ts"),
+        "lib\ntwice,value 2 true again\nlate\n3 ready true\ntrue true\ntrue\n"
+    );
+    // Only the module records support these; HTTP's CommonJS bundle does not.
+    for source in [
         "import * as lib from './lib.ts'; console.log(lib);",
         "export * as lib from './lib.ts';",
         "export {}; import('./lib.ts');",
         "export {}; await Promise.resolve(1);",
-        "export {}; console.log(import.meta);",
-        "export {}; console.log(arguments);",
-        "export {}; const f=()=>arguments;",
-        "import('./lib.ts');",
+        "export {}; console.log(import.meta.url);",
     ] {
         p.write("main.ts", source);
-        assert!(p.bundle("main.ts").is_err(), "accepted {source}");
+        assert!(p.bundle("main.ts").is_err(), "the CommonJS bundle accepted {source}");
+        assert!(p.native("main.ts").unwrap().is_some(), "{source}");
     }
+    // The same in plain JavaScript, including a cycle through namespaces.
+    p.write("a.js", "import * as b from './b.js'; export const a = 'a'; console.log(b.read());");
+    p.write("b.js", "import * as a from './a.js'; export function read() { return a.a + Object.keys(a).length; } console.log('b', typeof a);");
+    assert_eq!(p.run("a.js"), "b object\na1\n");
 }
 
 #[test]
@@ -193,6 +291,7 @@ fn symlink_aliases_share_a_single_module_instance() {
     std::os::unix::fs::symlink("lib.js", p.0.join("alias.js")).unwrap();
     let bundle = p.bundle("main.js").unwrap();
     assert_eq!(bundle.sources.len(), 2);
+    assert_eq!(p.native("main.js").unwrap().unwrap().1.len(), 2);
     assert_eq!(p.run("main.js"), "once\ntrue\n");
 }
 
