@@ -131,14 +131,38 @@ and adopt it with `scripts/merge-queue.py statuses REPORT`.
 ## Performance gate
 
 `scripts/perf-gate.py` compiles the six supported Zoo workloads and a minimal
-program, runs each workload three times pinned to CPUs 2 and 3, and compares
-the medians. With `--reference`, it measures a second CLI alternately in the
-same run, so load on a busy host affects both; `--baseline` compares with a
-recording and needs a quiet host. Agent builds and tests stay off CPUs 2, 3
-and their SMT siblings. It fails when a score falls more than 5%, a compile
-time grows more than 15%, or an output grows more than 2%. The minimal program's output is the fixed runtime every compiled
+program, three times each per CLI, and keeps the fastest compile CPU time and
+the median compile instruction count. Its primary speed metric is an
+instruction count: each Zoo script's timed suite runner is replaced by a driver
+that resets the benchmark's deterministic random-number generator, runs
+`Setup`, a fixed number of iterations of each benchmark function and
+`TearDown`, and prints a marker. `perf stat -e instructions:u` counts the whole
+process (all threads, user space only); the count of the same driver with zero
+iterations, which covers Wasmtime compilation, runtime start-up and setup, is
+subtracted. Each driver runs twice per CLI, and the median counts. Since the
+counts do not depend on scheduling, these driver compiles and runs share the
+measurement CPUs concurrently, one process per CPU. On the loaded shared host,
+repeated counts agree within about 0.5%, while wall-clock scores of the same
+binary vary by 2-5x. The workloads' own timed scores are still measured, five
+runs each, as a secondary metric for regressions that instruction counts miss,
+such as cache misses or memory traffic. Load only slows a run down, so the best
+score and the fastest compile count; under heavy load even those can move by
+more than their budgets.
+
+With `--reference`, it measures a second CLI alternately in the same run, so
+load on a busy host affects both; `--baseline` compares with a recording.
+Measurements are pinned to CPUs 2 and 3 by default. Agent builds and tests stay
+off CPUs 2, 3 and their SMT siblings. It fails when a workload's instructions
+grow more than 3%, its score falls more than 15%, a compile time or compile
+instruction count grows more than 20%, or an output grows more than 2%. Each
+budget has an option, and `scripts/merge-queue.py --accept-regression METRIC`
+approves one metric such as `deltablue.instructions` or `splay.score`. `perf`
+must be able to count user-space instructions (`kernel.perf_event_paranoid` 2 or
+lower); otherwise the gate exits with an error rather than falling back to
+timings. The minimal program's output is the fixed runtime every compiled
 program carries. Every built-in in the runtime ships in every program, so even
-correct additions show up here. `--record` writes a new baseline.
+correct additions show up here. `--record` writes a new baseline; changing a
+driver's iteration count changes its metric, so record again after one.
 
 ## Failure clusters
 
