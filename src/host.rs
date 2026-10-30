@@ -147,7 +147,14 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             config.gc_heap_initial_size(bytes);
         }
         let engine = Engine::new(&config)?;
-        let module = Module::new(&engine, wasm).context("Wasmtime validation/compilation")?;
+        let module = crate::timings::time("Wasmtime compile", || {
+            Module::new(&engine, wasm).context("Wasmtime validation/compilation")
+        })?;
+        if crate::timings::enabled() {
+            if let Ok(native) = module.serialize() {
+                crate::timings::size("native code (serialized)", native.len());
+            }
+        }
         ensure!(
             module
                 .exports()
@@ -165,6 +172,7 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             store.set_fuel(fuel)?;
         }
         let linker = linker(&engine)?;
+        let instantiating = crate::timings::phase("load runtime and instantiate");
         let (runtime, instance) = match crate::units::runtime_id(&module) {
             Some(id) => {
                 let runtime = crate::units::script_runtime_module(&engine, &id)
@@ -192,9 +200,11 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
         if let Some(budget) = options.microtask_budget {
             set_microtask_budget(&mut store, &runtime, budget)?;
         }
+        drop(instantiating);
         let run = instance
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
             .context("expected a Ferroscript core Wasm artifact")?;
+        let _running = crate::timings::phase("run");
         let code = run.call(&mut store, ()).with_context(|| {
             format!(
                 "guest execution; output: {}",

@@ -318,6 +318,7 @@ fn start_scripts_options(
 ) -> Result<WasmTranslator> {
     let mut interner = Interner::default();
     let mut scripts = Vec::new();
+    let parsing = crate::timings::phase("parse");
     for source in
         std::iter::once(include_str!("../vendor/jawsm/prepend.js")).chain(sources.iter().copied())
     {
@@ -327,9 +328,11 @@ fn start_scripts_options(
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))?,
         );
     }
-    for script in &scripts {
-        crate::syntax_support::check(script, &interner)?;
-    }
+    drop(parsing);
+    crate::timings::time("syntax check", || {
+        scripts.iter().try_for_each(|script| crate::syntax_support::check(script, &interner))
+    })?;
+    let analysis = crate::timings::phase("feature analysis");
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
     // script, without renumbering the caller's script indices.
@@ -388,7 +391,8 @@ fn start_scripts_options(
     let program_start = (sources.len() > preludes.len()
         && sources.iter().zip(preludes).all(|(source, prelude)| source == prelude))
     .then_some(preludes.len() + 1);
-    let mut module = jawsm::wasm::generate_module();
+    drop(analysis);
+    let mut module = crate::timings::time("generate runtime", jawsm::wasm::generate_module);
     // Name resolution through object environments is code only `with`
     // needs; without it the module is exactly as before that runtime existed.
     if !runtime && !scripts.iter().any(crate::syntax_support::uses_with) {
@@ -423,6 +427,7 @@ fn start_scripts_options(
         .find(|(_, text)| !is_runtime_source(text))
         .map_or(texts.len(), |(index, _)| index);
     let script_count = scripts.len();
+    let _lowering = crate::timings::phase("lower");
     for (index, script) in scripts.into_iter().enumerate() {
         if index == temporal_index {
             if let Some(prelude) = &temporal_prelude {
@@ -624,14 +629,18 @@ pub(crate) fn finish_with_partition(
         W::ref_cast(scope_type),
         W::local_set("$scope"),
     ]);
-    let mut module = translator.module.clone();
+    use crate::timings::time;
+    let mut module = time("copy module", || translator.module.clone());
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
-    HoistingTransformer::new(&mut module).transform();
-    let construction_stats = options
-        .optimize_properties
-        .then(|| crate::construction::install(&mut module, &translator.translated_functions));
+    time("hoisting", || HoistingTransformer::new(&mut module).transform());
+    let construction_stats = options.optimize_properties.then(|| {
+        time("construction", || {
+            crate::construction::install(&mut module, &translator.translated_functions)
+        })
+    });
+    let binding_phase = crate::timings::phase("lexical locals and bindings");
     let binding_stats = options.optimize_bindings.then(|| {
         // Native HTTP continuations spill Wasm locals into their GC frame.
         // Legacy async/generator lowering still requires lexical-scope storage.
@@ -652,6 +661,8 @@ pub(crate) fn finish_with_partition(
         );
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended)
     });
+    drop(binding_phase);
+    let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
     if module.get_function("fs_http_async_start").is_some() {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
@@ -659,6 +670,8 @@ pub(crate) fn finish_with_partition(
     }
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
+    drop(suspending);
+    let numbering = crate::timings::phase("numeric locals");
     let (number_stats, typed_entries) = options
         .optimize_numbers
         .then(|| {
@@ -672,7 +685,9 @@ pub(crate) fn finish_with_partition(
         })
         .transpose()?
         .unzip();
-    let numeric_stats = crate::numeric_helpers::inline(&mut module)?;
+    drop(numbering);
+    let numeric_stats = time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
+    let late = crate::timings::phase("late passes");
     let constant_stats = options
         .optimize_constants
         .then(|| crate::constant_numbers::pool(&mut module))
@@ -769,6 +784,7 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
     finish(&mut module)?;
+    drop(late);
     let regexp_engine = link_engine(
         "RegExp engine",
         translator.may_use_regexp,
@@ -804,8 +820,10 @@ pub(crate) fn finish_with_partition(
         state.template_source = translator.tagged_template_source;
         state.template_sites = translator.tagged_template_site_count;
     }
-    let legacy_wat = module.to_string();
-    let mut wat = crate::exceptions::modernize(&legacy_wat)?;
+    let legacy_wat = time("print WAT", || module.to_string());
+    crate::timings::size("WAT", legacy_wat.len());
+    time("drop module", || drop(module));
+    let mut wat = time("exception modernization", || crate::exceptions::modernize(&legacy_wat))?;
     wat.insert_str(
         0,
         &format!(
@@ -867,7 +885,11 @@ pub(crate) fn finish_with_partition(
     if let Some(Some(stats)) = typed_call_stats {
         wat.insert_str(0, &format!(";; JS typed calls: {stats:?}\n"));
     }
-    let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
+    let wasm = time("WAT to Wasm", || wat::parse_str(&wat))?;
+    let wasm = time("link engines and prune names", || {
+        crate::regex_engine::link(wasm).and_then(crate::wasm_names::prune)
+    })?;
+    crate::timings::size("Wasm", wasm.len());
     // A separately compiled runtime is shared by every process of the
     // executable and rebuilt by whichever one misses the cache, so its bytes
     // (and id) must not depend on per-process settings: `test262 compile`

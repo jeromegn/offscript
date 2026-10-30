@@ -586,6 +586,7 @@ fn compile_unit(
     );
     let mut interner = Interner::default();
     let mut scripts = Vec::new();
+    let parsing = crate::timings::phase("parse");
     for source in sources {
         scripts.push(
             Parser::new(Source::from_bytes(*source))
@@ -593,18 +594,26 @@ fn compile_unit(
                 .map_err(|e| anyhow::anyhow!("JAWSM parse: {e}"))?,
         );
     }
-    for script in &scripts {
-        crate::syntax_support::check_with(script, &interner, true)?;
-    }
+    drop(parsing);
+    crate::timings::time("syntax check", || {
+        scripts
+            .iter()
+            .try_for_each(|script| crate::syntax_support::check_with(script, &interner, true))
+    })?;
+    let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline.fork_unit(interner);
     translator.direct_eval = true;
     let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
     detach_runtime_bodies(&mut translator.module);
+    drop(forking);
+    let lowering = crate::timings::phase("lower");
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
         // Every script of a unit is the program's: none is runtime source.
         crate::backend::translate_script(&mut translator, script, sources[index], true)?;
     }
+    drop(lowering);
+    crate::timings::time("drop parsed scripts", || drop(scripts));
     finish_unit(translator, runtime, &baseline_globals)
 }
 
@@ -623,11 +632,15 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
     ]);
     // The translator's module is not read again; the passes take it.
     let mut module = std::mem::take(&mut translator.module);
-    HoistingTransformer::new(&mut module).transform();
+    use crate::timings::time;
+    time("hoisting", || HoistingTransformer::new(&mut module).transform());
     if options.optimize_properties {
-        crate::construction::install(&mut module, &translator.translated_functions);
+        time("construction", || {
+            crate::construction::install(&mut module, &translator.translated_functions)
+        });
     }
     let native_async = module.get_function("fs_http_async_start").is_some();
+    let binding_phase = crate::timings::phase("lexical locals and bindings");
     if options.optimize_bindings {
         let suspended = translator
             .async_functions
@@ -645,6 +658,8 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
         );
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended);
     }
+    drop(binding_phase);
+    let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
@@ -652,34 +667,37 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
     }
     AsyncFunctionsTransformer::new(&mut module, translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
+    drop(suspending);
     if options.optimize_numbers {
-        crate::numeric_locals::optimize(
-            &mut module,
-            &translator.translated_functions,
-            options.optimize_additions,
-            &translator.translated_function_hints,
-            &translator.strict_hinted_functions,
-        )?;
+        time("numeric locals", || {
+            crate::numeric_locals::optimize(
+                &mut module,
+                &translator.translated_functions,
+                options.optimize_additions,
+                &translator.translated_function_hints,
+                &translator.strict_hinted_functions,
+            )
+        })?;
     }
-    crate::numeric_helpers::inline(&mut module)?;
+    time("numeric helpers", || crate::numeric_helpers::inline(&mut module))?;
     if options.optimize_constants {
-        crate::constant_numbers::pool(&mut module)?;
+        time("constant numbers", || crate::constant_numbers::pool(&mut module))?;
     }
     if options.optimize_empty_arguments {
-        crate::empty_arguments::share(&mut module)?;
+        time("empty arguments", || crate::empty_arguments::share(&mut module))?;
     }
     if options.optimize_bindings {
-        crate::scope_storage::pool_declarations(&mut module)?;
+        time("pool declarations", || crate::scope_storage::pool_declarations(&mut module))?;
     }
     if options.optimize_strings {
-        crate::constant_strings::install(&mut module)?;
-        crate::string_lengths::install(&mut module)?;
+        time("constant strings", || crate::constant_strings::install(&mut module))?;
+        time("string lengths", || crate::string_lengths::install(&mut module))?;
     }
     if options.optimize_lookups {
         // The runtime already has these names; this only checks that.
-        crate::lookups::small_index_names(&mut module)?;
+        time("small index names", || crate::lookups::small_index_names(&mut module))?;
     }
-    check_runtime_bodies(&module)?;
+    time("check runtime bodies", || check_runtime_bodies(&module))?;
     Ok(module)
 }
 
@@ -737,7 +755,10 @@ fn finish_unit(
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
+    let passes = crate::timings::phase("passes");
     let mut module = unit_passes(&mut translator, options)?;
+    drop(passes);
+    let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
     let names: Vec<_> = module
         .data
@@ -771,6 +792,7 @@ fn finish_unit(
         .get("$fs_js_code_table")
         .map_or(0, |table| table.functions.len());
     lower_tables(&mut module, manifest, options, runtime_length)?;
+    drop(tables);
     let entry = entry(&module)?;
     module.add_function(entry);
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -811,16 +833,22 @@ fn finish_unit(
         .get_function_mut("fs_unit_run")
         .unwrap()
         .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
-    let wat = print_unit(
-        &module,
-        manifest,
-        baseline_globals,
-        Entry::Program { data: &bytes, variant: runtime.variant },
-    )?;
-    let wat = crate::exceptions::modernize(&wat)?;
+    let wat = crate::timings::time("print WAT", || {
+        print_unit(
+            &module,
+            manifest,
+            baseline_globals,
+            Entry::Program { data: &bytes, variant: runtime.variant },
+        )
+    })?;
+    crate::timings::size("unit WAT", wat.len());
+    crate::timings::time("drop module", || drop(module));
+    let wat = crate::timings::time("exception modernization", || crate::exceptions::modernize(&wat))?;
     dump("unit", &wat);
-    let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
+    let wasm = crate::timings::time("WAT to Wasm", || wat::parse_str(&wat))?;
+    let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
     let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
+    crate::timings::size("unit Wasm", wasm.len());
     Ok(crate::Artifact {
         legacy_wat: String::new(),
         wat,
@@ -1693,7 +1721,10 @@ pub fn runtime_module(
 
 /// Compile a script as a unit against the ordinary runtime.
 pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    on_compiler_thread(|| runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {}))
+    on_compiler_thread(|| {
+        let runtime = crate::timings::time("runtime", || runtime(Variant::Script, options))?;
+        crate::timings::time("compile unit", || runtime.compile(&[source, "__fsDrain();"], |_, _| {}))
+    })
 }
 
 /// A program unit that loads, links and evaluates the module at `path` and
