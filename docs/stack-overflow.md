@@ -150,23 +150,9 @@ exhausted" trap, not as a native stack overflow. A third checks that
 
 ### For the host contract
 
-Text for `docs/host-contract.md` (a row in "Engine configuration" and a short
-section after it):
-
-> | `max_wasm_stack` | The runtime throws a RangeError after `ferroscript.max_call_depth` nested calls (default 1,000), which costs up to about 1.2 KiB of Wasm stack each. `runtime_config()` sets 2 MiB; with Wasmtime's default 512 KiB, set the depth to about 250. |
->
-> **Stack and recursion.** Wasmtime runs the guest on the calling thread and
-> limits Wasm to `max_wasm_stack` bytes below the stack pointer where the
-> guest was entered; it does not know the thread's native stack. Every thread
-> that calls into the guest must have a native stack of at least
-> `max_wasm_stack` plus 2 MiB (4 MiB with `runtime_config()`). On a smaller
-> stack, recursion that passes the depth limit (or runs with the limit off)
-> overflows the native stack and kills the process instead of trapping. The
-> usual offenders are Rust's spawned threads and Tokio's workers (2 MiB each)
-> and a main thread under a small `ulimit -s`. In a browser build the same
-> holds for whatever thread, worker or fiber runs the module. The depth limit
-> is set before the program runs with the `ferroscript.max_call_depth` export
-> (`0` removes it, leaving only the trap that kills the instance).
+`docs/host-contract.md` states the requirement for embedders: the
+`max_wasm_stack` row of "Engine configuration" and "The call depth limit and the
+native stack".
 
 ## Cost
 

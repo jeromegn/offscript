@@ -27,6 +27,7 @@ needs first.
 | Weak collections and `FinalizationRegistry` (`ferroscript:weak`) | T | `docs/weak-references.md` |
 | SharedArrayBuffer, Atomics, `ferroscript.shared.*`, timers | T | `docs/atomics.md` |
 | The microtask budget export | T | `docs/async-performance.md` |
+| Unbounded recursion throws a catchable `RangeError`: the `ferroscript.max_call_depth` export, and the native stack every guest thread needs | P `agent/stack-overflow` | `docs/stack-overflow.md` |
 | Compiled-code cache for scripts and pages, `ferroscript.page.*` | P `agent/lazy-functions` (`2637ca21`, three commits ahead of trunk) | `docs/lazy-compilation.md` on the branch |
 | Error stacks (`Error.prototype.stack`, `Error.captureStackTrace`, `Error.stackTraceLimit`) | **Not implemented.** A working prototype is shelved on `agent/error-stack` (head `bb7b4895`, not merged, not fully gated); it adds two mandatory imports, described under "Pending branches" | `docs/error-stack.md` on that branch |
 | Engines loaded on first use (`ferroscript:engines`), merged after the first version of this document | T | `docs/lazy-engines.md` |
@@ -84,6 +85,7 @@ The modules need Wasmtime 50.0.0 (the Cargo pin is `=50.0.0`) with:
 | multi-memory and bulk memory (Wasmtime's defaults) | the runtime exports two memories, `memory` and `ferroscript.temporal.memory` (the Temporal engine's); units copy data with `memory.init` |
 | `shared_memory(true)` | only for a host that supports `SharedArrayBuffer` |
 | `gc_heap_initial_size`: 8 MiB in `runtime_config()` | optional; `run` passes `--gc-heap-mib` (default 2 MiB) |
+| `max_wasm_stack`: 2 MiB in `runtime_config()` | the runtime throws a `RangeError` after `ferroscript.max_call_depth` nested calls (default 1,000), and a call can cost up to about 1.2 KiB of Wasm stack; with Wasmtime's default 512 KiB, set the depth to about 250. The native stack under it must be larger: see "The call depth limit and the native stack" |
 
 `ferroscript::runtime_config()` returns this configuration (without the heap
 size override). Fuel (`consume_fuel`) and epoch interruption are the host's
@@ -217,7 +219,7 @@ The sequence a host follows is the one in `host::run_program`:
 3. Optionally, for the features the host supports, set the globals the runtime
    reads from the host: the dynamic compiler (`global/fs_dynamic_compiler`) and
    the shared-memory host (`ferroscript.shared.*`), and call
-   `ferroscript.microtask_budget`.
+   `ferroscript.microtask_budget` and `ferroscript.max_call_depth`.
 4. Call `wasi:cli/run@0.2.1#run`, `() -> i32`. It installs the globals, runs the
    program's top level and then the microtask queue to completion, and returns
    0. A JavaScript exception that escapes the program is printed (above) and
@@ -234,6 +236,7 @@ Exports of every module:
 | `_start` | func `() -> ()` | Run it as a WASI command: `proc_exit(run())`. |
 | `main_loop` | func `() -> ()` | Continue the WASI timer loop (below). |
 | `ferroscript.microtask_budget` | func `(i32)` | See below. |
+| `ferroscript.max_call_depth` | func `(i32)` | See "The call depth limit and the native stack". |
 | `ferroscript.shared.alloc`, `.host`, `.memory`, `.copy` | mutable funcref globals | Shared memory; see its section. |
 | `ferroscript.temporal.memory` | memory | The Temporal engine's memory (modules that contain Temporal). |
 | `cabi_realloc`, `canonical_abi_free` | funcs | Allocator pair used for the two `ferroscript:http` buffers and the HTTP variant; a browser needs neither. |
@@ -262,6 +265,41 @@ The drain itself is guest code (`__fsDrain()`, the last script of every
 program). The host runs nothing between microtask turns. A browser that wants
 to bound a page's script time uses fuel or epochs, which `docs/async-performance.md`
 suggests but no code implements.
+
+### The call depth limit and the native stack
+
+Unbounded recursion must not end in a Wasm trap ("call stack exhausted"):
+no `catch` sees it and it kills the instance. The runtime counts every call of a
+JavaScript function (a call, `new`, a getter or setter, a conversion, a Proxy
+trap, a callback of a built-in, a generator or async resumption) and, past a
+limit, throws a `RangeError` ("Maximum call stack size exceeded") that the
+program can catch.
+
+`ferroscript.max_call_depth(depth i32)` sets the limit: how many calls may nest
+before the next one throws. The default is 1,000; 0 or a negative value removes
+it, leaving only Wasmtime's trap. Call it before the program runs or while no
+call is active. `host::set_max_call_depth` is the Rust wrapper,
+`RunOptions::max_call_depth` and `ferroscript run --max-call-depth N` set it.
+Calls through the runtime (getters, `toString`, Proxy traps, built-ins that call
+back) cost up to about 1.2 KiB of Wasm stack each and plain recursion about
+0.45 KiB, so the limit has to stay well below `max_wasm_stack`: at or below
+`max_wasm_stack / 2 KiB`. `runtime_config()` gives the guest 2 MiB for the
+default of 1,000. A host that builds its own configuration with Wasmtime's
+default 512 KiB should set about 250 (or raise `max_wasm_stack` to match).
+
+**Stack and recursion.** Wasmtime runs the guest on the calling thread and
+limits Wasm to `max_wasm_stack` bytes below the stack pointer where the guest
+was entered; it does not know the thread's native stack. Every thread that
+calls into the guest must have a native stack of at least `max_wasm_stack` plus
+2 MiB (4 MiB with `runtime_config()`). On a smaller stack, recursion that passes
+the depth limit (or runs with the limit off) overflows the native stack and
+kills the process instead of trapping. The usual offenders are Rust's spawned
+threads and Tokio's workers (2 MiB each), a libtest thread (2 MiB) and a main
+thread under a small `ulimit -s`. In a browser build the same holds for whatever
+thread, worker or fiber runs the module. The crate's own threads have 16 MiB
+(`GUEST_THREAD_STACK_BYTES`; `guest_thread_builder()` and `with_guest_stack(f)`
+give a host the same). Measurements and the list of where guest code runs in
+this repository are in `docs/stack-overflow.md`.
 
 ### Timers
 
@@ -948,7 +986,9 @@ names the feature as the engine's `Spec` does; not run).
 
 1. **Engine.** Wasmtime 50.0.0 with GC, function references and exceptions (the
    Bowser build has WasmGC). Add `shared_memory(true)` only if workers and
-   `SharedArrayBuffer` are wanted.
+   `SharedArrayBuffer` are wanted. Give the guest `max_wasm_stack` of 2 MiB (or
+   lower `ferroscript.max_call_depth` to match) and run it on a thread with at
+   least 2 MiB more native stack than that.
 2. **The 35 always-present imports.**
    - `fd_write` to the page console (fd 1 and 2; any iovec count, 2 per argument).
    - `proc_exit`, `poll`, `subscribe-duration`: stubs for now (see 8).
