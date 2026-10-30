@@ -4524,7 +4524,8 @@ impl WasmTranslator {
                         W::call("$log"),
                     ]);
                     if !has_spread {
-                        instructions.push(W::i32_const(1));
+                        // console.log returns undefined, an anyref null, as its value.
+                        instructions.push(W::ref_null_any());
                     }
                 } else {
                     // Constructor prototype lookup remains after argument evaluation.
@@ -4580,9 +4581,9 @@ impl WasmTranslator {
                         instructions.push(W::local_get(result.as_str()));
                         instructions.extend([W::ref_null_any(), W::local_set(result.as_str())]);
                     } else {
-                        // Keep the print intrinsic's legacy sentinel outside
-                        // the void try so its type does not affect cleanup.
-                        instructions.push(W::i32_const(1));
+                        // console.log returns undefined, an anyref null, as its value. It
+                        // is pushed outside the void try so its type does not affect cleanup.
+                        instructions.push(W::ref_null_any());
                     }
                 }
             }
