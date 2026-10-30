@@ -2,8 +2,8 @@
 """Merge an agent branch into the campaign trunk only when it passes every gate.
 
 In the trunk worktree, one merge at a time: merge the branch, reject protected
-paths, build, then run js_regressions with both compiler configurations, any
-integration tests the branch changed, a Test262 selection, and the performance
+paths, build, then run the library tests and js_regressions with both compiler
+configurations, any integration tests the branch changed, a Test262 selection, and the performance
 gate. The Test262 selection is the stratified sample plus the branch's --path
 selections, compiled in the shipping configuration. A variant that passes on
 the trunk's recorded statuses must still pass. The performance gate measures
@@ -72,7 +72,7 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
         raise Rejected(f'protected paths changed: {", ".join(blocked)}')
     if run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript', check=False).returncode:
         raise Rejected('build failed')
-    tests = ['--test', 'js_regressions']
+    tests = ['--lib', '--test', 'js_regressions']
     for name in changed:
         if name.startswith('tests/') and name.count('/') == 1 and name.endswith('.rs') and (TRUNK / name).exists():
             tests += ['--test', Path(name).stem]
