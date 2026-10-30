@@ -16711,6 +16711,17 @@ pub fn generate_module() -> WatModule {
                 set_property_value(target, name, value);
                 return;
             }
+            // CreateDataPropertyOrThrow fails for an existing non-configurable own
+            // property, and for a new property on a non-extensible object (a frozen
+            // `this`, for example). Strict class code therefore throws a TypeError.
+            let existing: Nullable<Property> = get_own_property_str(target, offset_to_string(name));
+            if !ref_test!(existing, null) {
+                if (existing as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            } else if fs_is_extensible(target) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property on a non-extensible object")));
+            }
             set_property(target, name, Property {
                 value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
             });
