@@ -293,11 +293,14 @@ mod tests {
                 let assigned = "no";
                 try { counter = 5; } catch (e) { assigned = e.constructor.name; }
                 const awaited = await Promise.resolve("tla");
-                const dynamic = await import("./dep.js");
+                // Not dep.js: it shares main's cycle, whose evaluation is
+                // still waiting here, so its import() would wait for itself.
+                const dynamic = await import("./leaf.js");
                 print([before, counter, def(), def.name, renamed, readMain(), assigned,
                        Object.keys(ns).join("|"), ns[Symbol.toStringTag], Object.isExtensible(ns),
-                       awaited, dynamic === ns, typeof import.meta].join());
+                       awaited, dynamic.leaf, typeof import.meta].join());
             "#),
+            ("leaf.js", "export const leaf = 'leaf';"),
             ("dep.js", r#"
                 export let counter = 1;
                 export function bump() { counter++; }
@@ -309,7 +312,7 @@ mod tests {
         ]);
         assert_eq!((outcome.status.as_str(), outcome.stdout.as_str()), (
             "pass",
-            "1,2,anon,default,late,main,TypeError,bump|counter|default|later|readMain,Module,false,tla,true,object\n",
+            "1,2,anon,default,late,main,TypeError,bump|counter|default|later|readMain,Module,false,tla,leaf,object\n",
         ));
         let missing = run(&directory, &[("missing.js", "import { nothing } from './dep.js';")]);
         assert_eq!(

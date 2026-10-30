@@ -883,13 +883,30 @@ fn compile(
             (kind, kind_and_flags, key, body)
         }
         DynamicKind::ModuleLoad => {
-            let key = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
+            let path = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
+            // The module type from import attributes: 1 JSON, 2 text. They
+            // are keyed apart from the JavaScript module at the same path.
+            let key = match flags {
+                1 => format!("json:{path}"),
+                2 => format!("text:{path}"),
+                _ => path.clone(),
+            };
             let state = caller.data_mut().dynamic.as_mut().unwrap();
             if state.modules.contains(&key) {
                 let units = key.encode_utf16().collect();
                 return literal_entry(caller, runtime, Literal::String(units));
             }
-            let source = std::fs::read_to_string(&key).map_err(|_| Failure::Report(NOT_FOUND))?;
+            let text = std::fs::read_to_string(&path).map_err(|_| Failure::Report(NOT_FOUND))?;
+            let source = match flags {
+                // JSON.parse of the text, after checking it is JSON.
+                1 => {
+                    serde_json::from_str::<serde_json::Value>(&text)
+                        .map_err(|_| Failure::Report(SYNTAX_ERROR))?;
+                    format!("export default __fsModuleParse({});", serde_json::Value::String(text))
+                }
+                2 => format!("export default {};", serde_json::Value::String(text)),
+                _ => text,
+            };
             state.modules.insert(key.clone());
             let kind = DynamicKind::Module;
             (kind, kind as i32 | (kind_and_flags & !0xff), key, source)

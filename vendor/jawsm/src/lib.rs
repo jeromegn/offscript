@@ -4887,9 +4887,11 @@ impl WasmTranslator {
                     Expression::Literal(boa_ast::expression::literal::Literal::Undefined)
                 };
                 let import = Identifier::from(self.interner.get_or_intern("__fsModuleImport"));
+                let mut arguments = vec![referrer, import_call.argument().clone()];
+                arguments.extend(import_call.options().cloned());
                 let call = boa_ast::expression::Call::new(
                     Expression::Identifier(import),
-                    vec![referrer, import_call.argument().clone()].into_boxed_slice(),
+                    arguments.into_boxed_slice(),
                 );
                 self.translate_expression(&call.into(), will_use_return)
             }

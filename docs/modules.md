@@ -223,11 +223,19 @@ any failure rejects it.
 
 ## Import attributes and JSON modules
 
-The parser does not accept `with { type: "json" }` yet. Supporting it means
-parsing WithClause in import declarations, export declarations and
-`import()`'s second argument, keying the module map by attributes, and a
-synthetic module record whose single default export is `JSON.parse` of the
-source. This is done last, if the parser change is small.
+`import()` takes its options argument (and trailing commas): the parser
+keeps it on the `ImportCall` node, and the prelude applies the
+specification's steps after ToString of the specifier: `options` must be an
+object, `options.with` undefined or an object whose enumerable own values
+are strings, and `type` is the only supported key (any other is a
+SyntaxError). `type: "json"` loads a JSON module and `type: "text"` a text
+module: the host checks the file is JSON, then compiles the synthesized
+module `export default __fsModuleParse("…")` (the prelude's captured
+`JSON.parse`, so `__proto__` is an own property as JSON requires), or
+`export default "…"` for text. They are keyed apart from a JavaScript module
+at the same path (`json:` and `text:` prefixes). The parser does not accept
+the static `with { … }` clause of import and export declarations yet; that
+needs WithClause in both declarations and attributes in the module requests.
 
 ## Test262 adapter
 

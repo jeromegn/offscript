@@ -399,13 +399,41 @@ var __fsModuleScriptReferrer = undefined;
 var __fsModuleTypeError = TypeError;
 function __fsModuleSetReferrer(key) { __fsModuleScriptReferrer = key; }
 
-function __fsModuleImport(referrer, specifier) {
+var __fsModuleKeys = Object.keys;
+
+// The import attributes of import()'s options: only `type` is supported, as
+// "json" (1) or "text" (2); the result is the load kind's flags.
+function __fsModuleAttributes(options) {
+  if (options === undefined) return 0;
+  if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+    throw new __fsModuleTypeError('import() options must be an object');
+  }
+  var attributes = options.with;
+  if (attributes === undefined) return 0;
+  if (attributes === null || (typeof attributes !== 'object' && typeof attributes !== 'function')) {
+    throw new __fsModuleTypeError('import() options.with must be an object');
+  }
+  var keys = __fsModuleKeys(attributes), type = undefined, unsupported = false;
+  for (var i = 0; i < keys.length; i++) {
+    var value = attributes[keys[i]];
+    if (typeof value !== 'string') throw new __fsModuleTypeError('Import attribute values must be strings');
+    if (keys[i] === 'type') type = value; else unsupported = true;
+  }
+  if (unsupported) throw new __fsModuleSyntaxError('Unsupported import attribute');
+  if (type === undefined) return 0;
+  if (type === 'json') return 1;
+  if (type === 'text') return 2;
+  throw new __fsModuleTypeError('Unsupported module type ' + type);
+}
+
+function __fsModuleImport(referrer, specifier, options) {
   var promise = __fsNewPromise();
   try {
     var text = `${specifier}`;
+    var flags = __fsModuleAttributes(options);
     var key = referrer === undefined ? __fsModuleScriptReferrer : referrer;
     if (key === undefined) throw new __fsModuleTypeError('Cannot resolve ' + text + ' without a referrer');
-    var m = __fsModuleCompile(7, key, text);
+    var m = __fsModuleCompile(7 | (flags << 8), key, text);
     if (typeof m === 'string') m = __fsModuleMap[m];
     if (m.status === 0) {
       m.status = 1;
