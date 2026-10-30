@@ -78,6 +78,18 @@ class Rejected(Exception):
     pass
 
 
+def release_build():
+    """Build the shipping (release) CLI and return its path, or None on failure.
+    The performance gate measures it: the test262 profile keeps every crate's
+    debug assertions, which make Wasmtime's collector about 1.5 times slower."""
+    command = ['systemd-run', '--user', '--scope', '--quiet', '--property=MemoryMax=16G',
+               '--property=MemorySwapMax=0', 'taskset', '-c', os.environ.get('FERROSCRIPT_AGENT_CPUS', '0,1,4-17,20-31'),
+               TRUNK / 'scripts/cargo.sh', 'build', '--locked', '--offline', '--release', '--bin', 'ferroscript']
+    if run(*command, env={'CARGO_TARGET_DIR': str(TRUNK / 'target')}, check=False).returncode:
+        return None
+    return TRUNK / 'target/release/ferroscript'
+
+
 def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
     changed = git('diff', '--name-only', head, 'HEAD').splitlines()
     blocked = [name for name in changed if agents.protected(name) and name not in allowed]
@@ -112,7 +124,9 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
         raise Rejected(f'{len(regressed)} Test262 variants regressed, e.g. {regressed[:5]}')
     perf = None
     if not skip_perf:
-        ferro = TRUNK / 'target/test262/ferroscript'
+        ferro = release_build()
+        if ferro is None:
+            raise Rejected('release build failed')
         for attempt in range(2):  # Rerun once: shared-host noise is a few percent.
             perf = work / f'perf-{attempt}.json'
             if run(sys.executable, SCRIPTS / 'perf-gate.py', '--ferro', ferro, '--reference', reference,
@@ -147,11 +161,14 @@ def merge(args):
                   'started_utc': datetime.now(timezone.utc).isoformat()}
         with tempfile.TemporaryDirectory(prefix='merge-', dir=ROOT) as work:
             work = Path(work)
-            # The trunk's own CLI is the performance reference.
-            run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript')
+            # The trunk's own release CLI is the performance reference.
             reference = work / 'reference-ferroscript'
-            reference.write_bytes((TRUNK / 'target/test262/ferroscript').read_bytes())
-            reference.chmod(0o755)
+            if not args.skip_perf:
+                built = release_build()
+                if built is None:
+                    sys.exit('the trunk does not build in the release profile')
+                reference.write_bytes(built.read_bytes())
+                reference.chmod(0o755)
             # Gate the candidate on a detached HEAD: the trunk branch moves only
             # after every gate passes, so branches rebased meanwhile never see it.
             # Several branches are merged in turn and gated once together.
