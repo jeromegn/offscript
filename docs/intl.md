@@ -576,10 +576,13 @@ each with all its regional and script variants, plus every ancestor in
 ICU4X's fallback chains. Without the variants, `ar-EG` lost its own digits
 to `ar`'s. Also included:
 
-- the language and tag of the build machine's locale (`LC_ALL`,
-  `LC_MESSAGES`, `LANG`);
-- any tags in `FERROSCRIPT_INTL_LOCALES`;
+- any tags in `FERROSCRIPT_INTL_LOCALES`, the explicit way to add locales
+  at build time;
 - the root and every region-only identifier (`und-SA`).
+
+The build machine's locale plays no part, so the binary is the same
+whatever `LANG` or `LC_*` say. A system locale outside the set falls back
+at run time by ECMA-402's lookup (to its language, else to `en-US`).
 
 That is 132 data locales. Two Cargo features change it:
 

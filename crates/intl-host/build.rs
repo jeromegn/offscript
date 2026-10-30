@@ -5,12 +5,13 @@
 //! one blob, `$OUT_DIR/intl-data.bin`, that lib.rs serves from with ICU4X's
 //! locale fallback. Identical payloads are stored once.
 //!
-//! The locales are the languages of a default set of common tags, of the
-//! build machine's locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) and of the tags
-//! in `FERROSCRIPT_INTL_LOCALES` (comma-separated), each with all its
-//! regional and script variants, plus every ancestor of those tags in
+//! The locales are the languages of a default set of common tags and of
+//! the tags in `FERROSCRIPT_INTL_LOCALES` (comma-separated), each with all
+//! its regional and script variants, plus every ancestor of those tags in
 //! ICU4X's fallback chains; the root (`und`) and region-only identifiers
-//! (`und-US`) are always kept. The `all-locales` feature keeps every locale,
+//! (`und-US`) are always kept. Nothing else in the environment matters, so
+//! builds are reproducible; a system locale outside the set falls back at
+//! run time (ECMA-402's lookup). The `all-locales` feature keeps every locale,
 //! and `segmenter-dictionaries` adds the word segmentation dictionaries and
 //! LSTM models.
 
@@ -140,16 +141,6 @@ fn locales() -> BTreeSet<String> {
     if let Ok(extra) = std::env::var("FERROSCRIPT_INTL_LOCALES") {
         tags.extend(extra.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_string));
     }
-    if let Some(posix) = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
-    {
-        let tag = posix.split(['.', '@']).next().unwrap_or("").replace('_', "-");
-        if let Ok(locale) = icu_locale_core::Locale::try_from_str(&tag) {
-            tags.push(locale.id.language.to_string());
-            tags.push(locale.to_string());
-        }
-    }
     let fallbacker = icu_locale_fallback::LocaleFallbacker::new();
     let mut keep = BTreeSet::new();
     for tag in tags {
@@ -241,9 +232,9 @@ fn write(blob: &Blob, available: &BTreeSet<String>, out: &mut Vec<u8>) {
 }
 
 fn main() {
-    for name in ["FERROSCRIPT_INTL_LOCALES", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        println!("cargo:rerun-if-env-changed={name}");
-    }
+    // The blob depends on nothing else in the environment, so the binary is
+    // the same whatever the build machine's locale.
+    println!("cargo:rerun-if-env-changed=FERROSCRIPT_INTL_LOCALES");
     println!("cargo:rerun-if-changed=markers.rs");
     println!("cargo:rerun-if-changed=build.rs");
     let all = std::env::var_os("CARGO_FEATURE_ALL_LOCALES").is_some();
