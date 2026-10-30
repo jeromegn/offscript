@@ -173,10 +173,6 @@ fn is_runtime_source(source: &str) -> bool {
     })
 }
 
-/// Export name prefix of the regex engine's placeholder memory and stubs
-/// (docs/regexp-engine.md); a module without them is never linked.
-const REGEXP_ENGINE_EXPORTS: &str = "fs-regex:";
-
 /// The names through which a module can compile source while it runs
 /// (agent/runtime-eval, src/dynamic.rs): the host stores its compiler in
 /// this global, and the runtime enters it through this function. Dynamic
@@ -549,8 +545,12 @@ pub(crate) fn finish_with_partition(
     finish(&mut module)?;
     let regexp_engine = link_regexp_engine(&translator, &module, options, &partition)?;
     if !regexp_engine {
-        // Unlinked, the engine stubs throw an internal error if reached.
-        module.exports.retain(|(name, _, _)| !name.starts_with(REGEXP_ENGINE_EXPORTS));
+        // Without the engine's placeholder memory and stub exports,
+        // regex_engine::link returns the module unchanged; the stubs throw
+        // an internal error if a RegExp is created anyway.
+        module
+            .exports
+            .retain(|(name, _, _)| !name.starts_with(crate::regex_engine::FUNCTION_PREFIX));
     }
     if let Partition::Runtime(state) = &mut partition {
         state.counters = translator.function_name_counters.clone();

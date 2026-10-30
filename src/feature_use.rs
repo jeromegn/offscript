@@ -1566,6 +1566,26 @@ mod tests {
         }
     }
 
+    /// An omitted engine leaves the module, and reaching it anyway is a
+    /// clear internal error rather than a trap.
+    #[test]
+    fn an_omitted_engine_is_absent_and_reports_unsoundness() {
+        use crate::{JavascriptOptions, RegExpEngine};
+        let compile = |source: &str, engine: RegExpEngine| {
+            let options = JavascriptOptions { regexp_engine: engine, ..JavascriptOptions::UNOPTIMIZED };
+            crate::compile_javascript_with_options(source, options).unwrap()
+        };
+        let omitted = compile("print(1);", RegExpEngine::Auto).wasm.len();
+        let linked = compile("print(1);", RegExpEngine::Always).wasm.len();
+        assert!(linked > omitted + 100_000, "{omitted} omitted, {linked} linked");
+        let source = "try { print(new RegExp('a+').exec('baa')[0]); } catch (e) { print(e.message); }";
+        let run = |engine| {
+            crate::run_program(&compile(source, engine).wasm, Default::default()).unwrap()
+        };
+        assert_eq!(run(RegExpEngine::Auto).trim(), "aa");
+        assert_eq!(run(RegExpEngine::Never).trim(), "RegExp engine not linked; this is a Ferroscript bug");
+    }
+
     /// A module that can compile source at run time carries the engine
     /// whatever its static source, and cannot be built without it.
     #[test]

@@ -12755,25 +12755,31 @@ pub fn generate_module() -> WatModule {
         }
 
         // Stubs for the embedded engine's exports (crates/regex-engine). The
-        // linker replaces each body with a call into the engine.
+        // linker replaces each body with a call into the engine. A program
+        // compiled without the engine (docs/regexp-elision.md) keeps these
+        // bodies; reaching one means the analysis was wrong, so say so
+        // instead of trapping on the empty placeholder memory.
+        fn fs_regex_engine_missing() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("RegExp engine not linked; this is a Ferroscript bug")));
+        }
         #[export("fs-regex:fs_regex_input")]
-        fn fs_regex_engine_input(units: i32) -> i32 { return 0; }
+        fn fs_regex_engine_input(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_subject")]
-        fn fs_regex_engine_subject(units: i32) -> i32 { return 0; }
+        fn fs_regex_engine_subject(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output")]
-        fn fs_regex_engine_output() -> i32 { return 0; }
+        fn fs_regex_engine_output() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output_length")]
-        fn fs_regex_engine_output_length() -> i32 { return 0; }
+        fn fs_regex_engine_output_length() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_captures")]
-        fn fs_regex_engine_captures() -> i32 { return 0; }
+        fn fs_regex_engine_captures() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_compile")]
-        fn fs_regex_engine_compile(units: i32, flags: i32) -> i64 { return 0 as i64; }
+        fn fs_regex_engine_compile(units: i32, flags: i32) -> i64 { fs_regex_engine_missing(); return 0 as i64; }
         #[export("fs-regex:fs_regex_group_count")]
-        fn fs_regex_engine_group_count(handle: i64) -> i32 { return 0; }
+        fn fs_regex_engine_group_count(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_group_names")]
-        fn fs_regex_engine_group_names(handle: i64) -> i32 { return 0; }
+        fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
-        fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { return 0; }
+        fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
 
         // %RegExp.prototype%, %RegExp%, %RegExp.prototype.exec% and
         // %RegExpStringIteratorPrototype%, set up by fs_setup_regexp.
