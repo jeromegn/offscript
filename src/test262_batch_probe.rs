@@ -26,7 +26,9 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
     let mut requests: Vec<_> = [
         ("", "let = ;"),
         ("let = ;", "let x = 1;"),
-        ("", "/x/;"),
+        // Regular expression literals compile now; dynamic import() is
+        // still unsupported.
+        ("", "import('x');"),
         ("", "eval('1');"),
         ("/x/;", "eval('1');"),
         ("/x/;", "let = ;"),
