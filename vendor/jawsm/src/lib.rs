@@ -2914,10 +2914,20 @@ impl WasmTranslator {
             && (boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::This)
                 || boa_ast::operations::contains(params, boa_ast::operations::ContainsSymbol::This))
         {
+            // An ordinary object receiver, the common case, is already right: test
+            // for it inline so a method call pays no helper call.
             self.current_function().add_instructions(vec![
                 W::local_get("$this"),
-                W::call("$fs_sloppy_this"),
-                W::local_set("$this"),
+                W::ref_test(WasmType::r#ref("$Object")),
+                W::I32Eqz,
+                W::r#if(
+                    vec![
+                        W::local_get("$this"),
+                        W::call("$fs_sloppy_this"),
+                        W::local_set("$this"),
+                    ],
+                    None,
+                ),
             ]);
         }
         // Capture new.target before evaluating parameter defaults. A lexical
