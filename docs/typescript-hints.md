@@ -416,14 +416,15 @@ and a typed-array store converts `undefined` to NaN itself.
   branches, so the value it reads stays known.
 
 `fs_typedarray_get_f64` and `fs_typedarray_set_f64` belong to the typed-array
-runtime (`agent/typedarray-perf`, which is changing the backing store); this
-branch carries temporary stand-ins over the current byte storage, which
-decode and encode eight bytes in a loop.
+runtime (`agent/typedarray-perf`, docs/typedarray-storage.md): a
+fixed-length `Float64Array` over its own wide storage takes an inlined fast
+path, other kinds and views one more call.
 
 ### Measurements
 
-The same method as above, on `agent/ts-hints` over trunk `d8b84e2`, CPU 31;
-"after" uses the stand-in helpers. `fparam` is `s = s + f[i & 7]!;
+First measured before that lane's storage existed, on `agent/ts-hints` over
+trunk `d8b84e2`, CPU 31, with stand-in helpers that decoded and encoded
+eight bytes in a loop. `fparam` is `s = s + f[i & 7]!;
 f[(i + 1) & 7]! = s * 0.5` over a `Float64Array` parameter, 2,000,000
 iterations; `navier-lit` is `navier` with its top-level constants
 (`STRIDE`, `WIDTH` and so on) replaced by their values in the function
@@ -437,9 +438,24 @@ costs).
 | `navier` | 38.574 G | 38.410 G | 30.858 G (-20%) | — | 0.464 G |
 | `navier-lit` | 18.692 G | 18.743 G | 9.509 G (-49%) | 1.538 G | 0.464 G |
 
-Per `fparam` iteration that is 2,170 instructions before, 1,060 after and
-130 at the floor: most of what remains is the element storage (the
-stand-ins' byte loops), which `agent/typedarray-perf` replaces. In `navier`,
+On `agent/typedarray-perf` at `4cd0e5a2` (its helpers, wide element storage
+and an inlined `Float64Array` fast path; "before" is that lane alone, which
+also unboxes element reads that feed arithmetic in untyped code), CPU 31:
+
+| Program | `--mode js` before | after |
+| --- | ---: | ---: |
+| `fparam` | 1.850 G | 0.678 G (-63%) |
+| `navier` | 19.399 G | 16.304 G (-16%) |
+| `navier-lit` | 6.881 G | 3.093 G (-55%) |
+
+The four-way programs without typed-array parameters (`calls`, `m2`, `fib`,
+`loop`, `kernel`, `vectors`) and every `.js` program compile to the same
+bytes as on that base; compile time grows 0.4%.
+
+Per `fparam` iteration that is 2,170 instructions on the trunk before both
+lanes, 1,060 with the stand-in helpers, 339 on `4cd0e5a2` and 130 at the
+floor: what remains is the element access itself, about 100 instructions
+per access with its checks. In `navier`,
 reads of top-level `const` bindings cost about 830 instructions each from
 inside a function (`var` about 165): half of its instructions before these
 hints, and they keep indices such as `at + STRIDE` from being proven
