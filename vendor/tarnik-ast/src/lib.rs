@@ -1344,6 +1344,24 @@ impl WatModule {
         key
     }
 
+    /// Keep only the functions `keep` accepts. The module is rebuilt in
+    /// insertion order, so functions added later take the positions they
+    /// would have taken had the removed ones never been added (a slot map
+    /// reuses freed slots). Frozen modules are not supported.
+    pub fn retain_functions(&mut self, mut keep: impl FnMut(&WatFunction) -> bool) {
+        assert_eq!(self.frozen, 0, "cannot remove functions from a frozen module");
+        let mut functions = std::mem::take(&mut self.functions);
+        let keys = std::mem::take(&mut self.function_keys);
+        self.function_names.clear();
+        for key in keys {
+            if let Some(function) = functions.remove(key) {
+                if keep(&function) {
+                    self.add_function(function);
+                }
+            }
+        }
+    }
+
     /// Functions this module defines, excluding frozen ones.
     pub fn functions_mut(&mut self) -> Vec<&mut WatFunction> {
         let frozen = &self.frozen_keys;

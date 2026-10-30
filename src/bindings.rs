@@ -194,10 +194,13 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
             // before initialization; keep their checked scope access. Direct
             // eval code resolves this function's bindings, and its
             // ancestors', through the scope chain: keep them all in Scopes.
+            // Code inside `with` resolves names through the scope chain by
+            // name (jawsm::object_environments), as direct eval code does.
             if name == "$fs_predeclare_parameter"
                 || name == "$fs_predeclare_global_lexical"
                 || name == "$fs_direct_eval"
                 || name == "$fs_module_environment"
+                || name.starts_with("$fs_with_")
             {
                 info.eligible = false;
                 info.opaque = true;
