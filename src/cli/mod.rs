@@ -11,7 +11,7 @@ use std::{
 const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
-  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N]
+  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N] [--max-call-depth N]
                     [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
                     [--no-type-hints]
@@ -56,6 +56,9 @@ hints; --no-type-hints compiles the emitted JavaScript without them.
 A script's microtasks run in one checkpoint after its last statement, so run
 sets no limit on them by default; --microtask-budget N throws once one
 checkpoint has run N jobs (library and test harness default: 100000).
+Calls that nest deeper than the call depth (default 1000; --max-call-depth N, 0
+for none) throw a RangeError the program can catch, instead of exhausting
+the guest's stack (docs/stack-overflow.md).
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
@@ -132,6 +135,7 @@ struct Options {
     heap: u64,
     fuel: Option<u64>,
     microtask_budget: u32,
+    max_call_depth: Option<u32>,
     listen: std::net::SocketAddr,
     workers: usize,
     timeout_ms: u64,
@@ -167,6 +171,7 @@ impl Options {
             heap: 2 * 1024 * 1024,
             fuel: None,
             microtask_budget: 0,
+            max_call_depth: None,
             listen: ([127, 0, 0, 1], 8000).into(),
             workers: 1,
             timeout_ms: 30_000,
@@ -247,6 +252,13 @@ impl Options {
                     result.microtask_budget = value()?
                         .parse()
                         .context("--microtask-budget must be a job count (0: no limit)")?;
+                }
+                "--max-call-depth" if command == "run" => {
+                    result.max_call_depth = Some(
+                        value()?
+                            .parse()
+                            .context("--max-call-depth must be a call count (0: no limit)")?,
+                    );
                 }
                 "--listen" if command == "serve" => result.listen = value()?.parse()?,
                 "--workers" if command == "serve" => {
@@ -635,6 +647,7 @@ pub fn run() -> Result<()> {
                 fuel: options.fuel,
                 stream_output: true,
                 microtask_budget: Some(options.microtask_budget),
+                max_call_depth: options.max_call_depth,
             };
             // A page: its external scripts as one page unit, in order, with
             // inline scripts compiled when their turn comes.
