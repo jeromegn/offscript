@@ -243,7 +243,8 @@ fn check_raw(instructions: &[I<'_>]) -> Result<()> {
 
 struct Body<'a, 'r> {
     names: &'a Names,
-    raw: &'r mut std::vec::IntoIter<ast::Expression<'a>>,
+    /// The parsed raw text, in order; `None` to only check the conversion.
+    raw: Option<&'r mut std::vec::IntoIter<ast::Expression<'a>>>,
     out: Vec<I<'a>>,
 }
 
@@ -365,8 +366,10 @@ impl<'a> Body<'a, '_> {
                 return self.r#try(&try_block.borrow(), &handlers);
             }
             W::Identifier(_) => {
-                let expression = self.raw.next().context("raw text out of order")?;
-                self.out.extend(expression.instrs.into_vec());
+                if let Some(raw) = &mut self.raw {
+                    let expression = raw.next().context("raw text out of order")?;
+                    self.out.extend(expression.instrs.into_vec());
+                }
                 return Ok(());
             }
             W::Empty => return Ok(()),
@@ -565,7 +568,7 @@ impl<'a> Body<'a, '_> {
 /// A function as the text path prints it, with its body converted.
 fn function<'a>(
     names: &'a Names,
-    raw: &mut std::vec::IntoIter<ast::Expression<'a>>,
+    raw: Option<&mut std::vec::IntoIter<ast::Expression<'a>>>,
     function: &WatFunction,
 ) -> Result<ast::Func<'a>> {
     let params = function
@@ -605,8 +608,16 @@ fn function<'a>(
 
 /// Encode a module: `declarations` is its text without functions and data
 /// (`(module ...)`), `functions` its functions in order, `data` its data
-/// segments in order.
-pub(crate) fn encode(declarations: &str, functions: &[&WatFunction], data: &[Segment<'_>]) -> Result<Vec<u8>> {
+/// segments in order. With `release`, each function's body is emptied once
+/// converted, so that the Tarnik and `wast` trees are not both whole at
+/// once (for a module dropped afterwards); every function is first checked
+/// to convert, so a failure leaves the bodies for the text path.
+pub(crate) fn encode(
+    declarations: &str,
+    functions: &[&WatFunction],
+    data: &[Segment<'_>],
+    release: bool,
+) -> Result<Vec<u8>> {
     let mut texts = Vec::new();
     for function in functions {
         raw_text(&function.body.borrow(), &mut texts);
@@ -632,8 +643,17 @@ pub(crate) fn encode(declarations: &str, functions: &[&WatFunction], data: &[Seg
     };
     // Appended after the declarations: the relative order of each index
     // space, and of the uses that create implicit types, is the text's.
+    if release {
+        for item in functions {
+            function(&names, None, item)?;
+        }
+    }
     for item in functions {
-        fields.push(ast::ModuleField::Func(function(&names, &mut raw, item)?));
+        fields.push(ast::ModuleField::Func(function(&names, Some(&mut raw), item)?));
+        // Only a body no other function shares.
+        if release && std::rc::Rc::strong_count(&item.body) == 1 {
+            *item.body.borrow_mut() = Vec::new();
+        }
     }
     ensure!(raw.next().is_none(), "raw text out of order");
     for segment in data {
@@ -736,5 +756,5 @@ pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
         .into_iter()
         .map(|(offset, bytes)| Segment::Active { offset, bytes })
         .collect();
-    crate::timings::time("encode", || encode(&declarations, &functions, &data))
+    crate::timings::time("encode", || encode(&declarations, &functions, &data, false))
 }

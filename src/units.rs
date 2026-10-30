@@ -1779,6 +1779,10 @@ fn print_unit<'m>(
     Ok(UnitText { declarations, functions, wat })
 }
 
+/// A program unit's instructions from which encoding frees each function's
+/// body once converted: where the two trees would be large together.
+const RELEASE_INSTRUCTIONS: usize = 1_000_000;
+
 /// Encode a unit: from its syntax trees, or through its text when that
 /// fails (or for `FERROSCRIPT_CHECK_ENCODE`, both). Returns the WAT when
 /// it was printed.
@@ -1799,10 +1803,21 @@ fn emit_unit(
             }
             Entry::Dynamic => Vec::new(),
         };
+        // A program's module is dropped after encoding: free each body once
+        // converted when the unit is large (`encode::encode`).
+        let release = matches!(entry, Entry::Program { .. })
+            && printed
+                .functions
+                .iter()
+                .map(|function| tarnik_ast::instruction_count(&function.body.borrow()))
+                .sum::<usize>()
+                >= RELEASE_INSTRUCTIONS;
         match crate::timings::time("encode", || {
-            crate::encode::encode(&printed.declarations, &printed.functions, &segments)
+            crate::encode::encode(&printed.declarations, &printed.functions, &segments, release)
         }) {
             Ok(bytes) => wasm = Some(bytes),
+            // Bodies freed in encoding cannot be printed.
+            Err(error) if release => return Err(error),
             Err(error) => crate::encode::report(&error),
         }
     }
