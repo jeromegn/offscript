@@ -274,12 +274,37 @@ pub(crate) fn start_scripts_with_driver(
     start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, before_script, None)
 }
 
+/// The separately compiled runtime's prelude: like `start_scripts_with_driver`
+/// with the async generator driver, keeping the runtime that units may need
+/// although its own scripts do not (object environments).
+pub(crate) fn start_runtime_scripts(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+) -> Result<WasmTranslator> {
+    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, |_, _| {}, None)
+}
+
 fn start_scripts_hinted(
     sources: &[&str],
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
     async_iteration: bool,
+    before_script: impl FnMut(&mut WasmTranslator, usize),
+    hints: Option<(usize, &crate::type_hints::TypeHints)>,
+) -> Result<WasmTranslator> {
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, before_script, hints)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_scripts_options(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    async_iteration: bool,
+    runtime: bool,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
@@ -342,7 +367,13 @@ fn start_scripts_hinted(
     let program_start = (sources.len() > preludes.len()
         && sources.iter().zip(preludes).all(|(source, prelude)| source == prelude))
     .then_some(preludes.len() + 1);
-    let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
+    let mut module = jawsm::wasm::generate_module();
+    // Name resolution through object environments is code only `with`
+    // needs; without it the module is exactly as before that runtime existed.
+    if !runtime && !scripts.iter().any(crate::syntax_support::uses_with) {
+        jawsm::object_environments::strip(&mut module);
+    }
+    let mut translator = WasmTranslator::new(interner, module);
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
     translator.optimize_argument_forwarding = forwarding;

@@ -20074,6 +20074,153 @@ pub fn generate_module() -> WatModule {
             return 1 as i31ref;
         }
 
+        // Object Environment Records (docs/with-statement.md). A `with`
+        // statement, or a host that supplies objects as outer scopes, links a
+        // Scope whose size is -1 and whose only entry is the binding object.
+        // Ordinary name resolution finds no binding in it (a scan of a
+        // negative size reads nothing), so only code lowered inside `with`,
+        // which calls the fs_with_ functions below instead of get_variable
+        // and its siblings, resolves names through the object. Programs that
+        // contain no `with` statement do not carry these functions
+        // (jawsm::object_environments::strip); none adds data.
+        fn fs_with_scope(parent: Scope, object: anyref) -> Scope {
+            return Scope { parent: parent, entries: [object; 1], size: -1 };
+        }
+
+        // The binding object of an object environment, or null.
+        fn fs_with_binding_object(scope: Scope) -> anyref {
+            if scope.size >= 0 { return null; }
+            let entries: EntriesArray = scope.entries;
+            return entries[0];
+        }
+
+        // HasBinding of an object environment created with withEnvironment
+        // true: HasProperty, then @@unscopables.
+        fn fs_with_has_binding(object: anyref, name: i32) -> i32 {
+            if !fs_has_named_property(object, name) { return 0; }
+            let unscopables: anyref = get_property_value_sym(object, symbol_unscopables as Symbol);
+            if is_object(unscopables) {
+                if cast_ref_to_i32_bool(get_property_value(unscopables, name)) { return 0; }
+            }
+            return 1;
+        }
+
+        // ResolveBinding through a chain that may hold object environments:
+        // the environment that has the binding, the global scope for a
+        // property of the global object, or null when unresolvable.
+        fn fs_with_resolve_binding(scope: Scope, name: i32) -> Nullable<Scope> {
+            let current: Nullable<Scope> = scope;
+            while !ref_test!(current, null) {
+                let environment: Scope = current as Scope;
+                if environment.size < 0 {
+                    let entries: EntriesArray = environment.entries;
+                    if fs_with_has_binding(entries[0], name) { return environment; }
+                } else if environment.size != 0 {
+                    let slot: i32 = variablemap_get(environment, name);
+                    if slot >= 0 { if fs_binding_present(environment, slot, name) { return environment; } }
+                }
+                current = environment.parent;
+            }
+            if !ref_test!(global_this, null) {
+                if !ref_test!(get_property(global_this, name), null) { return global_scope; }
+            }
+            return null;
+        }
+
+        // GetValue(ResolveBinding(name)) in one walk: a declarative binding
+        // other than the global scope's is read from the slot it was found in.
+        fn fs_with_read(scope: Scope, name: i32, typeof_read: i32) -> anyref {
+            let current: Nullable<Scope> = scope;
+            while !ref_test!(current, null) {
+                let environment: Scope = current as Scope;
+                if environment.size < 0 {
+                    let entries: EntriesArray = environment.entries;
+                    let object: anyref = entries[0];
+                    if fs_with_has_binding(object, name) {
+                        if !fs_has_named_property(object, name) {
+                            if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
+                            return null;
+                        }
+                        return get_property_value(object, name);
+                    }
+                } else if environment.size != 0 {
+                    if environment == (global_scope as Scope) { return fs_with_get_global(name, typeof_read); }
+                    let slot: i32 = variablemap_get(environment, name);
+                    if slot >= 0 { return fs_scope_read(environment, slot); }
+                }
+                current = environment.parent;
+            }
+            return fs_with_get_global(name, typeof_read);
+        }
+
+        // The rest of a read that reached the global scope.
+        fn fs_with_get_global(name: i32, typeof_read: i32) -> anyref {
+            if !ref_test!(global_scope, null) {
+                if typeof_read { return get_variable_for_typeof(global_scope as Scope, name); }
+                return get_variable(global_scope as Scope, name);
+            }
+            if typeof_read { return null; }
+            throw!(JSException, create_reference_error(name));
+            return null;
+        }
+
+        // GetValue of a resolved reference. An object environment's
+        // GetBindingValue checks HasProperty again (a getter or trap may have
+        // removed the property since resolution).
+        fn fs_with_get_binding_reference(environment: Nullable<Scope>, name: i32) -> anyref {
+            if ref_test!(environment, null) { throw!(JSException, create_reference_error(name)); }
+            let object: anyref = fs_with_binding_object(environment as Scope);
+            if ref_test!(object, null) { return get_variable(environment as Scope, name); }
+            if !fs_has_named_property(object, name) {
+                if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
+                return null;
+            }
+            return get_property_value(object, name);
+        }
+
+        // PutValue of a resolved reference; SetMutableBinding of an object
+        // environment checks that the property still exists in strict code.
+        fn fs_with_put_binding_reference(environment: Nullable<Scope>, name: i32, value: anyref) {
+            if ref_test!(environment, null) {
+                if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
+                set_property_value(global_this, name, value);
+                return;
+            }
+            let object: anyref = fs_with_binding_object(environment as Scope);
+            if ref_test!(object, null) {
+                assign_variable(environment as Scope, name, value);
+                return;
+            }
+            if !fs_has_named_property(object, name) {
+                if global_strict_mode != 0 { throw!(JSException, create_reference_error(name)); }
+            }
+            set_property_value(object, name, value);
+        }
+
+        fn fs_with_get_variable(scope: Scope, name: i32) -> anyref {
+            return fs_with_read(scope, name, 0);
+        }
+
+        fn fs_with_typeof_variable(scope: Scope, name: i32) -> anyref {
+            return fs_with_read(scope, name, 1);
+        }
+
+        // The this value of a call through a resolved reference: the binding
+        // object of an object environment (WithBaseObject), else undefined.
+        fn fs_with_reference_this(environment: Nullable<Scope>) -> anyref {
+            if ref_test!(environment, null) { return null; }
+            return fs_with_binding_object(environment as Scope);
+        }
+
+        // An object environment's DeleteBinding is the object's [[Delete]].
+        fn fs_with_delete_identifier(scope: Scope, name: i32) -> i31ref {
+            let environment: Nullable<Scope> = fs_with_resolve_binding(scope, name);
+            if ref_test!(environment, null) { return 1 as i31ref; }
+            let object: anyref = fs_with_binding_object(environment as Scope);
+            if ref_test!(object, null) { return fs_delete_identifier(environment as Scope, name); }
+            return fs_delete_property_raw(object, offset_to_string(name));
+        }
+
         // this is a dummy function that I will use to figure out where does the arguments
         // definitions end
         fn arguments_declared() {}
