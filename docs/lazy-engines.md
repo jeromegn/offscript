@@ -1,7 +1,8 @@
 # Engines loaded on first use
 
-Status: implemented for RegExp and the normalizer on trunk da60ece3
-(`src/engines.rs`); Temporal follows when it lands. Lane `agent/lazy-engines`.
+Status: implemented for RegExp, the normalizer and Temporal on trunk
+c1b5f83 (`src/engines.rs`). Lane `agent/lazy-engines`. The engine interface
+below is stable.
 
 ## Problem
 
@@ -103,25 +104,57 @@ builtins through their imports.
 3. From the calling instance (always the runtime, because only its
    trampolines call the import): the engine's memory export, the table and
    the slot globals.
-4. Grow the memory to the engine import's minimum, and instantiate the engine
-   into the same store. Its imports are the memory and, for Temporal, the
-   same `ferroscript:temporal` host functions the runtime imports (one
-   per-engine `Linker`, cloned per load).
+4. Grow the memory to the engine import's minimum and instantiate the engine
+   into the same store with a `Linker` that defines that memory and the
+   engine's host functions (`Spec::host`; Temporal's `ferroscript:temporal`
+   functions, which read the engine memory through the engine's own export
+   of it).
 5. Store each exported entry point in its slot, return 1.
 
-A store loads an engine at most once; nothing crosses stores. Browser hosts
+A store loads an engine at most once; nothing crosses stores.
+`FERROSCRIPT_ENGINES_DEBUG=1` prints each load and its time. Browser hosts
 implement the same import with `WebAssembly.Instance` (synchronous) over a
 module compiled ahead of time, typically from the browser's code cache, and
 `WebAssembly.Table.prototype.set`.
 
-### Generality
+### Adding an engine (the interface)
 
-An engine is described by one `Spec` (`src/regex_engine.rs`): its module, its
-placeholder memory and stub prefix, and now its index (the `load` argument)
-and the feature name for the unavailable error. The Intl lane adds its ICU4X
-engine as another `Spec` with the same stub conventions and gets static
-linking, reachability, lazy loading and caching unchanged. Entry-point
-signatures are taken from the stubs, so any signature works.
+This is the contract the Intl lane (and any later engine) follows; static
+linking, reachability, loading on first use and caching then need no
+engine-specific code.
+
+1. **Build** a `cdylib` crate for `wasm32-unknown-unknown`
+   (`scripts/build-*.sh`) with `-C link-arg=--import-memory`: the module
+   imports `env.memory` and defines none. It may also import host functions
+   (any module and names); if those read engine memory from their caller,
+   also pass `-C link-arg=--export-memory=<name>` and read that export, as
+   Temporal's do (`ferroscript.temporal.memory`). No table or tag imports. A
+   start function may only zero memory (wasm-ld's `.bss` clear under
+   `--import-memory`); a linked engine's memory starts zeroed, so static
+   linking drops it.
+2. **Declare it in the runtime** (`vendor/jawsm/src/wasm.rs` or an install
+   step): a placeholder memory `fs_<x>_memory` with 0 pages, exported as
+   `fs-<x>:memory`, and one stub per entry point, exported as
+   `fs-<x>:<engine export name>`, with exactly the engine export's signature
+   and any dummy body. Entry points take and return numbers only (`i32`,
+   `i64`, `f32`, `f64`; no references) and have at most one result. Runtime
+   code reads and writes engine memory through the placeholder and enters
+   the engine only through the stubs.
+3. **Describe it** with a `Spec` in `src/regex_engine.rs` (name, module
+   bytes, placeholder memory and stub prefix, and `host`: the function that
+   registers its host imports on a `Linker`, if any) and append it to
+   `ENGINES`. Its position is its engine number in `ferroscript:engines`
+   `load`; never reorder the list.
+4. **Name it for errors**: add its number to `fs_engine_unavailable`
+   (`vendor/jawsm/src/wasm.rs`), for example "Intl is not available in this
+   host"; numbers without a message get a generic one.
+5. **Reachability** (whole modules only): a `may_use_<x>` analysis in
+   `src/feature_use.rs` and a `link_engine` call in `src/backend.rs`, as for
+   RegExp, the normalizer and Temporal.
+
+The runtime unit then defers the engine automatically (`engines::defer`),
+the host loads it with `engines::link_host`, and its native code is cached as
+`runtime-engine-<name>-<hash>-<engine>.cwasm`.
 
 ## Costs
 

@@ -228,7 +228,9 @@ fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Res
     let Some(spec) = usize::try_from(index).ok().and_then(|index| ENGINES.get(index)) else {
         return Ok(0);
     };
+    let started = std::time::Instant::now();
     let module = module(caller.engine(), index as usize)?;
+    let compiled = started.elapsed();
     let export = |caller: &mut wasmtime::Caller<'_, crate::host::Host>, name: &str| {
         caller.get_export(name).with_context(|| format!("the runtime lacks {name}"))
     };
@@ -238,20 +240,24 @@ fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Res
     let table = export(caller, TABLE_EXPORT)?
         .into_table()
         .context("engine table export is not a table")?;
-    let mut imports = Vec::new();
+    // The engine's memory is the runtime's placeholder, grown to the
+    // engine's minimum; its other imports are the host functions it needs.
+    let mut linker = wasmtime::Linker::new(caller.engine());
+    if let Some(host) = spec.host {
+        host(&mut linker).map_err(wasm)?;
+    }
     for import in module.imports() {
-        match import.ty() {
-            wasmtime::ExternType::Memory(ty) => {
-                let current = memory.size(&*caller);
-                if current < ty.minimum() {
-                    memory.grow(&mut *caller, ty.minimum() - current).map_err(wasm)?;
-                }
-                imports.push(wasmtime::Extern::Memory(memory));
+        if let wasmtime::ExternType::Memory(ty) = import.ty() {
+            let current = memory.size(&*caller);
+            if current < ty.minimum() {
+                memory.grow(&mut *caller, ty.minimum() - current).map_err(wasm)?;
             }
-            _ => anyhow::bail!("the {} engine imports {}.{}", spec.key(), import.module(), import.name()),
+            linker
+                .define(&mut *caller, import.module(), import.name(), memory)
+                .map_err(wasm)?;
         }
     }
-    let instance = wasmtime::Instance::new(&mut *caller, &module, &imports).map_err(wasm)?;
+    let instance = linker.instantiate(&mut *caller, &module).map_err(wasm)?;
     let entries: Vec<(String, wasmtime::Func)> = instance
         .exports(&mut *caller)
         .filter_map(|export| {
@@ -270,6 +276,13 @@ fn load(caller: &mut wasmtime::Caller<'_, crate::host::Host>, index: i32) -> Res
             .i32()
             .context("engine slot is not an i32")?;
         table.set(&mut *caller, u64::try_from(slot)?, wasmtime::Ref::Func(Some(func))).map_err(wasm)?;
+    }
+    if std::env::var_os("FERROSCRIPT_ENGINES_DEBUG").is_some() {
+        eprintln!(
+            "ferroscript: loaded the {} engine: module {compiled:?}, instantiation {:?}",
+            spec.key(),
+            started.elapsed() - compiled
+        );
     }
     Ok(1)
 }

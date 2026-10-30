@@ -38,6 +38,9 @@ pub(crate) struct Spec {
     /// The placeholder memory's name in the runtime's WAT, without `$`.
     pub(crate) memory_name: &'static str,
     pub(crate) function_prefix: &'static str,
+    /// Host functions the engine imports, for loading it on first use; a
+    /// statically linked engine reaches them through the runtime's imports.
+    pub(crate) host: Option<fn(&mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()>>,
 }
 
 pub(crate) static REGEX: Spec = Spec {
@@ -46,6 +49,7 @@ pub(crate) static REGEX: Spec = Spec {
     memory_export: "fs-regex:memory",
     memory_name: "fs_regex_memory",
     function_prefix: "fs-regex:",
+    host: None,
 };
 
 pub(crate) static NORMALIZER: Spec = Spec {
@@ -54,6 +58,7 @@ pub(crate) static NORMALIZER: Spec = Spec {
     memory_export: "fs-norm:memory",
     memory_name: "fs_norm_memory",
     function_prefix: "fs-norm:",
+    host: None,
 };
 
 /// The Temporal engine; its imports are the runtime's `ferroscript:temporal`
@@ -64,6 +69,7 @@ pub(crate) static TEMPORAL: Spec = Spec {
     memory_export: "fs-temporal:memory",
     memory_name: "fs_temporal_memory",
     function_prefix: "fs-temporal:",
+    host: Some(crate::temporal::link_host),
 };
 
 impl Spec {
