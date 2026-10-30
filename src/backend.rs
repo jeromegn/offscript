@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
@@ -287,8 +287,34 @@ pub fn finish_javascript(
 }
 
 pub(crate) fn finish_with_module(
+    translator: WasmTranslator,
+    options: crate::JavascriptOptions,
+    finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
+) -> Result<crate::Artifact> {
+    finish_with_partition(translator, options, Partition::Whole, finish)
+}
+
+/// A whole program, or a runtime that script units link against
+/// (docs/runtime-split.md).
+pub(crate) enum Partition<'a> {
+    Whole,
+    Runtime(&'a mut RuntimeState),
+}
+
+/// What units continue from: the runtime's name table, which they extend,
+/// and the translator's naming state after every pass.
+#[derive(Default)]
+pub(crate) struct RuntimeState {
+    pub names: Vec<(usize, Vec<u8>)>,
+    pub counters: std::collections::HashMap<String, u32>,
+    pub template_source: u64,
+    pub template_sites: usize,
+}
+
+pub(crate) fn finish_with_partition(
     mut translator: WasmTranslator,
     options: crate::JavascriptOptions,
+    mut partition: Partition<'_>,
     finish: impl FnOnce(&mut tarnik_ast::WatModule) -> Result<()>,
 ) -> Result<crate::Artifact> {
     translator.exit_function();
@@ -355,6 +381,9 @@ pub(crate) fn finish_with_module(
         .optimize_lookups
         .then(|| crate::lookups::small_index_names(&mut module))
         .transpose()?;
+    if let Partition::Runtime(state) = &mut partition {
+        state.names = module.data.clone();
+    }
     let data = if options.optimize_lookups {
         crate::lookups::ordered_names(&module.data)?
     } else {
@@ -375,7 +404,8 @@ pub(crate) fn finish_with_module(
         },
     );
     if let Some(index) = name_index {
-        crate::lookups::install(&mut module, index, small_indices.unwrap())?;
+        let units = matches!(partition, Partition::Runtime(_));
+        crate::lookups::install(&mut module, index, small_indices.unwrap(), units)?;
     }
     crate::scope_storage::install_decoder(&mut module);
     module
@@ -389,17 +419,28 @@ pub(crate) fn finish_with_module(
         .unwrap()
         .init = vec![W::I32Const(i32::from(options.optimize_properties))];
     crate::lookups::reserve_scratch(&mut module)?;
+    if let Partition::Runtime(_) = partition {
+        // Each unit registers its own names when it starts.
+        for name in crate::lookups::UNIT_NAMES {
+            module.globals.get_mut(name).context("unit names")?.mutable = true;
+        }
+    }
     crate::lookups::specialize_configuration(&mut module)?;
     let function_table_stats = options
         .optimize_function_tables
-        .then(|| crate::function_tables::lower(&mut module))
+        .then(|| crate::function_tables::lower(&mut module, None))
         .transpose()?;
     let call_argument_stats = (options.optimize_call_arguments
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
-    .then(|| crate::call_arguments::lower(&mut module))
+    .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
+    if let Partition::Runtime(state) = &mut partition {
+        state.counters = translator.function_name_counters.clone();
+        state.template_source = translator.tagged_template_source;
+        state.template_sites = translator.tagged_template_site_count;
+    }
     let legacy_wat = module.to_string();
     let mut wat = crate::exceptions::modernize(&legacy_wat)?;
     wat.insert_str(

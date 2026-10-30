@@ -415,6 +415,17 @@ fn configure_at(config: &mut Config, directory: &Path, parent: &Path) -> Option<
     Some(cache)
 }
 
+/// The runner's private cache directory, verified as for the function
+/// cache; separately compiled runtimes are stored there too.
+pub(crate) fn private_directory() -> Option<OwnedFd> {
+    let directory = std::env::var_os("FERROSCRIPT_TEST262_CACHE_DIR")?;
+    let parent = std::env::var_os("FERROSCRIPT_TEST262_CACHE_PARENT")?;
+    if std::env::var_os("FERROSCRIPT_TEST262_CACHE_FAILURE").is_some() || directory.is_empty() {
+        return None;
+    }
+    open_private_directory(Path::new(&directory), Path::new(&parent)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

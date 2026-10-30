@@ -81,7 +81,10 @@ fn visit(
     Ok(())
 }
 
-pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
+/// Lower a whole module. For a script unit (docs/runtime-split.md),
+/// `runtime` lists the runtime table's entries: those keep their indices, and
+/// the unit's own functions follow them, in a table the unit appends.
+pub(crate) fn lower(module: &mut WatModule, runtime: Option<&[String]>) -> Result<Stats> {
     ensure!(
         module.function_tables.is_empty(),
         "existing function table before code lowering"
@@ -180,7 +183,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     }
     ensure!(field_count == 1, "missing Function code field");
 
-    let eligible: BTreeSet<_> = module
+    let mut eligible: BTreeSet<_> = module
         .functions()
         .iter()
         .filter(|f| {
@@ -188,6 +191,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
         })
         .map(|f| format!("${}", f.name))
         .collect();
+    eligible.extend(runtime.into_iter().flatten().cloned());
     for global in module.globals.values() {
         ensure!(
             !global
@@ -199,7 +203,7 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
     }
     let mut parameter_count = 0;
     let mut local_count = 0;
-    for function in module.functions_mut() {
+    for function in module.all_functions_mut() {
         for (index, (_, ty)) in function.params.iter_mut().enumerate() {
             if contains_code_reference(ty) {
                 ensure!(
@@ -245,17 +249,27 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             visit(&mut cursor, &eligible, &mut referenced, None, &mut stats)?;
         }
     }
-    ensure!(!referenced.is_empty(), "no JS code references");
     let mut indices = BTreeMap::new();
-    for (index, name) in referenced.iter().enumerate() {
-        indices.insert(name.clone(), i32::try_from(index)?);
+    let mut table = Vec::new();
+    if let Some(runtime) = runtime {
+        for (index, name) in runtime.iter().enumerate() {
+            indices.insert(name.clone(), i32::try_from(index)?);
+        }
+        referenced.retain(|name| !indices.contains_key(name));
+    } else {
+        ensure!(!referenced.is_empty(), "no JS code references");
     }
-    stats.functions = indices.len();
+    let base = indices.len();
+    for (index, name) in referenced.iter().enumerate() {
+        indices.insert(name.clone(), i32::try_from(base + index)?);
+        table.push(name.clone());
+    }
+    stats.functions = table.len();
     module.function_tables.insert(
         TABLE.into(),
         StaticFunctionTable {
             signature: SIGNATURE.into(),
-            functions: referenced.iter().cloned().collect(),
+            functions: table,
         },
     );
     let mut cursor = module.cursor();
@@ -269,7 +283,11 @@ pub(crate) fn lower(module: &mut WatModule) -> Result<Stats> {
             &mut stats,
         )?;
     }
-    ensure!(stats.dispatches != 0, "missing JS function dispatch");
+    // A unit's calls dispatch through the runtime.
+    ensure!(
+        runtime.is_some() || stats.dispatches != 0,
+        "missing JS function dispatch"
+    );
     Ok(stats)
 }
 
@@ -287,7 +305,7 @@ mod tests {
                 let mut exported = module.clone();
                 exported.add_export("code_constructor", "func", "$new_function");
                 assert!(
-                    lower(&mut exported)
+                    lower(&mut exported, None)
                         .unwrap_err()
                         .to_string()
                         .contains("export exposes")
@@ -304,7 +322,7 @@ mod tests {
                     },
                 );
                 assert!(
-                    lower(&mut global)
+                    lower(&mut global, None)
                         .unwrap_err()
                         .to_string()
                         .contains("global exposes")

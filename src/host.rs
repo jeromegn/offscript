@@ -51,7 +51,15 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
         if let Some(fuel) = options.fuel {
             store.set_fuel(fuel)?;
         }
-        let instance = linker(&engine)?.instantiate(&mut store, &module)?;
+        let linker = linker(&engine)?;
+        let instance = match crate::units::runtime_id(&module) {
+            Some(id) => {
+                let runtime = crate::units::script_runtime_module(&engine, &id)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                crate::units::instantiate(&mut store, &linker, &runtime, &module)?
+            }
+            None => linker.instantiate(&mut store, &module)?,
+        };
         let run = instance
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
             .context("expected a Ferroscript core Wasm artifact")?;

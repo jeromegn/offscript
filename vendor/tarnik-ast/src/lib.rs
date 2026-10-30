@@ -1247,6 +1247,13 @@ pub struct WatModule {
     pub imports: Vec<(String, String, WasmType)>,
     functions: SlotMap<FunctionKey, WatFunction>,
     function_keys: Vec<FunctionKey>,
+    /// Name (without `$`) to key. Functions are renamed only before insertion
+    /// or by `WatFunction::replace` with a function of the same name.
+    function_names: HashMap<String, FunctionKey>,
+    /// The first `frozen` functions belong to a separately compiled unit: they
+    /// can be inspected by name, but are neither walked nor emitted.
+    frozen: usize,
+    frozen_keys: std::collections::HashSet<FunctionKey>,
     // TODO: changet it to a struct
     pub exports: Vec<(String, String, String)>,
     pub globals: HashMap<String, Global>,
@@ -1255,6 +1262,9 @@ pub struct WatModule {
     pub data_offsets: HashMap<Vec<u8>, usize>,
     pub memories: HashMap<String, (i32, Option<i32>)>,
     pub function_tables: IndexMap<String, StaticFunctionTable>,
+    /// Declare function tables without a maximum, so that separately
+    /// compiled units can append to them.
+    pub growable_tables: bool,
 }
 
 impl WatModule {
@@ -1271,26 +1281,73 @@ impl WatModule {
             data_offsets: HashMap::new(),
             memories: HashMap::new(),
             function_tables: IndexMap::new(),
+            growable_tables: false,
             function_keys: Default::default(),
+            function_names: HashMap::new(),
+            frozen: 0,
+            frozen_keys: Default::default(),
         }
     }
 
+    /// Keys of the functions this module defines, in insertion order.
     pub fn function_keys(&self) -> Vec<FunctionKey> {
-        self.function_keys.clone()
+        self.function_keys[self.frozen..].to_vec()
     }
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
+        let name = function.name.clone();
         let key = self.functions.insert(function);
         self.function_keys.push(key);
+        // A defined function shadows a frozen one of the same name.
+        match self.function_names.get(&name) {
+            Some(existing) if !self.frozen_keys.contains(existing) => {}
+            _ => {
+                self.function_names.insert(name, key);
+            }
+        }
         key
     }
 
+    /// Functions this module defines, excluding frozen ones.
     pub fn functions_mut(&mut self) -> Vec<&mut WatFunction> {
+        let frozen = &self.frozen_keys;
+        self.functions
+            .iter_mut()
+            .filter(|(key, _)| !frozen.contains(key))
+            .map(|(_, f)| f)
+            .collect()
+    }
+
+    /// Functions this module defines, excluding frozen ones.
+    pub fn functions(&self) -> Vec<&WatFunction> {
+        if self.frozen == 0 {
+            return self.functions.values().collect();
+        }
+        self.function_keys[self.frozen..]
+            .iter()
+            .map(|key| &self.functions[*key])
+            .collect()
+    }
+
+    /// Every function, including frozen ones, in insertion order.
+    pub fn all_functions(&self) -> Vec<&WatFunction> {
+        self.functions.values().collect()
+    }
+
+    /// Every function, including frozen ones.
+    pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
         self.functions.values_mut().collect()
     }
 
-    pub fn functions(&self) -> Vec<&WatFunction> {
-        self.functions.values().collect()
+    /// Freeze every current function: later passes see them only by name.
+    pub fn freeze_functions(&mut self) {
+        self.frozen = self.function_keys.len();
+        self.frozen_keys = self.function_keys.iter().copied().collect();
+    }
+
+    pub fn is_frozen(&self, name: &str) -> bool {
+        self.get_function_key_any(name)
+            .is_some_and(|key| self.frozen_keys.contains(&key))
     }
 
     pub fn get_function_by_key_unchecked(&self, key: FunctionKey) -> &WatFunction {
@@ -1304,43 +1361,36 @@ impl WatModule {
         }
     }
 
+    /// Look up a function by name with or without `$`.
+    fn get_function_key_any(&self, name: &str) -> Option<FunctionKey> {
+        let name = name.strip_prefix('$').unwrap_or(name);
+        if let Some(key) = self.function_names.get(name) {
+            if self.functions.get(*key).is_some_and(|f| f.name == name) {
+                return Some(*key);
+            }
+        }
+        // Absent, or renamed in place: keep the original scan's answer.
+        self.function_keys
+            .iter()
+            .copied()
+            .find(|k| self.functions.get(*k).is_some_and(|f| f.name == name))
+    }
+
+    /// The key of a function this module defines (not a frozen one).
     pub fn get_function_key(&self, name: &str) -> Option<FunctionKey> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
-
-        self.function_keys().into_iter().find(|k| {
-            self.functions
-                .get(*k)
-                .map(|f| format!("${}", f.name) == name)
-                .unwrap_or(false)
-        })
+        let key = self.get_function_key_any(name)?;
+        (!self.frozen_keys.contains(&key)).then_some(key)
     }
 
+    /// Any function by name, including frozen ones.
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
-
-        self.functions()
-            .into_iter()
-            .find(|f| format!("${}", f.name) == name)
+        self.get_function_key_any(name).map(|key| &self.functions[key])
     }
 
+    /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
-        let name = if !name.starts_with("$") {
-            format!("${name}")
-        } else {
-            name.to_string()
-        };
-
-        self.functions_mut()
-            .into_iter()
-            .find(|f| format!("${}", f.name) == name)
+        let key = self.get_function_key_any(name)?;
+        self.functions.get_mut(key)
     }
 
     pub fn add_type(&mut self, name: impl Into<String>, ty: WasmType) {
@@ -1488,7 +1538,11 @@ impl fmt::Display for WatModule {
 
         for (name, table) in &self.function_tables {
             let count = table.functions.len();
-            writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature)?;
+            if self.growable_tables {
+                writeln!(f, "  (table {name} {count} (ref null {}))", table.signature)?;
+            } else {
+                writeln!(f, "  (table {name} {count} {count} (ref null {}))", table.signature)?;
+            }
             write!(f, "  (elem (table {name}) (i32.const 0) (ref {})", table.signature)?;
             for function in &table.functions {
                 write!(f, " (ref.func {function})")?;

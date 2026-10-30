@@ -74,8 +74,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let mut selected: Vec<_> = counts.iter().map(|(pair, count)| (*pair, *count)).collect();
     selected.sort_by_key(|(pair, count)| (std::cmp::Reverse(*count), *pair));
     let mut pool = BTreeMap::new();
-    for (id, ((offset, length), _)) in selected.into_iter().take(MAX_CONSTANTS).enumerate() {
-        let name = format!("$fs_constant_string_{id}");
+    for ((offset, length), _) in selected.into_iter().take(MAX_CONSTANTS) {
+        // Named by value: a separately compiled unit shares equal pools.
+        let name = format!("$fs_constant_string_{offset}_{length}");
         ensure!(!module.globals.contains_key(&name), "duplicate string pool");
         module.globals.insert(
             name.clone(),

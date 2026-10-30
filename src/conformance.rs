@@ -152,6 +152,9 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                if let Some(artifact) = compile_unit(request, &source) {
+                    return Ok(Ok(artifact));
+                }
                 let sources = [
                     include_str!("javascript.js"),
                     crate::ecmascript::SOURCE,
@@ -220,6 +223,150 @@ pub fn compile(request: &Request) -> Result<std::result::Result<crate::Artifact,
             .join()
             .unwrap_or_else(|error| std::panic::resume_unwind(error))
     })
+}
+
+/// Whether to compile cases as script units linked against a separately
+/// compiled runtime (docs/runtime-split.md). `FERROSCRIPT_UNITS=0` disables it.
+fn units_enabled() -> bool {
+    std::env::var_os("FERROSCRIPT_UNITS").is_none_or(|value| value != "0")
+}
+
+/// Compile the harness, test and drain as one unit, with the same phase
+/// markers as the whole-module path. Any failure means "compile it whole".
+/// Must run on a compiler thread.
+fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
+    if !units_enabled() {
+        return None;
+    }
+    crate::units::runtime(crate::units::Variant::Test262, compile_options())
+        .and_then(|runtime| {
+            runtime.compile(&[&request.harness, source, "__fsDrain();"], |translator, index| {
+                mark_phase(translator, if index == 0 { 1 } else { 2 }, index == 1)
+            })
+        })
+        .inspect_err(crate::units::report)
+        .ok()
+}
+
+/// Record the phase at a script's start; after the harness, capture the
+/// harness's Test262Error prototype before test code can replace it.
+fn mark_phase(translator: &mut jawsm::WasmTranslator, phase: i32, capture: bool) {
+    translator
+        .function_stack
+        .last_mut()
+        .unwrap()
+        .add_instructions(vec![W::i32_const(phase), W::global_set("$fs_test_phase")]);
+    if capture {
+        let (name, _) = translator.module.add_data(
+            "Test262Error".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        );
+        let (prototype, _) = translator
+            .module
+            .add_data("prototype".encode_utf16().flat_map(u16::to_le_bytes).collect());
+        let scope_type = T::r#ref("$Scope");
+        translator.function_stack.last_mut().unwrap().add_instructions(vec![
+            W::global_get("$global_scope"), W::ref_cast(scope_type.clone()),
+            W::i32_const(name as i32), W::call("$get_variable_for_typeof"),
+            W::ref_test(T::r#ref("$Function")),
+            W::r#if(
+                vec![
+                    W::global_get("$global_scope"), W::ref_cast(scope_type),
+                    W::i32_const(name as i32), W::call("$get_variable_for_typeof"),
+                    W::i32_const(prototype as i32), W::call("$get_property_value"),
+                    W::global_set("$fs_test_test262_error_prototype"),
+                ],
+                Some(vec![W::ref_null_any(), W::global_set("$fs_test_test262_error_prototype")]),
+            ),
+        ]);
+    }
+}
+
+/// The conformance runtime's Wasm, built on a compiler thread.
+fn runtime_wasm() -> Result<(Vec<u8>, String)> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let runtime =
+                    crate::units::runtime(crate::units::Variant::Test262, compile_options())?;
+                Ok((runtime.wasm.clone(), runtime.manifest.id.clone()))
+            })?
+            .join()
+            .unwrap_or_else(|error| std::panic::resume_unwind(error))
+    })
+}
+
+/// Compile the runtime a unit links against, with the unit's engine.
+fn runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
+    crate::units::runtime_module(engine, crate::units::Variant::Test262, compile_options(), id, || {
+        Ok(runtime_wasm()?.0)
+    })
+}
+
+/// Run a batch as units against one runtime, each case in its own store.
+/// `None` means some case did not compile as a unit; the caller then uses
+/// the whole-module batch.
+pub fn execute_units(requests: &[Request]) -> Result<Option<Vec<Outcome>>> {
+    anyhow::ensure!((1..=32).contains(&requests.len()), "batch must contain 1 to 32 cases");
+    if !units_enabled() {
+        return Ok(None);
+    }
+    let compiled = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || -> Option<(Vec<u8>, String, Vec<Vec<u8>>)> {
+                let runtime = crate::units::runtime(
+                    crate::units::Variant::Test262,
+                    compile_options(),
+                )
+                .ok()?;
+                let mut units = Vec::new();
+                for request in requests {
+                    let source = if request.strict && !request.raw {
+                        format!("\"use strict\";\n{}", request.source)
+                    } else {
+                        request.source.clone()
+                    };
+                    units.push(compile_unit(request, &source)?.wasm);
+                }
+                Some((runtime.wasm.clone(), runtime.manifest.id.clone(), units))
+            })
+            .map(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|error| std::panic::resume_unwind(error))
+            })
+    })?;
+    let Some((runtime, id, units)) = compiled else {
+        return Ok(None);
+    };
+    let (engine, _cache) = engine()?;
+    let Ok(runtime) = crate::units::runtime_module(
+        &engine,
+        crate::units::Variant::Test262,
+        compile_options(),
+        &id,
+        || Ok(runtime),
+    ) else {
+        return Ok(None);
+    };
+    let mut modules = Vec::new();
+    for unit in units {
+        let Ok(module) = wasmtime::Module::new(&engine, unit) else {
+            return Ok(None);
+        };
+        modules.push(module);
+    }
+    modules
+        .iter()
+        .map(|module| {
+            let outcome = execute_module(&engine, module, Some(&runtime), None)?;
+            // Do not retain arbitrarily large output from multiple stores.
+            anyhow::ensure!(outcome.stdout.len() <= 128 * 1024, "batch output exceeds limit");
+            Ok(outcome)
+        })
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 /// Compile a small group of independent scripts into one module. A failure
@@ -379,7 +526,7 @@ pub fn compile_batch(requests: &[Request]) -> Result<crate::Artifact> {
     })
 }
 
-fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
+pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     for name in ["fs_test_phase", "fs_test_exception"] {
         module.globals.insert(
             format!("${name}"),
@@ -524,8 +671,12 @@ fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     Ok(())
 }
 
-pub fn execute(wasm: &[u8]) -> Result<Outcome> {
-    use wasmtime::{Engine, Module};
+#[cfg(all(feature = "test262-cache", target_os = "linux"))]
+type Cache = Option<std::sync::Arc<crate::test262_cache::DiskCache>>;
+#[cfg(not(all(feature = "test262-cache", target_os = "linux")))]
+type Cache = ();
+
+fn engine() -> Result<(wasmtime::Engine, Cache)> {
     let mut config = crate::runtime_config();
     config.gc_heap_initial_size(2 * 1024 * 1024);
     // Test262 executes short, independent scripts. Module-wide inlining retains
@@ -533,8 +684,15 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
     config.compiler_inlining(wasmtime::Inlining::No);
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     let cache = crate::test262_cache::configure(&mut config);
-    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
-    let engine = Engine::new(&config).map_err(convert)?;
+    #[cfg(not(all(feature = "test262-cache", target_os = "linux")))]
+    let cache = ();
+    let engine = wasmtime::Engine::new(&config).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    Ok((engine, cache))
+}
+
+pub fn execute(wasm: &[u8]) -> Result<Outcome> {
+    use wasmtime::Module;
+    let (engine, cache) = engine()?;
     // Backend output can be syntactically valid Wasm but fail validation or
     // native compilation. Preserve that distinction in the protocol instead
     // of exiting without an outcome and hiding the compiler failure as an
@@ -547,7 +705,18 @@ pub fn execute(wasm: &[u8]) -> Result<Outcome> {
             return Ok(outcome);
         }
     };
-    let outcome = execute_module(&engine, &module, None)?;
+    let runtime = match crate::units::runtime_id(&module) {
+        Some(id) => match runtime_module(&engine, &id) {
+            Ok(runtime) => Some(runtime),
+            Err(error) => {
+                let mut outcome = Outcome::new("compile", "error");
+                outcome.diagnostic = Some(format!("{error:#}"));
+                return Ok(outcome);
+            }
+        },
+        None => None,
+    };
+    let outcome = execute_module(&engine, &module, runtime.as_ref(), None)?;
     #[cfg(all(feature = "test262-cache", target_os = "linux"))]
     if let Some(cache) = cache {
         eprintln!(
@@ -595,7 +764,7 @@ pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
         .context(BatchModuleCompilation)?;
     (0..count)
         .map(|case| {
-            let outcome = execute_module(&engine, &module, Some(case))?;
+            let outcome = execute_module(&engine, &module, None, Some(case))?;
             // Do not retain arbitrarily large output from multiple stores.
             // The runner retries independently to apply its normal limit.
             anyhow::ensure!(outcome.stdout.len() <= 128 * 1024, "batch output exceeds limit");
@@ -607,15 +776,18 @@ pub fn execute_batch(wasm: &[u8], count: usize) -> Result<Vec<Outcome>> {
 fn execute_module(
     engine: &wasmtime::Engine,
     module: &wasmtime::Module,
+    runtime: Option<&wasmtime::Module>,
     case: Option<usize>,
 ) -> Result<Outcome> {
     use wasmtime::Store;
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let mut store = Store::new(engine, crate::host::Host::default());
-    let instance = crate::host::linker(&engine)
-        .map_err(convert)?
-        .instantiate(&mut store, module)
-        .map_err(convert)?;
+    let linker = crate::host::linker(&engine).map_err(convert)?;
+    let instance = match runtime {
+        Some(runtime) => crate::units::instantiate(&mut store, &linker, runtime, module),
+        None => linker.instantiate(&mut store, module),
+    }
+    .map_err(convert)?;
     if let Some(case) = case {
         instance
             .get_global(&mut store, "ferroscript.test.case")
