@@ -772,6 +772,12 @@ pub fn generate_module() -> WatModule {
         static mut fs_realm: Nullable<Realm> = null;
         static mut fs_realm_tag: i32 = 0;
         static mut fs_realm_count: i32 = 0;
+        // The constructors that the preludes implement in JavaScript, each
+        // followed by its prototype, in registration order (the same in every
+        // realm): GetPrototypeFromConstructor's defaults for them.
+        // Registering adds no name: src/realms.rs reads them by the names the
+        // preludes already have, so later names keep their data offsets.
+        static mut fs_js_intrinsics: AnyrefArray = [];
         // Set while a whole module's init runs for a new realm: init returns
         // after the preludes instead of running the program again.
         static mut fs_realm_preludes_only: i32 = 0;
@@ -2369,6 +2375,34 @@ pub fn generate_module() -> WatModule {
 
         fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return new_boolean(fs_array_species_is_default(first_argument_or_null(arguments)));
+        }
+
+        // A prelude's constructor and its current prototype become a
+        // GetPrototypeFromConstructor default (fs_register_js_intrinsics).
+        fn fs_register_js_intrinsic(constructor: anyref) {
+            if !ref_test!(constructor, Function) { return; }
+            let previous: AnyrefArray = fs_js_intrinsics;
+            let length: i32 = len!(previous);
+            let next: AnyrefArray = [null; length + 2];
+            array_copy(AnyrefArray, AnyrefArray, next, 0, previous, 0, length);
+            next[length] = constructor;
+            next[length + 1] = get_property_value(constructor, data!("prototype"));
+            fs_js_intrinsics = next;
+        }
+
+        // src/realms.rs fills this in: register the preludes' constructors,
+        // read from the global object right after the preludes ran.
+        fn fs_register_js_intrinsics() { }
+
+        // The registry index of a prelude constructor in the running realm, or -1.
+        fn fs_js_intrinsic_index(constructor: Function) -> i32 {
+            let entries: AnyrefArray = fs_js_intrinsics;
+            let i: i32 = 0;
+            while i < len!(entries) {
+                if (entries[i] as Function) == constructor { return i; }
+                i += 2;
+            }
+            return -1;
         }
 
         // ArraySpeciesCreate step 4: a constructor that is another realm's
@@ -18028,9 +18062,17 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(own, null) { source = own as Realm; }
             fs_realm_enter(source);
             let fallback: anyref = fs_intrinsic_default_prototype(constructor);
+            let index: i32 = fs_js_intrinsic_index(constructor);
             fs_realm_enter(running);
             let target: Realm = fs_get_function_realm(new_target);
             if target == source { return fallback; }
+            if index >= 0 {
+                // The same registration in newTarget's realm.
+                fs_realm_enter(target);
+                let entries: AnyrefArray = fs_js_intrinsics;
+                fs_realm_enter(running);
+                if index + 1 < len!(entries) { return entries[index + 1]; }
+            }
             let other: anyref = fs_realm_counterpart(fallback, source, target);
             if ref_test!(other, null) { return fallback; }
             return other;
@@ -18070,6 +18112,11 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_bigint64array_constructor as Function { return global_bigint64array_prototype; }
             if constructor == fs_biguint64array_constructor as Function { return global_biguint64array_prototype; }
             if constructor == fs_uint8clampedarray_constructor as Function { return global_uint8clampedarray_prototype; }
+            if ref_test!(fs_regexp_constructor, Function) {
+                if constructor == fs_regexp_constructor as Function { return fs_regexp_prototype; }
+            }
+            let index: i32 = fs_js_intrinsic_index(constructor);
+            if index >= 0 { return fs_js_intrinsics[index + 1]; }
             return global_object_prototype;
         }
 
@@ -18215,6 +18262,10 @@ pub fn generate_module() -> WatModule {
 
         fn fs_function_properties(function: Function) -> PropertyMap {
             if !ref_test!(function.properties, PropertyMap) {
+                // A prototype object materializes with its function's realm.
+                if fs_realm_count != 0 {
+                    if fs_is_foreign_function(function) { return fs_foreign_function_properties(function); }
+                }
                 let lazy_name: anyref = function.properties;
                 let properties: PropertyMap = create_propertymap();
                 function.properties = properties;
@@ -18241,6 +18292,9 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if function.builtin & 32 == 0 && function.builtin & 64 != 0 {
+                if fs_realm_count != 0 {
+                    if fs_is_foreign_function(function) { return fs_foreign_function_properties(function); }
+                }
                 function.builtin = function.builtin & -65;
                 if function.builtin & 8 == 0 {
                     let properties: PropertyMap = function.properties as PropertyMap;
@@ -18258,6 +18312,14 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return function.properties as PropertyMap;
+        }
+
+        fn fs_foreign_function_properties(function: Function) -> PropertyMap {
+            let running: Realm = fs_realm as Realm;
+            fs_realm_enter(fs_function_own_realm(function) as Realm);
+            let properties: PropertyMap = fs_function_properties(function);
+            fs_realm_enter(running);
+            return properties;
         }
 
         fn fs_generator_instance_prototype(function: Function) -> Object {
@@ -18591,8 +18653,9 @@ pub fn generate_module() -> WatModule {
             // Snapshot the references, not the values they point to.
             let length: i32 = len!(arguments);
             let values: JSArgs = [null; length];
-            let callee: Nullable<Function> = null;
-            if unmapped == 0 { callee = current_function; }
+            // Unmapped objects keep it only for its realm: their callee
+            // property is %ThrowTypeError% of the callee's realm.
+            let callee: Nullable<Function> = current_function;
             array_copy(JSArgs, JSArgs, values, 0, arguments, 0, length);
             return ArgumentsObject {
                 values: values,
@@ -18763,6 +18826,18 @@ pub fn generate_module() -> WatModule {
 
         fn fs_arguments_properties(object: ArgumentsObject) -> PropertyMap {
             if !ref_test!(object.properties, null) { return object.properties as PropertyMap; }
+            // %ThrowTypeError% and the iterator are those of the callee's realm.
+            if fs_realm_count != 0 {
+                if ref_test!(object.callee, Function) {
+                    if fs_is_foreign_function(object.callee as Function) {
+                        let running: Realm = fs_realm as Realm;
+                        fs_realm_enter(fs_function_own_realm(object.callee as Function) as Realm);
+                        let map: PropertyMap = fs_arguments_properties(object);
+                        fs_realm_enter(running);
+                        return map;
+                    }
+                }
+            }
             let values: JSArgs = object.values as JSArgs;
             let length: i32 = len!(values);
             let map: PropertyMap = create_propertymap();
@@ -23020,12 +23095,28 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_realm_find(value: anyref, from: Realm, to: Realm) -> anyref { return null; }
         fn fs_realm_save(realm: Realm) { }
+        fn fs_realm_save_all(realm: Realm) { }
         fn fs_realm_load(realm: Realm) { }
         fn fs_realm_reset() { }
 
         fn fs_realm_unsupported() -> anyref {
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("This program cannot create realms")));
             return null;
+        }
+
+        // Hosts that run code in a given realm (the Test262 executor's
+        // $262.evalScript): enter the realm of `probe`, a function of that
+        // realm, and later restore the returned realm (null: nothing changed).
+        fn fs_realm_enter_probe(probe: anyref) -> Nullable<Realm> {
+            if fs_realm_count == 0 { return null; }
+            if !ref_test!(probe, Function) { return null; }
+            let previous: Realm = fs_realm as Realm;
+            fs_realm_enter(fs_get_function_realm(probe));
+            return previous;
+        }
+
+        fn fs_realm_restore(previous: Nullable<Realm>) {
+            if !ref_test!(previous, null) { fs_realm_enter(previous as Realm); }
         }
 
         // A host hook for fs_realm_create; hosts decide whether and how to
@@ -23049,6 +23140,7 @@ pub fn generate_module() -> WatModule {
                 let first: Realm = fs_realm_allocate(0);
                 fs_realm = first;
                 fs_realm_link(first);
+                fs_realm_save_all(first);
             }
             let previous: Realm = fs_realm as Realm;
             fs_realm_save(previous);
@@ -23070,6 +23162,7 @@ pub fn generate_module() -> WatModule {
                 fs_realm_link(realm);
                 fs_intrinsic_registry_ready = ready;
                 fs_realm_prelude();
+                fs_register_js_intrinsics();
                 global = global_this;
             } catch(JSException, exception: anyref) {
                 fs_intrinsic_registry_ready = ready;
@@ -23079,7 +23172,7 @@ pub fn generate_module() -> WatModule {
                 fs_realm_tag = previous.tag;
                 throw!(JSException, exception);
             }
-            fs_realm_save(realm);
+            fs_realm_save_all(realm);
             fs_realm_load(previous);
             fs_realm = previous;
             fs_realm_tag = previous.tag;

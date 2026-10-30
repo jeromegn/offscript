@@ -128,7 +128,10 @@ const INTERNAL_PREFIX: &str = "__fs";
 /// function that returns null or undefined; `__fs_test262_create_realm`
 /// (src/realms.rs) only creates a realm and returns its global object, whose
 /// RegExp a program reaches only through names this analysis sees.
-const HARMLESS_INTERNALS: &[&str] = &["__fs_test262_html_dda", "__fs_test262_create_realm"];
+/// `__fs_test262_eval_script` (src/realms.rs) exists only in a runtime that
+/// compiles code at run time, which links the engine anyway.
+const HARMLESS_INTERNALS: &[&str] =
+    &["__fs_test262_html_dda", "__fs_test262_create_realm", "__fs_test262_eval_script"];
 /// Names that are harmless in some shapes only; see [`Class`].
 const CONDITIONAL: &[&str] = &["Reflect", "getOwnPropertyDescriptor", "stringify", "constructor"];
 

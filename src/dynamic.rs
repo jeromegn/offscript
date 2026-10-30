@@ -218,6 +218,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     );
     install_modules(module, &js)?;
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
+    // Without an object newTarget.prototype, GetPrototypeFromConstructor takes
+    // the function's intrinsic prototype from newTarget's realm
+    // (docs/realms.md); with one realm that is the prototype it has.
     let (prototype, _) = module.add_data(utf16("prototype"));
     let (name, _) = module.add_data(utf16("name"));
     let (anonymous, _) = module.add_data(utf16("anonymous"));
@@ -240,6 +243,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              i32.const {prototype} call $get_property_value local.tee $prototype call $is_object
              if
                local.get $function local.get $prototype call $fs_set_prototype_checked drop
+             else
+               local.get $function
+               local.get $function ref.cast (ref $Function) struct.get $Function $own_prototype
+               local.get $arguments i32.const 3 call $get_arguments_element
+               call $fs_realm_intrinsic_for call $fs_set_prototype_checked drop
              end
              local.get $function"
         ),
