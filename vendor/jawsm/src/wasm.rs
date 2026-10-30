@@ -11139,7 +11139,7 @@ pub fn generate_module() -> WatModule {
             let float16_name: i32 = fs_shared_text(44);
             let float16array: Function = fs_named_builtin(new_function(global_scope as Scope, Float16Array_constructor, null), float16_name, 3);
             fs_float16array_constructor = float16array;
-            float16array.builtin = 1;
+            float16array.builtin = float16array.builtin & -3;
             float16array.own_prototype = typedarray;
             let float16array_prototype: Object = create_object();
             float16array_prototype.own_prototype = typedarray_prototype;
