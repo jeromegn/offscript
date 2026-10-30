@@ -364,3 +364,25 @@ trunk: checked for the six perf-gate Zoo workloads.
   result still allocates one box per update.
 - HTTP (`compile --runtime http`), `--link runtime` units and the REPL
   compile without hints.
+
+## Next facts: where they would pay (`agent/ts-hints-2`)
+
+Instructions per operation in a `--mode js` loop on the trunk `1287ed3`
+(which includes `agent/performance-3`), 2,000,000 iterations, the empty loop
+(48 instructions) subtracted:
+
+| Operation | Instructions | What a fact could remove |
+| --- | ---: | --- |
+| `new P(1)`, a class with one declared field | ~9,100 | little by itself: most is the generic construct path (a scope and binding declaration per construction, `get_variable` of the class, constructor metadata, the call protocol, field definition, allocation) |
+| method call `p.get()` | ~810 | the protocol (~170) through typed calls, for methods without Number parameters too |
+| `Float64Array` read / write | ~970 / ~950 | most of it, once element access is cheap (the typed-array lane) |
+| `number[]` read / write | ~260 / ~195 | a few dozen: the helper is already inlined; the index conversion, the element box and the guarded use remain |
+| property read / write, cached site | ~205 / ~205 | most of it, with fixed slots behind a shape guard |
+| `if (flag)` on a boolean | ~32 | at most that |
+
+In `vectors`, three constructions take about half of the 53,000
+instructions per iteration; nine property reads and nine field stores about
+3,700; three method calls about 2,400. The construct path is generic runtime
+and lowering work. Comparisons that feed a branch also convert their i31
+result back with `cast_ref_to_i32_bool`, about a third of a property-read
+iteration; that is a `numeric_locals` change, not a fact.
