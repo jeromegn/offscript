@@ -117,6 +117,9 @@ for line in open(sys.argv[1]):
 # use their own pool so they do not wait behind long Test262 runs.
 acquire_slot unit "${FERROSCRIPT_AGENT_UNIT_SLOTS:-3}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+# Test threads run guest code; give them room above the 2 MiB guest stack
+# (docs/stack-overflow.md).
+export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 failed=0
 for executable in "${executables[@]}"; do
     printf '     Running %s\n' "${executable#"$toplevel"/}" >&2
