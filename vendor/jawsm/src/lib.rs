@@ -6128,32 +6128,37 @@ impl WasmTranslator {
     }
 
     fn translate_template_literal(&mut self, lit: &TemplateLiteral) -> InstructionsList {
-        let mut result = vec![W::call("$create_empty_string")];
-
+        // Evaluate and convert the parts in order, then concatenate them in
+        // one exact allocation (fs_template_concat, docs/strings.md).
+        let mut result = vec![];
+        let mut parts: u16 = 0;
         for element in lit.elements() {
             match element {
                 TemplateElement::String(s) => {
                     // Templates, like quoted literals, preserve lone UTF-16
                     // surrogates rather than displaying them as escape text.
                     let s = self.interner.resolve_expect(*s).utf16().to_vec();
-                    let (offset, length) = if s.is_empty() { (-1, 0) } else { self.insert_data(&s) };
-
+                    if s.is_empty() {
+                        continue;
+                    }
+                    let (offset, length) = self.insert_data(&s);
                     result.append(&mut vec![
                         W::I32Const(offset),
                         W::I32Const(length),
-                        W::call("$add_static_string_to_string"),
+                        W::call("$new_static_string"),
                     ]);
                 }
                 TemplateElement::Expr(expr) => {
                     result.append(&mut vec![
                         ..self.translate_expression(expr, true),
-                        W::call("$to_string"),
-                        W::call("$add_strings"),
+                        W::call("$fs_concat_string"),
                     ]);
                 }
             }
+            parts += 1;
         }
-
+        result.push(W::ArrayNewFixed("$JSArgs".into(), parts));
+        result.push(W::call("$fs_template_concat"));
         result
     }
 

@@ -1,0 +1,67 @@
+// Ropes, in-place appends and their flattening (docs/strings.md).
+function eq(actual, expected, message) {
+  if (actual !== expected) throw new Error(message + ': ' + actual + ' !== ' + expected);
+}
+
+// A long `+=` chain: owner appends, flattened once by the final read.
+var s = '';
+for (var i = 0; i < 1000000; i++) s += 'x';
+eq(s.length, 1000000, 'append length');
+eq(s.charCodeAt(999999), 120, 'append last unit');
+
+// Appending to a string that already gave up its spare capacity must not
+// overwrite the first result.
+var base = 'b'.repeat(100);
+var first = base + 'y', second = base + 'z';
+eq(first[100], 'y', 'first fork');
+eq(second[100], 'z', 'second fork');
+eq(base.length, 100, 'fork base unchanged');
+var self = base + base;
+eq(self.length, 200, 'self append');
+eq(self.slice(99, 101), 'bb', 'self append join');
+
+// Prepending builds a deep right-leaning rope; flattening is iterative.
+var p = '';
+for (var i = 0; i < 20000; i++) p = (i % 10) + p;
+eq(p.length, 20000, 'prepend length');
+eq(p[0], '9', 'prepend first');
+eq(p[19999], '0', 'prepend last');
+
+// Wrapping alternates sides of the rope.
+var w = 'seed';
+for (var i = 0; i < 3000; i++) w = '(' + w + ')';
+eq(w.length, 6004, 'wrap length');
+eq(w.slice(2998, 3006), '((seed))', 'wrap middle');
+
+// A rope that shares a child on both sides (a DAG), read as a whole and
+// through the shared child afterwards.
+var piece = 'abcdefghij'.repeat(10);
+var twice = piece + piece;
+var four = twice + twice;
+eq(four.length, 400, 'shared child length');
+eq(four.indexOf('jabc'), 9, 'shared child search');
+eq(twice.lastIndexOf('a'), 190, 'shared child read later');
+
+// Mixed storage: one-byte Latin-1 and two-byte units in one rope.
+var latin = 'é'.repeat(70);
+var mixed = latin + '中' + latin;
+eq(mixed.length, 141, 'mixed length');
+eq(mixed.charCodeAt(70), 0x4e2d, 'mixed two-byte unit');
+eq(mixed.charCodeAt(140), 0xe9, 'mixed Latin-1 unit');
+var lone = 'a'.repeat(70) + '\ud800';
+eq(lone.charCodeAt(70), 0xd800, 'lone surrogate kept');
+eq(lone.isWellFormed(), false, 'lone surrogate detected');
+
+// Ropes as property keys, in comparisons and in templates.
+var key = 'prop'.repeat(20);
+var o = {};
+o[key] = 1;
+eq(o['pr' + 'op' + key.slice(4)], 1, 'rope property key');
+eq(('m'.repeat(70) + 'a') < ('m'.repeat(70) + 'b'), true, 'rope comparison');
+var name = 'n'.repeat(40);
+var t = `<${name}>${s.length}</${name}>`;
+eq(t, '<' + name + '>1000000</' + name + '>', 'template');
+eq(`${''}`, '', 'empty template');
+eq(`a${1}b${'c'}`, 'a1bc', 'short template');
+
+print('string ropes ok');

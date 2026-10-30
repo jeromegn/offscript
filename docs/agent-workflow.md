@@ -149,6 +149,15 @@ such as cache misses or memory traffic. Load only slows a run down, so the best
 score and the fastest compile count; under heavy load even those can move by
 more than their budgets.
 
+A scaling guard measures the candidate alone: a string built by 250,000
+`s += 'x'` appends inside a function, and the same with 1,000,000, each with
+the same instruction counting minus a zero-append run. The row
+`string-append.scaling` reports instructions(4n) / instructions(n) against
+linear growth (4.0) and fails above `--scaling-budget` (4.5); a quadratic
+implementation measures about 16, and a run that fails or exceeds 60 s counts
+as failing. It keeps superlinear concatenation (docs/strings.md) from
+returning unnoticed.
+
 With `--reference`, it measures a second CLI alternately in the same run, so
 load on a busy host affects both; `--baseline` compares with a recording.
 Measurements are pinned to CPUs 2 and 3 by default. Agent builds and tests stay

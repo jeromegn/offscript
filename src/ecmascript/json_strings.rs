@@ -51,6 +51,7 @@ pub(crate) fn install(module: &mut WatModule) {
         r#"
         local.get $value call $ToString local.tee $text struct.get $String $length local.set $length
         local.get $length i32.const 357913940 i32.gt_u if unreachable end
+        local.get $text call $fs_json_plain if local.get $text call $fs_json_quote_plain return end
         local.get $text call $fs_text_kind local.set $kind
         loop $pass_loop
             i32.const 0 local.set $i i32.const 1 local.set $n

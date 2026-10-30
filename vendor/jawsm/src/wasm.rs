@@ -84,6 +84,14 @@ pub fn generate_module() -> WatModule {
             info: mut i32,
             length: i32
         }
+        // An unflattened concatenation, the `data` of a rope String. Both
+        // sides are nonempty String or StaticString values. info: bit 0 some
+        // leaf is two-byte, bit 1 every leaf is ASCII, bits 2 and up depth.
+        struct StringRope {
+            left: anyref,
+            right: anyref,
+            info: i32,
+        }
         type StringArray = [mut Nullable<String>];
         struct ForInSeen {
             keys: mut StringArray,
@@ -625,6 +633,12 @@ pub fn generate_module() -> WatModule {
         static fs_empty_string_bytes: StringBytes = [];
         static FS_STRING_START: i32 = 536870911;
         static FS_STRING_ASCII: i32 = 536870912;
+        static FS_STRING_OWNER: i32 = (-2147483647 - 1);
+        // Flattening's explicit stack: (node, output offset) pairs. It never
+        // needs more than 32 entries (docs/strings.md); entries are cleared
+        // as they are popped, so it retains nothing between flattenings.
+        static mut fs_flatten_nodes: AnyrefArray = [];
+        static mut fs_flatten_offsets: I32Array = [];
         // BigInt primitives are immutable and zero has no writable digits.
         static fs_zero_bigint: BigInt = BigInt { negative: 0, digits: [] };
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
@@ -2933,15 +2947,24 @@ pub fn generate_module() -> WatModule {
                     str = ToString(element);
                 }
                 strings[i] = str;
-                let part_length: i32 = fs_regex_string_length(str);
-                if part_length > 0 {
-                    if kind < 2 {
-                        let part_kind: i32 = fs_text_kind(str);
-                        if part_kind > kind { kind = part_kind; }
+                let part_length: i32 = 0;
+                if ref_test!(str, String) {
+                    // Inline the common one-byte case of fs_text_kind.
+                    let part: String = str as String;
+                    part_length = part.length;
+                    if kind < 2 && part_length > 0 {
+                        if ref_test!(part.data, StringBytes) {
+                            if (part.info & FS_STRING_ASCII) == 0 { kind = 1; }
+                        } else {
+                            kind = fs_max_kind(kind, part);
+                        }
                     }
-                    result_length += part_length;
-                    if result_length < 0 { fs_generated_string_limit(); }
+                } else {
+                    part_length = (str as StaticString).length;
+                    if kind < 2 && part_length > 0 { kind = fs_max_kind(kind, str); }
                 }
+                result_length += part_length;
+                if result_length < 0 { fs_generated_string_limit(); }
                 i += 1;
             }
 
@@ -2956,6 +2979,44 @@ pub fn generate_module() -> WatModule {
             let output: anyref = fs_string_alloc(result_length, kind == 2);
             let at: i32 = 0;
             i = 0;
+            if kind < 2 {
+                // One-byte output: copy short one-byte parts and a one-unit
+                // separator inline rather than through fs_string_write.
+                let out_bytes: StringBytes = output as StringBytes;
+                let separator_code: i32 = -1;
+                if separator_length == 1 { separator_code = fs_regex_string_code(separator, 0); }
+                while i < length {
+                    str = strings[i];
+                    let part_length: i32 = 0;
+                    let copied: i32 = 0;
+                    if ref_test!(str, String) {
+                        let part: String = str as String;
+                        part_length = part.length;
+                        let part_data: anyref = part.data;
+                        if ref_test!(part_data, StringBytes) && part_length <= 16 {
+                            let part_bytes: StringBytes = part_data as StringBytes;
+                            let from: i32 = part.info & 536870911;
+                            let j: i32 = 0;
+                            while j < part_length {
+                                out_bytes[at + j] = part_bytes[from + j];
+                                j += 1;
+                            }
+                            copied = 1;
+                        }
+                    } else {
+                        part_length = (str as StaticString).length;
+                    }
+                    if copied == 0 { fs_string_write(output, at, str, 0, part_length); }
+                    at += part_length;
+                    if i != length - 1 {
+                        if separator_code >= 0 { out_bytes[at] = separator_code; }
+                        else { fs_string_write(output, at, separator, 0, separator_length); }
+                        at += separator_length;
+                    }
+                    i += 1;
+                }
+                return fs_string_wrap(output, result_length, kind == 0);
+            }
             while i < length {
                 str = strings[i];
                 let part_length: i32 = fs_regex_string_length(str);
@@ -5014,7 +5075,19 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(inner, String) && !ref_test!(inner, StaticString) { return null; }
             let text: Nullable<String> = null;
             if name == 0 { text = current_string_lookup; }
-            else { text = offset_to_string(name); }
+            else {
+                // A compiled name is an own property of a String wrapper only
+                // if it is "length" or starts with a digit (an index): method
+                // lookups such as "charCodeAt" need not build the name.
+                if name == data!("length") {
+                    return Property { value: new_number(fs_regex_string_length(inner) as f64), flags: 0, key: 0 };
+                }
+                if name > 0 {
+                    let first: i32 = memory::<u16>[name];
+                    if first < 48 || first > 57 { return null; }
+                }
+                text = offset_to_string(name);
+            }
             if ref_test!(text, null) { return null; }
             return fs_string_exotic_property(target, text as String);
         }
@@ -12768,11 +12841,17 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_regex_string_code(value: anyref, index: i32) -> i32 {
-            if ref_test!(value, StaticString) {
-                let literal: StaticString = value as StaticString;
-                return memory::<u16>[literal.offset + index * 2];
+            if ref_test!(value, String) {
+                let text: String = value as String;
+                let data: anyref = text.data;
+                if ref_test!(data, StringBytes) {
+                    let bytes: StringBytes = data as StringBytes;
+                    return bytes[(text.info & 536870911) + index];
+                }
+                return fs_string_code(text, index);
             }
-            return fs_string_code(value as String, index);
+            let literal: StaticString = value as StaticString;
+            return memory::<u16>[literal.offset + index * 2];
         }
 
         // IsRegExp: an observable @@match lookup, then the internal slot.
@@ -14547,16 +14626,7 @@ pub fn generate_module() -> WatModule {
             }
             if search_length > length - start { return new_boolean(0); }
             if mode == 1 { return new_boolean(fs_string_contains_at(text, search, start, search_length, 0)); }
-            if search_length == 0 { return new_boolean(1); }
-            let first: i32 = fs_regex_string_code(search, 0);
-            let last: i32 = length - search_length;
-            while start <= last {
-                if fs_regex_string_code(text, start) == first {
-                    if fs_string_contains_at(text, search, start, search_length, 1) { return new_boolean(1); }
-                }
-                start += 1;
-            }
-            return new_boolean(0);
+            return new_boolean(fs_string_index_of(text, search, start) >= 0);
         }
 
         fn String_indexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -14571,15 +14641,7 @@ pub fn generate_module() -> WatModule {
             let start: i32 = fs_indexed_clamp(fs_indexed_integer(position), length);
             if search_length == 0 { return new_number(start as f64); }
             if search_length > length - start { return new_number(-1 as f64); }
-            let last: i32 = length - search_length;
-            let first: i32 = fs_regex_string_code(search, 0);
-            while start <= last {
-                if fs_regex_string_code(text, start) == first {
-                    if fs_string_contains_at(text, search, start, search_length, 1) { return new_number(start as f64); }
-                }
-                start += 1;
-            }
-            return new_number(-1 as f64);
+            return new_number(fs_string_index_of(text, search, start) as f64);
         }
 
         fn String_lastIndexOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -14678,10 +14740,42 @@ pub fn generate_module() -> WatModule {
             let last: i32 = text_length - search_length;
             let first: i32 = fs_regex_string_code(search, 0);
             while index <= last {
-                if fs_regex_string_code(text, index) == first {
-                    if fs_string_contains_at(text, search, index, search_length, 1) { return index; }
-                }
+                index = fs_text_scan(text, first, index, last);
+                if index < 0 { return -1; }
+                if fs_string_contains_at(text, search, index, search_length, 1) { return index; }
                 index += 1;
+            }
+            return -1;
+        }
+
+        // The first index in [start, last] whose unit is `code`, or -1: one
+        // loop specialized by the text's storage.
+        fn fs_text_scan(text: anyref, code: i32, start: i32, last: i32) -> i32 {
+            let i: i32 = start;
+            if ref_test!(text, StaticString) {
+                let offset: i32 = (text as StaticString).offset;
+                while i <= last {
+                    if memory::<u16>[offset + i * 2] == code { return i; }
+                    i += 1;
+                }
+                return -1;
+            }
+            let string: String = text as String;
+            let data: anyref = fs_string_flat(string);
+            let from: i32 = string.info & 536870911;
+            if ref_test!(data, StringBytes) {
+                if code >= 256 { return -1; }
+                let bytes: StringBytes = data as StringBytes;
+                while i <= last {
+                    if bytes[from + i] == code { return i; }
+                    i += 1;
+                }
+                return -1;
+            }
+            let chars: StringChars = data as StringChars;
+            while i <= last {
+                if chars[from + i] == code { return i; }
+                i += 1;
             }
             return -1;
         }
@@ -15342,6 +15436,40 @@ pub fn generate_module() -> WatModule {
         fn fs_concat_string(value: anyref) -> anyref {
             if ref_test!(value, String) || ref_test!(value, StaticString) { return value; }
             return ToString(value);
+        }
+
+        // A template literal's evaluated parts (Strings or StaticStrings),
+        // in one exact allocation.
+        fn fs_template_concat(parts: JSArgs) -> String {
+            let count: i32 = len!(parts);
+            let total: i32 = 0;
+            let kind: i32 = 0;
+            let nonempty: i32 = 0;
+            let last: anyref = null;
+            let i: i32 = 0;
+            while i < count {
+                let length: i32 = fs_regex_string_length(parts[i]);
+                if length != 0 {
+                    if length > 2147483647 - total { fs_generated_string_limit(); }
+                    total += length;
+                    kind = fs_max_kind(kind, parts[i]);
+                    nonempty += 1;
+                    last = parts[i];
+                }
+                i += 1;
+            }
+            if nonempty == 0 { return create_empty_string(); }
+            if nonempty == 1 && ref_test!(last, String) { return last as String; }
+            let output: anyref = fs_string_alloc(total, kind == 2);
+            let at: i32 = 0;
+            i = 0;
+            while i < count {
+                let length: i32 = fs_regex_string_length(parts[i]);
+                fs_string_write(output, at, parts[i], 0, length);
+                at += length;
+                i += 1;
+            }
+            return fs_string_wrap(output, total, kind == 0);
         }
 
         // `first` followed by list[0 .. used], all Strings or StaticStrings,
@@ -16785,18 +16913,96 @@ pub fn generate_module() -> WatModule {
 
         // The flat units array of a string: StringBytes or StringChars.
         fn fs_string_flat(text: String) -> anyref {
-            return text.data;
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) { return fs_string_flatten(text); }
+            return data;
+        }
+
+        fn fs_text_depth(value: anyref) -> i32 {
+            if ref_test!(value, String) {
+                let data: anyref = (value as String).data;
+                if ref_test!(data, StringRope) { return (data as StringRope).info >> 2; }
+            }
+            return 0;
+        }
+
+        // Replace a rope's data with one flat array of its units. The walk
+        // is iterative: it continues into the shorter child and pushes the
+        // longer one, so each stack entry at least halves the remaining
+        // length. Rope children of at least a quarter of the result become
+        // slices of the new array, so they are never walked again either.
+        fn fs_string_flatten(text: String) -> anyref {
+            let rope: StringRope = text.data as StringRope;
+            let total: i32 = text.length;
+            let output: anyref = fs_string_alloc(total, rope.info & 1);
+            if len!(fs_flatten_nodes) == 0 {
+                fs_flatten_nodes = [null; 64];
+                fs_flatten_offsets = [0; 64];
+            }
+            let nodes: AnyrefArray = fs_flatten_nodes;
+            let offsets: I32Array = fs_flatten_offsets;
+            let top: i32 = 0;
+            let current: anyref = text;
+            let at: i32 = 0;
+            while 1 {
+                let leaf: i32 = 1;
+                if ref_test!(current, String) {
+                    let node: String = current as String;
+                    let node_data: anyref = node.data;
+                    if ref_test!(node_data, StringRope) {
+                        leaf = 0;
+                        let pair: StringRope = node_data as StringRope;
+                        let left: anyref = pair.left;
+                        let right: anyref = pair.right;
+                        let left_length: i32 = fs_regex_string_length(left);
+                        let right_length: i32 = fs_regex_string_length(right);
+                        if node != text {
+                            if node.length >= (total >> 2) && at <= FS_STRING_START - node.length {
+                                node.data = output;
+                                node.info = at;
+                            }
+                        }
+                        if top == 64 { fs_generated_string_limit(); }
+                        if left_length <= right_length {
+                            nodes[top] = right;
+                            offsets[top] = at + left_length;
+                            current = left;
+                        } else {
+                            nodes[top] = left;
+                            offsets[top] = at;
+                            current = right;
+                            at = at + left_length;
+                        }
+                        top += 1;
+                    }
+                }
+                if leaf {
+                    fs_string_write(output, at, current, 0, fs_regex_string_length(current));
+                    if top == 0 { break; }
+                    top -= 1;
+                    current = nodes[top];
+                    at = offsets[top];
+                    nodes[top] = null;
+                }
+            }
+            text.data = output;
+            if (rope.info & 2) != 0 { text.info = FS_STRING_ASCII; } else { text.info = 0; }
+            return output;
         }
 
         fn fs_string_code(text: String, index: i32) -> i32 {
-            let data: anyref = fs_string_flat(text);
-            let at: i32 = (text.info & FS_STRING_START) + index;
+            let data: anyref = text.data;
             if ref_test!(data, StringBytes) {
                 let bytes: StringBytes = data as StringBytes;
-                return bytes[at];
+                return bytes[(text.info & 536870911) + index];
+            }
+            if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
+            if ref_test!(data, StringBytes) {
+                let narrow: StringBytes = data as StringBytes;
+                return narrow[(text.info & 536870911) + index];
             }
             let chars: StringChars = data as StringChars;
-            return chars[at];
+            return chars[(text.info & 536870911) + index];
         }
 
         // 0: every unit is ASCII; 1: every unit is below 0x100; 2: other.
@@ -16807,8 +17013,15 @@ pub fn generate_module() -> WatModule {
                 return fs_memory_kind(literal.offset, literal.length);
             }
             let text: String = value as String;
-            if ref_test!(fs_string_flat(text), StringBytes) {
+            let data: anyref = text.data;
+            if ref_test!(data, StringBytes) {
                 if (text.info & FS_STRING_ASCII) != 0 { return 0; }
+                return 1;
+            }
+            if ref_test!(data, StringRope) {
+                let rope_info: i32 = (data as StringRope).info;
+                if (rope_info & 1) != 0 { return 2; }
+                if (rope_info & 2) != 0 { return 0; }
                 return 1;
             }
             return 2;
@@ -16860,8 +17073,9 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             let text: String = value as String;
-            let data: anyref = fs_string_flat(text);
-            let from: i32 = (text.info & FS_STRING_START) + start;
+            let data: anyref = text.data;
+            if ref_test!(data, StringRope) { data = fs_string_flatten(text); }
+            let from: i32 = (text.info & 536870911) + start;
             let i: i32 = 0;
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
@@ -17086,6 +17300,31 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(units, count, 1);
         }
 
+        // Whether JSON.stringify can quote `text` without escaping a unit.
+        fn fs_json_plain(text: String) -> i32 {
+            let data: anyref = fs_string_flat(text);
+            let from: i32 = text.info & 536870911;
+            let end: i32 = from + text.length;
+            let i: i32 = from;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                while i < end {
+                    let code: i32 = bytes[i];
+                    if code < 32 || code == 34 || code == 92 { return 0; }
+                    i += 1;
+                }
+                return 1;
+            }
+            let chars: StringChars = data as StringChars;
+            while i < end {
+                let unit: i32 = chars[i];
+                if unit < 32 || unit == 34 || unit == 92 { return 0; }
+                if unit >= 55296 && unit <= 57343 { return 0; }
+                i += 1;
+            }
+            return 1;
+        }
+
         // JSON.stringify's quoting when no unit needs an escape.
         fn fs_json_quote_plain(text: String) -> String {
             let length: i32 = text.length;
@@ -17109,13 +17348,60 @@ pub fn generate_module() -> WatModule {
             }
             let total: i32 = left_length + right_length;
             if total < 0 { fs_generated_string_limit(); }
-            let kind: i32 = fs_text_kind(left);
             let right_kind: i32 = fs_text_kind(right);
+            let left_flat: i32 = 1;
+            if ref_test!(left, String) {
+                let text: String = left as String;
+                let data: anyref = text.data;
+                if text.info < 0 {
+                    // The owner of its array's spare capacity: append in
+                    // place and pass ownership on. `text` keeps its units.
+                    let wide: i32 = ref_test!(data, StringChars);
+                    if (wide || right_kind < 2) && total <= fs_units_capacity(data) {
+                        fs_string_write(data, left_length, right, 0, right_length);
+                        let info: i32 = text.info & FS_STRING_ASCII;
+                        text.info = info;
+                        if right_kind != 0 { info = 0; }
+                        return String { data: data, info: info | FS_STRING_OWNER, length: total };
+                    }
+                }
+                left_flat = !ref_test!(data, StringRope);
+            }
+            let kind: i32 = fs_text_kind(left);
             if right_kind > kind { kind = right_kind; }
-            let output: anyref = fs_string_alloc(total, kind == 2);
-            fs_string_write(output, 0, left, 0, left_length);
-            fs_string_write(output, left_length, right, 0, right_length);
-            return fs_string_wrap(output, total, kind == 0);
+            if total < 64 {
+                let output: anyref = fs_string_alloc(total, kind == 2);
+                fs_string_write(output, 0, left, 0, left_length);
+                fs_string_write(output, left_length, right, 0, right_length);
+                return fs_string_wrap(output, total, kind == 0);
+            }
+            if left_flat && right_length <= left_length {
+                // Appending: start an owned array with room to grow, so the
+                // next appends are in place and a run of them is linear.
+                let capacity: i32 = total + (total >> 1) + 16;
+                if capacity < total { capacity = total; }
+                let grown: anyref = fs_string_alloc(capacity, kind == 2);
+                fs_string_write(grown, 0, left, 0, left_length);
+                fs_string_write(grown, left_length, right, 0, right_length);
+                let owner_info: i32 = FS_STRING_OWNER;
+                if kind == 0 { owner_info = owner_info | FS_STRING_ASCII; }
+                return String { data: grown, info: owner_info, length: total };
+            }
+            let depth: i32 = fs_text_depth(left);
+            let right_depth: i32 = fs_text_depth(right);
+            if right_depth > depth { depth = right_depth; }
+            depth += 1;
+            let rope_info: i32 = depth << 2;
+            if kind == 2 { rope_info = rope_info | 1; }
+            if kind == 0 { rope_info = rope_info | 2; }
+            let result: String = String {
+                data: StringRope { left: left, right: right, info: rope_info },
+                info: 0,
+                length: total,
+            };
+            // Bound the chains that repeated prepending builds.
+            if depth > 1024 { fs_string_flatten(result); }
+            return result;
         }
 
         // A one-unit string. The shipping configuration pools ASCII ones
@@ -21800,8 +22086,10 @@ pub fn generate_module() -> WatModule {
             if first == second { return 1; }
             let length: i32 = first.length;
             if length != second.length { return 0; }
-            let a: anyref = fs_string_flat(first);
-            let b: anyref = fs_string_flat(second);
+            let a: anyref = first.data;
+            if ref_test!(a, StringRope) { a = fs_string_flatten(first); }
+            let b: anyref = second.data;
+            if ref_test!(b, StringRope) { b = fs_string_flatten(second); }
             let i: i32 = first.info & FS_STRING_START;
             let j: i32 = second.info & FS_STRING_START;
             let end: i32 = i + length;
