@@ -733,6 +733,7 @@ pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
         &format!("local.get $error ref.test (ref $Object) if {cases} end i32.const -1"),
     );
     install_html_dda(module)?;
+    crate::realms::instrument_test262(module)?;
     // Print a thrown object's message after any guest output, as the ordinary
     // script entry does; execute_module moves it out of stdout.
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();

@@ -5,9 +5,14 @@ if (!Object.prototype.hasOwnProperty.call(globalThis, "print")) {
   });
 }
 Object.defineProperty(globalThis, "$262", {
-  value: (function(transfer, detached, apply, htmlDDA) {
-    var host = {
-      global: globalThis,
+  value: (function host(global, apply, createRealm, htmlDDA) {
+    // Each realm's $262 uses that realm's ArrayBuffer operations, read before
+    // any test code runs there.
+    var transfer = global.ArrayBuffer.prototype.transfer;
+    var detached = global.Object.getOwnPropertyDescriptor(global.ArrayBuffer.prototype, "detached").get;
+    var defineProperty = global.Object.defineProperty;
+    var api = {
+      global: global,
       // Reuse the guest's real ArrayBuffer transfer operation; this does not
       // emulate detached-buffer key support. DetachArrayBuffer has no
       // precondition, so detaching a detached buffer is a no-op.
@@ -17,11 +22,21 @@ Object.defineProperty(globalThis, "$262", {
         apply(transfer, buffer, [0]);
       }
     };
-    // The structured executor binds its [[IsHTMLDDA]] object to this const
-    // global; other executors lack it, and the runner then blocks such tests.
-    if (htmlDDA !== undefined) host.IsHTMLDDA = htmlDDA;
-    return host;
-  })(ArrayBuffer.prototype.transfer, Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "detached").get, Reflect.apply,
+    // The structured executor binds its [[IsHTMLDDA]] object and its realm
+    // constructor to these const globals; other executors lack them, and the
+    // runner then blocks such tests.
+    if (htmlDDA !== undefined) api.IsHTMLDDA = htmlDDA;
+    if (createRealm !== undefined) {
+      api.createRealm = function() {
+        var other = createRealm();
+        var otherApi = host(other, apply, createRealm, undefined);
+        defineProperty(other, "$262", { value: otherApi, writable: true, configurable: true, enumerable: false });
+        return otherApi;
+      };
+    }
+    return api;
+  })(globalThis, Reflect.apply,
+     (function() { try { return __fs_test262_create_realm; } catch (error) { return undefined; } })(),
      (function() { try { return __fs_test262_html_dda; } catch (error) { return undefined; } })()),
   writable: true, configurable: true, enumerable: false
 });

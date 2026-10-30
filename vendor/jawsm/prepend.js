@@ -40,6 +40,7 @@
     ? __es.is_constructor
     : function (value) { return typeof value === 'function'; };
   const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
+  const arraySpeciesForeignArray = JAWSM.ArraySpeciesForeignArray;
   const arraySpeciesDirect = JAWSM.ArraySpeciesDirect;
   const arraySpeciesDefaultResult = JAWSM.ArraySpeciesDefaultResult;
   const arrayRestoreDefaultPrototype = JAWSM.ArrayRestoreDefaultPrototype;
@@ -49,6 +50,8 @@
     if (arraySpeciesIsDefault(originalArray)) return undefined;
     if (!$isArray(originalArray)) return undefined;
     var C = originalArray.constructor;
+    // Another realm's %Array% (docs/realms.md) creates an Array of this one.
+    if (arraySpeciesForeignArray(C)) C = undefined;
     if (isObject(C)) {
       C = C[$species];
       if (C === null) C = undefined;
