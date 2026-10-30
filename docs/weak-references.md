@@ -187,4 +187,176 @@ strongly, as the specification allows.
 
 ## WeakRef and FinalizationRegistry
 
-See the next commit.
+Investigation only; nothing here is implemented. `WeakRef` keeps its target and
+`FinalizationRegistry` keeps only its unregister tokens, which the
+specification allows: `deref` may always return the target and cleanup
+callbacks may never run. This section describes what real behavior would need
+from the host, which is our own Wasmtime embedding, so none of it is blocked.
+
+### What the collector provides (vendor/wasmtime 50, at `6fac1e7`)
+
+* The only collector compiled in is the Cheney semi-space copying collector
+  (`wasmtime` features `gc` and `gc-copying` in the root `Cargo.toml`; the
+  reference-counting collector is not built). It has no read or write
+  barriers, and **every live object moves at every collection**, because each
+  collection copies the live set into the other semi-space. A host that kept a
+  raw heap index to a guest object would hold a dangling one after the next
+  collection.
+* A collection (`CopyingCollection`, `copying.rs`) has three phases:
+  `ProcessRoots` flips the spaces and forwards every root, `ProcessWorklist`
+  scans the grey objects 16,384 at a time, and `SweepExternRefs` finishes. The
+  roots (`Store::trace_roots` in `store/gc.rs`) are the Wasm stack maps, the
+  `vmctx` and instance globals and tables, `Rooted` handles the host holds, and
+  a pending exception. Wasmtime's own handles (`Rooted`, `ManuallyRooted`,
+  `OwnedRooted`) are all strong.
+* After the worklist drains, an object in the old space is live exactly when
+  its header has the copied bit and a forwarding reference
+  (`VMCopyingHeaderAndForwardingRef::forwarding_ref`). Both stay readable until
+  the next flip.
+* `sweep_extern_refs` already does the one thing a weak mechanism needs: every
+  `externref` is on an intrusive list per semi-space, and after the worklist
+  drains the sweep walks the old list and deallocates the host data of each one
+  that was not copied (`ExternRefHostDataTable::dealloc` returns the `Box`,
+  which is dropped on the spot). `vendor/wasmtime/ferroscript.patch` only adds
+  diagnostics and allocation helpers to this collector; the collector is
+  upstream's.
+
+### What each feature needs
+
+`FinalizationRegistry` needs a **death notification**: to learn that a target
+is unreachable, not to touch it. `WeakRef` needs a **weak pointer**: a
+reference that does not keep the target alive and that the collector updates
+when the target moves, or clears when it dies. These differ, and the first is
+available today.
+
+#### Death notification with stock Wasmtime (FinalizationRegistry)
+
+Give each registered target a sentinel `externref` that only the target
+refers to. When the target becomes unreachable, so does the sentinel; the
+existing sweep then drops the sentinel's host data. If that host value is a
+guard whose `Drop` pushes the registration's id onto an `Arc<Mutex<Vec<u32>>>`
+queue, the host learns of the death during the collection, with no change to
+Wasmtime. The guard cannot call back into the store (it runs inside the
+collector), so it only queues.
+
+I checked the mechanism with a throwaway probe (not committed): a Wasm struct
+holding an `externref` whose host data is a `Drop` counter, collected through
+`Store::gc`. The count stays 0 while the struct is reachable and becomes 1 in
+the collection after the struct is dropped.
+
+The sentinel lives in the per-key slot added for WeakMap (the same `Interner`
+field, or a second entry in the `WeakTable`), so it costs nothing for objects
+that are never registered. The guest side is a registry of cells keyed by
+registration id, a `weak_next_cleared() -> i32` import that pops the queue,
+and a hook where the job queue drains (`__fsDrain`, and the HTTP dispatch loop
+after each request) that schedules `cleanupCallback(heldValue)` jobs for the
+ids it returns. `unregister` removes the cell; a sentinel that later dies finds
+no cell and is ignored. Held values stay in the guest registry, so they are
+strong, as the specification requires. Tokens are held weakly by storing them
+as keys of a `WeakMap` from token to cells, which the new key-side tables make
+exact.
+
+Limits: one 32-byte `externref` plus a host box and slab slot (about 100
+bytes) per registration; the registry stays alive while any of its targets
+does, so a registry the program dropped can still run callbacks (permitted:
+callbacks are optional); and the sweep is linear in the number of `externref`s
+at every collection, which exists today. Effort: about two days including a
+test that allocates and drops targets under a small heap.
+
+#### A weak-root table (WeakRef, and exact FinalizationRegistry)
+
+A weak pointer needs the collector, because only the collector knows where a
+target went. A `WeakRefTable` in `GcStore`, next to `host_data_table`, would
+hold one slot per weak reference: `Free`, `Live(VMGcRef)` (a raw reference
+that is **not** a root), or `Cleared`, plus a free list and a queue of ids
+cleared since the host last asked. It is passed to the collector through
+`GcStoreTraceState` as a mutable reference, like the host-data table. The
+copying collector gets one more phase between `ProcessWorklist` and
+`SweepExternRefs`:
+
+```text
+for each Live slot:
+    match forwarding_ref(old object):
+        Some(new) => slot = Live(new)        // the target survived and moved
+        None      => slot = Cleared, queue the id
+```
+
+The phase has to be part of the same atomic collection: `CopyingCollection`'s
+`Drop` finishes an interrupted collection from `ProcessWorklist` or
+`SweepExternRefs`, and would need `SweepWeakRefs` in that list. Slots are not
+traced, so a target reachable only through slots dies, which is the point.
+Cost: a pass over the table per collection (8 bytes a slot, and a collection
+is already linear in the live set), nothing on the allocation or mutator path.
+
+The embedding API is four methods on `Store` and `Caller`, for example
+`weak_ref_new(&Rooted<AnyRef>) -> WeakRefId`, `weak_ref_get(id) ->
+Option<Rooted<AnyRef>>`, `weak_ref_free(id)` and `weak_refs_take_cleared() ->
+Vec<WeakRefId>`, exposed to the guest as host imports taking and returning
+`anyref` (Wasmtime supports `anyref` in host function signatures). The cleared
+state is permanent, as the specification needs: once `deref` has returned
+`undefined` it always does.
+
+Guest protocol:
+
+* `new WeakRef(t)` calls `weak_new(t)` and stores the id in the instance with
+  a **guard externref**, so that the slot is freed when the WeakRef object
+  itself dies (the same sentinel mechanism queues the id to free). Without the
+  guard, every dropped `WeakRef` would leak a slot.
+* `deref()` calls `weak_get(id)`.
+* KeepDuringJob: the constructor and `deref` push the target on a strong guest
+  list that the job-queue drain clears, so a target cannot disappear in the
+  middle of the job that created or read it.
+* `FinalizationRegistry` uses one slot per registration and the cleared queue,
+  as above, instead of the sentinel; cleanup jobs run from the drain hook.
+* Tokens are weak slots too, or `WeakMap` keys as above.
+
+The same table fixes WeakMap's remaining leak. The identity object stored in a
+key's `WeakTable` would hold a weak slot, so a table that is resized or
+looked up can purge the pairs whose collection is `Cleared`, bounding what a
+long-lived key keeps for dead collections to a table's worth until the next
+resize. That is a host call (or a bitmap in guest memory that the sweep sets)
+per entry per resize.
+
+#### Effort
+
+| Piece | Where | Estimate |
+| --- | --- | --- |
+| `WeakRefTable`, trace-state plumbing, sweep phase, `Drop` path | `vendor/wasmtime` (copying collector only) | 1 to 2 days |
+| `Store`/`Caller` API, rooting, free list and guard queue | `vendor/wasmtime` | 1 day |
+| Collector tests: moves, deaths, growth, `Drop` mid-collection, many slots | `vendor/wasmtime` | 1 day |
+| Host imports and linkage (`host.rs`, `javascript.rs`, HTTP sessions, the split-runtime units) | Ferroscript | 0.5 day |
+| `WeakRef`, `FinalizationRegistry`, KeepDuringJob, cleanup jobs, drain hook | `src/collections.js`, `__fsDrain` | 1 to 2 days |
+| WeakMap purge of dead collections | `vendor/jawsm/src/wasm.rs` | 1 day |
+| Tests that observe collection (the pinned Test262 has none: no `$262.gc`) | `tests/js`, Rust tests | 1 day |
+
+About a week for the copying collector alone, with FinalizationRegistry
+available after the first two days if it takes the sentinel route. The risks
+are collector invariants (forwarding references must be read before the
+spaces flip back, the sweep must see exactly the objects the worklist did) and
+the guest protocol (a collection can happen at any allocation, so a target
+read through `weak_get` must be in a Wasm local before the next allocation).
+
+#### Upstream
+
+The mechanism is general and small (about 150 lines in the copying collector
+and a table), and embedders that run another language's weak references on
+Wasm GC have the same need, so it looks upstreamable as a "weak GC handle" API.
+What stands in the way: Wasmtime would want the reference-counting collector
+to support it too (a weak slot cleared when a count reaches zero, and the
+no-GC collector trivially live), a reviewed public API and `gc` tests, and
+agreement on the name and the cleared-queue shape. The Wasm GC proposal has no
+weak references, so this would be an embedder feature, not a spec one. I did
+not check Wasmtime's issue tracker or release notes for existing work (no
+network access from here); raise it upstream before building it. Until then it
+stays a local patch beside the existing diagnostics in `ferroscript.patch`.
+
+#### Rejected
+
+* Keeping `VMGcRef`s or heap indices in host memory: they dangle after the
+  next collection.
+* `Rooted`/`ManuallyRooted`: strong, so the target never dies.
+* A guest-side mark phase or a periodic `gc_heap_object_statistics` census:
+  the guest cannot see the collector's reachability, and the census is
+  per type, not per object.
+* Reference counting in the guest for tracked targets: it cannot see
+  references held by the rest of the program.
