@@ -2,7 +2,7 @@
 //! docs/runtime-split.md. A unit is an optimization of whole-module
 //! compilation: any unexpected case is an error, and callers then compile the
 //! program as one module.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use boa_ast::scope::Scope;
 use boa_interner::Interner;
 use boa_parser::{Parser, Source};
@@ -851,6 +851,7 @@ fn finish_unit(
     let wat = crate::timings::time("exception modernization", || crate::exceptions::modernize(&wat))?;
     dump("unit", &wat);
     let wasm = crate::timings::time("WAT to Wasm", || wat::parse_str(&wat))?;
+    let wasm = if bytes.len() >= BINARY_DATA_BYTES { fill_unit_data(wasm, &bytes)? } else { wasm };
     let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
     let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     crate::timings::size("unit Wasm", wasm.len());
@@ -859,6 +860,63 @@ fn finish_unit(
         wat,
         wasm,
     })
+}
+
+/// A program unit's data of at least this many bytes is not printed.
+const BINARY_DATA_BYTES: usize = 4096;
+
+/// Put a program unit's data into its one passive data segment, which the
+/// WAT left empty: the data section must be exactly that segment.
+fn fill_unit_data(wasm: Vec<u8>, data: &[u8]) -> Result<Vec<u8>> {
+    fn leb(mut value: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            out.push(if value == 0 { byte } else { byte | 0x80 });
+            if value == 0 {
+                return;
+            }
+        }
+    }
+    fn read_leb(bytes: &[u8], at: &mut usize) -> Result<usize> {
+        let (mut value, mut shift) = (0usize, 0);
+        loop {
+            let byte = *bytes.get(*at).context("truncated module")?;
+            *at += 1;
+            value |= usize::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return Ok(value);
+            }
+            shift += 7;
+            ensure!(shift < 35, "malformed LEB128");
+        }
+    }
+    ensure!(wasm.len() >= 8, "truncated module");
+    let mut at = 8;
+    while at < wasm.len() {
+        let start = at;
+        let id = wasm[at];
+        at += 1;
+        let size = read_leb(&wasm, &mut at)?;
+        let content = at;
+        at += size;
+        if id != 11 {
+            continue;
+        }
+        // One segment, passive (flag 1), empty.
+        ensure!(wasm.get(content..at) == Some(&[1, 1, 0][..]), "unexpected unit data section");
+        let mut section = vec![1, 1];
+        leb(data.len(), &mut section);
+        section.extend_from_slice(data);
+        let mut out = Vec::with_capacity(wasm.len() + data.len() + 8);
+        out.extend_from_slice(&wasm[..start]);
+        out.push(11);
+        leb(section.len(), &mut out);
+        out.extend_from_slice(&section);
+        out.extend_from_slice(&wasm[at..]);
+        return Ok(out);
+    }
+    bail!("unit without a data section")
 }
 
 /// The unit's passive element segment for a runtime table.
@@ -1071,6 +1129,9 @@ fn print_unit(
     }
     wat.push_str(&body);
     if let Entry::Program { data, .. } = entry {
+        // Large data goes into the binary directly (`fill_unit_data`)
+        // rather than through three characters of text per byte.
+        let data = if data.len() >= BINARY_DATA_BYTES { &[][..] } else { data };
         wat.push_str(&format!("(data {UNIT_DATA} \""));
         for byte in data {
             let _ = write!(wat, "\\{byte:02x}");
