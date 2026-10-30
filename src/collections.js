@@ -673,6 +673,9 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
 (function () {
   var TypeErrorConstructor = TypeError, defineProperty = Object.defineProperty;
   var canBeHeldWeakly = JAWSM.canBeHeldWeakly, call1 = __es.call1, call2 = __es.call2;
+  // Cleanup jobs share the native microtask queue; the drain calls the poll
+  // below whenever the queue is empty, once a registry has registrations.
+  var queueJob = __es.queue_job, setFinalizationPoll = __es.finalization_poll, finalizing = false;
   var WEAK_REF = 5, REGISTRY = 6;
   var INVALID = 'Invalid weak collection value', REQUIRES_NEW = 'Constructor requires new';
   var weakMapSet = JAWSM.weakMapSet, weakMapLookup = JAWSM.weakMapLookup, ABSENT = {};
@@ -820,13 +823,13 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
         for (var j = i + 1; j < pending.length; j++) setSlot(rest, rest.length, pending[j]);
         for (var k = 0; k < state.pending.length; k++) setSlot(rest, rest.length, state.pending[k]);
         state.pending = rest;
-        if (rest.length !== 0 && !state.queued) { state.queued = true; __fsQueue(cleanup, state, 0); }
+        if (rest.length !== 0 && !state.queued) { state.queued = true; queueJob(cleanup, state, 0); }
         throw error;
       }
     }
   }
   // Called when the job queue is empty: true if it queued cleanup jobs.
-  __fsFinalizationPoll = function () {
+  var finalizationPoll = function () {
     var queued = false, id;
     while ((id = popCell()) >= 0) {
       var cell = cellFor(id);
@@ -834,7 +837,7 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
       removeCell(cell);
       var state = cell.state;
       setSlot(state.pending, state.pending.length, cell);
-      if (!state.queued) { state.queued = true; __fsQueue(cleanup, state, 0); queued = true; }
+      if (!state.queued) { state.queued = true; queueJob(cleanup, state, 0); queued = true; }
     }
     return queued;
   };
@@ -862,10 +865,10 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
         else if (owned.length >= 8 && (owned.length & (owned.length - 1)) === 0) pruneCells(owned);
         setSlot(owned, owned.length, cell);
       }
-      __fsFinalizing = true;
+      if (!finalizing) { finalizing = true; setFinalizationPoll(finalizationPoll); }
       // A long job cannot drain the queue, so move dead cells out of the
       // table now and then; their cleanup still waits for a drain.
-      if ((registered & 1023) === 0) __fsFinalizationPoll();
+      if ((registered & 1023) === 0) finalizationPoll();
     },
     unregister(unregisterToken) {
       var state = __fsCollection(this, REGISTRY);

@@ -14,7 +14,8 @@
 // the body has top-level await; d whether `export default` names a hoisted
 // anonymous function, whose name becomes "default".
 var __fsModuleParse = JSON.parse;
-var __fsModuleMap = __fsObjectCreate(null);
+var __fsModuleObjectCreate = Object.create;
+var __fsModuleMap = __fsModuleObjectCreate(null);
 var __fsModuleAsyncOrder = 0;
 var __fsModuleResult = null;
 var __fsGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((function* () {})())).next;
@@ -43,9 +44,9 @@ function __fsModulePop(list) {
 
 function __fsModuleRegister(info, wrapper) {
   var d = __fsModuleParse(info);
-  var m = __fsObjectCreate(null);
+  var m = __fsModuleObjectCreate(null);
   m.key = d.k; m.requests = d.r; m.imports = d.i; m.local = d.l; m.indirect = d.x;
-  m.star = d.s; m.tla = d.t; m.status = 0; m.loaded = __fsObjectCreate(null);
+  m.star = d.s; m.tla = d.t; m.status = 0; m.loaded = __fsModuleObjectCreate(null);
   m.dfsIndex = -1; m.dfsAncestor = -1; m.cycleRoot = null; m.asyncEvaluation = false;
   m.asyncOrder = 0; m.pending = 0; m.asyncParents = []; m.error = undefined;
   m.hasError = false; m.capability = null; m.namespace = null;
@@ -234,7 +235,7 @@ function __fsModuleEvaluateInner(m, stack, index) {
 function __fsModuleEvaluate(m) {
   if (m.status >= 5) m = m.cycleRoot;
   if (m.capability !== null) return m.capability;
-  var stack = [], promise = __fsNewPromise();
+  var stack = [], promise = __es.promise_new();
   m.capability = promise;
   try {
     __fsModuleEvaluateInner(m, stack, 0);
@@ -242,10 +243,10 @@ function __fsModuleEvaluate(m) {
     for (var i = 0; i < stack.length; i++) {
       stack[i].status = 6; stack[i].error = error; stack[i].hasError = true;
     }
-    __fsSettle(promise, 2, error);
+    __es.promise_reject(promise, error);
     return promise;
   }
-  if (!m.asyncEvaluation) __fsSettle(promise, 1, undefined);
+  if (!m.asyncEvaluation) __es.promise_fulfill(promise, undefined);
   return promise;
 }
 
@@ -265,7 +266,7 @@ function __fsModuleEvaluateEntry() {
 
 function __fsModuleCheck() {
   var p = __fsModuleResult;
-  if (p !== null && p._state === 2) throw p._value;
+  if (p !== null && __es.promise_state(p) === 2) throw __es.promise_result(p);
 }
 
 //#section meta
@@ -276,7 +277,7 @@ function __fsModuleEscape(text, character, escape) {
   return __es.call1(__fsModuleJoin, __es.call1(__fsModuleSplit, text, character), escape);
 }
 function __fsModuleMeta(key) {
-  var meta = __fsObjectCreate(null);
+  var meta = __fsModuleObjectCreate(null);
   if (__fsModuleFileUrls && key.indexOf(':') < 0) {
     var path = key.charAt(0) === '/' ? key : __fsModuleUrlBase + key;
     meta.url = 'file://' + __fsModuleEscape(__fsModuleEscape(__fsModuleEncodeURI(path), '#', '%23'), '?', '%3F');
@@ -322,13 +323,13 @@ function __fsModuleNamespaceCreate(exports) {
   var names = [];
   for (var i = 0; i < exports.length; i += 2) __fsModulePush(names, exports[i]);
   __es.call1(__fsModuleSort, names, function (a, b) { return a < b ? -1 : a > b ? 1 : 0; });
-  var target = __fsObjectCreate(null);
+  var target = __fsModuleObjectCreate(null);
   for (i = 0; i < names.length; i++) {
     __fsModuleDefineProperty(target, names[i], {value: undefined, writable: true, enumerable: true, configurable: false});
   }
   __fsModuleDefineProperty(target, __fsModuleToStringTag, {value: 'Module', writable: false, enumerable: false, configurable: false});
   __fsModulePreventExtensions(target);
-  var handler = __fsObjectCreate(null);
+  var handler = __fsModuleObjectCreate(null);
   handler.get = function (t, key, receiver) {
     var resolution = __fsModuleBinding(exports, key);
     if (resolution === null) return typeof key === 'symbol' ? t[key] : undefined;
@@ -384,7 +385,7 @@ function __fsModuleSameValue(a, b) { return __fsModuleObjectIs(a, b); }
 var __fsAsyncGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})())).next;
 function __fsModuleExecuteAsync(m) {
   var promise = __es.call1(__fsAsyncGeneratorNext, m.generator, undefined);
-  __fsAsyncAwait(promise, function () { __fsModuleAsyncFulfilled(m); },
+  __es.promise_await_callbacks(promise, function () { __fsModuleAsyncFulfilled(m); },
                  function (error) { __fsModuleAsyncRejected(m, error); });
 }
 
@@ -406,7 +407,7 @@ function __fsModuleAsyncFulfilled(m) {
   if (m.status === 6) return;
   m.asyncEvaluation = false;
   m.status = 6;
-  if (m.capability !== null) __fsSettle(m.capability, 1, undefined);
+  if (m.capability !== null) __es.promise_fulfill(m.capability, undefined);
   var list = [];
   __fsModuleGather(m, list);
   // In the order the modules became async-evaluating.
@@ -427,7 +428,7 @@ function __fsModuleAsyncFulfilled(m) {
     }
     next.asyncEvaluation = false;
     next.status = 6;
-    if (next.capability !== null) __fsSettle(next.capability, 1, undefined);
+    if (next.capability !== null) __es.promise_fulfill(next.capability, undefined);
   }
 }
 
@@ -436,7 +437,7 @@ function __fsModuleAsyncRejected(m, error) {
   m.error = error; m.hasError = true; m.status = 6;
   var parents = m.asyncParents;
   for (var i = 0; i < parents.length; i++) __fsModuleAsyncRejected(parents[i], error);
-  if (m.capability !== null) __fsSettle(m.capability, 2, error);
+  if (m.capability !== null) __es.promise_reject(m.capability, error);
 }
 
 //#section import
@@ -474,7 +475,7 @@ function __fsModuleAttributes(options) {
 }
 
 function __fsModuleImport(referrer, specifier, options) {
-  var promise = __fsNewPromise();
+  var promise = __es.promise_new();
   try {
     var text = `${specifier}`;
     var flags = __fsModuleAttributes(options);
@@ -488,13 +489,13 @@ function __fsModuleImport(referrer, specifier, options) {
     }
     if (m.status === 1) __fsModuleLink(m);
     var evaluation = __fsModuleEvaluate(m);
-    __fsAsyncAwait(evaluation, function () {
+    __es.promise_await_callbacks(evaluation, function () {
       var namespace;
-      try { namespace = __fsModuleNamespace(m); } catch (error) { __fsSettle(promise, 2, error); return; }
-      __fsAdopt(promise, namespace);
-    }, function (error) { __fsSettle(promise, 2, error); });
+      try { namespace = __fsModuleNamespace(m); } catch (error) { __es.promise_reject(promise, error); return; }
+      __es.promise_resolve(promise, namespace);
+    }, function (error) { __es.promise_reject(promise, error); });
   } catch (error) {
-    __fsSettle(promise, 2, error);
+    __es.promise_reject(promise, error);
   }
   return promise;
 }

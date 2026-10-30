@@ -1,0 +1,122 @@
+# Async performance: native promise core
+
+Status: lane `agent/async-perf`. Promise states, reactions, the microtask
+queue, `await` in compiled async functions and the fast path of
+`Promise.prototype.then` are native Wasm (the "native promise core" in
+`vendor/jawsm/src/wasm.rs`). `src/ecmascript/promises.js` keeps the public
+API and the observable slow paths: species constructors, custom capabilities,
+the Promise constructor's resolving functions, the thenable job with real
+resolving functions, combinators and `finally`.
+
+## Where the time went
+
+At trunk `6fac1e7` an `await` of a resolved native promise cost about
+38,000 user-space instructions (1.8 µs). A profile of the run phase showed
+no single hot spot: about 22% global variable lookups (`get_variable`,
+`variablemap_get` and the binding resolver for prelude helpers such as
+`__fsQueue`, `__fsOwner` and `__es`), generic calls through `__es.call1` and
+`call_function` with a fresh `JSArgs` each, named property reads of the
+promise's `_state`, `_value` and `_reactions` own properties, and copying GC.
+Each await also allocated two continuation closures, a six-element reaction
+array, three job slots in a guest array and an argument array per call.
+
+## Representation
+
+- A promise is an ordinary `Object` whose `value` slot holds a
+  `PromiseRecord { state, result, reactions }`; the record is the
+  [[PromiseState]] brand (`fs_is_promise_object`). Promises no longer have
+  `_state`, `_value` and `_reactions` own properties, which scripts could
+  read and overwrite.
+- `reactions` is null, one `PromiseReaction`, or a `PromiseReactionList`
+  in registration order. Most promises have zero or one reaction.
+- A `PromiseReaction` has a kind: an async function's await (the resume
+  Function), internal callbacks without a capability, an intrinsic child
+  promise, a custom capability, or "adopt" (the reaction the intrinsic `then`
+  registers inside a PromiseResolveThenableJob).
+- The microtask queue is one ring of five-slot entries
+  `[tag, a, b, c, owner]` with power-of-two capacity. Jobs do not allocate:
+  an await of a settled promise or a non-promise value queues the resume
+  Function and the value directly. After a drain the queue keeps at most
+  256 entries of storage. The 100,000-turn budget of the guest queue is kept.
+- HTTP builds record the request owner (`__fsOwner`) with each job, as the
+  guest queue did; `async_lower::install` replaces the two owner stubs. Script
+  builds never read or write it.
+
+## FinalizationRegistry cleanup
+
+`src/collections.js` registers its poll with `__es.finalization_poll` on the
+first `register`. Whenever a drain finds the ring empty, it calls the poll,
+which moves the cells of dead targets to their registries and queues one
+cleanup job per registry with dead cells (`__es.queue_job`, request owner 0);
+the drain continues while the poll queued jobs. Cleanup therefore never runs
+inside the job that found a target dead, registries are cleaned in the order
+the poll finds their cells, and cleanup jobs are ordinary jobs: an exception
+leaves the drain as before, and they count toward the microtask budget.
+`register` also polls every 1,024 registrations, which only queues jobs.
+
+## Async functions
+
+`async_lower` still compiles each async function into typed continuation
+nodes over a GC frame. The call wrapper creates the result promise natively
+and runs the first node directly in the caller's execution context (there is
+no entry closure). Each await site has one continuation Function, created on
+the site's first await in an activation and kept in the frame; it resumes the
+fulfilled or rejected edge according to two globals set by the drain
+(`fs_async_resume_ok`, `fs_async_resume_value`). `fs_async_await` performs
+PromiseResolve(%Promise%, value) and PerformPromiseThen without a capability.
+
+## Promise protector
+
+Some fast paths skip property reads that the specification performs. They
+are taken only while a protector holds, in the style of V8's protector cells.
+
+Invariants, checked where the specification performs the read:
+
+1. `%Promise.prototype%.constructor` is the original data property and holds
+   `%Promise%` (Await's PromiseResolve, SpeciesConstructor).
+2. `%Promise.prototype%.then` is the original data property and holds the
+   intrinsic `then` (resolving a promise with a promise).
+3. `%Promise%[@@species]` is the original accessor and its getter is the
+   original `get [Symbol.species]` (SpeciesConstructor).
+4. Per promise: the brand, the intrinsic prototype (`own_prototype` is
+   `%Promise.prototype%`) and no own string-keyed properties (`size == 0`).
+   This replaces write barriers on instances: an own `then` or
+   `constructor`, or any other own property, simply makes that promise take
+   the generic path.
+
+`fs_promise_protect`, called once at the end of `promises.js`, pins the
+three property cells (the `Property` structs and their indices in the maps)
+and sets `fs_promise_protector`. A check of invariants 1-3 verifies that the
+cell is still at its index in the current map of the intrinsic and still holds
+the original value (and, for the accessor, the original getter). The first
+check that fails clears `fs_promise_protector` permanently; every later
+operation takes the generic path. Checking at the read rather than in the
+write paths covers every way to change a property (assignment, which updates
+the `Property` in place, `defineProperty`, `delete`, freezing, replacing a
+map) without adding work to any property write, and an invalidated protector
+cannot become stale. The cost is about ten loads and compares per
+operation, against a generic `[[Get]]` through the prototype chain.
+
+Fast paths and their conditions:
+
+| Operation | Skipped read | Requires |
+| --- | --- | --- |
+| `await p`, PromiseResolve(%Promise%, p) | `p.constructor` | 4, 1 |
+| resolve(q, p) | `p.then` | 4, 2 |
+| `p.then(f, r)` | `p.constructor`, `C[@@species]` | 4, 1, 3 |
+| thenable job with the intrinsic `then` | species reads; resolving functions and child promise, which are unreachable | 4, 1, 3 |
+
+Everything else (subclasses, foreign thenables, patched intrinsics) uses the
+generic steps, natively or in `promises.js`. `tests/js/promise_protector_*.js`
+patch each guarded property while jobs are pending (in-place assignment,
+accessor redefinition, delete and restore, an instance's own `then` and
+`constructor`, `setPrototypeOf`, `Symbol.species`) and check the exact job
+order afterwards. Their expected output was derived from the specification
+and matches trunk, whose guest runtime always takes the generic path.
+
+## Benchmarks
+
+`bench/async/run.py --ferro BINARY [--ferro OTHER]` compiles each
+`bench/async/*.js` with N and with N = 0, counts `instructions:u` for both
+and reports the difference per operation, plus the in-program elapsed time
+per operation (best of the repetitions).

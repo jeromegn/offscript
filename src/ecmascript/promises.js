@@ -1,37 +1,19 @@
-var __fsOwner = 0, __fsJobs = [], __fsJobIndex = 0;
-// FinalizationRegistry cleanup jobs (src/collections.js): set by the first register.
-var __fsFinalizing = false, __fsFinalizationPoll = null;
-var __fsObjectCreate = Object.create;
-// Flat records avoid an Array/property map for each microtask. Reactions use
-// a shared runner instead of allocating a new closure around each record.
-function __fsQueue(fn, value, owner) {
-  __es.array_push3_data(__fsJobs, owner === undefined ? __fsOwner : owner, fn, value);
-}
+var __fsOwner = 0;
+// Promise states, reactions and the microtask queue are native (the promise
+// core in vendor/jawsm/src/wasm.rs); this file keeps the public API and the
+// observable slow paths. HTTP builds record __fsOwner with each job.
 function __fsDrain() {
-  var turns = 0;
-  while (true) {
-    __es.await_jobs();
-    if (__fsJobIndex === __fsJobs.length) {
-      if (__fsFinalizing && __fsFinalizationPoll()) continue;
-      break;
-    }
-    if (++turns > 100000) throw new Error('Microtask budget exceeded');
-    var at = __fsJobIndex, owner = __fsJobs[at], fn = __fsJobs[at + 1], value = __fsJobs[at + 2];
-    __fsJobIndex += 3;
-    __fsJobs[at] = null; __fsJobs[at + 1] = null; __fsJobs[at + 2] = null;
-    __fsOwner = owner; fn(value);
-  }
-  __fsJobs = []; __fsJobIndex = 0; __fsOwner = 0;
+  __es.promise_drain();
+  __fsOwner = 0;
 }
 // Promise reactions always run at a microtask checkpoint, including adoption.
 function Promise(executor) {
   if (!new.target) throw new TypeError('Promise constructor requires new');
   if (typeof executor !== 'function') throw new TypeError('Promise executor');
   __es.mark_promise_object(this);
-  this._state = 0; this._value = undefined; this._reactions = null;
   var self = this, called = false;
-  function resolve(value) { if (!called) { called = true; __fsAdopt(self, value); } }
-  function reject(error) { if (!called) { called = true; __fsSettle(self, 2, error); } }
+  function resolve(value) { if (!called) { called = true; __es.promise_resolve(self, value); } }
+  function reject(error) { if (!called) { called = true; __es.promise_reject(self, error); } }
   // Resolving functions are builtins without [[Construct]]. Their property
   // descriptors are materialized by the runtime only if observed.
   __es.promise_resolver(resolve); __es.promise_resolver(reject);
@@ -50,73 +32,24 @@ Object.defineProperty(__fsSpeciesGetter, 'length', {value: 0, configurable: true
 Object.defineProperty(__fsSpeciesGetter, 'name', {value: 'get [Symbol.species]', configurable: true});
 Object.defineProperty(Promise, Symbol.species, {configurable: true, get: __fsSpeciesGetter});
 // Internal capabilities do not need an executor or two resolver closures.
-// Allocate reaction storage only when a pending promise actually gets a subscriber.
-function __fsNewPromise() {
-  var p = __fsObjectCreate(__fsIntrinsicPromise.prototype);
-  __es.mark_promise_object(p);
-  p._state = 0; p._value = undefined; p._reactions = null;
-  return p;
-}
+function __fsNewPromise() { return __es.promise_new(); }
 function __fsSettle(p, state, value) {
-  if (p._state) return;
-  p._state = state; p._value = value;
-  var reactions = p._reactions; p._reactions = null;
-  if (reactions) for (var i = 0; i < reactions.length; i++) __fsReaction(p, reactions[i]);
+  if (state === 2) __es.promise_reject(p, value); else __es.promise_fulfill(p, value);
 }
-function __fsAdopt(p, value) {
-  if (p === value) { __fsSettle(p, 2, new TypeError('Promise cycle')); return; }
-  if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
-    var then;
-    try { then = value.then; } catch (e) { __fsSettle(p, 2, e); return; }
-    if (typeof then === 'function') {
-      __fsQueue(function () {
-        var called = false;
-        var resolveThenable = function (v) { if (!called) { called = true; __fsAdopt(p, v); } };
-        var rejectThenable = function (e) { if (!called) { called = true; __fsSettle(p, 2, e); } };
-        // PromiseResolveThenableJob passes the Promise Resolve Functions to
-        // the thenable. Besides their call-once behavior, these are builtins:
-        // they are anonymous, length 1 and cannot be constructed.
-        __es.promise_resolver(resolveThenable);
-        __es.promise_resolver(rejectThenable);
-        try { __es.call2(then, value, resolveThenable, rejectThenable);
-        } catch (e) { if (!called) __fsSettle(p, 2, e); }
-      }); return;
-    }
-  }
-  __fsSettle(p, 1, value);
-}
-function __fsReaction(p, r) {
-  if (r.length > 4) r[4] = p;
-  else __es.define_array_data_property(r, 4, p);
-  __fsQueue(__fsRunReaction, r, r[3]);
-}
-function __fsRunReaction(r) {
-  var p = r[4], child = r[2], fn = p._state === 1 ? r[0] : r[1];
-  // Await uses PerformPromiseThen with no result capability. Its continuation
-  // callback must not create a child promise or consult the promise species.
-  if (r.length > 5 && r[5] === 1) {
-    if (typeof fn === 'function') {
-      try { __es.call1(fn, undefined, p._value); } catch (e) {}
-    }
-    return;
-  }
-  var custom = r.length > 5, resolve = custom ? r[5] : null, reject = custom ? r[6] : null;
-  if (typeof fn !== 'function') {
-    if (resolve === null) {
-      if (p._state === 1) __fsAdopt(child, p._value); else __fsSettle(child, 2, p._value);
-    } else __es.call1(p._state === 1 ? resolve : reject, undefined, p._value);
-    return;
-  }
-  var value;
-  try {
-    value = fn(p._value);
-  } catch (e) {
-    if (resolve === null) __fsSettle(child, 2, e);
-    else __es.call1(reject, undefined, e);
-    return;
-  }
-  if (resolve === null) __fsAdopt(child, value);
-  else __es.call1(resolve, undefined, value);
+function __fsAdopt(p, value) { __es.promise_resolve(p, value); }
+// NewPromiseResolveThenableJob with real resolving functions, for thenables
+// the native job cannot adopt directly.
+function __fsThenableJob(p, value, then) {
+  var called = false;
+  var resolveThenable = function (v) { if (!called) { called = true; __es.promise_resolve(p, v); } };
+  var rejectThenable = function (e) { if (!called) { called = true; __es.promise_reject(p, e); } };
+  // PromiseResolveThenableJob passes the Promise Resolve Functions to
+  // the thenable. Besides their call-once behavior, these are builtins:
+  // they are anonymous, length 1 and cannot be constructed.
+  __es.promise_resolver(resolveThenable);
+  __es.promise_resolver(rejectThenable);
+  try { __es.call2(then, value, resolveThenable, rejectThenable);
+  } catch (e) { if (!called) __es.promise_reject(p, e); }
 }
 // The intrinsic @@species; see __fsIteratorSymbol in iterables.js.
 const __fsSpeciesSymbol = Symbol.species;
@@ -130,22 +63,20 @@ function __fsSpeciesConstructor(promise) {
   if (!__es.is_constructor(S)) throw new TypeError('Promise species must be a constructor');
   return S;
 }
-var __fsThen = function then(ok, bad) {
-  if (!__es.is_promise_object(this)) throw new TypeError('Promise.prototype.then called on incompatible receiver');
-  var C = __fsSpeciesConstructor(this), child, resolve = null, reject = null;
-  if (C === __fsIntrinsicPromise) child = __fsNewPromise();
-  else {
-    var capability = __fsPromiseCapability(C);
-    child = capability.promise; resolve = capability.resolve; reject = capability.reject;
+// Promise.prototype.then is native. Its fast path applies while the promise
+// protector holds; otherwise the species constructor decides here.
+function __fsThenSlow(promise, ok, bad) {
+  var C = __fsSpeciesConstructor(promise);
+  if (C === __fsIntrinsicPromise) {
+    var child = __es.promise_new();
+    __es.promise_perform_then(promise, ok, bad, child, undefined, undefined);
+    return child;
   }
-  var r = resolve === null ? [ok, bad, child, __fsOwner] : [ok, bad, child, __fsOwner, null, resolve, reject];
-  if (this._state) __fsReaction(this, r);
-  else {
-    if (!this._reactions) this._reactions = [];
-    __es.define_array_data_property(this._reactions, this._reactions.length, r);
-  }
-  return child;
-};
+  var capability = __fsPromiseCapability(C);
+  __es.promise_perform_then(promise, ok, bad, capability.promise, capability.resolve, capability.reject);
+  return capability.promise;
+}
+var __fsThen = __es.promise_then;
 __es.promise_static_builtin(__fsThen);
 Object.defineProperty(__fsThen, 'length', {value: 2, configurable: true});
 Object.defineProperty(__fsThen, 'name', {value: 'then', configurable: true});
@@ -199,14 +130,10 @@ var __fsPromiseResolve = function resolve(value) {
   var C = this;
   if (C === null || (typeof C !== 'object' && typeof C !== 'function'))
     throw new TypeError('Promise.resolve receiver must be an object');
+  if (C === __fsIntrinsicPromise) return __es.promise_resolve_intrinsic(value);
   if (__es.is_promise_object(value)) {
     var xConstructor = value.constructor;
     if (xConstructor === C) return value;
-  }
-  if (C === __fsIntrinsicPromise) {
-    var promise = __fsNewPromise();
-    __fsAdopt(promise, value);
-    return promise;
   }
   var capability = __fsPromiseCapability(C);
   __es.call1(capability.resolve, undefined, value);
@@ -238,7 +165,7 @@ Object.defineProperty(Promise, 'reject', {writable: true, configurable: true,
   value: function reject(reason) {
     'use strict';
     if (this === __fsIntrinsicPromise) {
-      var p = __fsNewPromise(); __fsSettle(p, 2, reason); return p;
+      var p = __es.promise_new(); __es.promise_reject(p, reason); return p;
     }
     var capability = __fsPromiseCapability(this);
     __es.call1(capability.reject, undefined, reason);
@@ -412,31 +339,11 @@ __es.promise_static_builtin(Promise.race);
 __es.promise_prototype(Promise.prototype);
 Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', configurable: true});
 
-// Compiler continuations use the same guest microtask queue as explicit chains.
-// Registering reactions here captures the incoming request's owner, including
-// when a different request later settles the awaited promise.
-function __fsAsyncStart(executor, constructing) {
-  if (constructing) throw new TypeError('Async functions are not constructors');
-  var p = __fsNewPromise();
-  try { executor(p); } catch (e) { __fsSettle(p, 2, e); }
-  return p;
-}
-function __fsAsyncSettle(p, fulfilled, value) {
-  if (fulfilled) __fsAdopt(p, value); else __fsSettle(p, 2, value);
-}
+// Await for guest drivers (async generators, Array.fromAsync, async
+// disposal): PromiseResolve(%Promise%, value), then a reaction without a
+// result capability. Compiled async functions await natively.
 function __fsAsyncAwait(value, fulfilled, rejected) {
-  // Await is specified in terms of PromiseResolve(%Promise%, value) and an
-  // internal PerformPromiseThen, not the mutable global Promise.resolve or
-  // the receiver's public .then method. Register a no-result reaction directly
-  // so awaiting also avoids Promise species construction.
-  var promise = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, value);
-  // Slot 5 is normally the captured resolve function for a custom species
-  // capability. The numeric marker is private to this internal record shape.
-  var reaction = [fulfilled, rejected, null, __fsOwner, null, 1];
-  if (promise._state) __fsReaction(promise, reaction);
-  else {
-    if (!promise._reactions) promise._reactions = [];
-    __es.define_array_data_property(promise._reactions, promise._reactions.length, reaction);
-  }
+  __es.promise_await_callbacks(value, fulfilled, rejected);
 }
-
+// Pin the protector's cells now that the intrinsics are complete.
+__es.promise_protect(__fsThen, __fsSpeciesGetter, __fsThenSlow, __fsThenableJob);

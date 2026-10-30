@@ -203,6 +203,73 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref],
             "local.get $a0 call $fs_mark_promise_object ref.null any",
         ),
+        // The native promise core (vendor/jawsm/src/wasm.rs). Callers pass
+        // intrinsic promises created by promise_new or the Promise constructor.
+        ("promise_new", vec![], "call $fs_promise_new"),
+        (
+            "promise_resolve",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) local.get $a1 call $fs_promise_resolve ref.null any",
+        ),
+        (
+            "promise_fulfill",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) i32.const 1 local.get $a1 call $fs_promise_settle ref.null any",
+        ),
+        (
+            "promise_reject",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 ref.cast (ref $Object) i32.const 2 local.get $a1 call $fs_promise_settle ref.null any",
+        ),
+        (
+            "promise_resolve_intrinsic",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_promise_resolve_intrinsic",
+        ),
+        ("promise_drain", vec![], "call $fs_promise_drain ref.null any"),
+        // A job calling fn(value) with the given owner (FinalizationRegistry
+        // cleanup), and the poll a drain calls when its queue is empty.
+        (
+            "queue_job",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "i32.const 2 local.get $a0 local.get $a1 ref.null any local.get $a2 call $fs_job_enqueue ref.null any",
+        ),
+        (
+            "finalization_poll",
+            vec![T::Anyref],
+            "local.get $a0 ref.cast (ref $Function) global.set $fs_finalization_poll ref.null any",
+        ),
+        (
+            "promise_state",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_promise_state f64.convert_i32_s call $new_number",
+        ),
+        (
+            "promise_result",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_promise_result",
+        ),
+        (
+            "promise_perform_then",
+            vec![T::Anyref; 6],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 local.get $a5 call $fs_promise_perform_then_guest ref.null any",
+        ),
+        (
+            "promise_await_callbacks",
+            vec![T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_promise_await_callbacks ref.null any",
+        ),
+        // Installed as Promise.prototype.then itself.
+        (
+            "promise_then",
+            vec![T::Anyref, T::Anyref],
+            "local.get $this local.get $a0 local.get $a1 call $fs_promise_then",
+        ),
+        (
+            "promise_protect",
+            vec![T::Anyref, T::Anyref, T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 local.get $a3 call $fs_promise_protect ref.null any",
+        ),
         (
             "string_slice_builtin",
             vec![T::Anyref, T::Anyref, T::Anyref],
@@ -270,7 +337,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         ),
         ("to_string", vec![T::Anyref], "local.get $a0 call $ToString"),
         ("to_number", vec![T::Anyref], "local.get $a0 call $ToNumber"),
-        ("await_jobs", vec![], "call $process_thenables ref.null any"),
         (
             "call0",
             vec![T::Anyref, T::Anyref],

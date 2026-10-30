@@ -184,7 +184,7 @@ function __fsAFSContinue(result, promise, iterator, closeOnRejection) {
     value = result.value;
   } catch (error) { __fsSettle(promise, 2, error); return promise; }
   try {
-    wrapper = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, value);
+    wrapper = __es.promise_resolve_intrinsic(value);
   } catch (error) {
     if (!done && closeOnRejection) __fsAFSCloseQuietly(iterator);
     __fsSettle(promise, 2, error);
@@ -202,12 +202,7 @@ function __fsAFSContinue(result, promise, iterator, closeOnRejection) {
 // PerformPromiseThen(promise, onFulfilled, onRejected, capability) for an
 // intrinsic capability, without consulting the promise species.
 function __fsAFSThen(promise, onFulfilled, onRejected, child) {
-  var reaction = [onFulfilled, onRejected, child, __fsOwner];
-  if (promise._state) __fsReaction(promise, reaction);
-  else {
-    if (!promise._reactions) promise._reactions = [];
-    __es.define_array_data_property(promise._reactions, promise._reactions.length, reaction);
-  }
+  __es.promise_perform_then(promise, onFulfilled, onRejected, child, undefined, undefined);
 }
 
 // %AsyncIteratorPrototype% [ @@asyncDispose ] ( )
@@ -219,7 +214,7 @@ var __fsAsyncIteratorDispose = function () {
       __fsSettle(promise, 1, undefined);
       return promise;
     }
-    wrapper = __es.call1(__fsPromiseResolve, __fsIntrinsicPromise, __es.call0(method, this));
+    wrapper = __es.promise_resolve_intrinsic(__es.call0(method, this));
   } catch (error) { __fsSettle(promise, 2, error); return promise; }
   __fsAFSThen(wrapper, function () {}, undefined, promise);
   return promise;

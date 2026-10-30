@@ -634,6 +634,38 @@ pub fn generate_module() -> WatModule {
             done: i32,
         }
 
+        // Native promise core (docs/async-performance.md). An intrinsic
+        // promise is an Object whose value slot holds its PromiseRecord: the
+        // record is the [[PromiseState]] brand. state is 0 pending,
+        // 1 fulfilled, 2 rejected; reactions is null, one PromiseReaction or
+        // a PromiseReactionList, in registration order.
+        struct PromiseRecord {
+            state: mut i32,
+            result: mut anyref,
+            reactions: mut anyref,
+        }
+        // kind 0: an async function's await; on_fulfilled is its resume
+        //         Function, called for either outcome.
+        // kind 1: internal callbacks without a capability; results and
+        //         exceptions are ignored.
+        // kind 2: target is an intrinsic child promise.
+        // kind 3: a custom capability; resolve and reject are its functions.
+        // kind 4: settle target with this promise's outcome (the reaction
+        //         the intrinsic `then` registers for a PromiseResolveThenableJob).
+        struct PromiseReaction {
+            kind: i32,
+            on_fulfilled: anyref,
+            on_rejected: anyref,
+            target: anyref,
+            resolve: anyref,
+            reject: anyref,
+            owner: anyref,
+        }
+        struct PromiseReactionList {
+            items: mut AnyrefArray,
+            length: mut i32,
+        }
+
         // Types for saving primitives on the stack
         type StackArray = [mut anyref];
         struct StackI32 { value: i32 }
@@ -735,6 +767,43 @@ pub fn generate_module() -> WatModule {
         static fs_compact_properties_enabled: i32 = 0;
         static mut global_scope: Nullable<Scope> = null;
         static mut promise_prototype: Nullable<Object> = null;
+        // The microtask queue: a ring of five-slot entries
+        // [tag, a, b, c, owner]. The tag's low three bits are the job kind
+        // (0 await resume, 1 promise reaction, 2 call a(b), 3 thenable job)
+        // and bit 3 marks a rejection. Capacity is a power of two; a drained
+        // queue keeps at most 256 entries of storage.
+        static mut fs_jobs: AnyrefArray = [];
+        static mut fs_jobs_head: i32 = 0;
+        static mut fs_jobs_count: i32 = 0;
+        static mut fs_jobs_mask: i32 = -1;
+        // FinalizationRegistry's poll (src/collections.js), registered by the
+        // first register call. A drain calls it whenever the queue is empty;
+        // it queues one cleanup job per registry with dead cells, so cleanup
+        // never runs inside the job that found a target dead.
+        static mut fs_finalization_poll: Nullable<Function> = null;
+        // Promise protector (docs/async-performance.md): 1 while the pinned
+        // Promise.prototype.constructor, Promise.prototype.then and
+        // Promise[@@species] cells hold their original values. Cleared
+        // permanently by the first check that finds any of them changed.
+        static mut fs_promise_protector: i32 = 0;
+        static mut fs_promise_then_function: Nullable<Function> = null;
+        static mut fs_promise_constructor_cell: Nullable<Property> = null;
+        static mut fs_promise_constructor_index: i32 = 0;
+        static mut fs_promise_then_cell: Nullable<Property> = null;
+        static mut fs_promise_then_index: i32 = 0;
+        static mut fs_promise_species_entry: Nullable<SymPropertyMapEntry> = null;
+        static mut fs_promise_species_cell: Nullable<Property> = null;
+        static mut fs_promise_species_accessor: Nullable<AccessorMethod> = null;
+        static mut fs_promise_species_getter: Nullable<Function> = null;
+        static mut fs_promise_species_index: i32 = 0;
+        // Guest slow paths: `then` through a species constructor, and a
+        // PromiseResolveThenableJob with real resolving functions.
+        static mut fs_promise_then_slow: Nullable<Function> = null;
+        static mut fs_promise_thenable_job_function: Nullable<Function> = null;
+        // An await continuation reads its outcome from these on entry.
+        static mut fs_async_resume_ok: i32 = 0;
+        static mut fs_async_resume_value: anyref = null;
+        static fs_empty_js_args: JSArgs = [];
         // The guest Promise shim registers once during runtime installation.
         // Keep its identity in the runtime, rather than looking up a mutable
         // global binding during Reflect.construct.
@@ -11463,18 +11532,570 @@ pub fn generate_module() -> WatModule {
 
         fn fs_is_promise_object(value: anyref) -> i32 {
             if !ref_test!(value, Object) { return 0; }
-            let marker: anyref = (value as Object).value;
-            if !ref_test!(marker, Object) { return 0; }
-            if ref_test!(promise_prototype, null) { return 0; }
-            return ((marker as Object) == (promise_prototype as Object)) as i32;
+            return ref_test!((value as Object).value, PromiseRecord);
         }
 
         fn fs_mark_promise_object(value: anyref) {
             if !ref_test!(value, Object) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise receiver is not an object")));
             }
-            let marker: Object = promise_prototype as Object;
-            (value as Object).value = marker;
+            (value as Object).value = PromiseRecord { state: 0, result: null, reactions: null };
+        }
+
+        // [[PromiseState]] (0 pending, 1 fulfilled, 2 rejected) and
+        // [[PromiseResult]] of an intrinsic promise, for guest preludes.
+        fn fs_promise_state(value: anyref) -> i32 {
+            if !fs_is_promise_object(value) { return 0; }
+            return ((value as Object).value as PromiseRecord).state;
+        }
+
+        fn fs_promise_result(value: anyref) -> anyref {
+            if !fs_is_promise_object(value) { return null; }
+            return ((value as Object).value as PromiseRecord).result;
+        }
+
+        // A pending intrinsic promise: OrdinaryCreateFromConstructor(%Promise%)
+        // reads the nonwritable, nonconfigurable Promise.prototype.
+        fn fs_promise_new() -> Object {
+            return Object {
+                properties: create_propertymap(),
+                own_prototype: promise_prototype,
+                value: PromiseRecord { state: 0, result: null, reactions: null },
+            };
+        }
+
+        // typeof value is "object" (not null) or "function".
+        fn fs_promise_is_object(value: anyref) -> i32 {
+            if ref_test!(value, Object) || ref_test!(value, Function) || ref_test!(value, Array) { return 1; }
+            return ref_test!(value, ArgumentsObject) || ref_test!(value, Promise) || ref_test!(value, Generator) || ref_test!(value, AsyncGenerator);
+        }
+
+        // Owner of the job being registered or run: the HTTP runtime's request
+        // id. async_lower::install replaces both bodies in HTTP builds.
+        fn fs_job_owner_get() -> anyref {
+            return null;
+        }
+
+        fn fs_job_owner_set(owner: anyref) {
+        }
+
+        fn fs_jobs_grow() {
+            let capacity: i32 = fs_jobs_mask + 1;
+            let next: i32 = capacity * 2;
+            if next < 64 { next = 64; }
+            let grown: AnyrefArray = [null; next * 5];
+            let count: i32 = fs_jobs_count;
+            if count != 0 {
+                let old: AnyrefArray = fs_jobs;
+                let head: i32 = fs_jobs_head;
+                let first: i32 = capacity - head;
+                if first > count { first = count; }
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, old, head * 5, first * 5);
+                if count > first {
+                    array_copy(AnyrefArray, AnyrefArray, grown, first * 5, old, 0, (count - first) * 5);
+                }
+            }
+            fs_jobs = grown;
+            fs_jobs_head = 0;
+            fs_jobs_mask = next - 1;
+        }
+
+        fn fs_job_enqueue(tag: i32, a: anyref, b: anyref, c: anyref, owner: anyref) {
+            if fs_jobs_count > fs_jobs_mask { fs_jobs_grow(); }
+            let jobs: AnyrefArray = fs_jobs;
+            let slot: i32 = ((fs_jobs_head + fs_jobs_count) & fs_jobs_mask) * 5;
+            jobs[slot] = tag as i31ref;
+            jobs[slot + 1] = a;
+            jobs[slot + 2] = b;
+            jobs[slot + 3] = c;
+            jobs[slot + 4] = owner;
+            fs_jobs_count = fs_jobs_count + 1;
+        }
+
+        // Runs microtasks until the queue is empty. The turn budget guards
+        // against runaway job loops, as the guest queue did.
+        fn fs_promise_drain() {
+            let turns: i32 = 0;
+            while 1 {
+                process_thenables();
+                if fs_jobs_count == 0 && !ref_test!(fs_finalization_poll, null) {
+                    call_function(fs_finalization_poll, null, create_arguments_0(), null);
+                }
+                if fs_jobs_count == 0 { break; }
+                turns += 1;
+                if turns > 100000 {
+                    throw!(JSException, create_error(data!("Error"), create_string_from_array("Microtask budget exceeded")));
+                }
+                let jobs: AnyrefArray = fs_jobs;
+                let slot: i32 = fs_jobs_head * 5;
+                let tag: i32 = jobs[slot] as i31ref as i32;
+                let a: anyref = jobs[slot + 1];
+                let b: anyref = jobs[slot + 2];
+                let c: anyref = jobs[slot + 3];
+                let owner: anyref = jobs[slot + 4];
+                jobs[slot + 1] = null;
+                jobs[slot + 2] = null;
+                jobs[slot + 3] = null;
+                jobs[slot + 4] = null;
+                fs_jobs_head = (fs_jobs_head + 1) & fs_jobs_mask;
+                fs_jobs_count = fs_jobs_count - 1;
+                fs_job_owner_set(owner);
+                let kind: i32 = tag & 7;
+                let rejected: i32 = (tag >> 3) & 1;
+                if kind == 0 {
+                    fs_async_resume(a as Function, rejected, b);
+                } else if kind == 1 {
+                    fs_promise_reaction_job(a as PromiseReaction, rejected, b);
+                } else if kind == 2 {
+                    call_function(a, null, create_arguments_1(b), null);
+                } else {
+                    fs_promise_thenable_job(a as Object, b, c);
+                }
+            }
+            fs_jobs_head = 0;
+            if fs_jobs_mask >= 256 {
+                fs_jobs = [];
+                fs_jobs_mask = -1;
+            }
+        }
+
+        // An await continuation. Exceptions cannot escape a compiled
+        // continuation; anything else is dropped, as the guest queue did.
+        fn fs_async_resume(resume: Function, rejected: i32, value: anyref) {
+            fs_async_resume_ok = 1 - rejected;
+            fs_async_resume_value = value;
+            try {
+                call_function(resume, null, fs_empty_js_args, null);
+            } catch(JSException, ignored: anyref) {}
+            fs_async_resume_value = null;
+        }
+
+        fn fs_promise_reaction_job(reaction: PromiseReaction, rejected: i32, argument: anyref) {
+            let kind: i32 = reaction.kind;
+            if kind == 0 {
+                fs_async_resume(reaction.on_fulfilled as Function, rejected, argument);
+                return;
+            }
+            if kind == 4 {
+                if rejected { fs_promise_settle(reaction.target as Object, 2, argument); }
+                else { fs_promise_resolve(reaction.target as Object, argument); }
+                return;
+            }
+            let handler: anyref = reaction.on_fulfilled;
+            if rejected { handler = reaction.on_rejected; }
+            if kind == 1 {
+                if ref_test!(handler, Function) {
+                    try {
+                        call_function(handler, null, create_arguments_1(argument), null);
+                    } catch(JSException, ignored: anyref) {}
+                }
+                return;
+            }
+            let result: anyref = argument;
+            let failed: i32 = rejected;
+            if ref_test!(handler, Function) {
+                failed = 0;
+                try {
+                    result = call_function(handler, null, create_arguments_1(argument), null);
+                } catch(JSException, error: anyref) {
+                    result = error;
+                    failed = 1;
+                }
+            }
+            if kind == 2 {
+                if failed { fs_promise_settle(reaction.target as Object, 2, result); }
+                else { fs_promise_resolve(reaction.target as Object, result); }
+                return;
+            }
+            // A custom capability's resolving functions may throw; as before,
+            // that error leaves the drain.
+            if failed { call_function(reaction.reject, null, create_arguments_1(result), null); }
+            else { call_function(reaction.resolve, null, create_arguments_1(result), null); }
+        }
+
+        // NewPromiseResolveThenableJob. When the thenable is an intrinsic
+        // promise and `then` is the intrinsic method, calling it is
+        // unobservable while the protector holds: its species lookups read
+        // the pinned cells and its resolving functions and child promise are
+        // unreachable. Register the equivalent reaction directly.
+        fn fs_promise_thenable_job(promise: Object, thenable: anyref, then: anyref) {
+            if ref_test!(then, Function) && !ref_test!(fs_promise_then_function, null) {
+                if (then as Function) == (fs_promise_then_function as Function) && ref_test!(thenable, Object) {
+                    let object: Object = thenable as Object;
+                    if ref_test!(object.value, PromiseRecord) {
+                        if fs_promise_species_fast(object) {
+                            fs_promise_perform_then(object, PromiseReaction {
+                                kind: 4, on_fulfilled: null, on_rejected: null, target: promise,
+                                resolve: null, reject: null, owner: fs_job_owner_get()
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+            call_function(fs_promise_thenable_job_function, null, create_arguments_3(promise, thenable, then), null);
+        }
+
+        // Pinned cell of Promise.prototype: still at its index in the map,
+        // and still holding the original value.
+        fn fs_promise_prototype_cell_intact(cell: Nullable<Property>, index: i32, expected: Nullable<Function>) -> i32 {
+            if !ref_test!(cell, null) && !ref_test!(expected, null) && !ref_test!(promise_prototype, null) {
+                let map: PropertyMap = (promise_prototype as Object).properties;
+                if index < map.size && ref_test!(map.shape, null) {
+                    let entries: PropertyEntriesArray = map.entries;
+                    let entry: Nullable<Property> = entries[index];
+                    if !ref_test!(entry, null) {
+                        if (entry as Property) == (cell as Property) {
+                            let value: anyref = (cell as Property).value;
+                            if ref_test!(value, Function) {
+                                if (value as Function) == (expected as Function) { return 1; }
+                            }
+                        }
+                    }
+                }
+            }
+            fs_promise_protector = 0;
+            return 0;
+        }
+
+        fn fs_promise_constructor_intact() -> i32 {
+            if fs_promise_protector == 0 { return 0; }
+            return fs_promise_prototype_cell_intact(fs_promise_constructor_cell, fs_promise_constructor_index, fs_promise_shim_constructor);
+        }
+
+        fn fs_promise_then_intact() -> i32 {
+            if fs_promise_protector == 0 { return 0; }
+            return fs_promise_prototype_cell_intact(fs_promise_then_cell, fs_promise_then_index, fs_promise_then_function);
+        }
+
+        // Promise[@@species] is still the original accessor and getter.
+        fn fs_promise_species_intact() -> i32 {
+            if fs_promise_protector == 0 { return 0; }
+            let properties: anyref = (fs_promise_shim_constructor as Function).properties;
+            if ref_test!(properties, PropertyMap) {
+                let interner: Nullable<Interner> = (properties as PropertyMap).interner;
+                if !ref_test!(interner, null) {
+                    let cold: Interner = interner as Interner;
+                    let index: i32 = fs_promise_species_index;
+                    if index < cold.sym_size {
+                        let entries: SymPropertyEntriesArray = cold.sym_entries;
+                        let entry: Nullable<SymPropertyMapEntry> = entries[index];
+                        if !ref_test!(entry, null) {
+                            if (entry as SymPropertyMapEntry) == (fs_promise_species_entry as SymPropertyMapEntry) {
+                                let cell: Property = (entry as SymPropertyMapEntry).value;
+                                if cell == (fs_promise_species_cell as Property) {
+                                    let accessor: anyref = cell.value;
+                                    if ref_test!(accessor, AccessorMethod) {
+                                        if (accessor as AccessorMethod) == (fs_promise_species_accessor as AccessorMethod) {
+                                            let getter: Nullable<Function> = (accessor as AccessorMethod).get;
+                                            if !ref_test!(getter, null) {
+                                                if (getter as Function) == (fs_promise_species_getter as Function) { return 1; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            fs_promise_protector = 0;
+            return 0;
+        }
+
+        // Per-promise part of the protector: no own string-keyed properties
+        // and the intrinsic prototype, so `constructor` and `then` resolve to
+        // the pinned Promise.prototype cells. Callers have checked the brand.
+        fn fs_promise_plain(object: Object) -> i32 {
+            if fs_promise_protector == 0 { return 0; }
+            if object.properties.size != 0 { return 0; }
+            let prototype: anyref = object.own_prototype;
+            if !ref_test!(prototype, Object) { return 0; }
+            return (prototype as Object) == (promise_prototype as Object);
+        }
+
+        // SpeciesConstructor(promise, %Promise%) is %Promise%, unobservably.
+        fn fs_promise_species_fast(object: Object) -> i32 {
+            if !fs_promise_plain(object) { return 0; }
+            if !fs_promise_constructor_intact() { return 0; }
+            return fs_promise_species_intact();
+        }
+
+        // PromiseResolve(%Promise%, x) for a promise x: x.constructor is %Promise%.
+        fn fs_promise_resolve_identity(object: Object) -> i32 {
+            if fs_promise_plain(object) {
+                if fs_promise_constructor_intact() { return 1; }
+            }
+            let constructor: anyref = get_property_value(object, data!("constructor"));
+            if ref_test!(constructor, Function) && !ref_test!(fs_promise_shim_constructor, null) {
+                return (constructor as Function) == (fs_promise_shim_constructor as Function);
+            }
+            return 0;
+        }
+
+        // PromiseResolve(%Promise%, value).
+        fn fs_promise_resolve_intrinsic(value: anyref) -> Object {
+            if ref_test!(value, Object) {
+                if ref_test!((value as Object).value, PromiseRecord) {
+                    if fs_promise_resolve_identity(value as Object) { return value as Object; }
+                }
+            }
+            let promise: Object = fs_promise_new();
+            fs_promise_resolve(promise, value);
+            return promise;
+        }
+
+        // FulfillPromise and RejectPromise: TriggerPromiseReactions in order.
+        fn fs_promise_settle(promise: Object, state: i32, value: anyref) {
+            let record: PromiseRecord = promise.value as PromiseRecord;
+            if record.state != 0 { return; }
+            record.state = state;
+            record.result = value;
+            let reactions: anyref = record.reactions;
+            record.reactions = null;
+            if ref_test!(reactions, null) { return; }
+            let tag: i32 = 1 | ((state - 1) << 3);
+            if ref_test!(reactions, PromiseReaction) {
+                fs_job_enqueue(tag, reactions, value, null, (reactions as PromiseReaction).owner);
+                return;
+            }
+            let list: PromiseReactionList = reactions as PromiseReactionList;
+            let items: AnyrefArray = list.items;
+            let i: i32 = 0;
+            while i < list.length {
+                let reaction: PromiseReaction = items[i] as PromiseReaction;
+                fs_job_enqueue(tag, reaction, value, null, reaction.owner);
+                i += 1;
+            }
+        }
+
+        // The promise resolve function's steps after [[AlreadyResolved]].
+        fn fs_promise_resolve(promise: Object, resolution: anyref) {
+            if ref_test!(resolution, Object) {
+                if (resolution as Object) == promise {
+                    fs_promise_settle(promise, 2, create_error(data!("TypeError"), create_string_from_array("Promise cycle")));
+                    return;
+                }
+            }
+            if !fs_promise_is_object(resolution) {
+                fs_promise_settle(promise, 1, resolution);
+                return;
+            }
+            let then: anyref = null;
+            let fast: i32 = 0;
+            if ref_test!(resolution, Object) {
+                let object: Object = resolution as Object;
+                if ref_test!(object.value, PromiseRecord) {
+                    if fs_promise_plain(object) { fast = fs_promise_then_intact(); }
+                }
+            }
+            if fast {
+                then = fs_promise_then_function;
+            } else {
+                try {
+                    then = get_property_value(resolution, data!("then"));
+                } catch(JSException, error: anyref) {
+                    fs_promise_settle(promise, 2, error);
+                    return;
+                }
+            }
+            if !ref_test!(then, Function) {
+                fs_promise_settle(promise, 1, resolution);
+                return;
+            }
+            fs_job_enqueue(3, promise, resolution, then, fs_job_owner_get());
+        }
+
+        fn fs_promise_add_reaction(record: PromiseRecord, reaction: PromiseReaction) {
+            let current: anyref = record.reactions;
+            if ref_test!(current, null) {
+                record.reactions = reaction;
+                return;
+            }
+            if ref_test!(current, PromiseReaction) {
+                let pair: AnyrefArray = [null; 4];
+                pair[0] = current;
+                pair[1] = reaction;
+                record.reactions = PromiseReactionList { items: pair, length: 2 };
+                return;
+            }
+            let list: PromiseReactionList = current as PromiseReactionList;
+            let items: AnyrefArray = list.items;
+            let length: i32 = list.length;
+            if length == len!(items) {
+                let grown: AnyrefArray = [null; length * 2];
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, items, 0, length);
+                list.items = grown;
+                items = grown;
+            }
+            items[length] = reaction;
+            list.length = length + 1;
+        }
+
+        // PerformPromiseThen(promise, reaction).
+        fn fs_promise_perform_then(promise: Object, reaction: PromiseReaction) {
+            let record: PromiseRecord = promise.value as PromiseRecord;
+            let state: i32 = record.state;
+            if state == 0 {
+                fs_promise_add_reaction(record, reaction);
+                return;
+            }
+            fs_job_enqueue(1 | ((state - 1) << 3), reaction, record.result, null, reaction.owner);
+        }
+
+        // PerformPromiseThen for guest callers: an intrinsic child (resolve
+        // undefined) or a custom capability.
+        fn fs_promise_perform_then_guest(promise: anyref, on_fulfilled: anyref, on_rejected: anyref, child: anyref, resolve: anyref, reject: anyref) {
+            let kind: i32 = 2;
+            if !ref_test!(resolve, null) { kind = 3; }
+            fs_promise_perform_then(promise as Object, PromiseReaction {
+                kind: kind, on_fulfilled: on_fulfilled, on_rejected: on_rejected, target: child,
+                resolve: resolve, reject: reject, owner: fs_job_owner_get()
+            });
+        }
+
+        // Await for guest drivers: PromiseResolve(%Promise%, value) and a
+        // reaction with no result capability.
+        fn fs_promise_await_callbacks(value: anyref, on_fulfilled: anyref, on_rejected: anyref) {
+            let promise: Object = fs_promise_resolve_intrinsic(value);
+            fs_promise_perform_then(promise, PromiseReaction {
+                kind: 1, on_fulfilled: on_fulfilled, on_rejected: on_rejected, target: null,
+                resolve: null, reject: null, owner: fs_job_owner_get()
+            });
+        }
+
+        // Promise.prototype.then.
+        fn fs_promise_then(receiver: anyref, on_fulfilled: anyref, on_rejected: anyref) -> anyref {
+            if !fs_is_promise_object(receiver) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise.prototype.then called on incompatible receiver")));
+            }
+            let promise: Object = receiver as Object;
+            if fs_promise_species_fast(promise) {
+                let child: Object = fs_promise_new();
+                fs_promise_perform_then(promise, PromiseReaction {
+                    kind: 2, on_fulfilled: on_fulfilled, on_rejected: on_rejected, target: child,
+                    resolve: null, reject: null, owner: fs_job_owner_get()
+                });
+                return child;
+            }
+            return call_function(fs_promise_then_slow, null, create_arguments_3(promise, on_fulfilled, on_rejected), null);
+        }
+
+        // Await in a compiled async function (async_lower.rs). resume is the
+        // continuation for this await site; its receiver is the frame.
+        fn fs_async_await(value: anyref, resume: Function) -> anyref {
+            let owner: anyref = fs_job_owner_get();
+            if ref_test!(value, Object) {
+                let object: Object = value as Object;
+                let inner: anyref = object.value;
+                if ref_test!(inner, PromiseRecord) {
+                    if fs_promise_resolve_identity(object) {
+                        let record: PromiseRecord = inner as PromiseRecord;
+                        let state: i32 = record.state;
+                        if state == 0 {
+                            fs_promise_add_reaction(record, PromiseReaction {
+                                kind: 0, on_fulfilled: resume, on_rejected: null, target: null,
+                                resolve: null, reject: null, owner: owner
+                            });
+                        } else {
+                            fs_job_enqueue((state - 1) << 3, resume, record.result, null, owner);
+                        }
+                        return null;
+                    }
+                }
+            }
+            if !fs_promise_is_object(value) {
+                // PromiseResolve fulfills a new promise, whose reaction job
+                // PerformPromiseThen queues at once. Nothing can observe it.
+                fs_job_enqueue(0, resume, value, null, owner);
+                return null;
+            }
+            let promise: Object = fs_promise_new();
+            fs_promise_resolve(promise, value);
+            fs_promise_perform_then(promise, PromiseReaction {
+                kind: 0, on_fulfilled: resume, on_rejected: null, target: null,
+                resolve: null, reject: null, owner: owner
+            });
+            return null;
+        }
+
+        fn fs_async_start(constructing: i32) -> anyref {
+            if constructing {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Async functions are not constructors")));
+            }
+            return fs_promise_new();
+        }
+
+        fn fs_async_settle(promise: anyref, fulfilled: i32, value: anyref) {
+            if fulfilled { fs_promise_resolve(promise as Object, value); }
+            else { fs_promise_settle(promise as Object, 2, value); }
+        }
+
+        // Pins the protector's cells once promises.js has installed the
+        // intrinsics. Any unexpected layout leaves the protector off.
+        fn fs_promise_protect(then_function: anyref, species_getter: anyref, then_slow: anyref, thenable_job: anyref) {
+            fs_promise_protector = 0;
+            if !ref_test!(then_slow, Function) || !ref_test!(thenable_job, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Promise slow paths must be functions")));
+            }
+            fs_promise_then_slow = then_slow as Function;
+            fs_promise_thenable_job_function = thenable_job as Function;
+            if ref_test!(promise_prototype, null) || ref_test!(fs_promise_shim_constructor, null) || ref_test!(symbol_species, null) { return; }
+            if !ref_test!(then_function, Function) || !ref_test!(species_getter, Function) { return; }
+            let map: PropertyMap = (promise_prototype as Object).properties;
+            if !ref_test!(map.shape, null) { return; }
+            let entries: PropertyEntriesArray = map.entries;
+            let found: i32 = 0;
+            let i: i32 = 0;
+            while i < map.size {
+                let entry: Nullable<Property> = entries[i];
+                if !ref_test!(entry, null) {
+                    let property: Property = entry as Property;
+                    if property.key == data!("constructor") {
+                        fs_promise_constructor_cell = property;
+                        fs_promise_constructor_index = i;
+                        found = found | 1;
+                    }
+                    if property.key == data!("then") {
+                        fs_promise_then_cell = property;
+                        fs_promise_then_index = i;
+                        found = found | 2;
+                    }
+                }
+                i += 1;
+            }
+            if found != 3 { return; }
+            let properties: anyref = (fs_promise_shim_constructor as Function).properties;
+            if !ref_test!(properties, PropertyMap) { return; }
+            let interner: Nullable<Interner> = (properties as PropertyMap).interner;
+            if ref_test!(interner, null) { return; }
+            let cold: Interner = interner as Interner;
+            let pinned_symbols: SymPropertyEntriesArray = cold.sym_entries;
+            let species: Symbol = symbol_species as Symbol;
+            i = 0;
+            while i < cold.sym_size {
+                let symbol_entry: Nullable<SymPropertyMapEntry> = pinned_symbols[i];
+                if !ref_test!(symbol_entry, null) {
+                    if (symbol_entry as SymPropertyMapEntry).key == species {
+                        let cell: Property = (symbol_entry as SymPropertyMapEntry).value;
+                        if !ref_test!(cell.value, AccessorMethod) { return; }
+                        fs_promise_species_entry = symbol_entry as SymPropertyMapEntry;
+                        fs_promise_species_cell = cell;
+                        fs_promise_species_accessor = cell.value as AccessorMethod;
+                        fs_promise_species_index = i;
+                        found = found | 4;
+                    }
+                }
+                i += 1;
+            }
+            if found != 7 { return; }
+            fs_promise_then_function = then_function as Function;
+            fs_promise_species_getter = species_getter as Function;
+            fs_promise_protector = 1;
+            // Validate everything once; a mismatch leaves the protector off.
+            if fs_promise_constructor_intact() {
+                if fs_promise_then_intact() { fs_promise_species_intact(); }
+            }
         }
 
         // BoundFunction [[Construct]] prepends its arguments before forwarding.
