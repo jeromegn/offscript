@@ -780,6 +780,7 @@ impl Pass<'_> {
                 W::Call(name) => {
                     number = matches!(name.as_str(), "$new_number" | "$ToNumber")
                         || (name == "$div" && args.iter().any(|value| value.number))
+                        || (name == "$mod_op" && args.iter().any(|value| value.number))
                         || (matches!(name.as_str(), "$sub" | "$mul")
                             && args.iter().any(|v| v.number))
                         || (name == "$add" && args.iter().all(|v| v.number))
@@ -840,6 +841,18 @@ impl Pass<'_> {
                         self.stats.integer_conversions += 1;
                         self.stats.direct += 1;
                         self.stats.arithmetic += 1;
+                    } else if self.rewrite
+                        && name == "$mod_op"
+                        && args.iter().all(|value| value.number && !value.undefined)
+                    {
+                        // Number::remainder of two proven Numbers: no
+                        // conversions to run, so neither box is needed.
+                        for value in &args {
+                            self.unbox(*value, &mut groups);
+                        }
+                        code = vec![W::call("$fs_number_rem"), W::call("$new_number")];
+                        self.stats.arithmetic += 1;
+                        self.stats.direct += 1;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
@@ -1587,12 +1600,13 @@ pub(crate) fn optimize(
     if additions {
         crate::addition_pairs::check_runtime(module)?;
     }
-    for name in ["sub", "mul", "div"] {
+    for name in ["sub", "mul", "div", "mod_op"] {
         let f = module.get_function(name).unwrap();
         let bigint_return = match name {
             "sub" => Some("$fs_bigint_sub"),
             "mul" => Some("$fs_bigint_mul"),
             "div" => Some("$fs_bigint_div"),
+            "mod_op" => Some("$fs_bigint_rem"),
             _ => None,
         };
         check_numeric_returns(
