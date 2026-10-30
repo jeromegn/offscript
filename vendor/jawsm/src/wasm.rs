@@ -646,6 +646,8 @@ pub fn generate_module() -> WatModule {
         static mut fs_proxy_constructor: Nullable<Function> = null;
         static mut fs_function_constructor: Nullable<Function> = null;
         static mut fs_array_constructor: Nullable<Function> = null;
+        // The intrinsic get [Symbol.species] accessor function, for the species fast-path check.
+        static mut fs_array_species_getter: Nullable<Function> = null;
         static mut fs_number_constructor: Nullable<Function> = null;
         static mut fs_boolean_constructor: Nullable<Function> = null;
         static mut fs_string_constructor: Nullable<Function> = null;
@@ -1262,11 +1264,15 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_includes, null), data!("includes"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Array_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
-            set_property(object, data!("join"),
-                create_property_function(global_scope as Scope, Array_join, null));
+            set_property(object, data!("join"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_join, null), data!("join"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(object, data!("at"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_at, null), data!("at"), 1),
@@ -1338,6 +1344,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn setup_array_constructor(constructor: Function) {
+            // Own keys follow the constructor order: length, name, then prototype.
+            set_property(constructor, data!("length"), Property { value: new_number(1 as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(constructor, data!("name"), Property { value: ToString(offset_to_string(data!("Array"))), flags: PROPERTY_CONFIGURABLE, key: 0 });
             set_property(constructor, data!("prototype"), create_bare_property(global_array_prototype));
             // Arrays inherit their constructor from Array.prototype. Install
             // the actual global constructor so array literals, rest arrays,
@@ -1346,8 +1355,10 @@ pub fn generate_module() -> WatModule {
                 value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
-            set_property(constructor, data!("from"),
-                create_property_function(global_scope as Scope, Array_from, null));
+            set_property(constructor, data!("from"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Array_from, null), data!("from"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
 
             set_property(constructor, data!("of"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_of, null), data!("of"), 0),
@@ -1357,6 +1368,12 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("isArray"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Array_isArray, null), data!("isArray"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            let species_getter: Function = fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0);
+            fs_array_species_getter = species_getter;
+            set_property_sym(constructor, symbol_species as Symbol, Property {
+                value: AccessorMethod { get: species_getter, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
         }
 
@@ -2260,6 +2277,89 @@ pub fn generate_module() -> WatModule {
             return call_function(method as Function, this, create_arguments_0(), null);
         }
 
+        // get Array[@@species] returns the receiver, so subclasses inherit their own constructor.
+        fn Array_species(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return this;
+        }
+
+        // Returns 1 when ArraySpeciesCreate's observable lookups for object would
+        // resolve to the intrinsic Array without running user code: object is an Array
+        // whose prototype is the intrinsic Array.prototype and has no own "constructor";
+        // Array.prototype.constructor is a data property holding the intrinsic Array;
+        // and Array[@@species] is still the intrinsic getter. Each condition is re-read
+        // on every call, so a change to any of them takes effect at the next call and
+        // no cache needs invalidating. The getter is compared, never invoked.
+        fn fs_array_species_is_default(object: anyref) -> i32 {
+            if !ref_test!(object, Array) { return 0; }
+            let array: Array = object as Array;
+            if ref_test!(global_array_prototype, null) { return 0; }
+            if !ref_test!(array.own_prototype, Object) { return 0; }
+            if !((array.own_prototype as Object) == (global_array_prototype as Object)) { return 0; }
+            // Arrays without a property map have no own "constructor" to observe.
+            if !ref_test!(array.properties, null) && !ref_test!(get_own_property(object, data!("constructor")), null) { return 0; }
+
+            let prototype_constructor: Nullable<Property> = get_own_property(global_array_prototype, data!("constructor"));
+            if ref_test!(prototype_constructor, null) { return 0; }
+            let constructor_value: anyref = (prototype_constructor as Property).value;
+            if !ref_test!(constructor_value, Function) { return 0; }
+            if !((constructor_value as Function) == (fs_array_constructor as Function)) { return 0; }
+
+            let species: Nullable<Property> = get_own_property_sym(fs_array_constructor as Function, symbol_species as Symbol);
+            if ref_test!(species, null) { return 0; }
+            let species_property: Property = species as Property;
+            if species_property.flags & PROPERTY_IS_GETTER == 0 { return 0; }
+            let accessor: AccessorMethod = species_property.value as AccessorMethod;
+            if ref_test!(accessor.get, null) { return 0; }
+            return (accessor.get as Function) == (fs_array_species_getter as Function);
+        }
+
+        fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return new_boolean(fs_array_species_is_default(first_argument_or_null(arguments)));
+        }
+
+        // 1 when ArraySpeciesCreate would return a fresh intrinsic Array (see
+        // fs_array_species_is_default). The element writes then use the define path, which
+        // never consults the prototype chain, so they stay correct when a callback changes
+        // an intrinsic prototype between elements.
+        fn JAWSM_ArraySpeciesDirect(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let object: anyref = first_argument_or_null(arguments);
+            return new_boolean(fs_array_species_is_default(object));
+        }
+
+        // The ArraySpeciesCreate result for a default species, or null when the species is not
+        // the intrinsic Array or the length is out of range (the caller then takes the complete
+        // path). The result is a fresh Array with no prototype while the caller fills it: no
+        // inherited setter can intercept its element stores, and user code never receives it.
+        // ArrayRestoreDefaultPrototype puts Array.prototype back before the result is returned.
+        fn JAWSM_ArraySpeciesDefaultResult(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let object: anyref = first_argument_or_null(arguments);
+            let length: anyref = second_argument_or_null(arguments);
+            if !ref_test!(length, Number) { return null; }
+            let value: f64 = (length as Number).value;
+            if value < 0.0 || value >= 2147483647.0 { return null; }
+            if !fs_array_species_is_default(object) { return null; }
+            let result: Array = create_array(value as i32);
+            result.own_prototype = null;
+            return result;
+        }
+
+        fn JAWSM_ArrayRestoreDefaultPrototype(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let target: anyref = first_argument_or_null(arguments);
+            if ref_test!(target, Array) { (target as Array).own_prototype = global_array_prototype; }
+            return new_boolean(1);
+        }
+
+        // Reserves dense storage on an empty ordinary result (see fs_array_reserve).
+        fn JAWSM_ArrayReserve(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let target: anyref = first_argument_or_null(arguments);
+            let capacity: anyref = second_argument_or_null(arguments);
+            if ref_test!(target, Array) && ref_test!(capacity, Number) {
+                let value: f64 = (capacity as Number).value;
+                if value >= 0.0 && value < 2147483647.0 { fs_array_reserve(target as Array, value as i32); }
+            }
+            return new_boolean(1);
+        }
+
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let result: i31ref;
@@ -2776,9 +2876,9 @@ pub fn generate_module() -> WatModule {
             while i < length {
                 // Each Get occurs after separator coercion and observes live
                 // indexed properties, while the iteration bound stays fixed.
-                let dense: i32 = 0;
-                if ref_test!(target, Array) { dense = ref_test!((target as Array).properties, null); }
-                if dense {
+                // get_array_element reads dense elements even when named properties
+                // exist, and falls back to the generic indexed Get for holes.
+                if ref_test!(target, Array) {
                     element = get_array_element(target, i);
                 } else if ref_test!(target, Array) {
                     // Arrays with named properties, such as RegExp match
@@ -20661,6 +20761,40 @@ pub fn generate_module() -> WatModule {
             data[index] = value;
         }
 
+        // CreateDataProperty fast path. An Array without a property map is extensible and
+        // has no named, accessor or non-default index entries, so this write is its whole
+        // effect, and no prototype is consulted. Frozen or sealed elements, a non-writable
+        // length on growth, or any other receiver return 0; the caller then runs the
+        // complete define. Appends inside existing capacity only raise length: the cells
+        // beyond length are always holes.
+        fn fs_try_create_array_data_property_any(object: anyref, index: i32, value: anyref) -> i32 {
+            if !ref_test!(object, Array) { return 0; }
+            let array: Array = object as Array;
+            if index < 0 || index >= 2147483647 { return 0; }
+            if !ref_test!(array.properties, null) || array.length_writable & 6 != 0 { return 0; }
+            if index >= array.length {
+                if array.length_writable & 1 == 0 { return 0; }
+                let elements: AnyrefArray = array.array;
+                let capacity: i32 = len!(elements);
+                if index < capacity {
+                    array.length = index + 1;
+                } else {
+                    array_set_length(array, index + 1);
+                }
+            }
+            let data: AnyrefArray = array.array;
+            data[index] = value;
+            return 1;
+        }
+
+        // Dense storage for an empty Array, sized in advance without changing its length.
+        fn fs_array_reserve(array: Array, capacity: i32) {
+            let elements: AnyrefArray = array.array;
+            if array.length != 0 || capacity <= len!(elements) || capacity >= 2147483647 { return; }
+            let empty: i31ref = 3 as i31ref;
+            array.array = [empty; capacity | 3];
+        }
+
         // Append one flat microtask record without consulting Array.prototype.
         fn fs_array_push3_data(array: Array, first: anyref, second: anyref, third: anyref) {
             let index: i32 = array.length;
@@ -24308,6 +24442,16 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_LengthOfArrayLike, null));
             set_property(JAWSM, data!("TrySetArrayLength"),
                 create_property_function(global_scope as Scope, JAWSM_TrySetArrayLength, null));
+            set_property(JAWSM, data!("ArraySpeciesIsDefault"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesIsDefault, null));
+            set_property(JAWSM, data!("ArraySpeciesDirect"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDirect, null));
+            set_property(JAWSM, data!("ArrayReserve"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayReserve, null));
+            set_property(JAWSM, data!("ArraySpeciesDefaultResult"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDefaultResult, null));
+            set_property(JAWSM, data!("ArrayRestoreDefaultPrototype"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayRestoreDefaultPrototype, null));
             set_property(JAWSM, data!("DoesNotExceedSafeInteger"),
                 create_property_function(global_scope as Scope, JAWSM_DoesNotExceedSafeInteger, null));
             set_property(JAWSM, data!("ToAbsoluteIndex"),

@@ -1,4 +1,7 @@
 (function () {
+  // Built-in algorithms receive their this value unchanged: a null or undefined
+  // receiver must reach ToObject and throw instead of becoming the global object.
+  "use strict";
   const floor = Math.floor;
   const trunc = Math.trunc;
   const $TypeError = TypeError;
@@ -27,7 +30,54 @@
   // callback arguments directly from the runtime's existing JSArgs frame.
   const createCall3 = JAWSM.CreateCall3;
   // TODO: this will differ once we implement more array types
-  const arraySpeciesCreate = function(that, length) { return Array(length); };
+  // ArraySpeciesCreate. Ordinary results (no species constructor) are fresh intrinsic
+  // arrays that take the dense write path; species results use CreateDataPropertyOrThrow.
+  const $isArray = Array.isArray;
+  const reflectSet = Reflect.set;
+  // Compiled programs always provide __es; a runtime-only module without it never reaches the
+  // species path, so the approximation below is unobservable there.
+  const isConstructorValue = typeof __es === 'object'
+    ? __es.is_constructor
+    : function (value) { return typeof value === 'function'; };
+  const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
+  const arraySpeciesDirect = JAWSM.ArraySpeciesDirect;
+  const arraySpeciesDefaultResult = JAWSM.ArraySpeciesDefaultResult;
+  const arrayRestoreDefaultPrototype = JAWSM.ArrayRestoreDefaultPrototype;
+  const arraySpeciesConstructor = function (originalArray) {
+    // The runtime re-reads the intrinsic state with no user code; when it still resolves to
+    // the intrinsic Array, the observable lookups below would return the same result.
+    if (arraySpeciesIsDefault(originalArray)) return undefined;
+    if (!$isArray(originalArray)) return undefined;
+    var C = originalArray.constructor;
+    if (isObject(C)) {
+      C = C[$species];
+      if (C === null) C = undefined;
+    }
+    if (C === undefined || C === $Array) return undefined;
+    if (!isConstructorValue(C)) throw new $TypeError('Array species is not a constructor');
+    return C;
+  };
+  const arraySpeciesCreate = function (originalArray, length) {
+    var C = arraySpeciesConstructor(originalArray);
+    return C === undefined ? new $Array(length) : new C(length);
+  };
+  // CreateDataPropertyOrThrow on an element of a result array. The runtime stores the element
+  // directly when that is the whole effect (fs_try_create_array_data_property_any); otherwise the
+  // complete define runs. No prototype is consulted on either path.
+  const tryDefineArrayData = typeof __es === 'object' ? __es.try_define_array_data_property : undefined;
+  // Inlined into the map and filter loops: one native call, and the complete define only on fallback.
+  const createResultProperty = function (result, index, value) {
+    if (index >= 2147483647 || tryDefineArrayData === undefined || !tryDefineArrayData(result, index, value)) {
+      createDataProperty(result, index, value);
+    }
+  };
+  // Dense storage for an empty ordinary result, sized in advance without changing its length.
+  const arrayReserve = JAWSM.ArrayReserve;
+  // Set(A, "length", length, true) on a result array created by ArraySpeciesCreate.
+  const setResultLength = function (result, length, ordinary) {
+    if (ordinary) result.length = length;
+    else if (!reflectSet(result, 'length', length)) throw new $TypeError('Cannot assign to read only length');
+  };
   const push = function(target, value) {
     target.push(value);
   };
@@ -145,7 +195,7 @@
     var IS_FIND_INDEX = TYPE === 6;
     var IS_FILTER_REJECT = TYPE === 7;
     var NO_HOLES = TYPE === 5 || IS_FIND_INDEX;
-    return function ($this, callbackfn, that, specificCreate) {
+    return function ($this, callbackfn, that) {
       var O = toObject($this);
       var self = IndexedObject(O);
       var length = lengthOfArrayLike(self);
@@ -155,27 +205,44 @@
       // wrapper allocation in the common omitted/undefined case.
       var boundFunction = that === undefined ? callbackfn : bind(callbackfn, that);
       var index = 0;
-      var create = specificCreate || arraySpeciesCreate;
-      var target = IS_MAP ? create($this, length) : IS_FILTER || IS_FILTER_REJECT ? create($this, 0) : undefined;
+      var target = undefined;
+      var toIndex = 0;
+      // direct: target is the default-species result, which has no prototype while it is filled
+      // (see JAWSM.ArraySpeciesDefaultResult). Its element stores then create own data properties
+      // exactly as CreateDataPropertyOrThrow does; user code never receives target.
+      var direct = false;
+      if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
+        var targetLength = IS_MAP ? length : 0;
+        // arraySpeciesDefaultResult reads O.constructor and Array[@@species] once, before any callback runs.
+        target = arraySpeciesDefaultResult(O, targetLength);
+        if (target !== undefined && target !== null) {
+          direct = true;
+          if (!IS_MAP) arrayReserve(target, length);
+        } else {
+          var C = arraySpeciesConstructor(O);
+          target = C === undefined ? new $Array(targetLength) : new C(targetLength);
+        }
+      }
       var value, result;
       for (;length > index; index++) {
         if (NO_HOLES || index in self) {
           value = self[index];
           result = boundFunction(value, index, O);
           if (TYPE) {
-            if (IS_MAP) target[index] = result; // map
+            if (IS_MAP) { if (direct) target[index] = result; else createDataProperty(target, index, result); } // map
             else if (result) switch (TYPE) {
               case 3: return true;              // some
               case 5: return value;             // find
               case 6: return index;             // findIndex
-              case 2: push(target, value);      // filter
+              case 2: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filter
             } else switch (TYPE) {
               case 4: return false;             // every
-              case 7: push(target, value);      // filterReject
+              case 7: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filterReject
             }
           }
         }
       }
+      if (direct) arrayRestoreDefaultPrototype(target);
       return IS_FIND_INDEX ? -1 : IS_SOME || IS_EVERY ? IS_EVERY : target;
     };
   };
@@ -222,6 +289,7 @@
   };
 
   // `Array.prototype.{ reduce, reduceRight }` methods implementation
+  const REDUCE_EMPTY = 'Reduce of empty array with no initial value';
   var createReduceMethod = function (IS_RIGHT) {
     return function (that, callbackfn, argumentsLength, memo) {
       var O = toObject(that);
@@ -263,10 +331,10 @@
 
         if (depth > 0 && Array.isArray(element)) {
           elementLen = lengthOfArrayLike(element);
-          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1) - 1;
+          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1, undefined, undefined) - 1;
         } else {
           doesNotExceedSafeInteger(targetIndex + 1);
-          target[targetIndex] = element;
+          createResultProperty(target, targetIndex, element);
         }
 
         targetIndex++;
@@ -387,33 +455,33 @@
   let forEach = createIterationMethod(0);
   Object.defineProperty(Array.prototype, "forEach", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ forEach(callbackFn, thisArg = undefined) {
       return forEach(this, callbackFn, thisArg);
-    }
+    } }).forEach
   });
 
   let map = createIterationMethod(1);
   Object.defineProperty(Array.prototype, "map", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ map(callbackFn, thisArg = undefined) {
       return map(this, callbackFn, thisArg);
-    }
+    } }).map
   });
 
   let filter = createIterationMethod(2);
   Object.defineProperty(Array.prototype, "filter", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ filter(callbackFn, thisArg = undefined) {
       return filter(this, callbackFn, thisArg);
-    }
+    } }).filter
   });
 
   let some = createIterationMethod(3);
   Object.defineProperty(Array.prototype, "some", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ some(callbackFn, thisArg = undefined) {
       return some(this, callbackFn, thisArg);
-    }
+    } }).some
   });
 
   let everyIteration = createIterationMethod(4);
@@ -430,30 +498,30 @@
   let find = createIterationMethod(5);
   Object.defineProperty(Array.prototype, "find", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ find(callbackFn, thisArg = undefined) {
       return find(this, callbackFn, thisArg);
-    }
+    } }).find
   });
 
   let findIndex = createIterationMethod(6);
   Object.defineProperty(Array.prototype, "findIndex", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ findIndex(callbackFn, thisArg = undefined) {
       return findIndex(this, callbackFn, thisArg);
-    }
+    } }).findIndex
   });
 
   let filterReject = createIterationMethod(7);
   Object.defineProperty(Array.prototype, "filterReject", {
     writable: true, configurable: true,
-    value: function(callbackFn, thisArg) {
+    value: ({ filterReject(callbackFn, thisArg = undefined) {
       return filterReject(this, callbackFn, thisArg);
-    }
+    } }).filterReject
   });
 
   Object.defineProperty(Array.prototype, "push", {
     writable: true, configurable: true,
-    value: function() {
+    value: ({ push(item /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -465,12 +533,12 @@
       }
       setArrayLength(O, len);
       return len;
-    }
+    } }).push
   });
 
   Object.defineProperty(Array.prototype, "pop", {
     writable: true, configurable: true,
-    value: function() {
+    value: ({ pop() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -483,14 +551,16 @@
         setArrayLength(O, len - 1);
         return value;
       }
-    }
+    } }).pop
   });
 
   Object.defineProperty(Array.prototype, "concat", {
     writable: true, configurable: true,
-    value: function(arg) {
+    value: ({ concat(arg) {
       var O = toObject(this);
-      var A = arraySpeciesCreate(O, 0);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      var A = ordinary ? new $Array(0) : new C(0);
       var n = 0;
       var i, k, length, len, E;
       for (i = -1, length = arguments.length; i < length; i++) {
@@ -498,16 +568,17 @@
         if (isConcatSpreadable(E)) {
           len = lengthOfArrayLike(E);
           doesNotExceedSafeInteger(n + len);
-          for (k = 0; k < len; k++, n++) if (k in E) createProperty(A, n, E[k]);
+          for (k = 0; k < len; k++, n++) if (k in E) createResultProperty(A, n, E[k]);
         } else {
           doesNotExceedSafeInteger(n + 1);
           // TODO: using n++ as an argument results in a WASM error
-          createProperty(A, n++, E);
+          createResultProperty(A, n, E);
+          n++;
         }
       }
-      A.length = n;
+      setResultLength(A, n, ordinary);
       return A;
-    }
+    } }).concat
   });
 
   Object.defineProperty(Array.prototype, "copyWithin", {
@@ -538,7 +609,7 @@
 
   Object.defineProperty(Array.prototype, "fill", {
     writable: true, configurable: true,
-    value: function(value /* , start = 0, end = @length */) {
+    value: ({ fill(value /* , start = 0, end = @length */) {
       "use strict";
       var O = toObject(this);
       var length = lengthOfArrayLike(O);
@@ -548,36 +619,40 @@
       var endPos = end === undefined ? length : toAbsoluteIndex(end, length);
       while (endPos > index) O[index++] = value;
       return O;
-    }
+    } }).fill
   });
 
   // `Array.prototype.flat` method
   // https://tc39.es/ecma262/#sec-array.prototype.flat
   Object.defineProperty(Array.prototype, "flat", {
     writable: true, configurable: true,
-    value: function(/* depthArg = 1 */) {
+    value: ({ flat(/* depthArg = 1 */) {
       var depthArg = arguments.length ? arguments[0] : undefined;
       var O = toObject(this);
       var sourceLen = lengthOfArrayLike(O);
-      var A = arraySpeciesCreate(O, 0);
-      A.length = flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg));
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      var A = ordinary ? new $Array(0) : new C(0);
+      flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg), undefined, undefined);
       return A;
-    }
+    } }).flat
   });
 
   // `Array.prototype.flatMap` method
   // https://tc39.es/ecma262/#sec-array.prototype.flatmap
   Object.defineProperty(Array.prototype, "flatMap", {
     writable: true, configurable: true,
-    value: function flatMap(callbackfn /* , thisArg */) {
+    value: ({ flatMap(callbackfn /* , thisArg */) {
       var O = toObject(this);
       var sourceLen = lengthOfArrayLike(O);
       var A;
       aCallable(callbackfn);
-      A = arraySpeciesCreate(O, 0);
-      A.length = flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      A = ordinary ? new $Array(0) : new C(0);
+      flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
       return A;
-    }
+    } }).flatMap
   });
 
   // `Array.prototype.reduce` method
@@ -585,10 +660,10 @@
   const leftReduce = createReduceMethod(false);
   Object.defineProperty(Array.prototype, "reduce", {
     writable: true, configurable: true,
-    value: function(callbackfn /* , initialValue */) {
+    value: ({ reduce(callbackfn /* , initialValue */) {
       var length = arguments.length;
       return leftReduce(this, callbackfn, length, length > 1 ? arguments[1] : undefined);
-    }
+    } }).reduce
   });
 
   // `Array.prototype.reduceRight` method
@@ -596,16 +671,16 @@
   const rightReduce = createReduceMethod(true);
   Object.defineProperty(Array.prototype, "reduceRight", {
     writable: true, configurable: true,
-    value: function(callbackfn /* , initialValue */) {
+    value: ({ reduceRight(callbackfn /* , initialValue */) {
       return rightReduce(this, callbackfn, arguments.length, arguments.length > 1 ? arguments[1] : undefined);
-    }
+    } }).reduceRight
   });
 
   // `Array.prototype.reverse` method
   // https://tc39.es/ecma262/#sec-array.prototype.reverse
   Object.defineProperty(Array.prototype, "reverse", {
     writable: true, configurable: true,
-    value: function() {
+    value: ({ reverse() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -623,14 +698,14 @@
         lower++;
       }
       return O;
-    }
+    } }).reverse
   });
 
   // `Array.prototype.shift` method
   // https://tc39.es/ecma262/#sec-array.prototype.shift
   Object.defineProperty(Array.prototype, "shift", {
     writable: true, configurable: true,
-    value: function() {
+    value: ({ shift() {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -646,14 +721,14 @@
       deletePropertyOrThrow(O, len - 1);
       setArrayLength(O, len - 1);
       return result;
-    }
+    } }).shift
   });
 
   // `Array.prototype.unshift` method
   // https://tc39.es/ecma262/#sec-array.prototype.unshift
   Object.defineProperty(Array.prototype, "unshift", {
     writable: true, configurable: true,
-    value: function() {
+    value: ({ unshift(item /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -669,23 +744,37 @@
       }
       setArrayLength(O, len + argCount);
       return len + argCount;
-     }
+    } }).unshift
   });
 
   // `Array.prototype.slice` method
   // https://tc39.es/ecma262/#sec-array.prototype.slice
   Object.defineProperty(Array.prototype, "slice", {
     writable: true, configurable: true,
-    value: function slice(start, end) {
-      var O = toIndexedObject(this);
+    value: ({ slice(start, end) {
+      var O = toObject(this);
       var length = lengthOfArrayLike(O);
       var k = toAbsoluteIndex(start, length);
       var fin = toAbsoluteIndex(end === undefined ? length : end, length);
-      result = arraySpeciesCreate(this, max(fin - k, 0));
-      for (n = 0; k < fin; k++, n++) if (k in O) createProperty(result, n, O[k]);
-      result.length = n;
+      var count = max(fin - k, 0);
+      var result = arraySpeciesDefaultResult(O, count);
+      var direct = result !== undefined && result !== null;
+      var ordinary = direct;
+      if (!direct) {
+        var C = arraySpeciesConstructor(O);
+        ordinary = C === undefined;
+        result = ordinary ? new $Array(count) : new C(count);
+      }
+      var n = 0;
+      if (direct) {
+        for (; k < fin; k++, n++) if (k in O) result[n] = O[k];
+        arrayRestoreDefaultPrototype(result);
+      } else {
+        for (; k < fin; k++, n++) if (k in O) createResultProperty(result, n, O[k]);
+      }
+      setResultLength(result, n, ordinary);
       return result;
-    }
+    } }).slice
   });
 
   var getSortCompare = function (comparefn) {
@@ -704,7 +793,7 @@
   // https://tc39.es/ecma262/#sec-array.prototype.sort
   Object.defineProperty(Array.prototype, "sort", {
     writable: true, configurable: true,
-    value: function(comparefn) {
+    value: ({ sort(comparefn) {
       "use strict";
       if (comparefn !== undefined) aCallable(comparefn);
 
@@ -727,14 +816,14 @@
       while (index < arrayLength) deletePropertyOrThrow(array, index++);
 
       return array;
-    }
+    } }).sort
   });
 
   // `Array.prototype.splice` method
   // https://tc39.es/ecma262/#sec-array.prototype.splice
   Object.defineProperty(Array.prototype, "splice", {
     writable: true, configurable: true,
-    value: function splice(start, deleteCount /* , ...items */) {
+    value: ({ splice(start, deleteCount /* , ...items */) {
       "use strict";
       var O = toObject(this);
       var len = lengthOfArrayLike(O);
@@ -754,12 +843,14 @@
         actualDeleteCount = min(max(toIntegerOrInfinity(deleteCount), 0), len - actualStart);
       }
       doesNotExceedSafeInteger(len + insertCount - actualDeleteCount);
-      A = arraySpeciesCreate(O, actualDeleteCount);
+      var C = arraySpeciesConstructor(O);
+      var ordinary = C === undefined;
+      A = ordinary ? new $Array(actualDeleteCount) : new C(actualDeleteCount);
       for (k = 0; k < actualDeleteCount; k++) {
         from = actualStart + k;
-        if (from in O) createProperty(A, k, O[from]);
+        if (from in O) createResultProperty(A, k, O[from]);
       }
-      A.length = actualDeleteCount;
+      setResultLength(A, actualDeleteCount, ordinary);
       if (insertCount < actualDeleteCount) {
         for (k = actualStart; k < len - actualDeleteCount; k++) {
           from = k + actualDeleteCount;
@@ -781,7 +872,7 @@
       }
       setArrayLength(O, len - actualDeleteCount + insertCount);
       return A;
-    }
+    } }).splice
   });
 
   // `Array.prototype.toSorted` method
