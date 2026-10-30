@@ -1429,3 +1429,624 @@
              })
          })
      };
+--- a/src/runtime/vm/gc/enabled/copying.rs
++++ b/src/runtime/vm/gc/enabled/copying.rs
+@@ -22,15 +22,26 @@
+     alloc::Layout, any::Any, mem, num::NonZeroU32, ptr::NonNull, sync::atomic::AtomicUsize,
+ };
+ use wasmtime_environ::copying::{
+-    ALIGN, ARRAY_LENGTH_OFFSET, CopyingTypeLayouts, HEADER_COPIED_BIT, HEADER_SIZE, InlineTraceInfo,
++    ALIGN, ARRAY_LENGTH_OFFSET, CopyingTypeLayouts, FORWARDING_REF_OFFSET, HEADER_COPIED_BIT,
++    HEADER_SIZE, InlineTraceInfo, MIN_OBJECT_SIZE,
+ };
+ use wasmtime_environ::{
+-    GcArrayLayout, GcStructLayout, GcTypeLayouts, POISON, VMGcKind, VMSharedTypeIndex, gc_assert,
++    GcArrayLayout, GcStructLayout, GcTypeLayouts, POISON, VM_GC_HEADER_KIND_OFFSET,
++    VM_GC_HEADER_SIZE, VM_GC_HEADER_TYPE_INDEX_OFFSET, VMGcKind, VMSharedTypeIndex, gc_assert,
+ };
+ 
+ #[expect(clippy::cast_possible_truncation, reason = "known to not overflow")]
+ const GC_REF_ARRAY_ELEMS_OFFSET: u32 = ARRAY_LENGTH_OFFSET + (mem::size_of::<u32>() as u32);
+ 
++/// Offsets within a `VMCopyingHeader` that the collection loops read directly.
++const OBJECT_SIZE_OFFSET: u32 = VM_GC_HEADER_SIZE;
++const TYPE_INDEX_OFFSET: u32 = VM_GC_HEADER_TYPE_INDEX_OFFSET;
++const _: () = {
++    assert!(VM_GC_HEADER_KIND_OFFSET == 0);
++    assert!(OBJECT_SIZE_OFFSET as usize == mem::offset_of!(VMCopyingHeader, object_size));
++    assert!(FORWARDING_REF_OFFSET + 4 <= MIN_OBJECT_SIZE);
++};
++
+ /// The copying collector.
+ #[derive(Default)]
+ pub struct CopyingCollector {
+@@ -69,19 +80,6 @@
+     fn copied(&self) -> bool {
+         self.header.reserved_u26() & HEADER_COPIED_BIT != 0
+     }
+-
+-    /// Mark this object as having been copied to the new semi-space.
+-    #[inline]
+-    fn set_copied(&mut self) {
+-        let reserved = self.header.reserved_u26();
+-        self.header.set_reserved_u26(reserved | HEADER_COPIED_BIT);
+-    }
+-
+-    /// Decode the inline trace info from this header's reserved bits.
+-    #[inline]
+-    fn inline_trace_info(&self) -> InlineTraceInfo {
+-        InlineTraceInfo::decode(self.header.reserved_u26())
+-    }
+ }
+ 
+ /// A copying collector header together with a forwarding reference.
+@@ -104,36 +102,6 @@
+     }
+ }
+ 
+-impl VMCopyingHeaderAndForwardingRef {
+-    /// Get the forwarding reference for this object, if it has been copied
+-    /// during the current collection.
+-    fn forwarding_ref(&self) -> Result<Option<VMGcRef>> {
+-        debug_assert!(
+-            self.header.object_size()
+-                >= u32::try_from(mem::size_of::<VMCopyingHeaderAndForwardingRef>()).unwrap()
+-        );
+-        Ok(if self.header.copied() {
+-            match self.forwarding_ref.as_ref() {
+-                Some(r) => Some(r.unchecked_copy()),
+-                None => bail_bug!("should always have a forwarding ref if the copied bit is set"),
+-            }
+-        } else {
+-            None
+-        })
+-    }
+-
+-    /// Set the forwarding reference for this object and mark it as copied.
+-    fn set_forwarding_ref(&mut self, forwarding_ref: VMGcRef) {
+-        debug_assert!(!self.header.copied());
+-        debug_assert!(
+-            self.header.object_size()
+-                >= u32::try_from(mem::size_of::<VMCopyingHeaderAndForwardingRef>()).unwrap()
+-        );
+-        self.header.set_copied();
+-        self.forwarding_ref = Some(forwarding_ref);
+-    }
+-}
+-
+ /// The header for an array in the copying collector.
+ #[repr(C)]
+ struct VMCopyingArrayHeader {
+@@ -209,12 +177,6 @@
+     gc_ref.as_typed_unchecked()
+ }
+ 
+-/// Get a typed reference to a forwarding-ref header from a raw `VMGcRef`.
+-fn header_and_forwarding_ref(gc_ref: &VMGcRef) -> &TypedGcRef<VMCopyingHeaderAndForwardingRef> {
+-    debug_assert!(!gc_ref.is_i31());
+-    gc_ref.as_typed_unchecked()
+-}
+-
+ fn externref_to_copying(externref: &VMExternRef) -> &TypedGcRef<VMCopyingExternRef> {
+     let gc_ref = externref.as_gc_ref();
+     debug_assert!(!gc_ref.is_i31());
+@@ -412,11 +374,6 @@
+         Some(result)
+     }
+ 
+-    /// Check whether an index is within the active semi-space.
+-    fn is_in_active_space(&self, index: u32) -> bool {
+-        index >= self.active_space_start && index < self.active_space_end()
+-    }
+-
+     /// Check whether an index is within the idle semi-space.
+     fn is_in_idle_space(&self, index: u32) -> bool {
+         index >= self.idle_space_start && index < self.idle_space_end
+@@ -446,189 +403,211 @@
+         self.worklist_ptr = self.bump_ptr();
+     }
+ 
+-    /// Pop the next item off the worklist, or return `None` if the worklist is
+-    /// empty.
+-    fn worklist_pop(&mut self) -> Result<Option<VMGcRef>> {
+-        debug_assert!(
+-            self.is_in_active_space(self.worklist_ptr)
+-                || self.worklist_ptr == self.active_space_end()
+-        );
+-        debug_assert!(
+-            self.is_in_active_space(self.bump_ptr()) || self.bump_ptr() == self.active_space_end()
+-        );
+-        debug_assert!(self.worklist_ptr <= self.bump_ptr());
+-
+-        if self.worklist_ptr == self.bump_ptr() {
+-            return Ok(None);
++    /// The heap's bytes and the collection's space bounds, for the scan and
++    /// copy loops below. Ferroscript: read once per collection increment
++    /// rather than once per access; see `RawSpaces`.
++    fn raw_spaces(&self) -> RawSpaces {
++        let vmmemory = self.vmmemory.as_ref().unwrap();
++        RawSpaces {
++            base: vmmemory.base.as_ptr(),
++            len: vmmemory.current_length(),
++            idle_start: self.idle_space_start,
++            idle_size: self.idle_space_end - self.idle_space_start,
++            active_end: self.active_space_end(),
+         }
+-
+-        let result = self.worklist_ptr;
+-        let result = match NonZeroU32::new(result) {
+-            Some(result) => result,
+-            None => bail_bug!("worklist ptr is zero"),
+-        };
+-        let result = match VMGcRef::from_heap_index(result) {
+-            Some(result) => result,
+-            None => bail_bug!("corrupt worklist_ptr"),
+-        };
+-
+-        let obj_size = self.index(copying_ref(&result))?.object_size();
+-
+-        self.worklist_ptr += obj_size;
+-        debug_assert!(self.worklist_ptr <= self.bump_ptr());
+-
+-        Ok(Some(result))
+     }
+ 
+-    /// Insert `gc_ref`, which points to a grey object, into the worklist.
+-    fn worklist_insert(&self, gc_ref: &VMGcRef) -> Result<()> {
+-        // This is a no-op: insertion happens implicitly in `copy` when
+-        // allocating space for the copied object and advancing the
+-        // `bump_ptr`. But we still define and call this method just for the
+-        // debug assertions.
+-        if !cfg!(debug_assertions) {
+-            return Ok(());
++    /// Get-or-create the location of the idle-space object `from` in the new
++    /// active semi-space. `bump` is the active space's allocation pointer.
++    #[inline(always)]
++    fn forward_raw(&mut self, spaces: &RawSpaces, bump: &mut u32, from: u32) -> Result<u32> {
++        if from.wrapping_sub(spaces.idle_start) >= spaces.idle_size {
++            bail_bug!("GC reference {from:#x} outside the old semi-space");
+         }
+-
+-        let index = gc_ref.heap_index()?.get();
+-        debug_assert!(self.is_in_active_space(index));
+-        let obj_size = self.index(copying_ref(gc_ref))?.object_size();
+-        debug_assert_eq!(index + obj_size, self.bump_ptr());
+-        debug_assert!(self.worklist_ptr <= index);
+-        Ok(())
++        let word = spaces.read_u32(from)?;
++        if word & HEADER_COPIED_BIT != 0 {
++            let forwarded = spaces.read_u32(from + FORWARDING_REF_OFFSET)?;
++            if forwarded == 0 {
++                bail_bug!("should always have a forwarding ref if the copied bit is set");
++            }
++            return Ok(forwarded);
++        }
++        self.copy_raw(spaces, bump, from, word)
+     }
+ 
+-    /// Get-or-create the location of this idle-space ref in the new active
+-    /// semi-space.
+-    fn forward(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
+-        debug_assert!(!from_ref.is_i31());
+-        debug_assert!(self.is_in_idle_space(from_ref.heap_index()?.get()));
+-
+-        if let Some(to_ref) = self
+-            .index(header_and_forwarding_ref(from_ref))?
+-            .forwarding_ref()?
++    /// Copy the idle-space object `from`, whose header word is `word`, into
++    /// the active semi-space and leave a forwarding reference behind.
++    #[inline(always)]
++    fn copy_raw(&mut self, spaces: &RawSpaces, bump: &mut u32, from: u32, word: u32) -> Result<u32> {
++        let size = spaces.read_u32(from + OBJECT_SIZE_OFFSET)?;
++        let to = *bump;
++        // Sizes come from the heap: a valid one is aligned, has room for the
++        // forwarding reference and stays inside the old space, and there is
++        // always room for it in the new space, which has the same size.
++        let end = to.wrapping_add(size);
++        if size < MIN_OBJECT_SIZE
++            || !size.is_multiple_of(ALIGN)
++            || size > spaces.idle_size - (from - spaces.idle_start)
++            || end < to
++            || end > spaces.active_end
+         {
+-            return Ok(to_ref);
++            bail_bug!("corrupt GC object size {size:#x} at {from:#x}");
+         }
+-        self.copy(from_ref)
+-    }
+-
+-    /// Copy this idle-space ref into the new active semi-space and return its
+-    /// new location.
+-    fn copy(&mut self, from_ref: &VMGcRef) -> Result<VMGcRef> {
+-        debug_assert!(!from_ref.is_i31());
+-        let from_index = from_ref.heap_index()?.get();
+-        debug_assert!(self.is_in_idle_space(from_index));
+-        debug_assert!(!self.index(copying_ref(from_ref))?.copied());
+-
+-        let size = self.index(copying_ref(from_ref))?.object_size();
+-        let to_index = match self.allocate(size) {
+-            Some(i) => i,
+-            None => {
+-                bail_bug!(
+-                    "\
+-there should always be enough room in the active semi-space for objects that \
+-survived collection, since the active space is the same size as the idle space",
+-                )
++        let source = spaces.check(from, size)?;
++        let destination = spaces.check(to, size)?;
++        // Safety: both ranges are inside the heap (checked above), and they
++        // do not overlap, because one is in the old space and the other in
++        // the new one. Objects are `ALIGN`-aligned and sized.
++        unsafe {
++            let source = spaces.base.add(source);
++            let destination = spaces.base.add(destination);
++            if size <= 64 {
++                let mut offset = 0;
++                while offset < size as usize {
++                    destination
++                        .add(offset)
++                        .cast::<u128>()
++                        .write_unaligned(source.add(offset).cast::<u128>().read_unaligned());
++                    offset += 16;
++                }
++            } else {
++                core::ptr::copy_nonoverlapping(source, destination, size as usize);
+             }
+-        };
+-        debug_assert!(self.is_in_active_space(to_index));
+-
+-        let to_ref = match NonZeroU32::new(to_index).and_then(VMGcRef::from_heap_index) {
+-            Some(r) => r,
+-            None => bail_bug!("invalid to_index"),
+-        };
+-
+-        // Copy the object bytes.
+-        let from_start = usize::try_from(from_index)?;
+-        let to_start = usize::try_from(to_index)?;
+-        let size_usize = usize::try_from(size)?;
+-        let heap = self.heap_slice_mut();
+-        if heap
+-            .get(from_start..)
+-            .and_then(|s| s.get(..size_usize))
+-            .is_none()
+-            || heap
+-                .get(to_start..)
+-                .and_then(|s| s.get(..size_usize))
+-                .is_none()
+-        {
+-            bail_bug!("corrupt gc heap");
+         }
+-        heap.copy_within(from_start..from_start + size_usize, to_start);
+-
+-        // Set the forwarding ref in the old (idle-space) object.
+-        self.index_mut(header_and_forwarding_ref(from_ref))?
+-            .set_forwarding_ref(to_ref.unchecked_copy());
++        *bump = end;
++        spaces.write_u32(from, word | HEADER_COPIED_BIT)?;
++        spaces.write_u32(from + FORWARDING_REF_OFFSET, to)?;
+ 
+         // If this is an externref, insert it into the active externref list.
+-        if self
+-            .index(copying_ref(&to_ref))?
+-            .header
+-            .matches_kind(VMGcKind::ExternRef)
+-        {
++        if word & VMGcKind::MASK == VMGcKind::ExternRef.as_u32() {
++            let to_ref = match NonZeroU32::new(to).and_then(VMGcRef::from_heap_index) {
++                Some(r) => r,
++                None => bail_bug!("invalid to_index"),
++            };
+             let old_head = self.active_extern_ref_set_head.take();
+             self.index_mut::<VMCopyingExternRef>(to_ref.as_typed_unchecked())?
+                 .next_extern_ref = old_head;
+-            self.active_extern_ref_set_head =
+-                Some(to_ref.unchecked_copy().into_externref_unchecked());
++            self.active_extern_ref_set_head = Some(to_ref.into_externref_unchecked());
+         }
++        Ok(to)
++    }
+ 
+-        self.worklist_insert(&to_ref)?;
+-        Ok(to_ref)
++    /// Forward the reference stored at heap offset `field`, if it is one.
++    #[inline(always)]
++    fn scan_slot(&mut self, spaces: &RawSpaces, bump: &mut u32, field: u32) -> Result<()> {
++        let raw = spaces.read_u32(field)?;
++        if raw == 0 || raw & VMGcRef::I31_REF_DISCRIMINANT != 0 {
++            return Ok(());
++        }
++        let forwarded = self.forward_raw(spaces, bump, raw)?;
++        spaces.write_u32(field, forwarded)
+     }
+ 
+-    /// Trace a grey object's outgoing edges, copying their referents into the
+-    /// new semi-space if necessary, and updating the object's references with
+-    /// their forwarded locations in the new semi-space.
+-    fn scan(
++    /// Forward a root, which may be an `i31ref`.
++    fn forward_root(&mut self, gc_ref: &VMGcRef) -> Result<VMGcRef> {
++        let spaces = self.raw_spaces();
++        let mut bump = self.bump_ptr();
++        let forwarded = self.forward_raw(&spaces, &mut bump, gc_ref.as_raw_u32());
++        self.set_bump_ptr(bump);
++        match NonZeroU32::new(forwarded?).and_then(VMGcRef::from_heap_index) {
++            Some(r) => Ok(r),
++            None => bail_bug!("invalid forwarded root"),
++        }
++    }
++
++    /// Scan up to `budget` grey objects, the objects between `worklist_ptr`
++    /// and the bump pointer, forwarding (copying) their referents. Returns
++    /// whether grey objects remain.
++    ///
++    /// Ferroscript: this replaces upstream's per-field `scan_field` and
++    /// `forward`, which re-derived and bounds-checked a heap slice for every
++    /// access through `GcHeap::index` (and, in builds with debug assertions,
++    /// checked every reference against both spaces). Accesses are still
++    /// bounds-checked against the heap, and sizes, offsets and references read
++    /// from it are validated before use.
++    fn scan_worklist(
+         &mut self,
+-        gc_ref: &VMGcRef,
++        budget: usize,
+         trace_infos: &mut TraceInfos,
+         trace_state: &mut GcStoreTraceState<'_>,
+-    ) -> Result<()> {
+-        debug_assert!(!gc_ref.is_i31());
+-        let index = gc_ref.heap_index()?.get();
+-        debug_assert!(self.is_in_active_space(index));
+-
+-        let inline_info = self.index(copying_ref(gc_ref))?.inline_trace_info();
+-        let object_start = usize::try_from(index)?;
++    ) -> Result<bool> {
++        let spaces = self.raw_spaces();
++        let mut bump = self.bump_ptr();
++        let mut at = self.worklist_ptr;
++        let mut scanned = 0;
++        let result = loop {
++            if at == bump {
++                break Ok(false);
++            }
++            if scanned == budget {
++                break Ok(true);
++            }
++            scanned += 1;
++            match self.scan_object(&spaces, &mut bump, at, trace_infos, trace_state) {
++                Ok(size) => at += size,
++                Err(e) => break Err(e),
++            }
++        };
++        self.worklist_ptr = at;
++        self.set_bump_ptr(bump);
++        result
++    }
+ 
+-        match inline_info {
++    /// Scan the grey object at `at`; returns its size.
++    #[inline(always)]
++    fn scan_object(
++        &mut self,
++        spaces: &RawSpaces,
++        bump: &mut u32,
++        at: u32,
++        trace_infos: &mut TraceInfos,
++        trace_state: &mut GcStoreTraceState<'_>,
++    ) -> Result<u32> {
++        let word = spaces.read_u32(at)?;
++        let size = spaces.read_u32(at + OBJECT_SIZE_OFFSET)?;
++        if size < MIN_OBJECT_SIZE || !size.is_multiple_of(ALIGN) || size > *bump - at {
++            bail_bug!("corrupt grey object size {size:#x} at {at:#x}");
++        }
++        match InlineTraceInfo::decode(word & VMGcKind::UNUSED_MASK) {
+             InlineTraceInfo::Struct { gc_ref_bitmap } => {
+                 let mut remaining = gc_ref_bitmap;
+                 while remaining != 0 {
+-                    let slot = remaining.trailing_zeros();
+-                    self.scan_field(object_start, HEADER_SIZE + slot * 4)?;
++                    let offset = HEADER_SIZE + remaining.trailing_zeros() * 4;
++                    if offset + 4 > size {
++                        bail_bug!("GC reference field outside its object");
++                    }
++                    self.scan_slot(spaces, bump, at + offset)?;
+                     remaining &= remaining - 1;
+                 }
+             }
+             InlineTraceInfo::Array { elems_are_gc_refs } => {
+                 if elems_are_gc_refs {
+-                    let array_ref = gc_ref.as_arrayref_unchecked();
+-                    let len = self.array_len(array_ref)?;
+-
+-                    for i in 0..len {
+-                        let elem_offset = match i
+-                            .checked_mul(u32::try_from(mem::size_of::<u32>())?)
+-                            .and_then(|i| i.checked_add(GC_REF_ARRAY_ELEMS_OFFSET))
+-                        {
+-                            Some(i) => i,
+-                            None => bail_bug!("array element offset overflow"),
+-                        };
+-                        self.scan_field(object_start, elem_offset)?;
++                    let len = spaces.read_u32(at + ARRAY_LENGTH_OFFSET)?;
++                    let bytes = u64::from(len) * 4 + u64::from(GC_REF_ARRAY_ELEMS_OFFSET);
++                    if bytes > u64::from(size) {
++                        bail_bug!("array elements outside the array");
++                    }
++                    let mut field = at + GC_REF_ARRAY_ELEMS_OFFSET;
++                    let end = at + u32::try_from(bytes)?;
++                    while field < end {
++                        self.scan_slot(spaces, bump, field)?;
++                        field += 4;
+                     }
+                 }
+             }
+             InlineTraceInfo::OutOfLine => {
+-                let ty = self.index(copying_ref(gc_ref))?.header.ty();
+-                let Some(ty) = ty else {
++                let ty = spaces.read_u32(at + TYPE_INDEX_OFFSET)?;
++                if ty == u32::MAX {
+                     bail_bug!("out-of-line trace info but no type index");
+-                };
++                }
++                let ty = VMSharedTypeIndex::new(ty);
+                 match trace_infos.trace_info(&ty, trace_state)? {
+                     TraceInfo::Struct { gc_ref_offsets } => {
+                         for &offset in gc_ref_offsets {
+-                            self.scan_field(object_start, offset)?;
++                            if offset + 4 > size {
++                                bail_bug!("GC reference field outside its object");
++                            }
++                            self.scan_slot(spaces, bump, at + offset)?;
+                         }
+                     }
+                     TraceInfo::Array { .. } => {
+@@ -637,38 +616,46 @@
+                 }
+             }
+         }
+-        Ok(())
++        Ok(size)
+     }
++}
+ 
+-    #[inline]
+-    fn scan_field(&mut self, object_start: usize, offset: u32) -> Result<()> {
+-        let offset = usize::try_from(offset)?;
+-        let field_start = match object_start.checked_add(offset) {
+-            Some(start) => start,
+-            None => bail_bug!("field offset overflow"),
+-        };
+-        let field_end = field_start + mem::size_of::<u32>();
+-
+-        let raw = match self
+-            .heap_slice()
+-            .get(field_start..)
+-            .and_then(|s| s.first_chunk())
+-        {
+-            Some(raw) => u32::from_le_bytes(*raw),
+-            None => bail_bug!("corrupt gc heap"),
+-        };
+-
+-        if let Some(child) = VMGcRef::from_raw_u32(raw)
+-            && !child.is_i31()
+-        {
+-            debug_assert!(self.is_in_idle_space(child.heap_index()?.get()));
+-            let new_ref = self.forward(&child)?;
+-            debug_assert!(self.is_in_active_space(new_ref.heap_index()?.get()));
+-            // Write the new reference back.
+-            let new_raw = new_ref.as_raw_u32().to_le_bytes();
+-            self.heap_slice_mut()[field_start..field_end].copy_from_slice(&new_raw);
++/// A raw view of the GC heap for one collection increment: the memory's base
++/// and length (which cannot change while the collector runs) and the space
++/// bounds. Every read and write is bounds-checked against `len`.
++#[derive(Clone, Copy)]
++struct RawSpaces {
++    base: *mut u8,
++    len: usize,
++    idle_start: u32,
++    idle_size: u32,
++    active_end: u32,
++}
++
++impl RawSpaces {
++    /// `at` as an offset, if `at .. at + n` is inside the heap.
++    #[inline(always)]
++    fn check(&self, at: u32, n: u32) -> Result<usize> {
++        let start = at as usize;
++        if start + n as usize > self.len {
++            bail_bug!("GC heap access at {at:#x} out of bounds");
+         }
++        Ok(start)
++    }
+ 
++    #[inline(always)]
++    fn read_u32(&self, at: u32) -> Result<u32> {
++        let at = self.check(at, 4)?;
++        // Safety: in bounds (checked); the heap is valid for reads.
++        Ok(u32::from_le(unsafe { self.base.add(at).cast::<u32>().read_unaligned() }))
++    }
++
++    #[inline(always)]
++    fn write_u32(&self, at: u32, value: u32) -> Result<()> {
++        let at = self.check(at, 4)?;
++        // Safety: in bounds (checked); the collector has exclusive access to
++        // the heap while it runs.
++        unsafe { self.base.add(at).cast::<u32>().write_unaligned(value.to_le()) };
+         Ok(())
+     }
+ }
+@@ -1115,9 +1102,7 @@
+             if gc_ref.is_i31() {
+                 continue;
+             }
+-            let old_index = gc_ref.heap_index()?.get();
+-            debug_assert!(self.heap.is_in_idle_space(old_index));
+-            let new_ref = self.heap.forward(&gc_ref)?;
++            let new_ref = self.heap.forward_root(&gc_ref)?;
+             root.set(new_ref);
+         }
+         log::trace!("End processing GC roots");
+@@ -1158,28 +1143,16 @@
+         // error would permanently empty the heap's table and leave the GC in
+         // an inconsistent state.
+         let mut trace_infos = mem::take(&mut self.heap.trace_infos);
+-        let result = (|| {
+-            let mut count = 0;
+-            let has_more = loop {
+-                if count >= OBJECTS_PER_INCREMENT {
+-                    break true;
+-                }
+-                match self.heap.worklist_pop()? {
+-                    Some(gc_ref) => {
+-                        debug_assert!(self.heap.is_in_active_space(gc_ref.heap_index()?.get()));
+-                        self.heap
+-                            .scan(&gc_ref, &mut trace_infos, self.trace_state)?;
+-                        count += 1;
+-                    }
+-                    None => break false,
++        let result = self
++            .heap
++            .scan_worklist(OBJECTS_PER_INCREMENT, &mut trace_infos, self.trace_state)
++            .map(|has_more| {
++                if !has_more {
++                    self.phase = CopyingCollectionPhase::SweepExternRefs;
+                 }
+-            };
+-            if !has_more {
+-                self.phase = CopyingCollectionPhase::SweepExternRefs;
+-            }
+-            log::trace!("End processing worklist increment (has_more={has_more})");
+-            Ok(GcProgress::Continue)
+-        })();
++                log::trace!("End processing worklist increment (has_more={has_more})");
++                GcProgress::Continue
++            });
+         self.heap.trace_infos = trace_infos;
+         result
+     }
+--- a/src/runtime/store/gc.rs
++++ b/src/runtime/store/gc.rs
+@@ -80,6 +80,9 @@
+     reclaimed_bytes: u64,
+     last_before_bytes: u64,
+     peak_after_bytes: u64,
++    /// Sum of post-collection occupancy: for a copying collector, the bytes
++    /// each collection copied (the live set it traced).
++    surviving_bytes: u64,
+     growths: u64,
+     grown_bytes: u64,
+     #[cfg(feature = "std")]
+@@ -115,6 +118,7 @@
+                 ("reclaimed_occupancy_bytes", d.reclaimed_bytes),
+                 ("last_pre_gc_occupied_bytes", d.last_before_bytes),
+                 ("peak_post_gc_occupied_bytes", d.peak_after_bytes),
++                ("surviving_bytes", d.surviving_bytes),
+                 ("growths", d.growths),
+                 ("grown_bytes", d.grown_bytes),
+             ]);
+@@ -950,6 +954,7 @@
+             d.last_before_bytes = diagnostic_before.unwrap();
+             d.reclaimed_bytes += d.last_before_bytes.saturating_sub(after);
+             d.peak_after_bytes = d.peak_after_bytes.max(after);
++            d.surviving_bytes += after;
+             #[cfg(feature = "std")]
+             {
+                 let ns = diagnostic_start.unwrap().elapsed().as_nanos() as u64;

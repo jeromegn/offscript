@@ -382,6 +382,9 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             if let Some(fuel) = options.fuel {
                 store.set_fuel(fuel)?;
             }
+            if page == 0 && crate::timings::enabled() {
+                store.enable_gc_diagnostics();
+            }
             let (runtime, instance) = match &runtime_module {
                 Some(runtime) => {
                     let (runtime, unit) =
@@ -426,6 +429,7 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             });
             drop(instantiated);
             if page == 0 {
+                crate::timings::gc_report(&store);
                 crate::load_timings::mark("top level");
                 if crate::load_timings::enabled() {
                     report_instance_memory(&mut store, &runtime, &instance);
@@ -1019,5 +1023,60 @@ mod call_depth_tests {
             .unwrap()
             .unwrap();
         assert_eq!(output, "RangeError Maximum call stack size exceeded at 1000\n");
+    }
+}
+
+#[cfg(test)]
+mod gc_census_probe {
+    use super::*;
+
+    /// Live GC objects by WAT type after a full collection, for the script in
+    /// `FERROSCRIPT_CENSUS_SOURCE` (default: an empty program), largest first.
+    #[test]
+    #[ignore = "manual live-heap census"]
+    fn measure() {
+        let source = std::env::var("FERROSCRIPT_CENSUS_SOURCE")
+            .map(|path| std::fs::read_to_string(path).unwrap())
+            .unwrap_or_default();
+        let artifact = crate::compile_javascript(&source).unwrap();
+        let mut wat = artifact.wat;
+        // One exported global per named struct or array type; its type gives
+        // the engine's id for the census.
+        let mut names = Vec::new();
+        for line in wat.lines() {
+            let line = line.trim_start().trim_start_matches("(rec").trim_start();
+            if let Some(rest) = line.strip_prefix("(type $") {
+                let name: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != ')').collect();
+                if rest.contains("(struct") || rest.contains("(array") {
+                    names.push(name);
+                }
+            }
+        }
+        let globals: String = names
+            .iter()
+            .map(|name| format!("(global (export \"census|{name}\") (ref null ${name}) (ref.null ${name}))\n"))
+            .collect();
+        wat.insert_str(wat.rfind(')').unwrap(), &globals);
+        let engine = engine(false).unwrap();
+        let module = Module::new(&engine, wat).unwrap();
+        let (mut store, instance) = initialize(&engine, &module, false).unwrap();
+        store.gc(None).unwrap();
+        let mut by_id = std::collections::HashMap::<u32, Vec<String>>::new();
+        for name in &names {
+            let global = instance.get_global(&mut store, &format!("census|{name}")).unwrap();
+            let ty = global.ty(&store);
+            if let Some(id) = ty.content().as_ref().and_then(|r| store.gc_heap_type_id(r.heap_type())) {
+                by_id.entry(id).or_default().push(name.clone());
+            }
+        }
+        let mut rows = store.gc_heap_object_statistics().unwrap();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+        let total: u64 = rows.iter().map(|row| row.2).sum();
+        let count: u64 = rows.iter().map(|row| row.1).sum();
+        println!("census: {count} objects, {total} bytes live");
+        for (id, objects, bytes) in rows {
+            let names = by_id.get(&id).map_or("?".into(), |names| names.join("|"));
+            println!("{bytes:>12} {objects:>9} {:>7.1} {names}", bytes as f64 / objects as f64);
+        }
     }
 }

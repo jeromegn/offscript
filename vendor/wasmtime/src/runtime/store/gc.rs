@@ -80,6 +80,9 @@ struct GcDiagnostics {
     reclaimed_bytes: u64,
     last_before_bytes: u64,
     peak_after_bytes: u64,
+    /// Sum of post-collection occupancy: for a copying collector, the bytes
+    /// each collection copied (the live set it traced).
+    surviving_bytes: u64,
     growths: u64,
     grown_bytes: u64,
     #[cfg(feature = "std")]
@@ -115,6 +118,7 @@ impl<T> Store<T> {
                 ("reclaimed_occupancy_bytes", d.reclaimed_bytes),
                 ("last_pre_gc_occupied_bytes", d.last_before_bytes),
                 ("peak_post_gc_occupied_bytes", d.peak_after_bytes),
+                ("surviving_bytes", d.surviving_bytes),
                 ("growths", d.growths),
                 ("grown_bytes", d.grown_bytes),
             ]);
@@ -950,6 +954,7 @@ impl StoreOpaque {
             d.last_before_bytes = diagnostic_before.unwrap();
             d.reclaimed_bytes += d.last_before_bytes.saturating_sub(after);
             d.peak_after_bytes = d.peak_after_bytes.max(after);
+            d.surviving_bytes += after;
             #[cfg(feature = "std")]
             {
                 let ns = diagnostic_start.unwrap().elapsed().as_nanos() as u64;
