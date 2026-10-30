@@ -29224,6 +29224,7 @@ pub fn generate_module() -> WatModule {
             }
             if ref_test!(maybe_map, null) { return 1 as i31ref; }
             map = maybe_map as PropertyMap;
+            let unindexed: i32 = offset == 0;
             if offset == 0 {
                 offset = get_interned_string(map.interner, name);
                 if offset == 0 { return 1 as i31ref; }
@@ -29231,6 +29232,16 @@ pub fn generate_module() -> WatModule {
             let property: Nullable<Property> = propertymap_peek(map, offset);
             if ref_test!(property, null) { return 1 as i31ref; }
             if (property as Property).flags & PROPERTY_CONFIGURABLE == 0 { return 0 as i31ref; }
+            // A mapped index whose name is outside the module's name index
+            // has an interned offset here, which delete_property cannot map
+            // back to the index: unmap it by its text (offset 0 reads it from
+            // current_string_lookup).
+            if unindexed && ref_test!(target, ArgumentsObject) {
+                let args: ArgumentsObject = target as ArgumentsObject;
+                current_string_lookup = name;
+                let mapped_index: i32 = fs_arguments_index_from_name(args, 0);
+                if mapped_index >= 0 { fs_arguments_unmap_index(args, mapped_index); }
+            }
             delete_property(target, offset);
             return 1 as i31ref;
         }
