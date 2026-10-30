@@ -38,6 +38,16 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
   `Reencode`). This costs a few milliseconds per compile.
 - Tarnik now prints `$memory` first so data segments and unlabeled memory
   instructions keep memory 0.
+- With the separately compiled runtime (docs/runtime-split.md) the engine
+  is linked into the runtime unit, whose build goes through the same
+  pipeline, and lives in its compiled, cached module. Script units only
+  call the runtime's RegExp functions through their imports and declare
+  neither the engine memory nor the stubs, so they carry none of the engine
+  (`compile --link runtime print(1)`: 6,843 bytes against 6,671 without
+  RegExp), and the Test262 linked executor does not append it per case.
+  A literal's site global belongs to its unit; the runtime has no regex
+  literals, so the names cannot collide (a collision would be a split error
+  and fall back to a whole module).
 - The REPL links its first cell and makes later cells import that cell's
   engine memory and stub functions, so every cell shares one engine. The
   allocation-counting benchmark and HTTP profiling paths, which encode WAT
@@ -113,24 +123,23 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
 
 ## Size and time cost
 
-Measured on the minimal program `print(1);` (the fixed runtime every program
-carries) against test262/trunk 7abb055:
+Measured on the minimal program `print(1);` (the fixed runtime every whole
+module carries) against the separately compiled runtime's base, 0e75683:
 
-| | trunk | this branch | change |
+| | 0e75683 | this branch | change |
 | --- | ---: | ---: | ---: |
-| Output size | 1,303,662 B | 1,573,087 B | +269,425 B (+20.7%) |
-| of which code (engine) | 520,849 B | 686,213 B (156,555 B) | +165,364 B |
-| of which data (engine) | 158,304 B | 244,711 B (85,294 B) | +86,407 B |
-| `ferroscript compile`, instructions | 78.50 G | 85.59 G | +9.0% |
-| the same with allocation-free function lookups | — | 10.14 G | −87% |
-| Wasmtime compile + run of the `.wasm` | 4.49 s | 4.86 s | +0.37 s |
+| `compile` output size | 1,306,902 B | 1,576,344 B | +269,442 B (+20.6%) |
+| of which engine code / data | — | 156,555 / 85,294 B | |
+| `compile`, instructions | 7.07 G | 7.33 G | +3.7% |
+| `compile --link runtime` unit, warm cache | 6,671 B, 0.164 G | 6,843 B, 0.173 G | +172 B |
+| Wasmtime compile + run of the whole `.wasm` (7abb055) | 4.49 s | 4.86 s | +0.37 s |
 
-The compile-instruction row is deterministic (`perf stat -e instructions:u`);
-wall-clock compile times on the shared host varied by ±30%. Profiling the
-compile showed 88% of its instructions in tarnik's name lookups, which
-formatted every function's name for every call instruction a pass inspected;
-the regex runtime added functions and calls to that quadratic cost, and
-comparing names in place removes it with byte-identical output.
+Instruction counts are deterministic (`perf stat -e instructions:u`);
+wall-clock compile times on the shared host varied by ±30%. Before the
+function-name index (0df3e00), tarnik formatted every function's name for
+every call a pass inspected; the regex runtime's functions and calls added to
+that quadratic cost (+9.0% of the minimal compile at 7abb055), which the
+index removes.
 
 The engine started at 515 KB. Packing the Unicode tables saved 208 KB of
 data, decoding RGI_Emoji from the six emoji properties it is the union of
