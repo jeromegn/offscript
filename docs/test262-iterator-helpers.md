@@ -1,63 +1,57 @@
-# Iterator helpers: consuming methods, includes, flatMap, chunks, windows
+# Iterator helpers and joint iteration
 
-Lane `iterator` (branch `agent/iterator`). Remaining lane work: `Iterator.concat`,
-`Iterator.zip` and `Iterator.zipKeyed` (212 failing variants at the trunk
-baseline, 1218 variants in the four lane directories).
+Lane: `iterator` (tail wave). Branch `agent/tail-iterator`, based on trunk `3a18c6b`.
 
 ## Implemented
 
-- `Iterator.prototype.reduce`, `forEach`, `some`, `find` and `[Symbol.dispose]`
-  (`src/iterables.js`). They follow the protocol of `every`: the callback is
-  checked before `next` is read, step errors propagate without closing, and
-  callback errors close the iterator.
-- `Iterator.prototype.includes(searchElement [, skippedElements])` with
-  validation of `skippedElements` (no coercion; non-integers and NaN are
-  TypeErrors; negative or too-large values are RangeErrors; Infinity skips all).
-- `Iterator.prototype.flatMap`, `chunks` and `windows`. These return
-  `%IteratorHelperPrototype%` objects built by the native constructor
-  `__es.iterator_helper(step, close)` (`fs_iterator_js_helper_create` in
-  `vendor/jawsm/src/wasm.rs`). Helper record kind 4 runs the JavaScript step
-  closure from `next` and the close closure from `return`; completion and the
-  running flag stay native.
+- `Iterator.prototype.reduce`, `forEach`, `some`, `find`, `[Symbol.dispose]`,
+  `includes` (with `skippedElements`), `flatMap`, `chunks`, `windows`. All 990
+  `built-ins/Iterator/prototype` variants pass on trunk `3a18c6b`.
+- `Iterator.concat`, `Iterator.zip`, `Iterator.zipKeyed` (`src/iterables.js`,
+  after `windows`), built on `__es.iterator_helper`. Their error messages reuse
+  existing runtime strings, so they add no string literal data.
 
 ## Measurements
 
-Test262 with `scripts/agent-test262.sh` (`--unoptimized` on iteration runs; the
-final pre-handoff rerun uses `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
+Shipping configuration (`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`).
 
-| Step | Lane variants passing (of 722 baseline failures) | Output bytes (minimal program) | Growth |
-| --- | ---: | ---: | ---: |
-| Trunk baseline `8523266`-era build | 0 | 1,247,060 | 0 |
-| consuming methods and dispose | 212 | 1,260,794 | +1.10% |
-| includes | 292 | 1,264,718 | +1.42% |
-| flatMap, chunks, windows | 510 | 1,285,470 | +3.08% |
+| Set | Result |
+| --- | --- |
+| Tail list `/data/ferro-agents/lanes/tail-iterator.files` (212 variants, `concat`, `zip`, `zipKeyed`) | 204 pass, 8 fail |
+| Stratified sample, `--sample-per-group 1` (559 variants) | 557 pass, 2 `syntax-rejected` (the same as trunk); no variant that passes on trunk fails |
+| Minimal program output (`print(1);`) | 914,045 -> 928,233 bytes (+1.55%) |
 
-No baseline-passing variant in any rerun was lost. The final pre-handoff
-rerun of the 361 lane-failing files in the shipping configuration
-(`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`, after rebasing onto `test262/trunk`
-`0591e41`) gives 510 passing and 212 failing of 722. The 212 are exactly
-`concat` (58), `zip` (70) and `zipKeyed` (84).
+The 8 remaining failures are runtime defects, not zip logic:
 
-## Size gate
+- `zip` basic-longest, basic-shortest, basic-strict (6 variants). The harness
+  `verifyProperty(array, "length")` assigns 2^32-1, and the array length
+  setter throws `RangeError` (the array length is a signed 32-bit value). A
+  plain array fails the same probe. With the length and index property probes
+  removed in a diagnostic copy, all three pass.
+- `zipKeyed` basic-longest (2 variants). Under the harness a Proxy `get` trap
+  that reads `key.split(...)` fails with `Cannot read property of null or
+  undefined`. The same failure occurs on the reference trunk without any zip
+  call.
+- Separate defect: `Object.prototype.propertyIsEnumerable` returns `false` for
+  an array index on a plain array (`getOwnPropertyDescriptor` reports
+  enumerable). The harness uses it for index properties.
 
-The merge gate allows 2% output growth. The helper family is already above it
-(+3.08%). Each helper costs roughly 2.7 KB (consuming methods, about 2.7 KB
-each), 3.9 KB (includes) and about 21 KB for the three helper-returning methods
-together. `concat`, `zip` and `zipKeyed` would add more. The integrator should
-either approve a size budget for this family or pick a cheaper encoding. A
-broader fix is to compile optional prelude families only when a program uses
-them, since every program currently carries the whole prelude.
+`Array.prototype.slice` in `vendor/jawsm/prepend.js` still assigns the undeclared
+globals `result` and `n` (line 615 on this trunk), so a user global of that name
+is overwritten. The helpers in this branch avoid `slice`.
 
-## Notes for other lanes
+## Not verified
 
-`Array.prototype.slice` in `vendor/jawsm/prepend.js` (about line 677) assigns
-the undeclared names `result` and `n`. In sloppy code those are globals, so a
-user's global `result` is overwritten and reads of it can fail while it is in
-its temporal dead zone. The array lane should declare them. The helpers in this
-branch avoid `slice` for that reason.
+- The merge-gate test set (`--lib --test js_regressions --test pipeline
+  --test retained --test buffers --test modules --test cli --test benchmark`)
+  was queued behind other agents' unit slots and was stopped before it ran.
+  `tests/js/iterator-sequencing.js` passes in the lane's build, but the suite
+  has not been run through the trunk script on this head.
+- `scripts/perf-gate.py` (CPUs 6,7, reference `ferroscript-3a18c6b`) was not run.
+- Zoo instruction counts are not measured. The concat, zip and zipKeyed code is
+  not on any Zoo path that was measured.
 
-## Not measured
+## Notes
 
-Performance (`scripts/perf-gate.py`) was not run; the merge queue owns those
-measurements on CPUs 2 and 3. The windows implementation shifts a buffer of the
-window size, which is linear in the window size per element.
+The `windows` buffer shift and `zip` round are linear in the window size or the
+number of records per element; no benchmark was taken.
