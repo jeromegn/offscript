@@ -36,28 +36,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     let async_iteration =
         !translator.async_generator_functions.is_empty() || translator.has_async_iteration;
     let m = &mut translator.module;
-    // Keep this shape distinct from Number and source-lowerable records. The
-    // nullable Function reference is a GC type no guest closed record can name.
-    m.add_type(
-        "$DateRecord",
-        T::Struct(vec![
-            StructField {
-                name: Some("$time_value".into()),
-                ty: T::r#ref("$Number"),
-                mutable: true,
-            },
-            StructField {
-                name: Some("$brand_tag".into()),
-                ty: T::I32,
-                mutable: false,
-            },
-            StructField {
-                name: Some("$brand_guard".into()),
-                ty: T::ref_null("$Function"),
-                mutable: false,
-            },
-        ]),
-    );
     // Brand for JSON.rawJSON objects, stored in the object's value slot.
     m.add_type(
         "$RawJSONRecord",

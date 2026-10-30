@@ -557,6 +557,17 @@ pub fn generate_module() -> WatModule {
             value: f64
         }
 
+        // The Date brand: [[DateValue]] lives in a DateRecord held by the
+        // object's value field. brand_guard is a nullable Function reference,
+        // a GC type no guest closed record can name, so the brand is not
+        // forgeable from guest code. Field order matches the date_record_*
+        // helpers in src/ecmascript/mod.rs.
+        struct DateRecord {
+            time_value: mut Number,
+            brand_tag: i32,
+            brand_guard: Nullable<Function>,
+        }
+
         struct BigInt {
             negative: i32,
             digits: I32Array,
@@ -2480,6 +2491,7 @@ pub fn generate_module() -> WatModule {
                 else if ref_test!(inner, Number) { builtin = new_static_string(data!("Number"), 6); }
                 else if ref_test!(inner, String) || ref_test!(inner, StaticString) { builtin = new_static_string(data!("String"), 6); }
                 else if ref_test!(inner, RegExpRecord) { builtin = new_static_string(data!("RegExp"), 6); }
+                else if ref_test!(inner, DateRecord) { builtin = new_static_string(data!("Date"), 4); }
             }
             // Get is specified on ToObject(this). Property lookup on primitive
             // data properties can skip boxing, but an inherited getter must
