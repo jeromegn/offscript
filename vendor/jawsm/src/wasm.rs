@@ -11691,6 +11691,8 @@ pub fn generate_module() -> WatModule {
                 }
             }
             fs_jobs_head = 0;
+            // No job is running: the HTTP runtime's owner returns to 0.
+            fs_job_owner_set(new_number(0.0));
             if fs_jobs_mask >= 256 {
                 fs_jobs = [];
                 fs_jobs_mask = -1;

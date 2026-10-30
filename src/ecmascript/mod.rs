@@ -622,11 +622,25 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
         W::call("$delete_variable"),
     ]);
     let (key, _) = m.add_data("__es".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    // `__fsDrain` runs the microtask checkpoint: compiled programs and the
+    // HTTP runtime call it by name. Like __es it is a declared binding, not
+    // a property of globalThis.
+    let (drain, _) = m.add_data("__fsDrain".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let (drain_helper, _) =
+        m.add_data("promise_drain".encode_utf16().flat_map(u16::to_le_bytes).collect());
     setup.add_instructions(vec![
         W::global_get("$global_scope"),
-        W::ref_cast(scope),
+        W::ref_cast(scope.clone()),
         W::i32_const(key as i32),
         W::local_get("$object"),
+        W::i32_const(1),
+        W::call("$declare_variable"),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope),
+        W::i32_const(drain as i32),
+        W::local_get("$object"),
+        W::i32_const(drain_helper as i32),
+        W::call("$get_property_value"),
         W::i32_const(1),
         W::call("$declare_variable"),
     ]);

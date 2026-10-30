@@ -1,3 +1,6 @@
+// The request a job belongs to; the native microtask queue records it with
+// each job and restores it before running the job (async_lower::install).
+var __fsOwner = 0;
 function __fsLower(text) {
   if (__native.ascii_lower) return __native.ascii_lower(text);
   var parts=[],start=0;

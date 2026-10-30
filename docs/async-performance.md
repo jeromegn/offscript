@@ -151,6 +151,50 @@ program runs or between checkpoints:
   that yields or aborts), since a job count says nothing about how long the
   page is blocked.
 
+## Prelude globals
+
+`src/ecmascript/promises.js` declares only the global `Promise`; every
+helper is local to one closure, so none is a binding of the global scope or a
+property of `globalThis`. The microtask checkpoint `__fsDrain`, which
+compiled programs (including the protected Test262 executor's appended
+`__fsDrain();`) and the HTTP runtime call by name, is declared by
+`ecmascript::install` the way `__es` is: a declared binding that is not a
+`globalThis` property. `Array.fromAsync` and `AsyncDisposableStack` call the
+native `__es.promise_await_callbacks` and capture the intrinsic `Promise`
+instead of reading promises.js helpers. The HTTP request owner `__fsOwner`
+moved to `src/http/web.js`, the only code that reads it; script programs no
+longer have it, and the native drain resets it to 0 after each checkpoint.
+
+Global lexical bindings are not free. `get_variable` reads a global
+`var`/function binding directly only if a 64-bit filter of global lexical
+names (`fs_global_lexical_filter`) does not contain the name's bit. Turning
+the 21 promises.js helpers into script-level `const` declarations set about a
+third of those bits and pushed unrelated globals onto the slow path: Zoo
+DeltaBlue +9.4%, Raytrace +8.0% and Richards +4.9% instructions. Runtime
+preludes should keep helpers in closures or on `__es`; this branch adds one
+lexical name (`__fsDrain`) and removes one (`__fsSpeciesSymbol`), so the
+filter holds as many runtime names as on trunk.
+
+`tests/js/prelude_globals.js` fails on any `__fs` property of `globalThis`
+outside an explicit list of the names other lanes' preludes still define:
+
+- `src/ecmascript/strings.js`: `__fsStringSlice`, `__fsStringIndexOf`;
+- `src/iterables.js`: `__fsIteratorPrototype`, `__fsObject`, `__fsEach`,
+  `__fsIterator`;
+- `src/collections.js`: 27 `__fsCollection*`, `__fsMapCollection*` and
+  `__fsSetCollection*` names.
+
+`JAWSM` (`vendor/jawsm/prepend.js`) is also a global helper object, and HTTP
+programs still see `__fsOwner` and the HTTP runtime's own helpers. A script
+that declares `__fsDrain` itself now gets a redeclaration SyntaxError
+instead of silently replacing the checkpoint.
+
+The `http-quickjs` reference engine evaluates `ecmascript::SOURCE` inside
+QuickJS with a small `__es` shim that lacks the promise helpers the guest
+runtime has called since before this branch (`promise_constructor`,
+`mark_promise_object`, `call1`), so it fails at startup; it needs a shim for
+the native promise core before it can serve as a reference again.
+
 ## Promise protector
 
 Some fast paths skip property reads that the specification performs. They
