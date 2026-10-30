@@ -71,6 +71,50 @@ pub fn contains_eval_identifier_for_arguments_mapping<N: VisitWith>(node: &N) ->
     node.visit_with(&mut ContainsEvalIdentifier).is_break()
 }
 
+/// Whether a reference to `undefined` in this script may resolve to anything
+/// but the global object's `undefined`, a non-writable, non-configurable data
+/// property whose value is undefined (no global declaration can replace it:
+/// lexical ones are early errors, var and function ones leave it unchanged).
+/// Only a binding of that name in a scope of this script, `with`, or a direct
+/// eval that declares one can intercept the reference. Every identifier that
+/// is not an expression reference counts as a possible binding: declared
+/// names, parameters, catch and class names, import bindings (module wrappers
+/// declare them as vars), and conservatively assignment targets and shorthand
+/// properties too. Any `eval(...)` call or `with` statement does as well.
+fn may_rebind_undefined(script: &boa_ast::Script, undefined: Sym) -> bool {
+    struct Detector(Sym);
+
+    impl<'ast> Visitor<'ast> for Detector {
+        type BreakTy = ();
+
+        fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<Self::BreakTy> {
+            match node {
+                Expression::Identifier(_) => ControlFlow::Continue(()),
+                _ => node.visit_with(self),
+            }
+        }
+
+        fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<Self::BreakTy> {
+            if node.sym() == self.0 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        }
+
+        fn visit_call(&mut self, node: &'ast Call) -> ControlFlow<Self::BreakTy> {
+            if let Expression::Identifier(identifier) = node.function().flatten() {
+                if identifier.sym() == Sym::EVAL {
+                    return ControlFlow::Break(());
+                }
+            }
+            node.visit_with(self)
+        }
+
+        fn visit_with(&mut self, _: &'ast With) -> ControlFlow<Self::BreakTy> {
+            ControlFlow::Break(())
+        }
+    }
+
+    script.visit_with(&mut Detector(undefined)).is_break()
+}
+
 fn expand_derived_field_markers(instructions: &mut InstructionsList, initialization: &[W]) {
     let mut index = 0;
     while index < instructions.len() {
@@ -1399,6 +1443,11 @@ pub struct WasmTranslator {
     lexical_frames: Vec<Vec<(Sym, Option<i32>)>>,
     /// The functions being translated, innermost last.
     lexical_functions: Vec<LexicalFunction>,
+    /// The name `undefined` while translating a script in which every
+    /// reference to it reads the global object's immutable property
+    /// (`may_rebind_undefined`): such reads compile to the value itself
+    /// instead of a lookup through every enclosing scope.
+    undefined_reads: Option<Sym>,
     /// Body scope analysis of a function about to be translated, keyed by
     /// the address of its parameter list; only that function consumes it.
     pending_body_scope: Option<(usize, Scope)>,
@@ -1574,6 +1623,7 @@ impl WasmTranslator {
             parameter_context: None,
             in_field_initializer: false,
             with_depth: 0,
+            undefined_reads: None,
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
@@ -1675,6 +1725,11 @@ impl WasmTranslator {
         }
         self.tagged_template_source += 1;
         self.strict = script.strict();
+        // Eval code runs in its caller's environments, which may bind the name.
+        self.undefined_reads = self
+            .interner
+            .get("undefined")
+            .filter(|&undefined| !self.eval_code && !may_rebind_undefined(script, undefined));
         let strict = i32::from(self.strict);
         // The runtime prelude, harness, and user input are separate scripts.
         // Keep an explicit boundary in init so their declarations are hoisted
@@ -1891,6 +1946,7 @@ impl WasmTranslator {
             instructions
         };
         body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
+        self.undefined_reads = None;
         Ok(())
     }
 
@@ -4976,6 +5032,9 @@ impl WasmTranslator {
     }
 
     fn translate_identifier(&mut self, identifier: &Identifier) -> InstructionsList {
+        if self.with_depth == 0 && self.undefined_reads == Some(identifier.sym()) {
+            return vec![W::ref_null_any()];
+        }
         let offset = self.add_identifier(identifier);
         vec![
             W::local_get("$scope"),
