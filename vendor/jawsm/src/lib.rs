@@ -196,6 +196,7 @@ mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
+mod lexical_locals;
 pub mod tail_call_transformer;
 pub(crate) mod test_helpers;
 pub mod wasm;
@@ -1169,7 +1170,7 @@ struct TailSelfTarget {
     resource_depth: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum VarType {
     Const,
     Let,
@@ -1272,6 +1273,23 @@ pub struct WasmTranslator {
     pub translated_functions: Vec<String>,
     /// Opt in only for the generic compiler with binding optimization enabled.
     pub optimize_argument_forwarding: bool,
+    /// Rename function-unique, non-escaping lexical bindings (see
+    /// lexical_locals.rs) and lower their blocks and loops without
+    /// environments. Requires the binding optimizer.
+    pub localize_lexicals: bool,
+    /// Renamed binding key -> original key, for the binding optimizer and
+    /// error messages.
+    pub localized_lexicals: std::collections::BTreeMap<i32, i32>,
+    /// Active renames: frames of (original, renamed) names, innermost last.
+    lexical_frames: Vec<Vec<(Sym, Sym)>>,
+    /// Frame-stack depth at each function's entry; lookups stop there.
+    lexical_barriers: Vec<usize>,
+    /// Declared-name counts of each function being translated.
+    lexical_declared: Vec<lexical_locals::DeclaredNames>,
+    lexical_rename_counter: u32,
+    /// Body scope analysis of a function about to be translated, keyed by
+    /// the address of its parameter list; only that function consumes it.
+    pending_body_scope: Option<(usize, Scope)>,
     /// Ferroscript's optional small-call ABI; the host compiler installs its dispatcher.
     pub optimize_scalar_arguments: bool,
     pub forwarded_functions: Vec<String>,
@@ -1362,6 +1380,13 @@ impl WasmTranslator {
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             optimize_argument_forwarding: false,
+            localize_lexicals: false,
+            localized_lexicals: Default::default(),
+            lexical_frames: Vec::new(),
+            lexical_barriers: Vec::new(),
+            lexical_declared: Vec::new(),
+            lexical_rename_counter: 0,
+            pending_body_scope: None,
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
             strict: false,
@@ -1528,7 +1553,11 @@ impl WasmTranslator {
         } else {
             None
         };
+        let mut declared = lexical_locals::DeclaredNames::default();
+        let _ = declared.visit(script);
+        self.enter_lexical_function(declared);
         let _ = script.visit_with(self);
+        self.exit_lexical_function();
         if resource_stack.is_some() {
             self.resource_stack_locals.pop();
         }
@@ -1629,7 +1658,79 @@ impl WasmTranslator {
     }
 
     fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
-        self.add_symbol(identifier.sym())
+        let sym = identifier.sym();
+        let barrier = self.lexical_barriers.last().copied().unwrap_or(0);
+        let renamed = self.lexical_frames[barrier..]
+            .iter()
+            .rev()
+            .find_map(|frame| frame.iter().find(|(name, _)| *name == sym).map(|(_, renamed)| *renamed));
+        self.add_symbol(renamed.unwrap_or(sym))
+    }
+
+    /// Whether the current function may rename the lexical bindings with these
+    /// names, all declared in one scope: each must be function-unique, other
+    /// than `arguments`, and not escape according to Boa's scope analysis.
+    fn lexicals_localizable(&self, scope: Option<&Scope>, names: &[Identifier]) -> bool {
+        if !self.localize_lexicals || names.is_empty()
+            || self.suspendable_function_scopes.last().copied().unwrap_or(false)
+        {
+            return false;
+        }
+        let (Some(scope), Some(declared)) = (scope, self.lexical_declared.last()) else {
+            return false;
+        };
+        names.iter().all(|name| {
+            let text = self.interner.resolve_expect(name.sym()).to_string();
+            text != "arguments"
+                && declared.unique(name.sym())
+                && scope
+                    .get_binding_reference(&text.as_str().into())
+                    .is_some_and(|reference| reference.local())
+        })
+    }
+
+    /// Push a frame renaming each of `names` to a fresh key, recorded for
+    /// the binding optimizer; returns the renamed offsets in order.
+    fn push_lexical_renames(&mut self, names: &[Identifier]) -> Vec<i32> {
+        let mut frame = Vec::new();
+        let mut offsets = Vec::new();
+        for name in names {
+            let original = self.add_symbol(name.sym());
+            let text = self.interner.resolve_expect(name.sym()).to_string();
+            self.lexical_rename_counter += 1;
+            // The NUL separator keeps the key distinct from every source
+            // string; create_reference_error drops the suffix.
+            let renamed = self
+                .interner
+                .get_or_intern(format!("{text}\u{0}{}", self.lexical_rename_counter).as_str());
+            let offset = self.add_symbol(renamed);
+            self.localized_lexicals.insert(offset, original);
+            frame.push((name.sym(), renamed));
+            offsets.push(offset);
+        }
+        self.lexical_frames.push(frame);
+        offsets
+    }
+
+    fn pop_lexical_renames(&mut self) {
+        self.lexical_frames.pop();
+    }
+
+    /// Function translation boundary: renames never cross it, and the
+    /// function's own declarations (`declared`) decide uniqueness.
+    fn enter_lexical_function(&mut self, declared: lexical_locals::DeclaredNames) {
+        self.lexical_barriers.push(self.lexical_frames.len());
+        self.lexical_declared.push(declared);
+    }
+
+    fn set_pending_body_scope(&mut self, params: &FormalParameterList, scopes: &boa_ast::scope::FunctionScopes) {
+        self.pending_body_scope = Some((std::ptr::from_ref(params) as usize, scopes.body_scope()));
+    }
+
+    fn exit_lexical_function(&mut self) {
+        let barrier = self.lexical_barriers.pop().unwrap_or(0);
+        self.lexical_frames.truncate(barrier);
+        self.lexical_declared.pop();
     }
 
     fn current_function(&mut self) -> &mut WatFunction {
@@ -2774,6 +2875,12 @@ impl WasmTranslator {
             .count();
         let expected_arguments = i32::try_from(expected_arguments)
             .expect("function has more than i32::MAX parameters");
+        // A pending scope belongs to this function only if it was set for
+        // these parameters; any other one is stale and dropped here.
+        let body_scope = self.pending_body_scope
+            .take()
+            .filter(|(key, _)| *key == std::ptr::from_ref(params) as usize)
+            .map(|(_, scope)| scope);
         let enclosing_strict = self.strict;
         self.strict = enclosing_strict || body.strict();
         self.async_function_scopes.push(async_boundary);
@@ -2787,6 +2894,10 @@ impl WasmTranslator {
         self.suspendable_function_scopes.push(
             async_boundary || generator_boundary || self.async_generator_functions.contains(&function_name),
         );
+        let mut declared = lexical_locals::DeclaredNames::default();
+        let _ = declared.visit(params);
+        let _ = declared.visit(body);
+        self.enter_lexical_function(declared);
         let self_tail_target = if ordinary
                     && own_arguments
                     && !async_boundary
@@ -3066,6 +3177,27 @@ impl WasmTranslator {
             ]);
         }
 
+        // Body-level let/const bindings that can be renamed (see
+        // lexical_locals.rs) are renamed for the rest of the body.
+        let local_body_lexicals: Vec<(Identifier, VarType)> = body.statements().iter()
+            .filter_map(|statement| match statement {
+                StatementListItem::Declaration(Declaration::Lexical(declaration @ LexicalDeclaration::Let(_))) =>
+                    Some((declaration, VarType::Let)),
+                StatementListItem::Declaration(Declaration::Lexical(declaration @ LexicalDeclaration::Const(_))) =>
+                    Some((declaration, VarType::Const)),
+                _ => None,
+            })
+            .flat_map(|(declaration, kind)| boa_ast::operations::bound_names(declaration).into_iter().map(move |name| (name, kind)))
+            .filter(|(name, _)| self.lexicals_localizable(body_scope.as_ref(), std::slice::from_ref(name)))
+            .collect();
+        let local_body_names: Vec<Identifier> = local_body_lexicals.iter().map(|(name, _)| *name).collect();
+        let local_body_offsets = self.push_lexical_renames(&local_body_names);
+        for ((_, kind), offset) in local_body_lexicals.iter().zip(local_body_offsets) {
+            self.current_function().add_instructions(vec![
+                W::local_get("$scope"), W::i32_const(offset),
+                W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
+            ]);
+        }
         for statement in body.statements() {
             let declaration = match statement {
                 StatementListItem::Declaration(declaration @ (Declaration::Lexical(_) | Declaration::ClassDeclaration(_))) => declaration,
@@ -3080,6 +3212,9 @@ impl WasmTranslator {
                 _ => VarType::Let,
             };
             for name in boa_ast::operations::bound_names(declaration) {
+                if local_body_names.contains(&name) {
+                    continue;
+                }
                 let offset = self.add_identifier(&name);
                 self.current_function().add_instructions(vec![
                     W::local_get("$scope"), W::i32_const(offset),
@@ -3183,6 +3318,7 @@ impl WasmTranslator {
         self.derived_lexical_context_frames.pop();
         self.async_function_scopes.pop();
         self.suspendable_function_scopes.pop();
+        self.exit_lexical_function();
         self.exit_function();
         self.tail_self_targets.pop();
         self.tail_call_barrier_depth = enclosing_tail_barrier_depth;
@@ -3202,6 +3338,7 @@ impl WasmTranslator {
     }
 
     fn translate_function(&mut self, fun: &FunctionExpression) -> InstructionsList {
+        self.set_pending_body_scope(fun.parameters(), fun.scopes());
         self.translate_function_generic(fun.name(), fun.parameters(), fun.body(), true)
     }
 
@@ -4900,6 +5037,7 @@ impl WasmTranslator {
                 self.pending_derived_constructor = super_ref.is_some();
                 self.pending_derived_super_cell =
                     super_ref.is_some() && constructor_calls_super_from_arrow(constructor);
+                self.set_pending_body_scope(constructor.parameters(), constructor.scopes());
                 let mut function_instructions = self.translate_function_generic(
                     name,
                     constructor.parameters(),
@@ -5193,6 +5331,7 @@ impl WasmTranslator {
                         W::local_get(&prototype_local)
                     };
 
+                    self.set_pending_body_scope(class_method_definition.parameters(), class_method_definition.scopes());
                     let function_instructions = match class_method_definition.kind() {
                         boa_ast::property::MethodDefinitionKind::Get => self
                             .translate_get_function(
@@ -5543,10 +5682,15 @@ impl WasmTranslator {
                     let previous_static_frame = self.static_initialization_frame;
                     self.in_static_initialization = true;
                     self.static_initialization_frame = self.function_stack.len();
+                    // A static block is a function boundary translated inline:
+                    // its declarations shadow renamed outer bindings, and
+                    // renaming its own (all non-unique here) is not attempted.
+                    self.enter_lexical_function(lexical_locals::DeclaredNames::default());
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
+                    self.exit_lexical_function();
                     self.in_static_initialization = previous_static_initialization;
                     self.static_initialization_frame = previous_static_frame;
 
@@ -6356,7 +6500,9 @@ impl WasmTranslator {
         for property in object_literal.properties() {
             let mut instr = match property {
                 PropertyDefinition::IdentifierReference(identifier) => {
-                    let offset = self.add_identifier(identifier);
+                    // The property key is the source name even when the
+                    // binding was renamed (see lexical_locals.rs).
+                    let offset = self.add_symbol(identifier.sym());
                     let mut result = vec![
                         ..self.translate_identifier(identifier),
                         W::local_set(&temp),
@@ -6423,6 +6569,7 @@ impl WasmTranslator {
                     }
                 },
                 PropertyDefinition::MethodDefinition(method_definition) => {
+                    self.set_pending_body_scope(method_definition.parameters(), method_definition.scopes());
                     match method_definition.kind() {
                         boa_ast::property::MethodDefinitionKind::Get => {
                             match method_definition.name() {
@@ -6806,6 +6953,7 @@ impl WasmTranslator {
             vec![self.lexical_arrow_captured_this(), W::call("$bind_this")]
         };
         self.pending_derived_arrow_context = capture_derived_context;
+        self.set_pending_body_scope(function.parameters(), function.scopes());
         vec![
             ..self.translate_function_body(
                 function.name(),
@@ -7585,6 +7733,7 @@ impl WasmTranslator {
         // );
         match declaration {
             Declaration::FunctionDeclaration(decl) => {
+                self.set_pending_body_scope(decl.parameters(), decl.scopes());
                 let declaration = self.translate_function_generic(
                     Some(decl.name()),
                     decl.parameters(),
@@ -7686,16 +7835,43 @@ impl WasmTranslator {
     }
 
     // The loop head shadows outer names even while the iterable is evaluated.
-    fn predeclare_iteration_bindings(&mut self, binding: &Binding, var_type: VarType) -> InstructionsList {
+    fn predeclare_iteration_bindings(&mut self, binding: &Binding, var_type: VarType, localized: bool) -> InstructionsList {
+        let helper = if localized { "$fs_predeclare_local_lexical" } else { "$fs_predeclare_lexical" };
         let mut result = vec![];
         for name in boa_ast::operations::bound_names(binding) {
             let offset = self.add_identifier(&name);
             result.extend([
                 W::local_get("$scope"), W::i32_const(offset),
-                W::i32_const(var_type.to_i32()), W::call("$fs_predeclare_lexical"),
+                W::i32_const(var_type.to_i32()), W::call(helper),
             ]);
         }
         result
+    }
+
+    /// Whether a for-in/of loop's let/const bindings can be renamed (see
+    /// lexical_locals.rs): they must not escape from the iteration scope nor
+    /// from the head's TDZ scope. If so, the renames are pushed and the
+    /// loop then evaluates its head and iterations without environments.
+    fn localize_iteration_bindings(
+        &mut self,
+        initializer: &boa_ast::statement::iteration::IterableLoopInitializer,
+        scope: Option<&Scope>,
+        head_scope: Option<&Scope>,
+    ) -> bool {
+        use boa_ast::statement::iteration::IterableLoopInitializer;
+        let (IterableLoopInitializer::Let(binding) | IterableLoopInitializer::Const(binding)) = initializer else {
+            return false;
+        };
+        let names = boa_ast::operations::bound_names(binding);
+        let head_local = head_scope.is_none_or(|head| names.iter().all(|name| {
+            let text = self.interner.resolve_expect(name.sym()).to_string();
+            head.get_binding_reference(&text.as_str().into()).is_none_or(|reference| reference.local())
+        }));
+        if !head_local || !self.lexicals_localizable(scope, &names) {
+            return false;
+        }
+        self.push_lexical_renames(&names);
+        true
     }
 
     fn translate_for_of_loop(&mut self, for_of_loop: &ForOfLoop) -> InstructionsList {
@@ -7710,6 +7886,8 @@ impl WasmTranslator {
 
         use boa_ast::declaration::Binding;
         use boa_ast::statement::iteration::IterableLoopInitializer;
+        let localized = self.localize_iteration_bindings(
+            for_of_loop.initializer(), for_of_loop.scope(), for_of_loop.iterable_scope());
         let target = self.translate_expression(for_of_loop.iterable(), true);
         let lexical = match for_of_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
@@ -7731,7 +7909,7 @@ impl WasmTranslator {
                 .push(boa_ast::operations::bound_names(*binding).into_iter().collect());
         }
         let predeclared = lexical.as_ref().map(|(binding, kind)|
-            self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
+            self.predeclare_iteration_bindings(binding, kind.clone(), localized)).unwrap_or_default();
         let outer = self.current_function().add_local("$for_of_scope", WasmType::r#ref("$Scope"));
         let iterable = self.current_function().add_local("$for_of_iterable", WasmType::Anyref);
         let close_needed = self.current_function().add_local("$for_of_close_needed", WasmType::I32);
@@ -7797,7 +7975,7 @@ impl WasmTranslator {
             IterableLoopInitializer::Let(binding) => match binding {
                 Binding::Identifier(identifier) => {
                     let s = self.interner.resolve(identifier.sym()).unwrap().to_string();
-                    let (offset, _) = self.insert_data_string(&s);
+                    let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
                         W::I32Const(offset),
@@ -7816,7 +7994,7 @@ impl WasmTranslator {
             IterableLoopInitializer::Const(binding) => match binding {
                 Binding::Identifier(identifier) => {
                     let s = self.interner.resolve(identifier.sym()).unwrap().to_string();
-                    let (offset, _) = self.insert_data_string(&s);
+                    let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
                         W::I32Const(offset),
@@ -7899,9 +8077,11 @@ impl WasmTranslator {
         ];
         let mut iteration_instructions = Vec::new();
         if lexical.is_some() {
-            iteration_instructions.extend([
-                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
-            ]);
+            if !localized {
+                iteration_instructions.extend([
+                    W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+                ]);
+            }
             iteration_instructions.extend(predeclared.clone());
         }
         if let Some(resources) = &resource_stack {
@@ -7972,7 +8152,9 @@ impl WasmTranslator {
 
         let mut evaluation = vec![W::i32_const(0), W::local_set(&close_needed)];
         if lexical.is_some() {
-            evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            if !localized {
+                evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            }
             evaluation.extend(predeclared);
         }
         evaluation.extend(target);
@@ -8021,6 +8203,9 @@ impl WasmTranslator {
         if lexical.is_some() {
             self.annex_b_lexical_scopes.pop();
         }
+        if localized {
+            self.pop_lexical_renames();
+        }
 
         result
     }
@@ -8045,6 +8230,8 @@ impl WasmTranslator {
             }
             _ => Vec::new(),
         };
+        let localized = self.localize_iteration_bindings(
+            for_in_loop.initializer(), for_in_loop.scope(), for_in_loop.target_scope());
         let target = self.translate_expression(for_in_loop.target(), true);
         let lexical = match for_in_loop.initializer() {
             IterableLoopInitializer::Let(binding) => Some((binding, VarType::Let)),
@@ -8057,7 +8244,7 @@ impl WasmTranslator {
                 .push(boa_ast::operations::bound_names(*binding).into_iter().collect());
         }
         let predeclared = lexical.as_ref().map(|(binding, kind)|
-            self.predeclare_iteration_bindings(binding, kind.clone())).unwrap_or_default();
+            self.predeclare_iteration_bindings(binding, kind.clone(), localized)).unwrap_or_default();
         let outer = self.current_function().add_local("$for_in_scope", WasmType::r#ref("$Scope"));
         let iterable = self.current_function().add_local("$for_in_object", WasmType::Anyref);
 
@@ -8117,7 +8304,7 @@ impl WasmTranslator {
             IterableLoopInitializer::Let(binding) => match binding {
                 Binding::Identifier(identifier) => {
                     let s = self.interner.resolve(identifier.sym()).unwrap().to_string();
-                    let (offset, _) = self.insert_data_string(&s);
+                    let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
                         W::I32Const(offset),
@@ -8136,7 +8323,7 @@ impl WasmTranslator {
             IterableLoopInitializer::Const(binding) => match binding {
                 Binding::Identifier(identifier) => {
                     let s = self.interner.resolve(identifier.sym()).unwrap().to_string();
-                    let (offset, _) = self.insert_data_string(&s);
+                    let (offset, _) = if localized { (self.add_identifier(identifier), 0) } else { self.insert_data_string(&s) };
                     vec![
                         W::local_get("$scope"),
                         W::I32Const(offset),
@@ -8203,9 +8390,11 @@ impl WasmTranslator {
             ])),
         ];
         if lexical.is_some() {
-            block_instructions.extend([
-                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
-            ]);
+            if !localized {
+                block_instructions.extend([
+                    W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
+                ]);
+            }
             block_instructions.extend(predeclared.clone());
         }
         block_instructions.extend(initializer);
@@ -8236,7 +8425,9 @@ impl WasmTranslator {
 
         let mut evaluation = vec![];
         if lexical.is_some() {
-            evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            if !localized {
+                evaluation.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            }
             evaluation.extend(predeclared);
         }
         evaluation.extend(var_initializer);
@@ -8293,8 +8484,73 @@ impl WasmTranslator {
         if lexical.is_some() {
             self.annex_b_lexical_scopes.pop();
         }
+        if localized {
+            self.pop_lexical_renames();
+        }
 
         result
+    }
+
+    /// A for loop whose let/const bindings can all be renamed (see
+    /// lexical_locals.rs). No closure can observe the per-iteration copies,
+    /// so one renamed binding per name serves every iteration: the loop needs
+    /// no environments and no cleanup region. Returns None otherwise.
+    fn translate_local_lexical_for_loop(
+        &mut self,
+        for_loop: &ForLoop,
+        declaration: &LexicalDeclaration,
+        scope: &Scope,
+    ) -> Option<InstructionsList> {
+        let kind = match declaration {
+            LexicalDeclaration::Const(_) => VarType::Const,
+            LexicalDeclaration::Let(_) => VarType::Let,
+            _ => return None,
+        };
+        let names = boa_ast::operations::bound_names(declaration);
+        if !self.lexicals_localizable(Some(scope), &names) {
+            return None;
+        }
+        self.annex_b_lexical_scopes.push(names.iter().copied().collect());
+        let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
+        let offsets = self.push_lexical_renames(&names);
+        let mut predeclared = Vec::new();
+        for offset in offsets {
+            predeclared.extend([
+                W::local_get("$scope"), W::i32_const(offset),
+                W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
+            ]);
+        }
+        let initializer = self.translate_lexical(declaration);
+        let current_loop_break_name = self.current_loop_break_name();
+        let current_continue_block_name = self.current_continue_block_name();
+        let current_loop_name = self.current_loop_name();
+        let condition = match for_loop.condition() {
+            Some(expr) => vec![
+                ..self.translate_expression(expr, true), W::call("$cast_ref_to_i32_bool"),
+                W::i32_eqz(), W::br_if(&current_loop_break_name),
+            ],
+            None => vec![],
+        };
+        let update = for_loop.final_expr().map(|expr| self.translate_expression(expr, false)).unwrap_or_default();
+        self.pending_loop_labels = pending_loop_labels;
+        let label_start = self.begin_iteration_body(
+            &current_loop_break_name,
+            &current_continue_block_name,
+        );
+        let body = self.translate_statement(for_loop.body());
+        self.end_iteration_body(label_start);
+        self.pop_lexical_renames();
+        self.annex_b_lexical_scopes.pop();
+        Some(vec![
+            ..predeclared, ..initializer,
+            W::r#loop(&current_loop_name, vec![W::block(
+                &current_loop_break_name, Signature::default(), vec![
+                    ..condition,
+                    W::block(&current_continue_block_name, Signature::default(), body),
+                    ..update, W::br(&current_loop_name),
+                ],
+            )]),
+        ])
     }
 
     // A three-clause lexical loop starts in a TDZ environment. Mutable head
@@ -8427,7 +8683,10 @@ impl WasmTranslator {
     fn translate_for_loop(&mut self, for_loop: &ForLoop) -> InstructionsList {
         self.enter_block();
         if let Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(decl)) = for_loop.init() {
-            let result = self.translate_lexical_for_loop(for_loop, decl.declaration());
+            let result = match self.translate_local_lexical_for_loop(for_loop, decl.declaration(), decl.scope()) {
+                Some(result) => result,
+                None => self.translate_lexical_for_loop(for_loop, decl.declaration()),
+            };
             self.exit_block();
             return result;
         }
@@ -9044,6 +9303,9 @@ impl WasmTranslator {
             return block.statement_list().statements().iter()
                 .flat_map(|statement| self.translate_statement_list_item(statement)).collect();
         }
+        if let Some(instructions) = self.translate_local_lexical_block(block) {
+            return instructions;
+        }
 
         let mut own_lexical_names = None;
         self.annex_b_lexical_scopes
@@ -9180,6 +9442,54 @@ impl WasmTranslator {
             ..entry,
             ..body,
         ]
+    }
+
+    /// The let/const bindings declared directly by `statements`, with their
+    /// kinds, or None when the list declares anything else (functions,
+    /// classes, using declarations).
+    fn plain_lexical_declarations(statements: &[StatementListItem]) -> Option<Vec<(Identifier, VarType)>> {
+        let mut names = Vec::new();
+        for statement in statements {
+            match statement {
+                StatementListItem::Declaration(Declaration::Lexical(declaration @ LexicalDeclaration::Let(_))) => {
+                    names.extend(boa_ast::operations::bound_names(declaration).into_iter().map(|name| (name, VarType::Let)));
+                }
+                StatementListItem::Declaration(Declaration::Lexical(declaration @ LexicalDeclaration::Const(_))) => {
+                    names.extend(boa_ast::operations::bound_names(declaration).into_iter().map(|name| (name, VarType::Const)));
+                }
+                StatementListItem::Declaration(_) => return None,
+                StatementListItem::Statement(_) => {}
+            }
+        }
+        Some(names)
+    }
+
+    /// A block whose let/const bindings can all be renamed (see
+    /// lexical_locals.rs) needs no environment: its renamed bindings start
+    /// uninitialized in the current scope each time the block is entered, and
+    /// nothing has to be restored on exit. Returns None for any other block.
+    fn translate_local_lexical_block(&mut self, block: &Block) -> Option<InstructionsList> {
+        let statements = block.statement_list().statements();
+        let declared = Self::plain_lexical_declarations(statements)?;
+        let names: Vec<Identifier> = declared.iter().map(|(name, _)| *name).collect();
+        if !self.lexicals_localizable(block.scope(), &names) {
+            return None;
+        }
+        self.annex_b_lexical_scopes.push(block_scope_names(statements));
+        let offsets = self.push_lexical_renames(&names);
+        let mut instructions = Vec::new();
+        for ((_, kind), offset) in declared.iter().zip(offsets) {
+            instructions.extend([
+                W::local_get("$scope"), W::i32_const(offset),
+                W::i32_const(kind.to_i32()), W::call("$fs_predeclare_local_lexical"),
+            ]);
+        }
+        for statement in statements {
+            instructions.extend(self.translate_statement_list_item(statement));
+        }
+        self.pop_lexical_renames();
+        self.annex_b_lexical_scopes.pop();
+        Some(instructions)
     }
 
     fn translate_statement_list_item(&mut self, statement: &StatementListItem) -> InstructionsList {
