@@ -389,9 +389,14 @@ and a typed-array store converts `undefined` to NaN itself.
   `Uint8ArrayRecord` with neither the DataView (8) nor the BigInt (256,
   512) flags. The typed copy reads the record once into a non-nullable
   local: a typed array's internal slots never change. The parameter must
-  never be reassigned in the body, or it keeps no fact. A function with a
-  typed-array fact always gets the inline entry; the typed-call ABI tests
-  only Number slots.
+  never be reassigned in the body, or it keeps no fact. The guard runs on
+  every call, so a typed-array fact is used only in a body with a loop
+  whose typed copy rewrites at least one element access; such a function
+  gets the inline entry (the typed-call ABI tests only Number slots), and
+  any other keeps its Number facts and, where it qualifies, its typed
+  function. A small helper such as `(a: Float64Array, i: number) => a[i]
+  * 2` gains nothing from the guard: the typed-array lane already unboxes
+  element reads that feed arithmetic.
 - **Element values.** In the typed copy, `numeric_locals` treats a read of
   such a parameter, or of a JAWSM temporary written only with it (the
   receiver of an assignment), at a proven Number index as a Number that

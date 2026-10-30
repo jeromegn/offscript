@@ -676,6 +676,7 @@ pub(crate) fn specialize(
     hint: &FunctionHint,
     callable: bool,
     readers: &BTreeSet<String>,
+    use_arrays: bool,
 ) -> Option<TypedEntry> {
     let body = function.body.borrow();
     let split = body
@@ -707,6 +708,13 @@ pub(crate) fn specialize(
     let mut reassigned = BTreeSet::new();
     written(rest, &mut reassigned);
     arrays.retain(|(_, local)| !reassigned.contains(local));
+    // Its guard and record read run on every call, and generic element
+    // reads that feed arithmetic are already unboxed: only a body that
+    // repeats work (a loop) earns them back. `numeric_locals` also drops
+    // them where they rewrite no element access.
+    if !use_arrays || !contains_loop(rest) {
+        arrays.clear();
+    }
     if parameters.is_empty() && arrays.is_empty() {
         return None;
     }

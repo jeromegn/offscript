@@ -679,3 +679,40 @@ console.log(out.join("\n"));
          NaN\n"
     );
 }
+
+#[test]
+fn typed_array_facts_stay_off_where_they_rewrite_nothing() {
+    // `at` has no loop and `run` only passes its array on: neither takes
+    // the typed-array guard, so both keep their typed functions and typed
+    // calls (the guard would cost every call and gain nothing). `sum`
+    // reads elements in a loop and takes it.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function at(a: Float64Array, i: number): number { return a[i]! * 2; }
+function run(f: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + at(f, i & 3); }
+    return s;
+}
+function sum(f: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + f[i]!; }
+    return s;
+}
+const f = new Float64Array([1, 2, 3, 4]);
+console.log(run(f, 10), sum(f, 4), sum(f, 5), at([1, 2] as any, 1));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "typed_functions"), 2, "at and run");
+    assert!(reported(&hinted.wat, "element_accesses") >= 1, "sum");
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(output, "46 10 NaN 4\n");
+}

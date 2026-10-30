@@ -1432,6 +1432,49 @@ pub(crate) fn optimize(
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
     let mut needed_elements = BTreeSet::new();
+    // Typed-array facts pay only in an inline entry whose analysis rewrites
+    // element accesses (they rule out a separate typed function); decide
+    // which functions take them before the typed functions.
+    let mut array_entries = BTreeSet::new();
+    if !hints.is_empty() {
+        let context = Context {
+            calls: &calls,
+            structs: &structs,
+            additions,
+            typed_names: &BTreeSet::new(),
+        };
+        for name in names {
+            let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
+                continue;
+            };
+            if !hint.facts.contains(&Some(crate::type_hints::Fact::NumberElements)) {
+                continue;
+            }
+            let Some(typed) = crate::type_hints::specialize(function, hint, false, &readers, true)
+            else {
+                continue;
+            };
+            if typed.views.is_empty() {
+                continue;
+            }
+            let mut locals = function.locals.clone();
+            locals.extend(typed.locals.iter().cloned());
+            if context
+                .analyze(
+                    &locals,
+                    function.results.len(),
+                    &typed.body,
+                    Some(&typed.boxed),
+                    false,
+                    false,
+                    Some(&typed.views),
+                )
+                .is_ok_and(|specialized| specialized.stats.element_accesses != 0)
+            {
+                array_entries.insert(name.clone());
+            }
+        }
+    }
     // Decide first which functions get a separate typed entry, so that only
     // calls through their names try the typed-call ABI: a call to any other
     // function would pay for the test and gain nothing.
@@ -1450,7 +1493,10 @@ pub(crate) fn optimize(
             if !strict.contains(name) || hint.constructor || hint.name.is_none() {
                 continue;
             }
-            let Some(typed) = crate::type_hints::specialize(function, hint, true, &readers) else {
+            if array_entries.contains(name) {
+                continue;
+            }
+            let Some(typed) = crate::type_hints::specialize(function, hint, true, &readers, false) else {
                 continue;
             };
             if typed.separate.is_none() {
@@ -1532,7 +1578,13 @@ pub(crate) fn optimize(
         let mut separate = None;
         if let Some(hint) = hints.get(name)
             && let Some(typed) =
-                crate::type_hints::specialize(function, hint, decided.contains(name), &readers)
+                crate::type_hints::specialize(
+                    function,
+                    hint,
+                    decided.contains(name),
+                    &readers,
+                    array_entries.contains(name),
+                )
         {
             if let Some(entry) = &typed.separate {
                 // The function keeps its body; the typed function is
