@@ -1,0 +1,105 @@
+//! Compile phase report, enabled by `FERROSCRIPT_TIMINGS=1`.
+//!
+//! Each phase prints its wall time, the resident set size at its end and the
+//! peak resident set size reached during it to stderr, indented by nesting.
+//! Peaks come from Linux's `VmHWM`, which a phase resets when it starts (by
+//! writing 5 to `/proc/self/clear_refs`) after folding the peak so far into
+//! the phases still open. Elsewhere, and when the file cannot be written, the
+//! peak is the process's peak so far. When the variable is unset, a phase
+//! costs one relaxed atomic load.
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Instant;
+
+static STATE: AtomicU8 = AtomicU8::new(0);
+
+/// Whether the report is on; read once.
+pub fn enabled() -> bool {
+    match STATE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = std::env::var_os("FERROSCRIPT_TIMINGS").is_some_and(|value| value != "0");
+            STATE.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+    }
+}
+
+/// Peaks (KiB) of the phases still open, innermost last.
+static OPEN: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+fn memory() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap_or(0)
+    };
+    (field("VmRSS:"), field("VmHWM:"))
+}
+
+/// An open phase; reports when dropped.
+pub struct Phase {
+    name: &'static str,
+    start: Instant,
+}
+
+/// Start a phase that ends when the returned guard is dropped.
+pub fn phase(name: &'static str) -> Option<Phase> {
+    if !enabled() {
+        return None;
+    }
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let (rss, peak) = memory();
+    for outer in open.iter_mut() {
+        *outer = (*outer).max(peak);
+    }
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    open.push(rss);
+    Some(Phase {
+        name,
+        start: Instant::now(),
+    })
+}
+
+impl Drop for Phase {
+    fn drop(&mut self) {
+        let elapsed = self.start.elapsed();
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (rss, peak) = memory();
+        let own = open.pop().unwrap_or(0).max(peak);
+        let depth = open.len();
+        if let Some(outer) = open.last_mut() {
+            *outer = (*outer).max(own);
+        }
+        drop(open);
+        eprintln!(
+            "[timings] {:indent$}{:<w$} {:>9.1} ms  rss {:>6} MiB  peak {:>6} MiB",
+            "",
+            self.name,
+            elapsed.as_secs_f64() * 1000.0,
+            rss / 1024,
+            own / 1024,
+            indent = depth * 2,
+            w = 34usize.saturating_sub(depth * 2),
+        );
+    }
+}
+
+/// Run `action` as a phase.
+pub fn time<T>(name: &'static str, action: impl FnOnce() -> T) -> T {
+    let _phase = phase(name);
+    action()
+}
+
+/// Report a size (bytes) alongside the phases.
+pub fn size(name: &str, bytes: usize) {
+    if enabled() {
+        eprintln!("[timings] size {name}: {bytes} bytes");
+    }
+}

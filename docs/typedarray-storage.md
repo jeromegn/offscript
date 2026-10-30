@@ -1,0 +1,225 @@
+# Typed-array element access
+
+Lane: typedarray-perf. Typed arrays drive canvas, WebGL, audio, image and
+physics code, and element access in the generic backend cost hundreds to
+thousands of instructions per element.
+
+## Costs before this lane
+
+Measured at trunk `1287ed3`, as instructions per operation inside a function
+(`perf stat -e instructions:u`, minus a zero-work run):
+
+| Operation | Instructions |
+| --- | ---: |
+| `a[i]` read, Float64Array, `i` a proven Number | 897 |
+| `a[i] = 0.5`, Float64Array | 964 |
+| `a[i]` read / write, Uint8Array | 714 / 800 |
+| `a[i]` read / write, plain Array (for comparison) | 183 / 200 |
+| `a.length`, Float64Array | 2,240 |
+| `a.foo` (absent), Float64Array | 1,495 |
+
+Causes:
+
+- The backing store was `[mut i8]`. A Float64Array element was assembled
+  from eight `array.get_u` and stored with eight `array.set`, each bounds
+  checked, through four or five helper calls.
+- A computed key that the numeric-locals pass could not prove to be a Number
+  (for example `x[at + STRIDE]` with a global `STRIDE`, or `src[idx[i]]`)
+  arrived as a boxed Number. `get/set_property_or_array_value` converted it
+  to a string and parsed it back as a canonical numeric index on every access.
+- Every named lookup on a typed array (`length`, `subarray`, `set`) went
+  through `get_own_property`, which rebuilt the name as a string (a linear
+  scan of the name table plus an allocation) to test it as a numeric index.
+  `length` then called its getter through the generic function-call path.
+- Each read allocated a Number box. With the copying collector, boxes cost
+  their allocation plus a share of the next collection, which copies the live
+  heap: in the measured loops collection was a large part of each box's cost.
+
+## Representation
+
+```
+struct ArrayBufferRecord {
+    storage: mut anyref,   // ArrayBufferBytes | I64Array | I32Array
+    max_byte_length: i32,
+    resizable: i32,
+    detached: mut i32,
+}
+```
+
+A buffer that a typed-array constructor allocates for 8-byte elements
+(Float64Array, BigInt64Array, BigUint64Array) holds an `I64Array` of
+little-endian elements, and one for 4-byte elements (Float32Array,
+Int32Array, Uint32Array) an `I32Array`. `new ArrayBuffer`, resizable buffers
+and every other byte producer use `ArrayBufferBytes` as before. Wide storage
+is only ever fixed-length.
+
+- A view whose element size equals the storage width reads and writes it
+  directly: one `array.get`/`array.set`, plus a reinterpretation for floats.
+  So Float64Array and BigInt64Array views of one buffer, or Float32Array,
+  Int32Array and Uint32Array views, share the fast path.
+- Anything else converts the storage to bytes once (`fs_buffer_materialize`):
+  a view of another element size, a DataView access, the Uint8Array
+  base64/hex methods, resizing. The buffer keeps bytes afterwards, so a
+  buffer converts at most once, in O(n), and both kinds of view keep
+  aliasing exactly. `fs_view_storage(view, record)` returns the storage a
+  view uses; two-view operations take the first view's storage again after
+  the second's, since the second may have converted a shared buffer.
+- Byte length, view length, DataView construction, `byteLength`,
+  `ArrayBuffer.prototype.slice` (which copies bytes out of wide storage) and
+  `transfer` to the same length (which moves the storage) do not convert.
+- Detaching stores the shared empty `ArrayBufferBytes`, so a detached buffer
+  never has wide storage and fixed-length views of wide storage are always
+  in bounds.
+
+A SharedArrayBuffer (docs/atomics.md) is never one of these storages: its
+views see the shared sentinel record (detached, empty bytes) from
+`fs_arraybuffer_record`, so every fast path here falls through to the
+out-of-range branches, where the shared handlers run. A fast path that
+reads `buffer.value` directly tests that it is an `ArrayBufferRecord` before
+reading its storage, and the `length` shortcuts report a shared view's live
+length.
+
+Semantics are unchanged: little-endian element encoding, NaN bit patterns
+(stores encode with `f64.reinterpret`/`f32.demote` exactly as the byte path
+did, and conversions preserve bits), conversion order (the value converts
+before the index is checked, even for invalid indices), detached and
+out-of-bounds views, length-tracking views (always byte storage), and BigInt
+kinds.
+
+Memory: wide storage has the same size as bytes (one 8- or 4-byte element
+per element). Converting allocates the byte array once and drops the wide
+one. No view or buffer record grew.
+
+## Element access
+
+- `fs_typedarray_get_f64(view, index) -> f64` and
+  `fs_typedarray_set_f64(view, index, value)` are the element primitives for
+  non-BigInt kinds (the ts-hints lane uses them for statically typed code).
+  The get returns NaN for an invalid index; `fs_typedarray_index_valid` tells
+  that apart from a NaN element. Each is a small function (about 130 Wasm
+  bytes) for a fixed-length Float64Array over wide storage, which Wasmtime
+  inlines (its limit for small callees is 250 bytes,
+  vendor/wasmtime/src/compile.rs), plus an out-of-line `_slow` function. That
+  one handles 4-byte views over wide storage and one-byte views over bytes
+  without further calls, and everything else through
+  `fs_storage_load`/`fs_storage_store`, which handle every storage kind.
+- `fs_get_numeric_index`/`fs_set_numeric_index` (keys proven to be Numbers)
+  dispatch typed arrays inline before the generic path.
+- `get/set_property_or_array_value` index typed arrays directly when the key
+  is a Number at run time: a Number's canonical numeric index is the Number
+  itself (`-0` reads element 0), so no string is built or parsed.
+- Named reads: a compile-time name whose first unit is not a digit, `-`,
+  `I` or `N` cannot be a canonical numeric string, so it is an ordinary
+  property and the walk treats the typed array as an ordinary object.
+  Canonical numeric names (`NaN`, `Infinity`, `-0`, `1.5`) now end [[Get]]
+  and [[Set]] at the typed array, as specified, instead of reaching the
+  prototype chain.
+- `length`: the read computes the length directly when it would reach the
+  intrinsic `%TypedArray%.prototype` getter: the instance and its direct
+  prototype have no `length` (a clear key-filter bit or a lookup), the
+  direct prototype's prototype is `%TypedArray%.prototype`, and its `length`
+  property is still an accessor whose getter is the original function. This
+  is checked on every read, so redefining, deleting or shadowing `length`,
+  or changing prototypes, is observed at once. When a read does reach the
+  getter through the general path, the getter call is skipped too.
+
+## Element reads in arithmetic
+
+The numeric-locals pass (src/numeric_locals.rs) already passes proven
+Numbers unboxed and represents dynamic sums as a `(number, other)` pair
+(src/addition_pairs.rs). An element read whose single consumer is an
+arithmetic or comparison operator now uses that pair too
+(`Repr::Element`, src/element_reads.rs). The read's call becomes a split
+producer returning `(number, null)` for a Number and `(0, other)` otherwise.
+The pair helper then runs the operator on f64 values, or materializes both
+operands and calls the generic operator.
+
+- `$fs_element_split_index` (a proven Number key) and `$fs_element_split_key`
+  (any key) read a dense Array element holding a Number inline, and a
+  non-BigInt typed array through `fs_typedarray_index_number`, without a box.
+  Every other case (holes, accessors, Proxies, NaN elements, BigInt arrays,
+  non-Number keys, nullish receivers) runs the original runtime read, once,
+  at the read's position. A Number result only loses its box.
+- In the pair, null means a Number, so undefined is carried as a private i31
+  marker that `$fs_element_value` maps back when the helper materializes it.
+- Evaluation order is unchanged. Both reads run before the operator, and
+  `valueOf`/`toString` conversions happen in the generic operator, in order.
+
+Stores were not changed. Passing a proven Number to element stores unboxed
+saves a box per typed-array store: i32 -14%, stencil -12%, image -8% on the
+benchmarks below. But plain Arrays then box at every store, so literal
+stores lose the pooled constant box (`u[i] = v[i] = 0`) and chained
+assignments box once per store. That cost Zoo navier-stokes 19%. Doing it
+safely needs a use analysis of JAWSM's assignment temporaries: unbox only a
+temporary that is not a literal and has no use that needs a box.
+
+## Bulk operations
+
+On wide storage, same-type `set`, `slice`, `subarray` (no data access),
+`copyWithin` and the copy constructor use `array.copy` on the wide arrays;
+`fill` uses `array.fill`; `reverse`, `toReversed`, `with` and iteration move
+whole elements. Conversions between types move one element at a time without
+boxing.
+
+## Wasm DSL notes
+
+- `!=` on references in the `wasm!` DSL lowers to `ref.eq`, which inverts
+  the test; write `!(a == b)`. Five existing sites use it
+  (`fs_proxy_compatible_descriptor`, `fs_proxy_define_property`,
+  `fs_string_flatten`), so the DSL was not changed in this lane.
+- A float literal such as `-1.0` passed as a call argument is an `f32`; use
+  `-1 as f64`.
+- An integer literal above `i32::MAX` needs a typed binding:
+  `let low: i64 = 4294967295 as i64;`.
+
+## Measurements
+
+Instructions in user space (`perf stat -e instructions:u`) minus a zero-work
+run of the same program (benchmarks/typedarray/measure.py, CPU 16 of a
+shared Ryzen 9 7950X; Wasmtime compiles about 34 G instructions per run, so
+results below 100 M carry about ±10% noise; these are all larger). Trunk is
+`1287ed3`.
+
+| Benchmark | Trunk | This lane |
+| --- | ---: | ---: |
+| f64 (`a[i] = a[i] * 0.5 + b[i]`, bound `a.length`) | 962 M | 403 M |
+| i32 | 953 M | 491 M |
+| u8 | 799 M | 440 M |
+| stencil (`x[at + w]`, `w` a parameter) | 1,077 M | 284 M |
+| image (Uint8ClampedArray RGBA pass) | 1,206 M | 754 M |
+| gather (`out[i] = src[idx[i]]`) | 1,451 M | 512 M |
+| navier (typed-array NavierStokes, 6 frames) | 57.9 G | 29.4 G |
+
+Per element operation, Float64Array in a loop with a proven Number index,
+1.6 M operations (each read still allocates the box its anyref result
+needs): read 908 -> 372, write 964 -> 360. Uint8Array read 719 -> 444,
+write 805 -> 440. Plain Array read, for comparison: 196.
+
+Zoo instruction counts (perf-gate drivers): navier-stokes 4,874 M -> 4,503 M
+(-7.6%, from its plain Array element reads), crypto 2,761 M -> 2,643 M
+(-4.3%), richards -0.6%, deltablue +0.4%, raytrace +0.2%, splay +0.3%.
+
+Minimal program output: 885,431 -> 889,839 bytes (+0.5%), from the wide
+storage helpers and the split producers. Compile instructions +0.5%.
+
+About half of the typed-array navier port's remaining cost is reading its
+top-level `const` bindings (`WIDTH`, `STRIDE`) through `get_variable` on
+every loop iteration. With those constants inlined by hand it measures
+28.0 G on trunk and 10.4 G with this lane. Removing that cost is the binding
+optimizer's work (performance lane), not element access.
+
+## Remaining costs
+
+- A read whose value is not consumed by arithmetic still allocates a Number
+  box (about 30% of a Float64Array read above); stores box their value.
+  Unboxed stores need the temporary-use analysis described above.
+- `length` on a typed array costs about 1,100 instructions: the
+  per-read prototype validation (about 600) and the named-read slow path plus
+  a box. Comparison operands (`i < a.length`) pass through `$lhs`/`$rhs`
+  temporaries, which the element split does not see through yet; an Array's
+  `length` in the same position costs about 800 on trunk too.
+- Uint16Array/Int16Array and views on buffers made by `new ArrayBuffer` use
+  byte storage, so their multi-byte elements are assembled from bytes.
+- Each check of a GC reference type in Wasmtime costs about ten instructions
+  (null, i31 and header tests); the DSL's `ref_test!` followed by `as` checks
+  twice.

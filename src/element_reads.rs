@@ -1,0 +1,137 @@
+//! Element reads whose value feeds arithmetic (docs/typedarray-storage.md).
+//!
+//! The numeric-locals pass replaces such a read's call with a split producer
+//! returning the `Repr::Element` pair of src/addition_pairs.rs: `(number,
+//! null)` for a Number, `(0, other)` otherwise. A typed-array element of a
+//! non-BigInt kind is read without a box; every other read runs the original
+//! runtime function, once, at the read's position, and only the box of a
+//! Number result is dropped. Pair helpers materialize the value on slow paths.
+use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+
+/// The split producer for a read through `original`: `$fs_get_numeric_index`
+/// (the key is a proven Number, an f64) or `$get_property_or_array_value`.
+pub(crate) fn split_name(original: &str) -> Option<&'static str> {
+    match original {
+        "$fs_get_numeric_index" => Some("$fs_element_split_index"),
+        "$get_property_or_array_value" => Some("$fs_element_split_key"),
+        _ => None,
+    }
+}
+
+pub(crate) fn function(name: &str) -> WatFunction {
+    let index = name == "$fs_element_split_index";
+    let mut function = WatFunction::new(name.trim_start_matches('$'));
+    function.add_param("$target", &T::Anyref);
+    function.add_param("$key", &if index { T::F64 } else { T::Anyref });
+    function.results = vec![T::F64, T::Anyref];
+    function.add_local_exact("$index", T::F64);
+    function.add_local_exact("$number", T::F64);
+    function.add_local_exact("$value", T::Anyref);
+    function.add_local_exact("$array", T::ref_null("$Array"));
+    let number = || {
+        vec![
+            W::local_get("$value"),
+            W::ref_cast(T::r#ref("$Number")),
+            W::struct_get("$Number", "$value"),
+            W::ref_null_any(),
+            W::Return,
+        ]
+    };
+    // A dense Array element that holds a Number: the value the general read
+    // would return (holes, accessors and other values take that read).
+    let mut dense = vec![
+        W::local_get("$target"),
+        W::ref_cast(T::r#ref("$Array")),
+        W::local_set("$array"),
+        W::local_get("$index"),
+        W::F64Const(0.0),
+        W::F64Ge,
+        W::local_get("$index"),
+        W::local_get("$array"),
+        W::struct_get("$Array", "$length"),
+        W::F64ConvertI32S,
+        W::F64Lt,
+        W::I32And,
+    ];
+    dense.push(W::r#if(
+        vec![
+            W::local_get("$index"),
+            W::local_get("$index"),
+            W::F64Floor,
+            W::F64Eq,
+            W::r#if(
+                vec![
+                    W::local_get("$array"),
+                    W::struct_get("$Array", "$array"),
+                    W::local_get("$index"),
+                    W::I32TruncF64S,
+                    W::array_get("$AnyrefArray"),
+                    W::local_tee("$value"),
+                    W::ref_test(T::r#ref("$Number")),
+                    W::r#if(number(), None),
+                ],
+                None,
+            ),
+        ],
+        None,
+    ));
+    // A non-BigInt typed array: its element without a box (NaN defers to
+    // the general read, which tells a NaN element from no element).
+    let typed = vec![
+        W::local_get("$target"),
+        W::ref_test(T::r#ref("$Object")),
+        W::r#if(
+            vec![
+                W::local_get("$target"),
+                W::local_get("$index"),
+                W::call("$fs_typedarray_index_number"),
+                W::local_tee("$number"),
+                W::local_get("$number"),
+                W::F64Eq,
+                W::r#if(
+                    vec![W::local_get("$number"), W::ref_null_any(), W::Return],
+                    None,
+                ),
+            ],
+            None,
+        ),
+    ];
+    let fast = vec![
+        W::local_get("$target"),
+        W::ref_test(T::r#ref("$Array")),
+        W::r#if(dense, Some(typed)),
+    ];
+    if index {
+        function.add_instructions(vec![W::local_get("$key"), W::local_set("$index")]);
+        function.add_instructions(fast);
+    } else {
+        let mut key = vec![
+            W::local_get("$key"),
+            W::ref_cast(T::r#ref("$Number")),
+            W::struct_get("$Number", "$value"),
+            W::local_set("$index"),
+        ];
+        key.extend(fast);
+        function.add_instructions(vec![
+            W::local_get("$key"),
+            W::ref_test(T::r#ref("$Number")),
+            W::r#if(key, None),
+        ]);
+    }
+    function.add_instructions(vec![
+        W::local_get("$target"),
+        W::local_get("$key"),
+        W::call(if index {
+            "$fs_get_numeric_index"
+        } else {
+            "$get_property_or_array_value"
+        }),
+        W::local_tee("$value"),
+        W::ref_test(T::r#ref("$Number")),
+        W::r#if(number(), None),
+        W::F64Const(0.0),
+        W::local_get("$value"),
+        W::call("$fs_element_other"),
+    ]);
+    function
+}

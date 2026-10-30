@@ -273,7 +273,8 @@
     "Checked i8 array range-to-Vec extraction for copy-on-write output snapshots",
     "Limit large-callee inlining to250 IR instructions while preserving small-callee and combined-size rules",
     "Opt-in event-level GC timing/reclamation/growth counters and read-only copying semi-space ranges",
-    "Inline VMGcHeader::matches_kind and the copying heap's vmmemory; check the GC heap is unshared when attached, not on every access (the threads feature made that a match)"
+    "Inline VMGcHeader::matches_kind and the copying heap's vmmemory; check the GC heap is unshared when attached, not on every access (the threads feature made that a match)",
+    "Bound inlining compile memory: release pooled Cranelift contexts after each step and finish functions that cannot take part in inlining as soon as they are translated, keeping the call graph and every decision unchanged"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -286,7 +287,7 @@
     "src/runtime/vm/memory.rs",
     "src/compile.rs"
   ],
-  "patch_sha256": "47b3fca27a092d715ba76546d5ec335c418840c43de7e08096f5a18219ba2e78",
+  "patch_sha256": "bab387cf18c7ad271bfe4b82f1504137f3e0f908700918df1c1325e9afe7df73",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/store/gc.rs": "219c9a350fb5f5ad40300e57700670d94a5ff159db1209c5fc4206e9cc5d07c3",
@@ -295,6 +296,6 @@
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
     "src/runtime/vm/gc.rs": "ca9ad7ba4bc8aef927b3ad5e668c72666b170bab0cb7d1f7e91360601db4642e",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
-    "src/compile.rs": "0b2ed5407732d402bd49adf1633ae2a60cd67cd6c3e2e21156dcb6213b8022df"
+    "src/compile.rs": "9f81e1f362aa9afd13c47d0d40f36b532133b5cb956700643764fce20a92938a"
   }
 }

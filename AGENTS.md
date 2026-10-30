@@ -45,6 +45,9 @@ Many agents may build and test on the same host; see `docs/agent-workflow.md`.
   `FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`.
   Select test targets (`--test js_regressions`, `--lib`); never build every
   integration test, and do not change `RUSTC_WRAPPER` or `CARGO_TARGET_DIR`.
+- Never use `git stash`. Every worktree shares one stash with the user's own
+  checkout, so a pop or drop can take someone else's work. Keep work in
+  progress as commits on your own branch.
 - Add regressions as `tests/js/NAME.js` (with an optional exact `NAME.stdout`),
   not as new `tests/*.rs` files.
 - Do not edit `tests/test262-campaign.json`, `tests/test262-progress.json` or

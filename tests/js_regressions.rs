@@ -10,8 +10,15 @@
 //! runs the default (shipping) options. Positional arguments select scripts
 //! whose name contains any of them; `--test-threads N` or
 //! `FERROSCRIPT_JS_THREADS` bounds concurrent cases.
+//!
+//! Cases share one Wasmtime engine that compiles without Cranelift's
+//! module-wide inlining, as the Test262 executor and the library's unit tests
+//! do: inlining retains IR for every function of the whole module (about
+//! 1 GiB for `print(1)`), and four cases compiling at once exhausted the test
+//! scope's memory. The Wasm is the same either way; the CLI, modules and
+//! pipeline tests run it with the inlining configuration.
 
-use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript};
+use ferroscript::{JavascriptOptions, compile_javascript_with_options, execute_javascript_module};
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -97,6 +104,9 @@ fn main() {
         cases.len(),
         scripts.len()
     );
+    let mut config = ferroscript::runtime_config();
+    config.compiler_inlining(wasmtime::Inlining::No);
+    let engine = wasmtime::Engine::new(&config).expect("Wasmtime engine");
     let next = AtomicUsize::new(0);
     let failures = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -106,7 +116,7 @@ fn main() {
                     cases.get(next.fetch_add(1, Ordering::Relaxed))
                 {
                     let start = Instant::now();
-                    let outcome = catch_unwind(AssertUnwindSafe(|| run(path, *options)))
+                    let outcome = catch_unwind(AssertUnwindSafe(|| run(&engine, path, *options)))
                         .unwrap_or_else(|_| Err("panicked; see the message above".into()));
                     let seconds = start.elapsed().as_secs_f64();
                     match outcome {
@@ -142,12 +152,13 @@ fn stem(path: &Path) -> &str {
         .expect("UTF-8 script name")
 }
 
-fn run(path: &Path, options: JavascriptOptions) -> Result<(), String> {
+fn run(engine: &wasmtime::Engine, path: &Path, options: JavascriptOptions) -> Result<(), String> {
     let source = fs::read_to_string(path).map_err(|error| format!("reading script: {error}"))?;
     let artifact = compile_javascript_with_options(&source, options)
         .map_err(|error| format!("compile: {error:#}"))?;
-    let stdout =
-        execute_javascript(&artifact.wasm).map_err(|error| format!("execute: {error:#}"))?;
+    let module = wasmtime::Module::new(engine, &artifact.wasm)
+        .map_err(|error| format!("execute: Wasmtime validation/compilation: {error:#}"))?;
+    let stdout = execute_javascript_module(&module).map_err(|error| format!("execute: {error:#}"))?;
     let expected_path = path.with_extension("stdout");
     match fs::read_to_string(&expected_path) {
         Ok(expected) if expected != stdout => Err(format!(

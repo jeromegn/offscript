@@ -176,10 +176,10 @@ The RegExp rules would add Temporal to five of the six Zoo workloads (their
 indices are parameters the analysis cannot prove harmless), against the
 lane's requirement that programs that do not use Temporal stay
 byte-identical. The cost of the exception is that such an assembled key sees
-`undefined` in a whole module that never names Temporal; units (`run
---link runtime`, the Test262 executor) always carry Temporal. Treating
+`undefined` in a whole module that never names Temporal; units (`run`, which
+links by default, and the Test262 executor) always carry Temporal. Treating
 computed keys as triggers would restore full soundness at the price
-measured below; that is the integrator's decision.
+measured below; the user chose to keep this size-first elision ("Decisions").
 
 ## Results
 
@@ -268,21 +268,31 @@ about 5 M). Units carry no Temporal code. Measurements through
 `scripts/test262.py` with the persistent shared cache were inflated by
 runtime-cache evictions from other agents and are not used here.
 
-## Decisions for the integrator
+## Decisions
 
-1. **Computed keys** ("Linking only where reachable"): Temporal's analysis
-   does not treat computed keys and key-reading reflection as triggers, so
-   the Zoo workloads stay byte-identical; a key assembled at run time cannot
-   reach `Temporal` in a whole module that never names it. Making them
-   triggers would add 472 KB and 2.2 G compile instructions to the five Zoo
-   workloads that already link the RegExp engine for that reason.
-2. **The runtime always carries Temporal**, as specified; now that `run`
-   links by default, that costs every `run` about 18 M instructions (+6.8%
-   for `print(1)`) and every runtime build 17% more. A runtime variant
-   without Temporal for units whose analysis cannot reach it (no Temporal
-   name, no dynamic code) would remove that, at the price of a second cached
-   runtime and a choice per unit (per batch in the Test262 executor).
-3. **The ToNumber rounding bug** above, for the numbers lane.
+Recorded from the user's choices (2026-10-30):
+
+1. **Size-first elision is kept** in whole modules: computed keys and
+   key-reading reflection stay out of Temporal's triggers ("Linking only
+   where reachable"), so programs that do not name Temporal stay
+   byte-identical. Making them triggers would have added 472 KB and 2.2 G
+   compile instructions to the five Zoo workloads that already link the
+   RegExp engine for that reason; the cost accepted instead is that a key
+   assembled at run time does not reach `Temporal` in such a whole module.
+2. **Engines will load on first use in linked mode.** The runtime that units
+   link against carries Temporal (and the other engines), which now costs
+   every `run` about 18 M instructions (+6.8% for `print(1)`) and every
+   runtime build 17% more. Rather than a second runtime without Temporal,
+   engines are to be loaded when a program first reaches them; the RegExp
+   lane is building that on `agent/lazy-engines` (RegExp, the normalizer and
+   Temporal), which is expected to move `crates/temporal` behind its
+   interface (the `fs_temporal_*` stubs and the `ferroscript:temporal`
+   imports).
+3. **Named time zones are host-provided** (no embedded tzdb) and the
+   calendar is ISO 8601 only, with the calendar field kept for ICU4X
+   calendars alongside Intl ("Time zones", "Calendars").
+
+Open: the ToNumber rounding bug above, for the numbers lane.
 
 ## Known limits
 

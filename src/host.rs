@@ -149,7 +149,14 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             config.gc_heap_initial_size(bytes);
         }
         let engine = Engine::new(&config)?;
-        let module = Module::new(&engine, wasm).context("Wasmtime validation/compilation")?;
+        let module = crate::timings::time("Wasmtime compile", || {
+            Module::new(&engine, wasm).context("Wasmtime validation/compilation")
+        })?;
+        if crate::timings::enabled() {
+            if let Ok(native) = module.serialize() {
+                crate::timings::size("native code (serialized)", native.len());
+            }
+        }
         ensure!(
             module
                 .exports()
@@ -167,6 +174,7 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             store.set_fuel(fuel)?;
         }
         let linker = linker(&engine)?;
+        let instantiating = crate::timings::phase("load runtime and instantiate");
         let (runtime, instance) = match crate::units::runtime_id(&module) {
             Some(id) => {
                 let runtime = crate::units::script_runtime_module(&engine, &id)
@@ -194,9 +202,11 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
         if let Some(budget) = options.microtask_budget {
             set_microtask_budget(&mut store, &runtime, budget)?;
         }
+        drop(instantiating);
         let run = instance
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
             .context("expected a Ferroscript core Wasm artifact")?;
+        let _running = crate::timings::phase("run");
         let code = run.call(&mut store, ()).with_context(|| {
             format!(
                 "guest execution; output: {}",
@@ -259,13 +269,23 @@ pub fn runtime_config() -> Config {
         .wasm_gc(true)
         .wasm_function_references(true)
         .wasm_exceptions(true)
-        .compiler_inlining(wasmtime::Inlining::Yes)
+        .compiler_inlining(INLINING)
         .gc_heap_initial_size(8 * 1024 * 1024)
         // Lets a SharedArrayBuffer create the cluster's shared memory; no
         // generated code changes (docs/atomics.md).
         .shared_memory(true);
     config
 }
+
+/// Module-wide inlining retains compiler IR for every function: compiling
+/// `print(1)`'s whole module peaks at 1,038 MiB with it and 105 MiB without.
+/// The library's unit tests compile dozens of whole modules on four threads,
+/// so they compile without it (as the Test262 executor does); their Wasm is
+/// the same, and every other build, including the integration tests, inlines.
+#[cfg(not(test))]
+const INLINING: wasmtime::Inlining = wasmtime::Inlining::Yes;
+#[cfg(test)]
+const INLINING: wasmtime::Inlining = wasmtime::Inlining::No;
 
 pub(crate) fn engine(metered: bool) -> Result<Engine> {
     let mut config = runtime_config();
@@ -317,6 +337,7 @@ pub(crate) fn initialize_with_deadline(
 pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     let mut linker = Linker::new(engine);
     crate::javascript::link_host(&mut linker)?;
+    crate::engines::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
     crate::test262_agents::link(&mut linker)?;

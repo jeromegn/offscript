@@ -42,6 +42,12 @@ pub(crate) struct Spec {
     /// The placeholder memory's name in the runtime's WAT, without `$`.
     pub(crate) memory_name: &'static str,
     pub(crate) function_prefix: &'static str,
+    /// What a program loses without the engine, for the TypeError a host
+    /// that cannot load it reports: "<feature> is not available in this host".
+    pub(crate) feature: &'static str,
+    /// Host functions the engine imports, for loading it on first use; a
+    /// statically linked engine reaches them through the runtime's imports.
+    pub(crate) host: Option<fn(&mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()>>,
 }
 
 pub(crate) static REGEX: Spec = Spec {
@@ -50,6 +56,8 @@ pub(crate) static REGEX: Spec = Spec {
     memory_export: "fs-regex:memory",
     memory_name: "fs_regex_memory",
     function_prefix: "fs-regex:",
+    feature: "RegExp",
+    host: None,
 };
 
 pub(crate) static NORMALIZER: Spec = Spec {
@@ -58,6 +66,8 @@ pub(crate) static NORMALIZER: Spec = Spec {
     memory_export: "fs-norm:memory",
     memory_name: "fs_norm_memory",
     function_prefix: "fs-norm:",
+    feature: "String.prototype.normalize",
+    host: None,
 };
 
 /// The Temporal engine; its imports are the runtime's `ferroscript:temporal`
@@ -68,6 +78,8 @@ pub(crate) static TEMPORAL: Spec = Spec {
     memory_export: "fs-temporal:memory",
     memory_name: "fs_temporal_memory",
     function_prefix: "fs-temporal:",
+    feature: "Temporal",
+    host: Some(crate::temporal::link_host),
 };
 
 /// The ECMA-402 engine; its imports are the runtime's `ferroscript:intl`
@@ -78,9 +90,23 @@ pub(crate) static INTL: Spec = Spec {
     memory_export: "fs-intl:memory",
     memory_name: "fs_intl_memory",
     function_prefix: "fs-intl:",
+    feature: "Intl",
+    host: Some(crate::intl::link_host),
 };
 
-/// The engines a runtime can declare, in link order.
+impl Spec {
+    /// The engine's name in exports and cache files.
+    pub(crate) fn key(&self) -> &'static str {
+        self.name
+    }
+
+    pub(crate) fn module(&self) -> &'static [u8] {
+        self.module
+    }
+}
+
+/// The engines a runtime can declare, in link order. An engine's index here
+/// is its number in `ferroscript:engines` `load` (docs/lazy-engines.md).
 pub(crate) static ENGINES: [&Spec; 4] = [&REGEX, &NORMALIZER, &TEMPORAL, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder
@@ -235,26 +261,34 @@ fn engine(
     let mut exports = HashMap::new();
     let mut data_count = 0;
     let mut index = 0;
+    let mut start = None;
     for payload in Parser::new(0).parse_all(spec.module) {
         match payload? {
             Payload::TypeSection(reader) => shift.parse_type_section(&mut types, reader)?,
+            // An engine imports its memory (docs/lazy-engines.md), which
+            // becomes the placeholder memory, and Temporal also imports
+            // host functions, which resolve to the runtime's own imports.
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
                     let import = import?;
-                    ensure!(
-                        matches!(import.ty, TypeRef::Func(_)),
-                        "the {} engine may import only functions",
-                        spec.name
-                    );
-                    let index = module_imports
-                        .get(&(import.module.to_owned(), import.name.to_owned()))
-                        .with_context(|| {
-                            format!(
-                                "the {} engine imports {} {}, which the runtime does not",
-                                spec.name, import.module, import.name
-                            )
-                        })?;
-                    shift.imports.push(*index);
+                    match import.ty {
+                        TypeRef::Memory(ty) => {
+                            ensure!(memory.is_none(), "the {} engine must have one memory", spec.name);
+                            memory = Some(shift.memory_type(ty)?);
+                        }
+                        TypeRef::Func(_) => {
+                            let index = module_imports
+                                .get(&(import.module.to_owned(), import.name.to_owned()))
+                                .with_context(|| {
+                                    format!(
+                                        "the {} engine imports {} {}, which the runtime does not",
+                                        spec.name, import.module, import.name
+                                    )
+                                })?;
+                            shift.imports.push(*index);
+                        }
+                        _ => bail!("the {} engine may import only its memory and functions", spec.name),
+                    }
                 }
             }
             Payload::FunctionSection(reader) => shift.parse_function_section(&mut functions, reader)?,
@@ -283,11 +317,35 @@ fn engine(
                 code.push((index, body));
                 index += 1;
             }
-            Payload::StartSection { .. } | Payload::TagSection(_) => {
-                bail!("unsupported {} engine section", spec.name)
-            }
+            Payload::StartSection { func, .. } => start = Some(func),
+            Payload::TagSection(_) => bail!("unsupported {} engine section", spec.name),
             _ => {}
         }
+    }
+    // With an imported memory, wasm-ld zeroes the engine's .bss from a start
+    // function. A linked engine's placeholder memory is new and zeroed, so
+    // that start is redundant; any other start would have to run.
+    if let Some(start) = start {
+        let imported = shift.imports.len() as u32;
+        let (_, body) = code
+            .iter()
+            .find(|(index, _)| *index + imported == start)
+            .with_context(|| format!("the {} engine's start function is imported", spec.name))?;
+        let operators: Vec<_> = body.get_operators_reader()?.into_iter().collect::<Result<_, _>>()?;
+        ensure!(
+            matches!(
+                operators.as_slice(),
+                [
+                    wasmparser::Operator::I32Const { .. },
+                    wasmparser::Operator::I32Const { value: 0 },
+                    wasmparser::Operator::I32Const { .. },
+                    wasmparser::Operator::MemoryFill { mem: 0 },
+                    wasmparser::Operator::End,
+                ]
+            ),
+            "the {} engine's start function does more than zero its memory",
+            spec.name
+        );
     }
     Ok(Engine {
         types: encoded_items(&types)?,

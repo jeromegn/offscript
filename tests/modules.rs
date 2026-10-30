@@ -552,3 +552,395 @@ console.log(add.length, sum.length, maker.length, maker(1).length);
          2 1 1 1\n"
     );
 }
+
+#[test]
+fn typed_array_hints_keep_every_element_access_exact() {
+    // Element reads become Numbers with `undefined` as NaN only where the
+    // value is converted with ToNumber anyway. Out-of-bounds, non-integer
+    // and -0 indices, NaN elements, a subclass overriding `length`, a
+    // resized and a detached buffer mid-loop, other element kinds, a
+    // prototype getter on an index, and values that are not typed arrays
+    // (an Array, an object with valueOf, a BigInt64Array, a DataView, a
+    // Proxy) all behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function total(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + x[i]!; }
+    return s;
+}
+function scaled(dst: Float64Array, src: Float64Array, k: number): void {
+    for (let i = 0; i < dst.length; i++) { dst[i]! = src[i]! * k; }
+}
+function probe(x: Float64Array, i: number): string {
+    const v = x[i];
+    const w = x[i]!;
+    return [v === undefined, typeof x[i], w * 2, "s" + x[i], x[i]! > -1, x[i]! | 0, -x[i]!, x[i] ? "t" : "f"].join(" ");
+}
+function shrink(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        if (i === 2) { (x.buffer as any).resize(16); }
+        s = s + x[i]!;
+        x[i]! = s;
+    }
+    return s;
+}
+function detach(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        if (i === 1) { (x.buffer as any).transfer(); }
+        s = s + (x[i]! + 1);
+        x[i]! = 7;
+    }
+    return s;
+}
+function mix(x: Float32Array, y: Uint32Array, z: Int16Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { z[i]! = y[i]! + x[i]!; s = s + z[i]! + y[i]!; }
+    return s;
+}
+const out: string[] = [];
+const a = new Float64Array([1.5, 2.5, NaN, -0, 4]);
+out.push(String(total(a, 5)), String(total(a, 6)), String(total(a, 2)));
+for (const i of [0, 2, 3, 4, 5, -1, 1.5, -0, NaN, Infinity, 2 ** 32]) out.push(probe(a, i));
+class Sub extends Float64Array { get length(): number { return 2; } }
+const sub = new Sub([1, 2, 3]);
+out.push(String(total(sub, 3)));
+const b = new Float64Array(5);
+scaled(b, a, 2); out.push(Array.from(b).join(","));
+scaled(sub, a, 3); out.push(Array.from(sub).join(","));
+out.push(String(total([1, 2, "3"] as any, 3)), String(total({ length: 2, 0: 1, 1: { valueOf() { out.push("valueOf"); return 5; } } } as any, 2)));
+try { total(new BigInt64Array([1n, 2n]) as any, 2); } catch (e) { out.push((e as Error).constructor.name); }
+out.push(String(total(new DataView(new ArrayBuffer(16)) as any, 2)));
+const logged = new Proxy(new Float64Array([9, 8]), { get(t, k, r) { out.push("get " + String(k)); return Reflect.get(t, k); } });
+out.push(String(total(logged as any, 2)));
+Object.defineProperty(Float64Array.prototype, "7", { get() { out.push("proto getter"); return 100; }, configurable: true });
+out.push(String(total(a, 8)));
+delete (Float64Array.prototype as any)[7];
+const grow = new Float64Array(new (ArrayBuffer as any)(32, { maxByteLength: 64 }));
+grow.set([1, 2, 3, 4]);
+out.push(String(shrink(grow, 4)), Array.from(grow).join(","));
+out.push(String(detach(new Float64Array([1, 2, 3]), 3)));
+const f = new Float32Array([0.1, 1e40, -2]);
+const u = new Uint32Array([4294967295, 1, 2]);
+const z = new Int16Array(3);
+out.push(String(mix(f, u, z, 4)), Array.from(z).join(","));
+out.push(String(total(new Uint8ClampedArray([255, 1]) as any, 2)), String(total(new Int8Array([-1, -128]) as any, 3)));
+console.log(out.join("\n"));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 5);
+    assert!(reported(&hinted.wat, "element_accesses") >= 10);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(
+        output,
+        "NaN\n\
+         NaN\n\
+         4\n\
+         false number 3 s1.5 true 1 -1.5 t\n\
+         false number NaN sNaN false 0 NaN f\n\
+         false number 0 s0 true 0 0 f\n\
+         false number 8 s4 true 4 -4 t\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         false number 3 s1.5 true 1 -1.5 t\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         true undefined NaN sundefined false 0 NaN f\n\
+         6\n\
+         3,5,NaN,0,8\n\
+         4.5,7.5,3\n\
+         valueOf\n\
+         33\n\
+         6\n\
+         TypeError\n\
+         NaN\n\
+         get 0\n\
+         get 1\n\
+         17\n\
+         NaN\n\
+         NaN\n\
+         1,3\n\
+         NaN\n\
+         NaN\n\
+         -1,0,0\n\
+         256\n\
+         NaN\n"
+    );
+}
+
+#[test]
+fn typed_array_facts_stay_off_where_they_rewrite_nothing() {
+    // `at` has no loop and `run` only passes its array on: neither takes
+    // the typed-array guard, so both keep their typed functions and typed
+    // calls (the guard would cost every call and gain nothing). `sum`
+    // reads elements in a loop and takes it.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function at(a: Float64Array, i: number): number { return a[i]! * 2; }
+function run(f: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + at(f, i & 3); }
+    return s;
+}
+function sum(f: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + f[i]!; }
+    return s;
+}
+const f = new Float64Array([1, 2, 3, 4]);
+console.log(run(f, 10), sum(f, 4), sum(f, 5), at([1, 2] as any, 1));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "typed_functions"), 2, "at and run");
+    assert!(reported(&hinted.wat, "element_accesses") >= 1, "sum");
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(output, "46 10 NaN 4\n");
+}
+
+#[test]
+fn typed_array_hints_read_and_write_shared_views() {
+    // A view of a SharedArrayBuffer is a typed array with Number elements:
+    // the guard passes and the element helpers take their shared path.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function total(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + x[i]!; }
+    return s;
+}
+function scaled(dst: Float64Array, src: Float64Array, k: number): void {
+    for (let i = 0; i < dst.length; i++) { dst[i]! = src[i]! * k; }
+}
+function wrap(x: Int8Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { x[i]! = x[i]! + 100; s = s + x[i]!; }
+    return s;
+}
+const shared = new Float64Array(new SharedArrayBuffer(32));
+shared.set([1.5, 2.5, 3.5]);
+const copy = new Float64Array(new SharedArrayBuffer(32));
+scaled(copy, shared, 2);
+const bytes = new Int8Array(new SharedArrayBuffer(4));
+bytes.set([1, 50, -100, 127]);
+console.log(total(shared, 4), total(shared, 5), Array.from(copy).join(), wrap(bytes, 4), Array.from(bytes).join());
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 3);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "7.5 NaN 3,5,7,0 -34 101,-106,0,-29\n");
+}
+
+#[test]
+fn const_snapshot_hints_hold_or_fall_back() {
+    // `const data = this.data` and `const k = this.scale` at the top of a
+    // method carry their types: the guard runs after the last snapshot
+    // before the first loop (`later`'s follows an `if`). A field that is an
+    // Array, a string, a Proxy, a getter or a BigInt64Array, a snapshot
+    // returned as is, declared in a nested block or captured by a closure
+    // all behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+class Field {
+    data: Float64Array; scale: number; label: string;
+    constructor(data: Float64Array, scale: number) { this.data = data; this.scale = scale; this.label = "f"; }
+    total(): number {
+        const data = this.data, scale = this.scale, length = data.length;
+        let s = 0;
+        for (let i = 0; i < length; i++) { s = s + data[i]! * scale; }
+        return s;
+    }
+    smooth(): void {
+        const d = this.data;
+        const k = this.scale;
+        let last = d[0]!;
+        for (let i = 1; i < d.length; i++) { last = (last + d[i]!) * k; d[i]! = last; }
+    }
+    first(): number | undefined {
+        const d = this.data;
+        let v = d[0];
+        for (let i = 0; i < 2; i++) { v = d[i + 10]; }
+        return v;
+    }
+    later(): number {
+        if (this.label === "skip") { return -1; }
+        const d = this.data;
+        let s = 0;
+        for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        return s;
+    }
+    nested(): number {
+        let s = 0;
+        {
+            const d = this.data;
+            for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        }
+        return s;
+    }
+    captured(): () => number {
+        const d = this.data;
+        let s = 0;
+        for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        return () => s + d.length;
+    }
+}
+const out: string[] = [];
+const good = new Field(new Float64Array([1, 2, 3, 4]), 2);
+out.push(String(good.total()), String(good.first()), String(good.later()), String(good.nested()), String(good.captured()()));
+good.smooth(); out.push(Array.from(good.data).join());
+const array = new Field([1, 2, "3"] as any, 2);
+out.push(String(array.total()), String(array.first()), String(array.later()), String(array.nested()));
+array.smooth(); out.push(String((array.data as any).join()));
+const text = new Field(new Float64Array([1, 2]), "3" as any);
+out.push(String(text.total()));
+text.smooth(); out.push(Array.from(text.data).join());
+const proxied = new Field(new Proxy(new Float64Array([5, 6]), { get(t, k) { out.push("get " + String(k)); return Reflect.get(t, k); } }) as any, 1);
+out.push(String(proxied.total()));
+const getter = new Field(new Float64Array([1]), 1);
+Object.defineProperty(getter, "data", { get() { out.push("data getter"); return new Float64Array([7, 8]); } });
+out.push(String(getter.total()), String(getter.later()));
+const big = new Field(new BigInt64Array([1n, 2n]) as any, 1);
+try { big.total(); } catch (e) { out.push((e as Error).constructor.name); }
+console.log(out.join("\n"));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 3, "total, smooth and later");
+    assert!(reported(&hinted.wat, "element_accesses") >= 4);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(
+        output,
+        "20\n\
+         undefined\n\
+         10\n\
+         10\n\
+         14\n\
+         1,6,18,44\n\
+         12\n\
+         undefined\n\
+         33\n\
+         33\n\
+         1,6,126\n\
+         9\n\
+         1,9\n\
+         get length\n\
+         get 0\n\
+         get 1\n\
+         11\n\
+         data getter\n\
+         data getter\n\
+         15\n\
+         15\n\
+         TypeError\n"
+    );
+}
+
+#[test]
+fn loop_free_typed_array_functions_with_several_accesses_take_the_fact() {
+    // Six element reads and three writes without a loop earn the guard back.
+    // Short, non-typed-array and other-kind arguments behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function add(out: Float64Array, a: Float64Array, b: Float64Array): Float64Array {
+    out[0] = a[0]! + b[0]!;
+    out[1] = a[1]! + b[1]!;
+    out[2] = a[2]! + b[2]!;
+    return out;
+}
+const a = new Float64Array([1, 2, 3]), b = new Float64Array([0.5, 0.5, 0.5]);
+const results: string[] = [];
+results.push(Array.from(add(new Float64Array(3), a, b)).join());
+results.push(Array.from(add(new Float64Array(2), a, b)).join());
+results.push(Array.from(add(new Float64Array(3), new Float64Array(1), b)).join());
+results.push((add([0, 0, 0] as any, a, b) as any).join());
+results.push((add([0, 0, 0] as any, ["x", "y", "z"] as any, b) as any).join());
+results.push(Array.from(add(new Int8Array(3) as any, new Float32Array([1.5, 200, -1]) as any, b)).join());
+console.log(results.join(" | "));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert!(reported(&hinted.wat, "element_accesses") >= 9);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "1.5,2.5,3.5 | 1.5,2.5 | 0.5,NaN,NaN | 1.5,2.5,3.5 | x0.5,y0.5,z0.5 | 2,-56,0\n");
+}
+
+#[test]
+fn const_typed_array_locals_take_facts_unless_replaced() {
+    // `const p = new Float64Array(3)` locals (the `new` lowering branches
+    // before the loop) take the fact; with the global replaced, the
+    // constructed values are Arrays and the generic body runs.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function step(n: number): string {
+    const p = new Float64Array(3), v = new Float64Array([1, 2, 3]), t = new Float64Array(3);
+    for (let i = 0; i < n; i++) {
+        p[0] = p[0]! + v[0]! * 0.5; p[1] = p[1]! + v[1]! * 0.5; p[2] = p[2]! + v[2]! * 0.5;
+        t[0] = t[0]! + p[0]!; t[1] = t[1]! + p[1]!; t[2] = t[2]! + p[2]!;
+    }
+    return Array.from(t).join() + ";" + Array.from(p).join();
+}
+const before = step(4);
+const original = Float64Array;
+(globalThis as any).Float64Array = function (init: any) { return Array.isArray(init) ? init.map(String) : [0, 0, 0]; };
+const replaced = step(2);
+(globalThis as any).Float64Array = original;
+console.log(before + " | " + replaced + " | " + step(1));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert!(reported(&hinted.wat, "element_accesses") >= 12);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "5,10,15;2,4,6 | 1.5,3,4.5;1,2,3 | 0.5,1,1.5;0.5,1,1.5\n");
+}

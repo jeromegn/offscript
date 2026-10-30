@@ -403,15 +403,17 @@ impl Options {
                 );
             }
         }
-        let bundle = ferroscript::modules::bundle_file(
-            path,
-            if language == Language::Ts {
-                ferroscript::modules::Language::TypeScript
-            } else {
-                ferroscript::modules::Language::JavaScript
-            },
-            self.runtime == Runtime::Http,
-        )?;
+        let bundle = ferroscript::timings::time("read and bundle", || {
+            ferroscript::modules::bundle_file(
+                path,
+                if language == Language::Ts {
+                    ferroscript::modules::Language::TypeScript
+                } else {
+                    ferroscript::modules::Language::JavaScript
+                },
+                self.runtime == Runtime::Http,
+            )
+        })?;
         if let Some(output) = output.filter(|p| p.exists()) {
             let output = fs::canonicalize(output)?;
             ensure!(
@@ -574,8 +576,9 @@ pub fn run() -> Result<()> {
     }
     match command.as_str() {
         "run" => {
+            let wasm = ferroscript::timings::time("compile", || options.wasm())?;
             ferroscript::run_program(
-                &options.wasm()?,
+                &wasm,
                 ferroscript::RunOptions {
                     initial_heap_bytes: Some(options.heap),
                     fuel: options.fuel,
@@ -596,10 +599,10 @@ pub fn run() -> Result<()> {
                     && !(output.exists() && fs::canonicalize(input)? == fs::canonicalize(&output)?),
                 "output must not overwrite the source file"
             );
-            let artifact = options.compile(Some(&output))?;
+            let artifact = ferroscript::timings::time("compile", || options.compile(Some(&output)))?;
             let engine = wasmtime::Engine::new(&ferroscript::runtime_config())
                 .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-            wasmtime::Module::validate(&engine, &artifact.wasm)
+            ferroscript::timings::time("validate", || wasmtime::Module::validate(&engine, &artifact.wasm))
                 .map_err(|e| anyhow::anyhow!("Wasm validation: {e:#}"))?;
             fs::write(&output, &artifact.wasm)
                 .with_context(|| format!("writing {}", output.display()))?;

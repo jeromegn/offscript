@@ -686,11 +686,12 @@ mod array_from_async_tests {
             }
             if (!rejected) throw new Error('Array.fromAsync must not be a constructor');
         "#;
-        let artifact = crate::compile_javascript(source).unwrap();
-        crate::execute_javascript(&artifact.wasm).unwrap();
+        crate::units::testing::run(source);
     }
 }
 
+/// The budget is the runtime's, so these run units against the shared
+/// runtime rather than compiling whole modules.
 #[cfg(test)]
 mod microtask_budget_tests {
     fn run(budget: Option<u32>) -> anyhow::Result<String> {
@@ -701,14 +702,7 @@ mod microtask_budget_tests {
               console.log(sum);
             })();
         "#;
-        let artifact = crate::compile_javascript(source).unwrap();
-        crate::run_program(
-            &artifact.wasm,
-            crate::RunOptions {
-                microtask_budget: budget,
-                ..Default::default()
-            },
-        )
+        crate::units::testing::try_run_unit(&crate::units::testing::unit(source), budget)
     }
 
     // FinalizationRegistry cleanup jobs are ordinary jobs of the drain: the
@@ -726,16 +720,8 @@ mod microtask_budget_tests {
             (function () { last.register({}, 1); })();
             JAWSM.collectGarbage();
         "#;
-        let artifact = crate::compile_javascript(source).unwrap();
-        let run = |budget| {
-            crate::run_program(
-                &artifact.wasm,
-                crate::RunOptions {
-                    microtask_budget: budget,
-                    ..Default::default()
-                },
-            )
-        };
+        let unit = crate::units::testing::unit(source);
+        let run = |budget| crate::units::testing::try_run_unit(&unit, budget);
         assert_eq!(run(None).unwrap(), "cleaned 3\n");
         assert_eq!(run(Some(4)).unwrap(), "cleaned 3\n");
         let error = run(Some(3)).unwrap_err().to_string();

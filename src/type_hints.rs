@@ -57,6 +57,42 @@ fn fact(t: P<tsrs_checker::Type>) -> Option<Fact> {
     (flags.intersects(TypeFlags::NumberLike) && (flags - number).is_empty()).then_some(Fact::Number)
 }
 
+/// The typed arrays with Number elements, by their lib interface names.
+const NUMBER_ELEMENT_ARRAYS: [&str; 9] = [
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float32Array",
+    "Float64Array",
+];
+
+/// A parameter's fact: `fact`, or a typed array with Number elements
+/// declared by the standard library (`Float64Array<ArrayBufferLike>` is a
+/// reference to the generic interface).
+fn parameter_fact(t: P<tsrs_checker::Type>, checker: &mut Checker) -> Option<Fact> {
+    if let Some(fact) = fact(t) {
+        return Some(fact);
+    }
+    if !t.flags().intersects(TypeFlags::Object) {
+        return None;
+    }
+    let symbol = if t
+        .object_flags()
+        .intersects(tsrs_checker::ObjectFlags::Reference)
+    {
+        t.target().and_then(|target| target.symbol())
+    } else {
+        t.symbol()
+    }?;
+    (NUMBER_ELEMENT_ARRAYS.contains(&symbol.name())
+        && checker.is_lib_symbol_for_hover_verbosity(Some(symbol)))
+    .then_some(Fact::NumberElements)
+}
+
 fn is_hinted_function(node: P<Node>) -> bool {
     matches!(
         node.kind(),
@@ -123,7 +159,10 @@ fn function_hint(node: P<Node>, checker: &mut Checker) -> FunctionHint {
             continue;
         }
         let fact = (!suspends && identifier.is_some() && declaration.dot_dot_dot_token().is_none())
-            .then(|| fact(checker.get_type_at_location(name)))
+            .then(|| {
+                let t = checker.get_type_at_location(name);
+                parameter_fact(t, checker)
+            })
             .flatten();
         hint.parameters.push(identifier);
         hint.facts.push(fact);
@@ -131,8 +170,39 @@ fn function_hint(node: P<Node>, checker: &mut Checker) -> FunctionHint {
     if !suspends {
         let signature = checker.get_signature_from_declaration_exported(node);
         hint.returns = fact(checker.get_return_type_of_signature_exported(signature));
+        hint.locals = local_facts(node, checker);
     }
     hint
+}
+
+/// The facts of a function body's top-level `const` declarations.
+fn local_facts(node: P<Node>, checker: &mut Checker) -> Vec<(String, Fact)> {
+    let Some(body) = node.body().filter(|body| body.kind() == Kind::Block) else {
+        return Vec::new();
+    };
+    let mut facts = Vec::new();
+    for &statement in body.statements() {
+        if statement.kind() != Kind::VariableStatement {
+            continue;
+        }
+        let list = statement.as_variable_statement().declaration_list();
+        if !tsrs_ast::utilities_1::is_var_const(list) {
+            continue;
+        }
+        for &declaration in list.as_variable_declaration_list().declarations().nodes() {
+            let Some(name) = declaration
+                .name()
+                .filter(|name| name.kind() == Kind::Identifier)
+            else {
+                continue;
+            };
+            let t = checker.get_type_at_location(name);
+            if let Some(fact) = parameter_fact(t, checker) {
+                facts.push((name.text().to_owned(), fact));
+            }
+        }
+    }
+    facts
 }
 
 /// Collect the facts for the functions of one checked TypeScript file.
@@ -257,7 +327,15 @@ pub(crate) struct TypedEntry {
     /// For a typed function, which typed calls reach without the
     /// execution-context protocol.
     pub separate: Option<Separate>,
+    /// An inline entry's hinted typed-array parameters (renamed) and the
+    /// locals holding their element records: the guard proved each one a
+    /// typed array with Number elements, and it is never reassigned.
+    pub views: BTreeMap<String, String>,
 }
+
+/// `anyref -> i32`: whether a value is a typed array with Number elements
+/// (installed by `numeric_locals` when an entry uses it).
+pub(crate) const NUMBER_ELEMENTS_TEST: &str = "$fs_hint_number_elements";
 
 /// A separate typed function in the typed-call ABI.
 pub(crate) struct Separate {
@@ -545,6 +623,63 @@ fn rename(list: &[W], names: &BTreeMap<String, String>) -> InstructionsList {
 }
 
 /// A prologue read of parameter `index` into `local`.
+/// For each local written in `list`, the distinct sources of its writes:
+/// `Some(A)` for `local.get A; local.set/tee L`, `None` for any other.
+fn copied_locals(list: &[W], out: &mut BTreeMap<String, Vec<Option<String>>>) {
+    for (at, w) in list.iter().enumerate() {
+        if let W::LocalSet(local) | W::LocalTee(local) = w {
+            let source = match at.checked_sub(1).map(|i| &list[i]) {
+                Some(W::LocalGet(source)) => Some(source.clone()),
+                _ => None,
+            };
+            let sources = out.entry(local.clone()).or_default();
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        match w {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                copied_locals(&instructions.borrow(), out)
+            }
+            W::If { then, r#else } => {
+                copied_locals(&then.borrow(), out);
+                if let Some(e) = r#else {
+                    copied_locals(&e.borrow(), out);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                copied_locals(&try_block.borrow(), out);
+                for (_, c) in catches {
+                    copied_locals(&c.borrow(), out);
+                }
+                if let Some(c) = catch_all {
+                    copied_locals(&c.borrow(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The name (its data offset) of a renamed lexical binding's local.
+fn lexical_name(local: &str) -> Option<i32> {
+    let id: i32 = local
+        .strip_prefix("$fs_lexical_")?
+        .split('_')
+        .next()?
+        .parse()
+        .ok()?;
+    Some(if id & jawsm::RENAMED_TAG != 0 {
+        id & jawsm::RENAMED_ORIGINAL_MASK
+    } else {
+        id
+    })
+}
+
 fn parameter_read(window: &[W]) -> Option<(usize, &String)> {
     if let [
         W::LocalGet(arguments),
@@ -587,41 +722,101 @@ pub(crate) fn specialize(
     hint: &FunctionHint,
     callable: bool,
     readers: &BTreeSet<String>,
+    use_arrays: bool,
+    constants: Option<&HashMap<String, i32>>,
 ) -> Option<TypedEntry> {
     let body = function.body.borrow();
-    let split = body
+    let entry = body
         .iter()
         .position(|w| *w == W::call("$arguments_declared"))?
         + 1;
-    let (prologue, rest) = body.split_at(split);
     let mut parameters = Vec::new();
+    let mut arrays = Vec::new();
     let mut reads = Vec::new();
-    for window in prologue.windows(4) {
+    for window in body[..entry].windows(4) {
         if let Some((index, local)) = parameter_read(window) {
             reads.push((index, local.clone()));
-            if hint.facts.get(index) == Some(&Some(Fact::Number))
+            let fact = hint.facts.get(index).copied().flatten();
+            if fact.is_some()
                 && function.locals.get(local) == Some(&WasmType::Anyref)
-                && !parameters.iter().any(|(_, p)| p == local)
+                && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
             {
-                parameters.push((index, local.clone()));
+                match fact {
+                    Some(Fact::Number) => parameters.push((index, local.clone())),
+                    Some(Fact::NumberElements) => arrays.push((index, local.clone())),
+                    None => {}
+                }
             }
         }
     }
-    if parameters.is_empty() {
+    // Top-level `const` snapshots after the prologue and before the first
+    // top-level loop extend it: the guard then runs after the last of them,
+    // and the loops after it run typed. Their initializers may branch
+    // (`new` does); only top-level writes of the locals count.
+    let mut split = entry;
+    if let Some(offsets) = constants {
+        let wanted: HashMap<i32, Fact> = hint
+            .locals
+            .iter()
+            .filter_map(|(name, fact)| offsets.get(name).map(|offset| (*offset, *fact)))
+            .collect();
+        for (at, w) in body.iter().enumerate().skip(entry) {
+            if matches!(
+                w,
+                W::Loop { .. } | W::Br(_) | W::Return | W::ReturnCall(_) | W::Throw(_)
+            ) {
+                break;
+            }
+            if let W::LocalSet(local) = w
+                && let Some(fact) = lexical_name(local).and_then(|id| wanted.get(&id))
+                && function.locals.get(local) == Some(&WasmType::Anyref)
+                && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
+            {
+                match fact {
+                    Fact::Number => parameters.push((usize::MAX, local.clone())),
+                    Fact::NumberElements => arrays.push((usize::MAX, local.clone())),
+                }
+                split = at + 1;
+            }
+        }
+    }
+    let (prologue, rest) = body.split_at(split);
+    let constant = |(index, _): &&(usize, String)| *index == usize::MAX;
+    // A typed-array parameter stays proven only while it holds the
+    // argument the guard tested.
+    let mut reassigned = BTreeSet::new();
+    written(rest, &mut reassigned);
+    arrays.retain(|(_, local)| !reassigned.contains(local));
+    // Its guard and record read run on every call, and generic element
+    // reads that feed arithmetic are already unboxed: only a body that
+    // repeats work (a loop) earns them back. `numeric_locals` also drops
+    // them where they rewrite no element access.
+    if !use_arrays {
+        arrays.clear();
+    }
+    if parameters.is_empty() && arrays.is_empty() {
         return None;
     }
     // A default or a pattern reads the argument in the prologue and writes
-    // the parameter's binding again; keep those generic. A hinted local is
-    // written once, by its read, and read only after the prologue.
-    if any(prologue, &|w| {
+    // the parameter's binding again; keep those generic. A hinted
+    // parameter is written once, by its read, read only after the
+    // parameters are set up, and not written again before the guard. A
+    // hinted `const` is written once, by its declaration.
+    if any(&body[..entry], &|w| {
         matches!(w, W::Block { .. } | W::Loop { .. } | W::Try { .. })
     }) {
         return None;
     }
-    for (_, parameter) in &parameters {
+    for (index, parameter) in parameters.iter().chain(&arrays) {
         let mut writes = 0;
         count_writes(prologue, parameter, &mut writes);
-        if writes != 1 || any(prologue, &|w| matches!(w, W::LocalGet(n) if n == parameter)) {
+        if writes != 1
+            || (*index != usize::MAX
+                && any(
+                    &body[..entry],
+                    &|w| matches!(w, W::LocalGet(n) if n == parameter),
+                ))
+        {
             return None;
         }
     }
@@ -640,7 +835,11 @@ pub(crate) fn specialize(
         .iter()
         .filter(|w| **w == W::local_get("$arguments"))
         .count();
+    // The typed-call ABI tests only Number slots: typed-array and `const`
+    // facts need the inline guard.
     let separate = callable
+        && arrays.is_empty()
+        && !parameters.iter().any(|p| constant(&p))
         && !hint.constructor
         && arguments_reads == reads.len()
         && reads.iter().all(|(index, _)| *index < TYPED_SLOTS)
@@ -692,7 +891,44 @@ pub(crate) fn specialize(
     {
         typed.extend([W::local_get(name), W::local_set(&names[name])]);
     }
+    // Each typed-array parameter's element record, read once: a typed
+    // array's internal slots never change.
+    let mut views = BTreeMap::new();
+    for (_, array) in &arrays {
+        let renamed = &names[array];
+        let mut view = format!("{renamed}_view");
+        while function.locals.contains_key(&view) {
+            view.push('_');
+        }
+        typed.extend([
+            W::local_get(array),
+            W::ref_cast(WasmType::r#ref("$Object")),
+            W::struct_get("$Object", "$value"),
+            W::ref_cast(WasmType::r#ref("$Uint8ArrayRecord")),
+            W::local_set(&view),
+        ]);
+        locals.push((view.clone(), WasmType::r#ref("$Uint8ArrayRecord")));
+        views.insert(renamed.clone(), view);
+    }
     let copy = rename(rest, &names);
+    // JAWSM copies a receiver into a temporary before using it: a local
+    // written only with copies of one typed-array parameter holds it
+    // wherever it has been assigned (`numeric_locals` checks that).
+    // Locals the typed prologue writes start with other values.
+    if !views.is_empty() {
+        let mut prewritten = BTreeSet::new();
+        written(&typed, &mut prewritten);
+        let mut copies = BTreeMap::new();
+        copied_locals(&copy, &mut copies);
+        for (local, sources) in copies {
+            if let [Some(source)] = sources.as_slice()
+                && !prewritten.contains(&local)
+                && let Some(view) = views.get(source).cloned()
+            {
+                views.insert(local, view);
+            }
+        }
+    }
     let mut reassigned = BTreeSet::new();
     written(&copy, &mut reassigned);
     let boxed: BTreeSet<String> = parameters
@@ -709,7 +945,15 @@ pub(crate) fn specialize(
     }
     typed.extend(copy);
     let mut out = prologue.to_vec();
-    out.extend(number_guard(&parameters));
+    let mut guard = number_guard(&parameters);
+    for (_, array) in &arrays {
+        let first = guard.is_empty();
+        guard.extend([W::local_get(array), W::call(NUMBER_ELEMENTS_TEST)]);
+        if !first {
+            guard.push(W::I32And);
+        }
+    }
+    out.extend(guard);
     out.push(W::r#if(typed, None));
     out.extend(rest.iter().cloned());
     Some(TypedEntry {
@@ -719,6 +963,7 @@ pub(crate) fn specialize(
         copied,
         setup_score: 0,
         separate: None,
+        views,
     })
 }
 
@@ -834,5 +1079,45 @@ fn typed_function(
             guard: number_guard(parameters),
             arguments: call,
         }),
+        views: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::typed_calls::tests::allocations;
+
+    #[test]
+    fn typed_array_elements_are_read_and_written_unboxed() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                // A recurrence through a local that starts as an element:
+                // every read, sum and write stays an f64. (Returning `last`
+                // would keep it generic: it may hold `undefined`.)
+                let source = |n: usize| {
+                    format!(
+                        "function smooth(x: Float64Array, n: number): void {{\n\
+                             let last = x[0]!;\n\
+                             for (let i = 1; i < n; i++) {{ last = (last + x[i & 7]! + x[(i + 1) & 7]!) / 3; x[i & 7]! = last; }}\n\
+                         }}\n\
+                         const x = new Float64Array(8); x[0] = 9; x[1] = 3;\n\
+                         smooth(x, {n});\n\
+                         console.log(x[3]! > 0);"
+                    )
+                };
+                let (plain_small, _) = allocations(&source(1000), false);
+                let (plain, _) = allocations(&source(3000), false);
+                let (hinted_small, hinted_small_count) = allocations(&source(1000), true);
+                let (hinted, hinted_count) = allocations(&source(3000), true);
+                assert_eq!((plain_small.as_str(), plain.as_str()), ("true\n", "true\n"));
+                assert_eq!((hinted_small, hinted), (plain_small, plain));
+                // Whatever the generic path's element representation costs,
+                // the typed copy allocates nothing per iteration.
+                assert_eq!(hinted_count, hinted_small_count, "no allocation per iteration");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

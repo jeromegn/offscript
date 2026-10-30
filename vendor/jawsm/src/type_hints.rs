@@ -9,6 +9,10 @@
 pub enum Fact {
     /// A JS Number (`number`, number literals, numeric enums).
     Number,
+    /// A typed array whose elements are Numbers: `Int8Array` through
+    /// `Float64Array` (not the BigInt kinds). Its element reads yield a
+    /// Number or `undefined` and run no user code.
+    NumberElements,
 }
 
 /// The facts for one function with a body, in the order of its emitted
@@ -27,4 +31,7 @@ pub struct FunctionHint {
     /// The name callers use: the declared name, or the variable or
     /// property it initializes. Typed calls are tried for these names.
     pub name: Option<String>,
+    /// The body's top-level `const` declarations with a testable type, in
+    /// source order (a snapshot such as `const data = this.data`).
+    pub locals: Vec<(String, Fact)>,
 }
