@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Allocation and collection benchmarks: instructions, collections, copied bytes, peak RSS.
+"""Allocation and collection benchmarks: instructions, collections, copied bytes, GC heap size.
 
 Each benchmark here declares `var N = <count>;`. The script compiles it twice,
 with N and with N = 0, and reports user-space instructions of the first minus
 the second (`perf stat -e instructions:u`), so compilation, Wasmtime start-up
 and setup cancel out. A third run of the N program with FERROSCRIPT_TIMINGS=1
 reads the collector's counters (collections, bytes that survived them, time in
-the collector, heap capacity) and the process's peak resident set size.
+the collector, heap capacity) and the GC heap's resident size at exit.
 `--zoo` adds the performance gate's fixed-iteration Zoo drivers (iterations
 against zero iterations, as scripts/perf-gate.py counts them).
 
@@ -73,17 +73,9 @@ def instructions(ferro, wasm, heap, cpu):
 
 def collector(ferro, wasm, heap, cpu):
     env = dict(os.environ, FERROSCRIPT_TIMINGS='1')
-    _, stderr, peak = run([str(ferro), 'run', str(wasm), '--gc-heap-mib', str(heap)], cpu, env)
+    _, stderr, _ = run([str(ferro), 'run', str(wasm), '--gc-heap-mib', str(heap)], cpu, env)
     line = next((l for l in stderr.splitlines() if l.startswith('[timings] gc ')), '')
     counters = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
-    counters['peak_rss_kib'] = peak
-    # The run phase's peak over the resident set when it started: the GC
-    # heap's touched pages and whatever else the program itself allocates,
-    # without the compiler's and Wasmtime's own memory.
-    phases = {name.strip(): (int(rss), int(peak)) for name, rss, peak in re.findall(
-        r'^\[timings\] (\S.*?)\s+[0-9.]+ ms\s+rss\s+(\d+) MiB\s+peak\s+(\d+) MiB', stderr, re.M)}
-    start = phases.get('load runtime and instantiate', (0, 0))[0]
-    counters['run_rss_growth_mib'] = phases.get('run', (0, 0))[1] - start
     return counters
 
 
