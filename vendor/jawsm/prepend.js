@@ -356,10 +356,12 @@
       while (i < length) {
         j = i;
         element = array[i];
+        // The working list is internal: its writes are defines, which never reach an inherited setter.
         while (j && comparefn(array[j - 1], element) > 0) {
-          array[j] = array[--j];
+          createResultProperty(array, j, array[j - 1]);
+          j--;
         }
-        if (j !== i++) array[j] = element;
+        if (j !== i++) createResultProperty(array, j, element);
       }
     } else {
       // merge sort
@@ -372,9 +374,11 @@
       var rindex = 0;
 
       while (lindex < llength || rindex < rlength) {
-        array[lindex + rindex] = (lindex < llength && rindex < rlength)
+        var target = lindex + rindex;
+        var merged = (lindex < llength && rindex < rlength)
           ? comparefn(left[lindex], right[rindex]) <= 0 ? left[lindex++] : right[rindex++]
           : lindex < llength ? left[lindex++] : right[rindex++];
+        createResultProperty(array, target, merged);
       }
     }
 
@@ -728,12 +732,15 @@
 
       var argCount = arguments.length;
       doesNotExceedSafeInteger(len + argCount);
-      for (var i = len - 1; i >= 0; i--) {
-        if (i in O) O[i + argCount] = O[i];
-        else deletePropertyOrThrow(O, i + argCount);
-      }
-      for (var j = 0; j < argCount; j++) {
-        O[j] = arguments[j];
+      // With no items nothing moves; only the length is written (Set(O, "length", len, true)).
+      if (argCount > 0) {
+        for (var i = len - 1; i >= 0; i--) {
+          if (i in O) O[i + argCount] = O[i];
+          else deletePropertyOrThrow(O, i + argCount);
+        }
+        for (var j = 0; j < argCount; j++) {
+          O[j] = arguments[j];
+        }
       }
       setArrayLength(O, len + argCount);
       return len + argCount;
@@ -795,9 +802,13 @@
       var items = [];
       var arrayLength = lengthOfArrayLike(array);
       var itemsLength, index;
+      var itemCount = 0;
 
       for (index = 0; index < arrayLength; index++) {
-        if (index in array) push(items, array[index]);
+        if (index in array) {
+          createResultProperty(items, itemCount, array[index]);
+          itemCount++;
+        }
       }
 
       sort(items, getSortCompare(comparefn));
