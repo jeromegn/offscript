@@ -14,7 +14,7 @@ literals at compile time. It builds for `wasm32-unknown-unknown` unchanged:
 
 ```sh
 rustup target add --toolchain 1.99.0 wasm32-unknown-unknown
-scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~254 KB)
+scripts/build-regex-engine.sh   # writes src/regex_engine.wasm (~243 KB)
 ```
 
 `crates/regex-engine` is a standalone workspace (its own `Cargo.lock`) whose
@@ -33,7 +33,7 @@ Linking (`src/regex_engine.rs`) happens after the generated WAT is encoded:
   data segments, gives the engine the placeholder memory (multi-memory, which
   Wasmtime enables by default), replaces each stub's body with a direct call
   and drops the marker exports. Every section of the generated module is
-  copied byte for byte; only the engine's ~170 KB of code is re-encoded with
+  copied byte for byte; only the engine's ~157 KB of code is re-encoded with
   shifted function, type, table, global and memory indices (wasm-encoder's
   `Reencode`). This costs a few milliseconds per compile.
 - Tarnik now prints `$memory` first so data segments and unlabeled memory
@@ -87,14 +87,15 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
 
 ## Semantics split
 
-- `src/ecmascript/regexp.js` follows the specification for the constructor,
-  `RegExpBuiltinExec`'s `lastIndex` handling, `RegExpExec`, the accessors,
-  `Symbol.*` methods, `GetSubstitution`, `RegExp.escape`,
-  `%RegExpStringIteratorPrototype%` and `String.prototype.matchAll`.
-- The runtime does flag validation, compilation, `RegExpBuiltinExec`
-  (including its `lastIndex` accesses) and match-array construction
-  (`index`, `input`, `groups`, `indices`), and `RegExpCreate` for
-  `String.prototype.match`/`search` with non-object patterns.
+- The runtime (`vendor/jawsm/src/wasm.rs`, `fs_setup_regexp` and the
+  `RegExp_*` builtins) implements the constructor, `RegExpInitialize`,
+  `RegExpBuiltinExec` (including its `lastIndex` accesses), `RegExpExec`, the
+  accessors, the `Symbol.*` methods with `GetSubstitution`, `RegExp.escape`,
+  `%RegExpStringIteratorPrototype%`, `String.prototype.matchAll` and
+  `RegExpCreate` for `String.prototype.match`/`search` with non-object
+  patterns. It first lived in a JavaScript prelude, but every compile
+  translated that prelude again: it cost 12.5% of the minimal program's
+  compile instructions, against 4.4% for the same logic as runtime code.
 - When `RegExpExec` cannot run guest code (a RegExp without an own `exec`
   whose prototype is `%RegExp.prototype%` with its original `exec` data
   property; `fs_regexp_exec_is_builtin`), whole loops run natively: global
@@ -113,24 +114,33 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
 ## Size and time cost
 
 Measured on the minimal program `print(1);` (the fixed runtime every program
-carries):
+carries) against test262/trunk 7abb055:
 
-| | before | after | change |
+| | trunk | this branch | change |
 | --- | ---: | ---: | ---: |
-| Output size | 1,247,099 B | 1,593,101 B | +346,002 B (+27.7%) |
-| of which engine code / data | — | 167,725 / 85,404 B | |
-| of which runtime + prelude code | 496,222 B | 529,888 B | +33,666 B |
-| `ferroscript compile` (CPU, noisy host) | 3.6–5.4 s | 4.2–5.8 s | within noise |
-| Wasmtime compile + run of the `.wasm` | 3.19 s | 3.53 s | +0.34 s |
+| Output size | 1,303,662 B | 1,573,087 B | +269,425 B (+20.7%) |
+| of which code (engine) | 520,849 B | 686,213 B (156,555 B) | +165,364 B |
+| of which data (engine) | 158,304 B | 244,711 B (85,294 B) | +86,407 B |
+| `ferroscript compile`, instructions | 78.50 G | 85.59 G | +9.0% |
+| the same with allocation-free function lookups | — | 10.14 G | −87% |
+| Wasmtime compile + run of the `.wasm` | 4.49 s | 4.86 s | +0.37 s |
+
+The compile-instruction row is deterministic (`perf stat -e instructions:u`);
+wall-clock compile times on the shared host varied by ±30%. Profiling the
+compile showed 88% of its instructions in tarnik's name lookups, which
+formatted every function's name for every call instruction a pass inspected;
+the regex runtime added functions and calls to that quadratic cost, and
+comparing names in place removes it with byte-identical output.
 
 The engine started at 515 KB. Packing the Unicode tables saved 208 KB of
 data, decoding RGI_Emoji from the six emoji properties it is the union of
 saved 16 KB more, and giving the generic parser one iterator type saved 22 KB
-of code. Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
+of code, and one backtracker for Unicode and code-unit patterns 11 KB more.
+Its memory starts at 6 pages: a 256 KiB shadow stack (the parser
 and IR passes recurse at most 256 levels; matching is iterative) and 85 KB of
 data, which instantiation copies.
 
 The output growth exceeds the 2% gate and needs explicit approval. Wasmtime
-compiles the engine's ~410 functions eagerly for every program; lazy linking
+compiles the engine's ~400 functions eagerly for every program; lazy linking
 (only for programs that can reach `RegExp`) would avoid that but cannot be
 decided statically in general (`globalThis[name]`, `"x".match(s)`).
