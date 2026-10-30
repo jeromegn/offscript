@@ -312,7 +312,12 @@ emitted JavaScript); each also asserts that the typed code was generated.
   one computed from an earlier parameter), rest, object and array patterns,
   optional and more than four parameters, reassigned, captured and shadowed
   parameters, and TypeScript's `this` parameter (QuickJS's output);
-- one allocation per typed call instead of two (`i` travels as an `f64`).
+- one allocation per typed call instead of two (`i` travels as an `f64`);
+- `toString` and `length` of a function with an inline typed entry, of one
+  with a separate typed function reached by a typed call, and of an arrow
+  created on both a typed and a generic path: the typed copies keep the
+  closures' source descriptors (docs/function-tostring.md), so each prints
+  the emitted JavaScript's text exactly as without hints.
 
 Plain `.js` input and `--no-type-hints` compile byte-identically to the
 trunk: checked for the six perf-gate Zoo workloads.

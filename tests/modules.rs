@@ -414,3 +414,42 @@ console.log(out.join(","));
         "3,6,12,1,3,11,6,6,9,36,1,3,12,15,105,7,1,7,6,6,7,1,5,0,0,1,3,5,3,6,10,5\n"
     );
 }
+
+#[test]
+fn hinted_functions_print_their_source_text() {
+    // `add` gets an inline typed entry, `sum` a separate typed function that
+    // `add`'s typed call site reaches, and `maker`'s arrow is created on both
+    // the typed and the generic path. Each prints the emitted JavaScript's
+    // slice, with its arity, as it does without hints (docs/function-tostring.md).
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function add(x: number, y: number): number { return x + y; }
+function sum(n: number): number {
+    let t = 0;
+    for (let i = 0; i < n; i++) { t = add(t, i); }
+    return t;
+}
+function maker(k: number): (v: number) => number {
+    const inner = (v: number): number => v * k;
+    return inner;
+}
+const loose: any = "s";
+console.log(add(1, 2), sum(10), add(loose, 1), maker(3)(4));
+console.log(add.toString());
+console.log(String(sum));
+console.log(maker(2).toString(), maker(loose).toString());
+console.log(add.length, sum.length, maker.length, maker(1).length);
+"#,
+    )]);
+    let (output, functions, calls) = hinted_calls_and_plain(&p, "main.ts");
+    assert!(functions >= 3 && calls >= 1, "{functions} typed functions, {calls} typed calls");
+    assert_eq!(
+        output,
+        "3 45 s1 12\n\
+         function add(x, y) { return x + y; }\n\
+         function sum(n) {\n    let t = 0;\n    for (let i = 0; i < n; i++) {\n        t = add(t, i);\n    }\n    return t;\n}\n\
+         (v) => v * k (v) => v * k\n\
+         2 1 1 1\n"
+    );
+}
