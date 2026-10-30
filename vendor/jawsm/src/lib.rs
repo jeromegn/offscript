@@ -6915,11 +6915,34 @@ impl WasmTranslator {
                         prefix.extend(self.translate_expression(expression, true));
                         prefix.push(W::local_set(&key));
                         if will_read {
+                            // A primitive key needs no ToPropertyKey, so test for the
+                            // common primitives inline (i31, Number, String, StaticString,
+                            // Symbol) and call the helper only for the remaining values.
                             prefix.extend([
-                                W::local_get(&receiver),
                                 W::local_get(&key),
-                                W::call("$fs_reference_key"),
-                                W::local_set(&key),
+                                W::ref_test(WasmType::I31Ref),
+                                W::local_get(&key),
+                                W::ref_test(WasmType::r#ref("$Number")),
+                                W::I32Or,
+                                W::local_get(&key),
+                                W::ref_test(WasmType::r#ref("$String")),
+                                W::I32Or,
+                                W::local_get(&key),
+                                W::ref_test(WasmType::r#ref("$StaticString")),
+                                W::I32Or,
+                                W::local_get(&key),
+                                W::ref_test(WasmType::r#ref("$Symbol")),
+                                W::I32Or,
+                                W::I32Eqz,
+                                W::r#if(
+                                    vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::call("$fs_reference_key"),
+                                        W::local_set(&key),
+                                    ],
+                                    None,
+                                ),
                             ]);
                         }
                         (prefix,
