@@ -29,6 +29,7 @@ use core::cell::UnsafeCell;
 mod collator;
 mod datetime;
 mod host;
+mod list;
 mod locale;
 mod number;
 mod parts;
@@ -190,6 +191,7 @@ pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
         100..=199 => number::call(op, &args),
         200..=299 => datetime::call(op, &args),
         300..=399 => collator::call(op, &args),
+        400..=499 => list::call(op, &args),
         _ => Err(Error::Type("unknown Intl operation")),
     };
     match result {

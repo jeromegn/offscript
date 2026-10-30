@@ -1,0 +1,23 @@
+en conjunction Motorcycle, Bus, and Car | Motorcycle, Bus, & Car | Motorcycle, Bus, Car
+en disjunction Motorcycle, Bus, or Car | Motorcycle, Bus, or Car | Motorcycle, Bus, or Car
+en unit Motorcycle, Bus, Car | Motorcycle, Bus, Car | Motorcycle Bus Car
+de conjunction Motorcycle, Bus und Car | Motorcycle, Bus und Car | Motorcycle, Bus und Car
+de disjunction Motorcycle, Bus oder Car | Motorcycle, Bus oder Car | Motorcycle, Bus oder Car
+de unit Motorcycle, Bus und Car | Motorcycle, Bus und Car | Motorcycle, Bus und Car
+es conjunction Motorcycle, Bus y Car | Motorcycle, Bus y Car | Motorcycle, Bus y Car
+es disjunction Motorcycle, Bus o Car | Motorcycle, Bus o Car | Motorcycle, Bus o Car
+es unit Motorcycle, Bus y Car | Motorcycle, Bus, Car | Motorcycle Bus Car
+ja conjunction Motorcycle、Bus、Car | Motorcycle、Bus、Car | Motorcycle、Bus、Car
+ja disjunction Motorcycle、Bus、またはCar | Motorcycle、Bus、またはCar | Motorcycle、Bus、またはCar
+ja unit Motorcycle Bus Car | Motorcycle Bus Car | MotorcycleBusCar
+agua y hielo | siete u ocho
+ | one | a and b
+[{"type":"element","value":"x"},{"type":"literal","value":", "},{"type":"element","value":"y"},{"type":"literal","value":", and "},{"type":"element","value":"z"}]
+{"locale":"en-GB","type":"conjunction","style":"short"}
+"\u001f, \ud800, and "
+from, a, and set | a, b, and c
+TypeError
+TypeError
+RangeError
+TypeError true
+[object Intl.ListFormat] fr

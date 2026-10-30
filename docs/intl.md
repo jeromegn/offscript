@@ -688,6 +688,23 @@ Wasmtime compiling the larger module. Linked units pay nothing extra,
 because the shared runtime always carries Intl. Pruning the engine per
 program (below) is the fix for whole modules.
 
+### Step 3: ListFormat
+
+`crates/intl/list.rs` formats with ICU4X's list formatter. It returns
+only the pattern's literals, one more than there are elements, separated
+by U+001F. The JavaScript layer puts its own element strings between them
+for `format` and `formatToParts`. Elements therefore come back exactly as
+given, whatever code units they contain. The engine still receives the
+elements, as one concatenated string plus their lengths, because some
+locales pick the pattern from the next element (Spanish "y"/"e",
+"o"/"u"). It caches up to 4 formatters by locale, type and style.
+`StringListFromIterable` closes the iterator on a non-string element, as
+the specification says.
+
+Test262: intl402/ListFormat 160 of 162; the other two are
+`proto-from-ctor-realm.js`. `src/intl.wasm` grows by 20,648 bytes, to
+332,651.
+
 ## Fetched crates
 
 Fetched on 2026-10-30 with network access, after the user approved it. Each

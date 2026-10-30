@@ -26,6 +26,7 @@
   var defineProperty = ObjectCtor.defineProperty;
   var create = ObjectCtor.create;
   var toStringTag = SymbolCtor.toStringTag;
+  var iteratorSymbol = SymbolCtor.iterator;
   var toPrimitiveSymbol = SymbolCtor.toPrimitive;
   var floor = MathObject.floor;
   var invoke = FunctionPrototype.call.bind(FunctionPrototype.call);
@@ -48,11 +49,12 @@
   var OP_DTF_FORMAT = 200, OP_DTF_FORMAT_PARTS = 201, OP_DTF_DEFAULT_CALENDAR = 202,
     OP_DTF_HOUR_CYCLE = 203;
   var OP_COLL_COMPARE = 300, OP_COLL_HAS_COLLATION = 301, OP_COLL_DEFAULT_IGNORE_PUNCTUATION = 302;
+  var OP_LIST_FORMAT = 400;
   var OP_NF_FORMAT = 100, OP_NF_FORMAT_PARTS = 101, OP_NF_FORMAT_RANGE = 102, OP_NF_FORMAT_RANGE_PARTS = 103,
     OP_PR_SELECT = 110, OP_PR_CATEGORIES = 111, OP_PR_SELECT_RANGE = 112;
 
   // ==== Kinds of Intl objects ====
-  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3, COLLATOR = 4;
+  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3, COLLATOR = 4, LIST_FORMAT = 5;
 
   // ==== Abstract operations of ECMA-262 ====
 
@@ -990,6 +992,113 @@
   } }).localeCompare]);
 
 
+  // ==== Intl.ListFormat (13) ====
+
+  var L_LOCALE = 0, L_TYPE = 1, L_STYLE = 2, L_DATA_LOCALE = 3;
+  var LIST_TYPES = ['conjunction', 'disjunction', 'unit'];
+  var LIST_STYLES = ['long', 'short', 'narrow'];
+
+  var ListFormat = function ListFormat() {
+    if (new.target === undefined) throw new TypeErrorCtor('Constructor Intl.ListFormat requires new');
+    var locales = arguments[0], options = arguments[1];
+    var proto = new.target.prototype;
+    var object = create(isObject(proto) ? proto : ListFormatPrototype);
+    var requestedLocales = CanonicalizeLocaleList(locales);
+    options = GetOptionsObject(options);
+    GetOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    var r = ResolveLocale(requestedLocales, create(null), [], undefined);
+    var type = GetOption(options, 'type', 'string', LIST_TYPES, 'conjunction');
+    var style = GetOption(options, 'style', 'string', LIST_STYLES, 'long');
+    return init(object, LIST_FORMAT, [r.locale, type, style, r.dataLocale]);
+  };
+  var ListFormatPrototype = create(ObjectCtor.prototype);
+  constructorFor(ListFormat, ListFormatPrototype, 'Intl.ListFormat', 0);
+  methods(ListFormat, ['supportedLocalesOf', ({ supportedLocalesOf(locales) {
+    var options = arguments[1];
+    return SupportedLocales(CanonicalizeLocaleList(locales), options);
+  } }).supportedLocalesOf]);
+
+  function listFormatSlots(value, name) {
+    var l = slotsOf(value, LIST_FORMAT);
+    if (l === undefined) {
+      throw new TypeErrorCtor(`Method Intl.ListFormat.prototype.${name} called on incompatible receiver`);
+    }
+    return l;
+  }
+
+  // StringListFromIterable (13.5.4).
+  function StringListFromIterable(iterable) {
+    var list = [];
+    if (iterable === undefined) return list;
+    var method = iterable[iteratorSymbol];
+    if (typeof method !== 'function') throw new TypeErrorCtor('list is not iterable');
+    var iterator = invoke(method, iterable);
+    if (!isObject(iterator)) throw new TypeErrorCtor('iterator is not an object');
+    var next = iterator.next;
+    for (;;) {
+      var result = invoke(next, iterator);
+      if (!isObject(result)) throw new TypeErrorCtor('iterator result is not an object');
+      if (result.done) return list;
+      var value = result.value;
+      if (typeof value !== 'string') {
+        try {
+          var close = iterator['return'];
+          if (close !== undefined && close !== null) invoke(close, iterator);
+        } catch (ignored) {}
+        throw new TypeErrorCtor('list elements must be strings');
+      }
+      append(list, value);
+    }
+  }
+
+  // The pattern's literals around the elements (crates/intl/list.rs).
+  function listLiterals(l, list) {
+    var joined = '', lengths = '';
+    for (var i = 0; i < list.length; i++) {
+      joined += list[i];
+      lengths += `${list[i].length},`;
+    }
+    return invoke(stringSplit, call(OP_LIST_FORMAT, l[L_DATA_LOCALE], indexIn(LIST_TYPES, l[L_TYPE]),
+      indexIn(LIST_STYLES, l[L_STYLE]), joined, lengths), '\x1f');
+  }
+
+  methods(ListFormatPrototype, [
+    'format', ({ format(list) {
+      var l = listFormatSlots(this, 'format');
+      var strings = StringListFromIterable(list);
+      var literals = listLiterals(l, strings);
+      var result = literals[0];
+      for (var i = 0; i < strings.length; i++) result += strings[i] + literals[i + 1];
+      return result;
+    } }).format,
+    'formatToParts', ({ formatToParts(list) {
+      var l = listFormatSlots(this, 'formatToParts');
+      var strings = StringListFromIterable(list);
+      var literals = listLiterals(l, strings);
+      var result = [];
+      var count = 0;
+      var add = function (type, value) {
+        var part = {};
+        defineProperty(part, 'type', { value: type, writable: true, enumerable: true, configurable: true });
+        defineProperty(part, 'value', { value: value, writable: true, enumerable: true, configurable: true });
+        defineProperty(result, count++, { value: part, writable: true, enumerable: true, configurable: true });
+      };
+      for (var i = 0; i <= strings.length; i++) {
+        if (literals[i] !== '') add('literal', literals[i]);
+        if (i < strings.length) add('element', strings[i]);
+      }
+      return result;
+    } }).formatToParts,
+    'resolvedOptions', ({ resolvedOptions() {
+      var l = listFormatSlots(this, 'resolvedOptions');
+      var result = {};
+      defineProperty(result, 'locale', { value: l[L_LOCALE], writable: true, enumerable: true, configurable: true });
+      defineProperty(result, 'type', { value: l[L_TYPE], writable: true, enumerable: true, configurable: true });
+      defineProperty(result, 'style', { value: l[L_STYLE], writable: true, enumerable: true, configurable: true });
+      return result;
+    } }).resolvedOptions,
+  ]);
+
   // ==== Intl.DateTimeFormat (11) ====
 
   var CALENDARS = ['buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory', 'hebrew',
@@ -1387,6 +1496,7 @@
   define(Intl, 'PluralRules', PluralRules);
   define(Intl, 'DateTimeFormat', DateTimeFormat);
   define(Intl, 'Collator', Collator);
+  define(Intl, 'ListFormat', ListFormat);
   defineProperty(Intl, toStringTag, { value: 'Intl', writable: false, enumerable: false, configurable: true });
   es.intl_install(Intl);
 })(__es, Object, Symbol, Number.prototype, BigInt.prototype, TypeError, RangeError,
