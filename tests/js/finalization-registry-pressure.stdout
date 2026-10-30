@@ -1,0 +1,3 @@
+cleaned at least 2992: true
+callbacks ran in registration order, though cells and slots were reused: true
+sum matches the cells cleaned: true

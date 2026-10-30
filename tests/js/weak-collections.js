@@ -53,7 +53,7 @@ throwsType(function () { new WeakRef(1); }, 'WeakRef primitive');
 throwsType(function () { WeakRef.prototype.deref.call({}); }, 'WeakRef receiver check');
 check(Object.prototype.toString.call(ref) === '[object WeakRef]', 'WeakRef toStringTag');
 
-// FinalizationRegistry: cleanup callbacks never run, so only unregister observes registrations.
+// FinalizationRegistry with live targets: no callback runs, and unregister observes the registrations.
 var registry = new FinalizationRegistry(function () { throw new Error('cleanup must not run here'); });
 var token = {};
 check(registry.register(key, 'held', token) === undefined, 'register returns undefined');

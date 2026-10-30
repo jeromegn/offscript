@@ -661,14 +661,14 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
 
 // WeakMap and WeakSet keep no reference to their keys or values: a collection is
 // only an identity, and each entry lives in a hidden table on its key (the
-// runtime's fs_weak_table_for), so an entry is collectable once its key is. The
-// methods are runtime builtins. WeakRef and FinalizationRegistry use the hidden
-// tables above, so receiver checks and object-key hashes match Map and Set.
-// Wasm GC has no weak references, so they keep their targets alive. The spec
-// permits that: deref may always return the target, and cleanup callbacks may
-// never run. A registry therefore keeps only the unregister tokens that
-// unregister must find. Kinds 5 and 6 stay clear of iterator record kinds 0-2
-// and the runtime's weak collection kinds 3 and 4.
+// runtime's fs_weak_table_for), so an entry is collectable once its key is, and
+// a collection that dies first has its entries dropped from the tables later
+// (docs/weak-references.md). The methods are runtime builtins.
+// FinalizationRegistry runs cleanup callbacks for targets the collector found
+// dead. WeakRef still keeps its target alive: Wasm GC has no weak references, a
+// sentinel only reports a death, and the specification lets deref always return
+// the target. Kinds 5 and 6 stay clear of iterator record kinds 0-2 and the
+// runtime's weak collection kinds 3 and 4.
 // Shared helpers keep each check to one call, which keeps the prelude small.
 (function () {
   var TypeErrorConstructor = TypeError, defineProperty = Object.defineProperty;
@@ -746,22 +746,146 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
     }
   });
 
+  // FinalizationRegistry. A registration is a cell {id, state, held, live}. The
+  // target's hidden table keeps an (id, sentinel) pair per registration, and
+  // only the target reaches those sentinels, so when the collector finds the
+  // target dead the host reports the id (JAWSM.weakPopCell). The next time the
+  // job queue drains, the cell moves to its registry's pending list and one
+  // cleanup job per registry calls cleanupCallback(heldValue) for each, in
+  // registration order (the host orders reports by registration count). An id is
+  // generation * 2^32 + slot, so cells live in a plain array of reusable slots
+  // until they are unregistered or their target dies, and the id of a cell that
+  // was unregistered never names the cell that reuses its slot. The table keeps
+  // the registry's state, callback and held values alive, so a registry the
+  // program dropped still runs callbacks, which the specification permits.
+  // Unregister tokens are weak: tokens maps each to its cells, stored on the
+  // token itself. The job queue polls only after the first registration.
+  var cellSlots = [], cellGenerations = [], cellFree = [], cellFreeCount = 0;
+  var SLOT_LIMIT = 4294967296, GENERATION_LIMIT = 2097152, registered = 0;
+  var tokens = JAWSM.weakMapNew(Object.create(null));
+  var weakMapGet = JAWSM.weakMapGet, weakMapDelete = JAWSM.weakMapDelete;
+  var registrationsOf = JAWSM.weakRegistrations, cellSentinel = JAWSM.weakCellSentinel, popCell = JAWSM.weakPopCell;
+  var setSlot = __fsCollectionSetArraySlot;
+
+  function cellFor(id) {
+    var slot = id % SLOT_LIMIT;
+    return cellGenerations[slot] === (id - slot) / SLOT_LIMIT ? cellSlots[slot] : undefined;
+  }
+  function addCell(cell) {
+    var slot;
+    if (cellFreeCount !== 0) slot = cellFree[--cellFreeCount];
+    else { slot = cellSlots.length; setSlot(cellSlots, slot, undefined); setSlot(cellGenerations, slot, 0); }
+    cell.id = cellGenerations[slot] * SLOT_LIMIT + slot;
+    cellSlots[slot] = cell;
+    return cell.id;
+  }
+  // A slot whose generations are used up is retired, never reused.
+  function removeCell(cell) {
+    var slot = cell.id % SLOT_LIMIT, generation = cellGenerations[slot];
+    if (cellSlots[slot] !== cell) return;
+    cellSlots[slot] = undefined;
+    if (++generation < GENERATION_LIMIT) { cellGenerations[slot] = generation; setSlot(cellFree, cellFreeCount++, slot); }
+    else cellGenerations[slot] = -1;
+  }
+  // Lists grow by doubling; pruning at powers of two keeps their cost amortized.
+  function pruneRegistrations(list) {
+    var kept = 0;
+    for (var i = 0; i < list.length; i += 2) {
+      if (cellFor(list[i]) !== undefined) {
+        if (kept !== i) { setSlot(list, kept, list[i]); setSlot(list, kept + 1, list[i + 1]); }
+        kept += 2;
+      }
+    }
+    list.length = kept;
+  }
+  function pruneCells(list) {
+    var kept = 0;
+    for (var i = 0; i < list.length; i++) if (list[i].live) { if (kept !== i) setSlot(list, kept, list[i]); kept++; }
+    list.length = kept;
+  }
+  function cleanup(state) {
+    state.queued = false;
+    var pending = state.pending;
+    state.pending = [];
+    for (var i = 0; i < pending.length; i++) {
+      var cell = pending[i];
+      if (!cell.live) continue;
+      cell.live = false;
+      var held = cell.held;
+      cell.held = undefined;
+      try { call1(state.callback, undefined, held); }
+      catch (error) {
+        // The remaining cells get another job; this one reports the error.
+        var rest = [];
+        for (var j = i + 1; j < pending.length; j++) setSlot(rest, rest.length, pending[j]);
+        for (var k = 0; k < state.pending.length; k++) setSlot(rest, rest.length, state.pending[k]);
+        state.pending = rest;
+        if (rest.length !== 0 && !state.queued) { state.queued = true; __fsQueue(cleanup, state, 0); }
+        throw error;
+      }
+    }
+  }
+  // Called when the job queue is empty: true if it queued cleanup jobs.
+  __fsFinalizationPoll = function () {
+    var queued = false, id;
+    while ((id = popCell()) >= 0) {
+      var cell = cellFor(id);
+      if (cell === undefined) continue;
+      removeCell(cell);
+      var state = cell.state;
+      setSlot(state.pending, state.pending.length, cell);
+      if (!state.queued) { state.queued = true; __fsQueue(cleanup, state, 0); queued = true; }
+    }
+    return queued;
+  };
+
   function FinalizationRegistry(cleanupCallback) {
     if (!new.target) invalid(REQUIRES_NEW);
     if (typeof cleanupCallback !== 'function') invalid(INVALID);
-    __fsCollectionNew(this, REGISTRY);
+    __fsCollectionBind(this, {kind:REGISTRY, callback:cleanupCallback, pending:[], queued:false});
   }
   install(FinalizationRegistry, 'FinalizationRegistry', 1, {
     register(target, heldValue, unregisterToken) {
       var state = __fsCollection(this, REGISTRY);
       if (!canBeHeldWeakly(target) || target === heldValue) invalid(INVALID);
-      if (canBeHeldWeakly(unregisterToken)) __fsCollectionPut(state, unregisterToken, true);
-      else if (unregisterToken !== undefined) invalid(INVALID);
+      var hasToken = unregisterToken !== undefined;
+      if (hasToken && !canBeHeldWeakly(unregisterToken)) invalid(INVALID);
+      var cell = {id:0, state:state, held:heldValue, live:true};
+      var id = addCell(cell);
+      var list = registrationsOf(target), length = list.length;
+      if (length >= 32 && (length & (length - 1)) === 0) { pruneRegistrations(list); length = list.length; }
+      setSlot(list, length, id);
+      setSlot(list, length + 1, cellSentinel(id, ++registered));
+      if (hasToken) {
+        var owned = call1(weakMapGet, tokens, unregisterToken);
+        if (owned === undefined) { owned = []; call2(weakMapSet, tokens, unregisterToken, owned); }
+        else if (owned.length >= 8 && (owned.length & (owned.length - 1)) === 0) pruneCells(owned);
+        setSlot(owned, owned.length, cell);
+      }
+      __fsFinalizing = true;
+      // A long job cannot drain the queue, so move dead cells out of the
+      // table now and then; their cleanup still waits for a drain.
+      if ((registered & 1023) === 0) __fsFinalizationPoll();
     },
     unregister(unregisterToken) {
       var state = __fsCollection(this, REGISTRY);
       if (!canBeHeldWeakly(unregisterToken)) invalid(INVALID);
-      return __fsCollectionDelete(state, unregisterToken);
+      var owned = call1(weakMapGet, tokens, unregisterToken);
+      if (owned === undefined) return false;
+      var removed = false, kept = 0;
+      for (var i = 0; i < owned.length; i++) {
+        var cell = owned[i];
+        if (!cell.live) continue;
+        if (cell.state === state) {
+          cell.live = false;
+          cell.held = undefined;
+          removeCell(cell);
+          removed = true;
+        } else setSlot(owned, kept++, cell);
+      }
+      owned.length = kept;
+      if (kept === 0) call1(weakMapDelete, tokens, unregisterToken);
+      return removed;
     }
   });
   // register declares its optional token as a third parameter; the spec length is 2.

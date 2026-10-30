@@ -1,0 +1,6 @@
+a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 function kept-token other:1 symbol twice-1 twice-2
+1 object held value, same object: true
+jobs: registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,registry,other
+survivor target still registered: true
+after cleanup: false false
+last held value: last

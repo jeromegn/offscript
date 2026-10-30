@@ -23,6 +23,23 @@ pub fn generate_module() -> WatModule {
         #[import("wasi:clocks/monotonic-clock@0.2.1", "subscribe-duration")]
         fn subscribe_duration(a: i64) -> i32;
 
+        // Sentinels for weak collections (kind 0, id a slot) and
+        // FinalizationRegistry cells (kind 1 plus the registering realm, id a
+        // cell, order its registration count). The host drops the
+        // sentinel's data when the collector sweeps it and queues the id; pop
+        // returns a queued id or -1. collect runs a collection.
+        #[import("ferroscript:weak", "sentinel")]
+        fn fs_weak_sentinel(kind: i32, id: f64, order: f64) -> anyref;
+
+        #[import("ferroscript:weak", "pop_slot")]
+        fn fs_weak_pop_slot() -> i32;
+
+        #[import("ferroscript:weak", "pop_cell")]
+        fn fs_weak_pop_cell(kind: i32) -> f64;
+
+        #[import("ferroscript:weak", "collect")]
+        fn fs_weak_collect();
+
         #[export("memory")]
         memory!("memory", 1);
 
@@ -215,23 +232,32 @@ pub fn generate_module() -> WatModule {
         type InternedStringArray = [mut Nullable<InternedString>];
 
         // The identity of a WeakMap (kind 3) or WeakSet (kind 4). It references no
-        // key or value: every entry lives on its key, in the key's WeakTable.
-        // `id` only spreads collections across a table; identity is the
-        // reference itself. The third field keeps this all-i32 shape distinct.
+        // key or value: every entry lives on its key, in the key's WeakTable,
+        // under this collection's (slot, generation). `slot` is -1 until the first
+        // entry is stored; then `sentinel` is an externref that nothing else
+        // references, so the host learns of the collection's death (see
+        // fs_weak_poll). Only the collection's own object refers to this record.
         struct WeakCollection {
-            id: i32,
+            slot: mut i32,
+            generation: mut i32,
             kind: i32,
-            brand: i32,
+            sentinel: mut anyref,
         }
         // One key's entries for every weak collection that holds it: open
-        // addressing over (WeakCollection, value) pairs, so slots has twice the
-        // capacity in elements and an empty pair has a null collection. Entries
-        // are reachable only through their key (the cold Interner of an object's
-        // property map, or a symbol's `weak` field), so they die with it.
+        // addressing over (slot, generation, value) triples, where slot and
+        // generation are i31 integers and an empty triple has a null slot. A pair
+        // whose generation no longer matches its slot's belongs to a dead
+        // collection. `epoch` is the fs_weak_epoch at which the table last dropped
+        // such pairs; `registrations` is the target's FinalizationRegistry
+        // bookkeeping. Entries are reachable only through their key (the cold
+        // Interner of an object's property map, or a symbol's `weak` field), so
+        // they die with it.
         type WeakSlots = [mut anyref];
         struct WeakTable {
             slots: mut WeakSlots,
             count: mut i32,
+            epoch: mut i32,
+            registrations: mut anyref,
         }
 
         struct Symbol {
@@ -630,8 +656,14 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
-        // Distinguishes WeakMaps and WeakSets for per-key table hashing.
-        static mut fs_weak_serial: i32 = 0;
+        // Weak collection slots: each live collection with entries owns a slot,
+        // whose generation changes when the collection dies. Dead slots wait on
+        // a stack of free slots. fs_weak_epoch changes whenever slots die.
+        static mut fs_weak_generations: I32Array = [];
+        static mut fs_weak_free: I32Array = [];
+        static mut fs_weak_slot_count: i32 = 0;
+        static mut fs_weak_free_count: i32 = 0;
+        static mut fs_weak_epoch: i32 = 0;
         static fs_lookup_cache_enabled: i32 = 0;
         static fs_string_index_offset: i32 = 0;
         static fs_string_index_size: i32 = 0;
@@ -19852,112 +19884,250 @@ pub fn generate_module() -> WatModule {
 
         // WeakMap and WeakSet keep no reference to their keys or values. Each
         // entry is stored on its key, in a hidden WeakTable keyed by the
-        // collection's identity (a WeakCollection), so it becomes unreachable
-        // when its key does. An object's table hangs off the cold Interner of
-        // its property map, which no property reflection, proxy trap, freeze or
-        // preventExtensions can see; a symbol's sits in its `weak` field. The
-        // slot is cold on purpose: a field on Object, Array, Promise and the
-        // like fits in padding today but taxes every allocation, and on Function
-        // it costs 16 bytes per closure (docs/weak-references.md). Nothing is
-        // allocated until a key is first inserted, and lookups of other values
-        // never materialize a property map. The collection's own death cannot be
-        // observed without weak references, so the entries of a dead collection
-        // stay until their keys die.
-        fn fs_weak_hash(collection: WeakCollection) -> i32 {
-            let id: i32 = collection.id;
-            return id ^ (id >> 7) ^ (id >> 15);
+        // collection's identity, so it becomes unreachable when its key does. An
+        // object's table hangs off the cold Interner of its property map, which
+        // no property reflection, proxy trap, freeze or preventExtensions can
+        // see; a symbol's sits in its `weak` field. The slot is cold on purpose:
+        // a field on Object, Array, Promise and the like fits in padding today
+        // but taxes every allocation, and on Function it costs 16 bytes per
+        // closure (docs/weak-references.md). Nothing is allocated until a key is
+        // first inserted, and lookups of other values never materialize a map.
+        //
+        // The reverse leak (a collection that dies before its keys) is closed by
+        // a sentinel. A collection owns a slot number and a generation; a pair in
+        // a key's table names the collection by that (slot, generation) pair, as
+        // two small integers, so a table references nothing that can reach the
+        // collection. The collection alone references an externref sentinel
+        // whose host data records the slot when the collector sweeps it. The
+        // guest drains those slots (fs_weak_poll), bumps the slot's generation,
+        // and reuses the slot; every pair whose generation no longer matches
+        // belongs to a dead collection and is dropped the next time its table is
+        // touched or grows (fs_weak_purge).
+        fn fs_weak_hash(slot: i32) -> i32 {
+            return slot ^ (slot >> 5) ^ (slot >> 11);
         }
 
-        // The index of the collection's pair in the table, or -1.
-        fn fs_weak_slot(table: WeakTable, collection: WeakCollection) -> i32 {
+        fn fs_weak_acquire() -> i32 {
+            if fs_weak_free_count > 0 {
+                fs_weak_free_count = fs_weak_free_count - 1;
+                let free: I32Array = fs_weak_free;
+                return free[fs_weak_free_count];
+            }
+            let generations: I32Array = fs_weak_generations;
+            let slot: i32 = fs_weak_slot_count;
+            if slot >= len!(generations) {
+                let mut capacity: i32 = len!(generations) * 2;
+                if capacity == 0 { capacity = 16; }
+                let grown: I32Array = [0; capacity];
+                array_copy(I32Array, I32Array, grown, 0, generations, 0, slot);
+                fs_weak_generations = grown;
+            }
+            fs_weak_slot_count = slot + 1;
+            return slot;
+        }
+
+        // A dead collection's slot gets a new generation, so its old pairs no
+        // longer match, and is reused unless its generations are used up (they
+        // must fit an i31, so a slot is retired rather than ever wrapping).
+        fn fs_weak_release(slot: i32) {
+            let generations: I32Array = fs_weak_generations;
+            let generation: i32 = generations[slot] + 1;
+            generations[slot] = generation;
+            if generation > 1073741823 { return; }
+            let mut free: I32Array = fs_weak_free;
+            if fs_weak_free_count >= len!(free) {
+                let mut capacity: i32 = len!(free) * 2;
+                if capacity == 0 { capacity = 16; }
+                let grown: I32Array = [0; capacity];
+                array_copy(I32Array, I32Array, grown, 0, free, 0, fs_weak_free_count);
+                fs_weak_free = grown;
+                free = grown;
+            }
+            free[fs_weak_free_count] = slot;
+            fs_weak_free_count = fs_weak_free_count + 1;
+        }
+
+        // Collect the collections the collector found dead since the last poll.
+        // A new epoch tells every table to look for pairs of dead collections.
+        fn fs_weak_poll() {
+            let mut changed: i32 = 0;
+            let mut slot: i32 = fs_weak_pop_slot();
+            while slot >= 0 {
+                fs_weak_release(slot);
+                changed = 1;
+                slot = fs_weak_pop_slot();
+            }
+            if changed != 0 { fs_weak_epoch = fs_weak_epoch + 1; }
+        }
+
+        // Give a collection its slot and sentinel when its first entry is stored.
+        fn fs_weak_bind(collection: WeakCollection) {
+            if collection.slot >= 0 { return; }
+            fs_weak_poll();
+            let slot: i32 = fs_weak_acquire();
+            let generations: I32Array = fs_weak_generations;
+            collection.generation = generations[slot];
+            collection.slot = slot;
+            collection.sentinel = fs_weak_sentinel(0, slot as f64, 0.0);
+        }
+
+        // The index of the pair for a collection slot, whatever its generation,
+        // or -1. A pair is open-addressed: slots holds (slot, generation, value)
+        // triples, and an empty triple has a null slot.
+        fn fs_weak_find(table: WeakTable, slot: i32) -> i32 {
             let slots: WeakSlots = table.slots;
-            let capacity: i32 = len!(slots) >> 1;
+            let capacity: i32 = len!(slots) / 3;
             if capacity == 0 { return -1; }
             let mask: i32 = capacity - 1;
-            let mut index: i32 = fs_weak_hash(collection) & mask;
-            while !ref_test!(slots[index * 2], null) {
-                if (slots[index * 2] as WeakCollection) == collection { return index; }
+            let mut index: i32 = fs_weak_hash(slot) & mask;
+            while !ref_test!(slots[index * 3], null) {
+                let found: i31ref = slots[index * 3] as i31ref;
+                if (found as i32) == slot { return index; }
                 index = (index + 1) & mask;
             }
             return -1;
         }
 
-        // Store a pair that is absent into a table with a free pair.
-        fn fs_weak_place(slots: WeakSlots, collection: WeakCollection, value: anyref) {
-            let mask: i32 = (len!(slots) >> 1) - 1;
-            let mut index: i32 = fs_weak_hash(collection) & mask;
-            while !ref_test!(slots[index * 2], null) { index = (index + 1) & mask; }
-            slots[index * 2] = collection;
-            slots[index * 2 + 1] = value;
+        // The pair at index belongs to the collection (not an older one that
+        // used the same slot).
+        fn fs_weak_current(table: WeakTable, index: i32, collection: WeakCollection) -> i32 {
+            let slots: WeakSlots = table.slots;
+            let generation: i31ref = slots[index * 3 + 1] as i31ref;
+            return (generation as i32) == collection.generation;
+        }
+
+        // Store a pair that is absent into slots with a free triple.
+        fn fs_weak_place(slots: WeakSlots, slot: i32, slot_word: anyref, generation_word: anyref, value: anyref) {
+            let mask: i32 = (len!(slots) / 3) - 1;
+            let mut index: i32 = fs_weak_hash(slot) & mask;
+            while !ref_test!(slots[index * 3], null) { index = (index + 1) & mask; }
+            slots[index * 3] = slot_word;
+            slots[index * 3 + 1] = generation_word;
+            slots[index * 3 + 2] = value;
         }
 
         fn fs_weak_resize(table: WeakTable, capacity: i32) {
             let old: WeakSlots = table.slots;
-            let old_capacity: i32 = len!(old) >> 1;
-            let grown: WeakSlots = [null; capacity * 2];
+            let old_capacity: i32 = len!(old) / 3;
+            let grown: WeakSlots = [null; capacity * 3];
             let mut index: i32 = 0;
             while index < old_capacity {
-                if !ref_test!(old[index * 2], null) {
-                    fs_weak_place(grown, old[index * 2] as WeakCollection, old[index * 2 + 1]);
+                if !ref_test!(old[index * 3], null) {
+                    let found: i31ref = old[index * 3] as i31ref;
+                    fs_weak_place(grown, found as i32, old[index * 3], old[index * 3 + 1], old[index * 3 + 2]);
                 }
                 index += 1;
             }
             table.slots = grown;
         }
 
-        fn fs_weak_put(table: WeakTable, collection: WeakCollection, value: anyref) {
-            let slot: i32 = fs_weak_slot(table, collection);
-            if slot >= 0 {
-                let slots: WeakSlots = table.slots;
-                slots[slot * 2 + 1] = value;
-                return;
-            }
-            let existing: WeakSlots = table.slots;
-            let mut capacity: i32 = len!(existing) >> 1;
-            if (table.count + 1) * 4 > capacity * 3 {
-                if capacity == 0 { capacity = 2; } else { capacity = capacity * 2; }
-                fs_weak_resize(table, capacity);
-            }
-            fs_weak_place(table.slots, collection, value);
-            table.count = table.count + 1;
-        }
-
-        // Remove with backward-shift deletion, so lookups need no tombstones.
-        // An emptied table drops its slots, and a sparse one shrinks.
-        fn fs_weak_remove(table: WeakTable, collection: WeakCollection) -> i32 {
-            let slot: i32 = fs_weak_slot(table, collection);
-            if slot < 0 { return 0; }
-            let slots: WeakSlots = table.slots;
-            let capacity: i32 = len!(slots) >> 1;
-            let mask: i32 = capacity - 1;
-            let mut hole: i32 = slot;
-            let mut probe: i32 = slot;
-            slots[hole * 2] = null;
-            slots[hole * 2 + 1] = null;
+        // Remove the pair at index with backward-shift deletion, so lookups
+        // need no tombstones. Positions after index may move into it.
+        fn fs_weak_delete_at(slots: WeakSlots, mask: i32, index: i32) {
+            let mut hole: i32 = index;
+            let mut probe: i32 = index;
+            slots[hole * 3] = null;
+            slots[hole * 3 + 1] = null;
+            slots[hole * 3 + 2] = null;
             let mut done: i32 = 0;
             while done == 0 {
                 probe = (probe + 1) & mask;
-                if ref_test!(slots[probe * 2], null) {
+                if ref_test!(slots[probe * 3], null) {
                     done = 1;
                 } else {
-                    let ideal: i32 = fs_weak_hash(slots[probe * 2] as WeakCollection) & mask;
-                    // An entry may fill the hole unless its home slot lies
-                    // cyclically after the hole and at or before its position.
+                    let found: i31ref = slots[probe * 3] as i31ref;
+                    let ideal: i32 = fs_weak_hash(found as i32) & mask;
+                    // A pair may fill the hole unless its home lies cyclically
+                    // after the hole and at or before its position.
                     if ((hole - ideal) & mask) < ((probe - ideal) & mask) {
-                        slots[hole * 2] = slots[probe * 2];
-                        slots[hole * 2 + 1] = slots[probe * 2 + 1];
-                        slots[probe * 2] = null;
-                        slots[probe * 2 + 1] = null;
+                        slots[hole * 3] = slots[probe * 3];
+                        slots[hole * 3 + 1] = slots[probe * 3 + 1];
+                        slots[hole * 3 + 2] = slots[probe * 3 + 2];
+                        slots[probe * 3] = null;
+                        slots[probe * 3 + 1] = null;
+                        slots[probe * 3 + 2] = null;
                         hole = probe;
                     }
                 }
             }
-            table.count = table.count - 1;
+        }
+
+        // An emptied table drops a large array (a tiny one is kept for reuse),
+        // and a sparse one shrinks.
+        fn fs_weak_trim(table: WeakTable) {
+            let slots: WeakSlots = table.slots;
+            let capacity: i32 = len!(slots) / 3;
             if table.count == 0 {
-                table.slots = fs_empty_weak_slots;
+                if capacity > 2 { table.slots = fs_empty_weak_slots; }
             } else if capacity > 2 && table.count * 8 <= capacity {
                 fs_weak_resize(table, capacity >> 1);
             }
+        }
+
+        // Drop the pairs of collections the collector has found dead: those
+        // whose generation no longer matches their slot's.
+        fn fs_weak_purge(table: WeakTable) {
+            table.epoch = fs_weak_epoch;
+            if table.count == 0 { return; }
+            let slots: WeakSlots = table.slots;
+            let capacity: i32 = len!(slots) / 3;
+            let mask: i32 = capacity - 1;
+            let generations: I32Array = fs_weak_generations;
+            let mut index: i32 = 0;
+            while index < capacity {
+                let mut stale: i32 = 0;
+                if !ref_test!(slots[index * 3], null) {
+                    let found: i31ref = slots[index * 3] as i31ref;
+                    let generation: i31ref = slots[index * 3 + 1] as i31ref;
+                    stale = generations[found as i32] != (generation as i32);
+                }
+                if stale != 0 {
+                    fs_weak_delete_at(slots, mask, index);
+                    table.count = table.count - 1;
+                } else {
+                    index += 1;
+                }
+            }
+            fs_weak_trim(table);
+        }
+
+        fn fs_weak_put(table: WeakTable, collection: WeakCollection, value: anyref) {
+            let generation: i31ref = collection.generation as i31ref;
+            let found: i32 = fs_weak_find(table, collection.slot);
+            if found >= 0 {
+                // Update the pair, or take over a dead collection's.
+                let slots: WeakSlots = table.slots;
+                slots[found * 3 + 1] = generation;
+                slots[found * 3 + 2] = value;
+                return;
+            }
+            let existing: WeakSlots = table.slots;
+            let mut capacity: i32 = len!(existing) / 3;
+            if (table.count + 1) * 4 > capacity * 3 {
+                // Before growing, collect dead collections and drop their pairs.
+                fs_weak_poll();
+                if table.epoch != fs_weak_epoch { fs_weak_purge(table); }
+                let current: WeakSlots = table.slots;
+                capacity = len!(current) / 3;
+                if (table.count + 1) * 4 > capacity * 3 {
+                    if capacity == 0 { capacity = 2; } else { capacity = capacity * 2; }
+                    fs_weak_resize(table, capacity);
+                }
+            }
+            let slot: i31ref = collection.slot as i31ref;
+            fs_weak_place(table.slots, collection.slot, slot, generation, value);
+            table.count = table.count + 1;
+        }
+
+        // Remove the collection's pair. Returns whether it was present.
+        fn fs_weak_remove(table: WeakTable, collection: WeakCollection) -> i32 {
+            let found: i32 = fs_weak_find(table, collection.slot);
+            if found < 0 { return 0; }
+            if !fs_weak_current(table, found, collection) { return 0; }
+            let slots: WeakSlots = table.slots;
+            fs_weak_delete_at(slots, (len!(slots) / 3) - 1, found);
+            table.count = table.count - 1;
+            fs_weak_trim(table);
             return 1;
         }
 
@@ -19986,19 +20156,29 @@ pub fn generate_module() -> WatModule {
         }
 
         // The key's entries, or null. Primitives, registered symbols and keys
-        // that were never inserted have none.
+        // that were never inserted have none. A table that has not been
+        // looked at since a collection died drops that collection's pairs
+        // first, so every access keeps tables free of dead entries.
         fn fs_weak_table_of(key: anyref) -> Nullable<WeakTable> {
-            if ref_test!(key, Symbol) { return (key as Symbol).weak; }
-            let map: Nullable<PropertyMap> = fs_weak_existing_map(key);
-            if ref_test!(map, null) { return null; }
-            return fs_weak_map_table(map as PropertyMap);
+            let mut found: Nullable<WeakTable> = null;
+            if ref_test!(key, Symbol) {
+                found = (key as Symbol).weak;
+            } else {
+                let map: Nullable<PropertyMap> = fs_weak_existing_map(key);
+                if ref_test!(map, null) { return null; }
+                found = fs_weak_map_table(map as PropertyMap);
+            }
+            if ref_test!(found, null) { return null; }
+            let table: WeakTable = found as WeakTable;
+            if table.epoch != fs_weak_epoch { fs_weak_purge(table); }
+            return table;
         }
 
         // The key's entries, created on the first insertion.
         fn fs_weak_table_for(key: anyref) -> WeakTable {
             let existing: Nullable<WeakTable> = fs_weak_table_of(key);
             if !ref_test!(existing, null) { return existing as WeakTable; }
-            let table: WeakTable = WeakTable { slots: fs_empty_weak_slots, count: 0 };
+            let table: WeakTable = WeakTable { slots: fs_empty_weak_slots, count: 0, epoch: fs_weak_epoch, registrations: null };
             if ref_test!(key, Symbol) {
                 let symbol: Symbol = key as Symbol;
                 symbol.weak = table;
@@ -20041,30 +20221,35 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_weak_new(this: anyref, kind: i32) -> anyref {
-            fs_weak_serial = fs_weak_serial + 1;
             let object: Object = this as Object;
-            object.value = WeakCollection { id: fs_weak_serial, kind: kind, brand: 1465140791 };
+            object.value = WeakCollection { slot: -1, generation: 0, kind: kind, sentinel: null };
             return this;
         }
 
         // The value stored for the key, or the absent marker.
         fn fs_weak_lookup(collection: WeakCollection, key: anyref, absent: anyref) -> anyref {
+            if collection.slot < 0 { return absent; }
             let table: Nullable<WeakTable> = fs_weak_table_of(key);
             if ref_test!(table, null) { return absent; }
-            let slot: i32 = fs_weak_slot(table as WeakTable, collection);
-            if slot < 0 { return absent; }
+            let found: i32 = fs_weak_find(table as WeakTable, collection.slot);
+            if found < 0 { return absent; }
+            if !fs_weak_current(table as WeakTable, found, collection) { return absent; }
             let slots: WeakSlots = (table as WeakTable).slots;
-            return slots[slot * 2 + 1];
+            return slots[found * 3 + 2];
         }
 
         fn fs_weak_has(collection: WeakCollection, key: anyref) -> i32 {
+            if collection.slot < 0 { return 0; }
             let table: Nullable<WeakTable> = fs_weak_table_of(key);
             if ref_test!(table, null) { return 0; }
-            return fs_weak_slot(table as WeakTable, collection) >= 0;
+            let found: i32 = fs_weak_find(table as WeakTable, collection.slot);
+            if found < 0 { return 0; }
+            return fs_weak_current(table as WeakTable, found, collection);
         }
 
         fn fs_weak_delete(this: anyref, arguments: JSArgs, kind: i32) -> anyref {
             let collection: WeakCollection = fs_weak_receiver(this, kind);
+            if collection.slot < 0 { return new_boolean(0); }
             let table: Nullable<WeakTable> = fs_weak_table_of(first_argument_or_null(arguments));
             if ref_test!(table, null) { return new_boolean(0); }
             return new_boolean(fs_weak_remove(table as WeakTable, collection));
@@ -20107,6 +20292,7 @@ pub fn generate_module() -> WatModule {
             let collection: WeakCollection = fs_weak_receiver(this, 3);
             let key: anyref = first_argument_or_null(arguments);
             fs_weak_key(key);
+            fs_weak_bind(collection);
             fs_weak_put(fs_weak_table_for(key), collection, second_argument_or_null(arguments));
             return this;
         }
@@ -20122,14 +20308,11 @@ pub fn generate_module() -> WatModule {
             let key: anyref = first_argument_or_null(arguments);
             fs_weak_key(key);
             let value: anyref = second_argument_or_null(arguments);
-            let table: Nullable<WeakTable> = fs_weak_table_of(key);
-            if !ref_test!(table, null) {
-                let slot: i32 = fs_weak_slot(table as WeakTable, collection);
-                if slot >= 0 {
-                    let slots: WeakSlots = (table as WeakTable).slots;
-                    return slots[slot * 2 + 1];
-                }
-            }
+            let absent: i31ref = 3 as i31ref;
+            let found: anyref = fs_weak_lookup(collection, key, absent);
+            if !ref_test!(found, i31ref) { return found; }
+            if (found as i31ref as i32) != 3 { return found; }
+            fs_weak_bind(collection);
             fs_weak_put(fs_weak_table_for(key), collection, value);
             return value;
         }
@@ -20139,6 +20322,7 @@ pub fn generate_module() -> WatModule {
             let collection: WeakCollection = fs_weak_receiver(this, 4);
             let key: anyref = first_argument_or_null(arguments);
             fs_weak_key(key);
+            fs_weak_bind(collection);
             let present: i31ref = 1 as i31ref;
             fs_weak_put(fs_weak_table_for(key), collection, present);
             return this;
@@ -20155,6 +20339,34 @@ pub fn generate_module() -> WatModule {
             return fs_weak_delete(this, arguments, 4);
         }
 
+        // FinalizationRegistry support. A target's table also keeps the JS array
+        // of its registrations, (cell id, sentinel) pairs. Only the target
+        // reaches the sentinels, so they die with it, and the host reports each
+        // cell id when the collector sweeps its sentinel (fs_weak_pop_cell).
+        fn JAWSM_WeakRegistrations(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let table: WeakTable = fs_weak_table_for(first_argument_or_null(arguments));
+            if ref_test!(table.registrations, null) { table.registrations = create_array(0); }
+            return table.registrations;
+        }
+
+        fn JAWSM_WeakCellSentinel(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let id: Number = ToNumber(first_argument_or_null(arguments));
+            let order: Number = ToNumber(second_argument_or_null(arguments));
+            // A realm's cells have their own queue: 1 plus the realm's number.
+            return fs_weak_sentinel(1 + (fs_realm_tag >> 8), id.value, order.value);
+        }
+
+        // The id of a cell whose target was collected, or -1.
+        fn JAWSM_WeakPopCell(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return new_number(fs_weak_pop_cell(1 + (fs_realm_tag >> 8)));
+        }
+
+        // Run a collection now. Only tests need this.
+        fn JAWSM_CollectGarbage(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_weak_collect();
+            return null;
+        }
+
         // A builtin method whose name and length materialize on first
         // reflection, like a prelude method: no property map until observed.
         fn fs_lazy_builtin(callable: Function, name: i32, length: i32) -> Function {
@@ -20168,6 +20380,10 @@ pub fn generate_module() -> WatModule {
             set_property(target, data!("weakSetNew"), create_property_function(global_scope as Scope, JAWSM_WeakSetNew, null));
             set_property(target, data!("weakMapLookup"), create_property_function(global_scope as Scope, JAWSM_WeakMapLookup, null));
             set_property(target, data!("canBeHeldWeakly"), create_property_function(global_scope as Scope, JAWSM_CanBeHeldWeakly, null));
+            set_property(target, data!("weakRegistrations"), create_property_function(global_scope as Scope, JAWSM_WeakRegistrations, null));
+            set_property(target, data!("weakCellSentinel"), create_property_function(global_scope as Scope, JAWSM_WeakCellSentinel, null));
+            set_property(target, data!("weakPopCell"), create_property_function(global_scope as Scope, JAWSM_WeakPopCell, null));
+            set_property(target, data!("collectGarbage"), create_property_function(global_scope as Scope, JAWSM_CollectGarbage, null));
             set_property(target, data!("weakMapDelete"), Property {
                 value: fs_lazy_builtin(new_function(global_scope as Scope, WeakMap_delete, null), data!("delete"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0

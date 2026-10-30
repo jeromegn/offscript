@@ -17,6 +17,86 @@ pub(crate) struct Host {
     pub setup_time: std::time::Duration,
     /// Link state for source compiled while the program runs.
     pub dynamic: Option<Box<crate::dynamic::State>>,
+    pub weak: std::sync::Arc<WeakDeaths>,
+}
+
+/// Which sentinels the collector has swept, for weak collections and
+/// FinalizationRegistry cells (docs/weak-references.md).
+///
+/// The guest hangs a sentinel `externref` on something only the object it
+/// watches can reach. Wasmtime drops an `externref`'s host data inside the
+/// collection that finds it unreachable, so a [`Sentinel`]'s `Drop` runs there;
+/// it cannot touch the store, and only records its id. The guest drains the
+/// ids at points of its choosing. Each list is bounded by the number of live
+/// sentinels, and the guest drains one each time it creates one.
+#[derive(Default)]
+pub(crate) struct WeakDeaths {
+    slots: std::sync::Mutex<Vec<u32>>,
+    /// Cells by kind: 1 plus the realm that registered them, so one realm's
+    /// poll never takes another's.
+    cells: std::sync::Mutex<
+        std::collections::HashMap<i32, std::collections::BinaryHeap<std::cmp::Reverse<(u64, u64)>>>,
+    >,
+    queued_slots: std::sync::atomic::AtomicUsize,
+    queued_cells: std::sync::atomic::AtomicUsize,
+}
+
+impl WeakDeaths {
+    /// A queued weak collection slot, if any. The count makes the usual
+    /// empty answer a single atomic load.
+    pub(crate) fn pop_slot(&self) -> Option<u32> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.queued_slots.load(Relaxed) == 0 {
+            return None;
+        }
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = slots.pop();
+        self.queued_slots.store(slots.len(), Relaxed);
+        slot
+    }
+
+    /// A queued FinalizationRegistry cell id of this kind, if any.
+    pub(crate) fn pop_cell(&self, kind: i32) -> Option<u64> {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        if self.queued_cells.load(Relaxed) == 0 {
+            return None;
+        }
+        let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+        // Earliest registration first, so callbacks run in registration order
+        // whatever ids the guest reuses.
+        let cell = cells.get_mut(&kind)?.pop().map(|std::cmp::Reverse((_, id))| id);
+        if cell.is_some() {
+            self.queued_cells.fetch_sub(1, SeqCst);
+        }
+        cell
+    }
+}
+
+/// The host data of a sentinel `externref`.
+pub(crate) struct Sentinel {
+    pub kind: i32,
+    pub id: u64,
+    /// Registration order of a cell.
+    pub order: u64,
+    pub deaths: std::sync::Arc<WeakDeaths>,
+}
+
+impl Drop for Sentinel {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.kind == 0 {
+            let mut slots = self.deaths.slots.lock().unwrap_or_else(|e| e.into_inner());
+            slots.push(self.id as u32);
+            self.deaths.queued_slots.store(slots.len(), Relaxed);
+        } else {
+            let mut cells = self.deaths.cells.lock().unwrap_or_else(|e| e.into_inner());
+            cells
+                .entry(self.kind)
+                .or_default()
+                .push(std::cmp::Reverse((self.order, self.id)));
+            self.deaths.queued_cells.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// Options for running an application, independent of the comparison harness.
