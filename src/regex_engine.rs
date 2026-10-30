@@ -17,6 +17,12 @@
 //! that declares neither placeholder gets neither engine, so a program that
 //! cannot reach `normalize` or `localeCompare` carries no Unicode tables
 //! (docs/string-normalize.md).
+//!
+//! `intl.wasm` (crates/intl, scripts/build-intl.sh) is linked under
+//! `fs-intl:` into programs that can reach Intl (docs/intl.md). Like an
+//! engine with host imports, each of its imports (the host's locale data and
+//! services) resolves to the runtime's own import of the same module and
+//! name, so the linked module imports nothing new.
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use wasm_encoder::reencode::{self, Reencode};
@@ -50,8 +56,18 @@ pub(crate) static NORMALIZER: Spec = Spec {
     function_prefix: "fs-norm:",
 };
 
+/// The ECMA-402 engine; its imports are the runtime's `ferroscript:intl`
+/// host imports.
+pub(crate) static INTL: Spec = Spec {
+    name: "Intl",
+    module: include_bytes!("intl.wasm"),
+    memory_export: "fs-intl:memory",
+    memory_name: "fs_intl_memory",
+    function_prefix: "fs-intl:",
+};
+
 /// The engines a runtime can declare, in link order.
-pub(crate) static ENGINES: [&Spec; 2] = [&REGEX, &NORMALIZER];
+pub(crate) static ENGINES: [&Spec; 3] = [&REGEX, &NORMALIZER, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder
 /// memory or call stub.
@@ -62,6 +78,18 @@ pub(crate) fn is_engine_export(name: &str) -> bool {
 /// Section order of the core module binary format, by section id.
 const ORDER: [u8; 13] = [1, 2, 3, 4, 5, 13, 6, 7, 8, 9, 12, 10, 11];
 
+impl Shift {
+    /// The module's index of engine function `func`: an import resolves to
+    /// the module's import of the same name, a definition follows the
+    /// module's own functions.
+    fn function(&self, func: u32) -> u32 {
+        match self.imports.get(func as usize) {
+            Some(&index) => index,
+            None => self.functions + func - self.imports.len() as u32,
+        }
+    }
+}
+
 fn rank(id: u8) -> usize {
     ORDER.iter().position(|&known| known == id).unwrap_or(usize::MAX)
 }
@@ -70,6 +98,8 @@ fn rank(id: u8) -> usize {
 struct Shift {
     types: u32,
     functions: u32,
+    /// The module's function index of each engine import, in order.
+    imports: Vec<u32>,
     tables: u32,
     memory: u32,
     globals: u32,
@@ -84,7 +114,7 @@ impl Reencode for Shift {
         Ok(self.types + ty)
     }
     fn function_index(&mut self, func: u32) -> Result<u32, reencode::Error<Self::Error>> {
-        Ok(self.functions + func)
+        Ok(self.function(func))
     }
     fn table_index(&mut self, table: u32) -> Result<u32, reencode::Error<Self::Error>> {
         Ok(self.tables + table)
@@ -175,7 +205,11 @@ struct Engine {
     exports: HashMap<&'static str, u32>,
 }
 
-fn engine(spec: &Spec, shift: &mut Shift) -> Result<Engine> {
+fn engine(
+    spec: &Spec,
+    shift: &mut Shift,
+    module_imports: &HashMap<(String, String), u32>,
+) -> Result<Engine> {
     let mut types = wasm_encoder::TypeSection::new();
     let mut functions = wasm_encoder::FunctionSection::new();
     let mut tables = wasm_encoder::TableSection::new();
@@ -190,7 +224,25 @@ fn engine(spec: &Spec, shift: &mut Shift) -> Result<Engine> {
     for payload in Parser::new(0).parse_all(spec.module) {
         match payload? {
             Payload::TypeSection(reader) => shift.parse_type_section(&mut types, reader)?,
-            Payload::ImportSection(_) => bail!("the {} engine must not import anything", spec.name),
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    let import = import?;
+                    ensure!(
+                        matches!(import.ty, TypeRef::Func(_)),
+                        "the {} engine may import only functions",
+                        spec.name
+                    );
+                    let index = module_imports
+                        .get(&(import.module.to_owned(), import.name.to_owned()))
+                        .with_context(|| {
+                            format!(
+                                "the {} engine imports {} {}, which the runtime does not",
+                                spec.name, import.module, import.name
+                            )
+                        })?;
+                    shift.imports.push(*index);
+                }
+            }
             Payload::FunctionSection(reader) => shift.parse_function_section(&mut functions, reader)?,
             Payload::TableSection(reader) => shift.parse_table_section(&mut tables, reader)?,
             Payload::MemorySection(reader) => {
@@ -261,6 +313,7 @@ fn link_with(module: Vec<u8>, keep_exports: bool, spec: &Spec) -> Result<Vec<u8>
     let mut placeholder = None;
     let mut stubs: HashMap<u32, &str> = HashMap::new();
     let mut bodies = Vec::new();
+    let mut module_imports: HashMap<(String, String), u32> = HashMap::new();
     for payload in Parser::new(0).parse_all(&module) {
         let payload = payload?;
         if let Some((id, range)) = payload.as_section() {
@@ -282,7 +335,11 @@ fn link_with(module: Vec<u8>, keep_exports: bool, spec: &Spec) -> Result<Vec<u8>
             }
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
-                    match import?.ty {
+                    let import = import?;
+                    if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                        module_imports.insert((import.module.to_owned(), import.name.to_owned()), functions);
+                    }
+                    match import.ty {
                         TypeRef::Func(_) | TypeRef::FuncExact(_) => functions += 1,
                         TypeRef::Table(_) => tables += 1,
                         TypeRef::Memory(_) => memories += 1,
@@ -325,13 +382,14 @@ fn link_with(module: Vec<u8>, keep_exports: bool, spec: &Spec) -> Result<Vec<u8>
     let mut shift = Shift {
         types: type_count,
         functions,
+        imports: Vec::new(),
         tables,
         memory: placeholder,
         globals,
         data: data_count,
         elements: element_count,
     };
-    let mut engine = engine(spec, &mut shift)?;
+    let mut engine = engine(spec, &mut shift, &module_imports)?;
 
     let mut out = Vec::with_capacity(module.len() + spec.module.len() * 2);
     out.extend_from_slice(&module[..8]);
@@ -363,7 +421,7 @@ fn link_with(module: Vec<u8>, keep_exports: bool, spec: &Spec) -> Result<Vec<u8>
                 for param in 0..params {
                     function.instruction(&Instruction::LocalGet(param));
                 }
-                function.instruction(&Instruction::Call(functions + target));
+                function.instruction(&Instruction::Call(shift.function(target)));
                 function.instruction(&Instruction::End);
                 code.function(&function);
             } else {

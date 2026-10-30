@@ -1,6 +1,8 @@
 function check(value, label) { if (!value) throw new Error(label); }
 
-check((1234).toLocaleString() === '1234', 'default formatting');
+// ECMA-402 formatting in the default locale (en-US outside the CLI's
+// `run`, docs/intl.md).
+check((1234).toLocaleString() === '1,234', 'default formatting');
 check((-0.5).toLocaleString() === '-0.5', 'negative fraction');
 check(NaN.toLocaleString() === 'NaN', 'NaN');
 check(Object.getOwnPropertyDescriptor(Number.prototype, 'toLocaleString').enumerable === false, 'own non-enumerable');

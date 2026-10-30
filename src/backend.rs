@@ -156,6 +156,7 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     include_str!("iterables.js"),
     include_str!("collections.js"),
     crate::ecmascript::ASYNC_ITERATION_SOURCE,
+    crate::intl::SOURCE,
     "__fsDrain();",
     #[cfg(feature = "http")]
     include_str!("http/guest.js"),
@@ -360,6 +361,18 @@ fn start_scripts_options(
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
     );
+    // Intl's JavaScript layer is lowered only into programs that can reach
+    // it, and always into a runtime for script units (docs/intl.md). It runs
+    // after the other preludes, whose methods it replaces, and before the
+    // program, so that realms (src/realms.rs) get it too.
+    let may_use_intl = runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl");
+    let intl_prelude = may_use_intl
+        .then(|| {
+            Parser::new(Source::from_bytes(crate::intl::SOURCE))
+                .parse_script(&Scope::default(), &mut interner)
+                .map_err(|e| anyhow!("JAWSM parse: {e}"))
+        })
+        .transpose()?;
     // A whole module's init runs the preludes and then the program. Realm
     // creation (src/realms.rs) runs init again for the preludes alone, so
     // mark where the program starts.
@@ -376,6 +389,7 @@ fn start_scripts_options(
     let mut translator = WasmTranslator::new(interner, module);
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
+    translator.may_use_intl = may_use_intl;
     translator.optimize_argument_forwarding = forwarding;
     // Forwarding is enabled only together with the binding optimizer, which
     // keeps the renamed lexical bindings in Wasm locals.
@@ -393,7 +407,16 @@ fn start_scripts_options(
     let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
         .chain(sources.iter().copied())
         .collect();
+    let mut intl_prelude = intl_prelude;
+    let intl_at = retained.iter().position(|&user| user);
     for (index, script) in scripts.into_iter().enumerate() {
+        if Some(index) == intl_at {
+            if let Some(prelude) = intl_prelude.take() {
+                translator
+                    .translate_script(&prelude)
+                    .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+            }
+        }
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
                 init.add_instructions(crate::realms::program_start());
@@ -414,6 +437,11 @@ fn start_scripts_options(
                     .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
             }
         }
+    }
+    if let Some(prelude) = intl_prelude {
+        translator
+            .translate_script(&prelude)
+            .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
     }
     Ok(translator)
 }
@@ -735,6 +763,9 @@ pub(crate) fn finish_with_partition(
         &module,
         &partition,
     )?;
+    // Intl's runtime half exists only where the analysis allowed it
+    // (src/intl.rs), and it always declares the engine.
+    let intl = module.memories.contains_key("$fs_intl_memory");
     // Without an engine's placeholder memory and stub exports,
     // regex_engine::link returns the module unchanged; the stubs throw an
     // internal error if the engine is entered anyway.
@@ -763,6 +794,11 @@ pub(crate) fn finish_with_partition(
         0,
         &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
     );
+    // Only linked modules say so: the WAT of a program without Intl stays
+    // as it was.
+    if intl {
+        wat.insert_str(0, ";; Intl: linked\n");
+    }
     wat.insert_str(
         0,
         &format!(

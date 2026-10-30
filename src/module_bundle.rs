@@ -131,6 +131,7 @@ struct Needs {
     namespace: bool,
     regexp: bool,
     normalizer: bool,
+    intl: bool,
 }
 
 /// Parse and check one module, and record what it needs.
@@ -160,6 +161,7 @@ fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(
     use crate::feature_use::{Feature, may_use_in_module};
     needs.regexp |= may_use_in_module(&module, &interner, Feature::RegExp);
     needs.normalizer |= may_use_in_module(&module, &interner, Feature::Normalizer);
+    needs.intl |= may_use_in_module(&module, &interner, Feature::Intl);
     Ok((module, interner))
 }
 
@@ -371,6 +373,11 @@ fn compile_whole(
                     prelude.as_str(),
                     loader.as_str(),
                 ];
+                // The modules decide whether the bundle gets Intl's
+                // JavaScript layer (docs/intl.md), after the other preludes.
+                if needs.intl {
+                    sources.insert(4, crate::intl::SOURCE);
+                }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
@@ -414,6 +421,7 @@ fn compile_whole(
                 // own support code; the modules decide.
                 translator.may_use_regexp = needs.regexp;
                 translator.may_use_normalizer = needs.normalizer;
+                translator.may_use_intl = needs.intl;
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;

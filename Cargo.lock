@@ -777,6 +777,7 @@ dependencies = [
  "icu_casemap_data",
  "icu_collator",
  "icu_collator_data",
+ "icu_collections",
  "icu_datetime",
  "icu_datetime_data",
  "icu_decimal",
@@ -803,6 +804,7 @@ dependencies = [
  "icu_time_data",
  "postcard",
  "serde",
+ "yoke",
  "zerotrie",
  "zerovec",
 ]

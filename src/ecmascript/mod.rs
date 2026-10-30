@@ -649,6 +649,9 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     m.get_function_mut("install_globals")
         .context("shared builtin initialization")?
         .add_instruction(W::call("$fs_es_install"));
+    // Intl's natives join __es, so they are installed after it; only
+    // programs that can reach Intl get them (docs/intl.md).
+    crate::intl::install(translator)?;
     Ok(())
 }
 

@@ -27,6 +27,7 @@ mod feature_use;
 mod frontend;
 mod function_tables;
 mod host;
+mod intl;
 #[cfg(feature = "http")]
 pub mod http;
 mod hybrid;
@@ -493,4 +494,9 @@ fn compile_in_region(source: &str, benchmark: Option<&str>) -> Result<Comparison
         baseline_functions,
         hybrid_functions,
     })
+}
+
+/// Let Intl's default locale follow the system's (docs/intl.md).
+pub fn intl_use_system_locale() {
+    ferroscript_intl_host::use_system_locale();
 }

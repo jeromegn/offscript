@@ -82,6 +82,13 @@ pub(crate) enum Feature {
     /// The Unicode normalizer: `normalize` and `localeCompare` are the only
     /// callers of it.
     Normalizer,
+    /// Intl (docs/intl.md): the global `Intl` and the locale-sensitive
+    /// methods it replaces. Like Temporal's, its analysis does not treat
+    /// computed keys or key-reading reflection as triggers: without Intl
+    /// those methods keep their locale-independent versions, so a program
+    /// that reaches them only through a key it assembles at run time still
+    /// works, and programs that never name Intl stay byte-identical.
+    Intl,
 }
 
 impl Feature {
@@ -91,6 +98,7 @@ impl Feature {
         match self {
             Self::RegExp => &["RegExp", "match", "matchAll", "search"],
             Self::Normalizer => &["normalize", "localeCompare"],
+            Self::Intl => &["Intl", "toLocaleString"],
         }
     }
 
@@ -347,6 +355,11 @@ impl<'i> Analyzer<'i> {
     }
 
     fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
+        if self.feature == Feature::Intl
+            && matches!(reason, Reason::ComputedRead | Reason::ComputedWrite | Reason::Reflection(_))
+        {
+            return ControlFlow::Continue(());
+        }
         if !self.reasons.contains(&reason) {
             self.reasons.push(reason);
         }
@@ -1820,6 +1833,31 @@ mod tests {
     fn normalizer_omitted(source: &str) {
         let found = feature_reasons(source, Feature::Normalizer);
         assert!(found.is_empty(), "expected no normalizer use in {source:?}, found {found:?}");
+    }
+
+    /// Intl's entry points are triggers, and so are the shared ones that
+    /// enumerate names or run unknown code; computed keys and key-reading
+    /// reflection are not (docs/intl.md).
+    #[test]
+    fn intl_entry_points_are_triggers() {
+        for (source, reason) in [
+            ("new Intl.NumberFormat('en');", Reason::Name("Intl")),
+            ("(1).toLocaleString('de');", Reason::Name("toLocaleString")),
+            ("var { toLocaleString } = Number.prototype;", Reason::Name("toLocaleString")),
+            ("Object.getOwnPropertyNames(globalThis);", Reason::Name("getOwnPropertyNames")),
+            ("eval('1');", Reason::Name("eval")),
+        ] {
+            let found = feature_reasons(source, Feature::Intl);
+            assert!(found.contains(&reason), "expected {reason:?} in {source:?}, found {found:?}");
+        }
+        for source in [
+            "print(1);",
+            "function f(o, k) { return o[k]; } f({}, 'x');",
+            "Reflect.get(globalThis, String.fromCharCode(73));",
+            "'a'.normalize(); /x/.test('x');",
+        ] {
+            assert!(feature_reasons(source, Feature::Intl).is_empty(), "{source:?} should not reach Intl");
+        }
     }
 
     #[track_caller]

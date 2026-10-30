@@ -1,0 +1,475 @@
+//! Intl (docs/intl.md): the runtime half and the host imports.
+//!
+//! A program that can reach Intl (src/feature_use.rs) gets three pieces
+//! that no other program carries, so other programs compile to the same
+//! bytes as before:
+//!
+//! - the JavaScript layer, [`SOURCE`] (src/intl.js), lowered as a prelude:
+//!   constructors, prototypes, CanonicalizeLocaleList, ResolveLocale and
+//!   option reading, in the order the specification observes them;
+//! - the natives installed here on the private `__es` object, which marshal
+//!   operands into the engine's memory, call it, and turn its results into
+//!   values or exceptions;
+//! - the engine itself (crates/intl, ICU4X 2.3), linked by
+//!   `regex_engine::link` into the placeholder memory and stubs declared
+//!   here. Its imports are the `ferroscript:intl` host functions declared
+//!   here, which [`link_host`] implements with crates/intl-host: ICU4X
+//!   payloads from the host's compiled data, and the locale services.
+use anyhow::{Context, Result};
+use jawsm::WasmTranslator;
+use tarnik_ast::{Signature, WasmType as T, WatFunction, WatInstruction as W};
+
+/// The JavaScript layer.
+pub(crate) const SOURCE: &str = include_str!("intl.js");
+
+/// The engine's exports that the runtime calls, with their parameter counts.
+const ENGINE_EXPORTS: [(&str, usize); 5] = [
+    ("fs_intl_io", 0),
+    ("fs_intl_text", 2),
+    ("fs_intl_call", 2),
+    ("fs_intl_output", 0),
+    ("fs_intl_output_length", 0),
+];
+
+/// The host functions the engine imports (crates/intl/provider.rs and
+/// host.rs), with their parameter and result types.
+const HOST_IMPORTS: [(&str, &[T], Option<T>); 3] = [
+    ("data_len", &[T::I32, T::I32, T::I32, T::I32], Some(T::I32)),
+    ("data_read", &[T::I32], None),
+    ("locale_op", &[T::I32, T::I32, T::I32, T::I32, T::I32], Some(T::I32)),
+];
+
+/// The host import module.
+pub(crate) const HOST_MODULE: &str = "ferroscript:intl";
+/// The export through which the host reads and writes the engine's memory.
+pub(crate) const MEMORY_EXPORT: &str = "ferroscript.intl.memory";
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Add Intl to a module whose program can reach it.
+pub(crate) fn install(translator: &mut WasmTranslator) -> Result<()> {
+    if !translator.may_use_intl {
+        return Ok(());
+    }
+    let m = &mut translator.module;
+    m.add_memory("$fs_intl_memory", 0, None);
+    m.add_export(crate::regex_engine::INTL.memory_export, "memory", "$fs_intl_memory");
+    m.add_export(MEMORY_EXPORT, "memory", "$fs_intl_memory");
+    for (name, params, result) in HOST_IMPORTS {
+        m.add_import(
+            HOST_MODULE,
+            name,
+            T::Func {
+                name: Some(format!("$fs_intl_host_{name}")),
+                signature: Box::new(Signature {
+                    params: params.iter().cloned().map(|ty| (None, ty)).collect(),
+                    result,
+                }),
+            },
+        );
+    }
+    // The engine's stubs: the linker replaces each body with a call into
+    // the engine. An unlinked module reports the bug instead of trapping on
+    // the empty placeholder memory.
+    let (message_type, _) = m.add_data(utf16("TypeError"));
+    let missing = m.add_data(utf16("Intl engine not linked; this is a Ferroscript bug"));
+    crate::ecmascript::raw(
+        m,
+        "fs_intl_engine_missing",
+        &[],
+        None,
+        &[],
+        &format!(
+            "i32.const {message_type} i32.const {} i32.const {} call $new_static_string call $ToString call $create_error throw $JSException",
+            missing.0,
+            missing.1 / 2
+        ),
+    );
+    for (name, params) in ENGINE_EXPORTS {
+        let parameters: Vec<(String, T)> = (0..params).map(|index| (format!("$p{index}"), T::I32)).collect();
+        let parameters: Vec<(&str, T)> = parameters.iter().map(|(name, ty)| (name.as_str(), ty.clone())).collect();
+        crate::ecmascript::raw(
+            m,
+            &format!("{name}_stub"),
+            &parameters,
+            Some(T::I32),
+            &[],
+            "call $fs_intl_engine_missing i32.const 0",
+        );
+        m.add_export(format!("{}{name}", crate::regex_engine::INTL.function_prefix), "func", format!("${name}_stub"));
+    }
+    // An Intl object's internal slots: its kind and the array that holds
+    // them, in the object's value field. The i64 brands keep the shape
+    // distinct from every other struct (Wasm GC types are structural).
+    m.add_type(
+        "$IntlState",
+        T::Struct(vec![
+            tarnik_ast::StructField { name: Some("$intl_brand".into()), ty: T::I64, mutable: false },
+            tarnik_ast::StructField { name: Some("$intl_kind".into()), ty: T::I32, mutable: false },
+            tarnik_ast::StructField { name: Some("$intl_slots".into()), ty: T::Anyref, mutable: false },
+            tarnik_ast::StructField { name: Some("$intl_brand2".into()), ty: T::I64, mutable: false },
+        ]),
+    );
+    for (name, ty, init) in [("$fs_intl_base", T::I32, W::i32_const(-1)), ("$fs_intl_slot", T::I32, W::i32_const(0))] {
+        m.globals.insert(name.into(), tarnik_ast::Global { name: name.into(), ty, init: vec![init], mutable: true });
+    }
+    helpers(m);
+    natives(m)?;
+    m.get_function_mut("install_globals")
+        .context("Intl initialization")?
+        .add_instruction(W::call("$fs_intl_setup"));
+    Ok(())
+}
+
+/// Marshalling between values and the engine's memory.
+fn helpers(m: &mut tarnik_ast::WatModule) {
+    use crate::ecmascript::raw;
+    let (range_error, _) = m.add_data(utf16("RangeError"));
+    let (type_error, _) = m.add_data(utf16("TypeError"));
+    // The I/O area's address, fetched once.
+    raw(
+        m,
+        "fs_intl_io_base",
+        &[],
+        Some(T::I32),
+        &[],
+        "global.get $fs_intl_base i32.const -1 i32.eq if call $fs_intl_io_stub global.set $fs_intl_base end global.get $fs_intl_base",
+    );
+    // Copy `length` UTF-16 units of a string into the engine's memory.
+    raw(
+        m,
+        "fs_intl_write_units",
+        &[("$text", T::Anyref), ("$pointer", T::I32), ("$length", T::I32)],
+        None,
+        &[
+            ("$i", T::I32),
+            ("$offset", T::I32),
+            ("$string", T::ref_null("$String")),
+            ("$data", T::Anyref),
+            ("$from", T::I32),
+            ("$bytes", T::ref_null("$StringBytes")),
+            ("$chars", T::ref_null("$StringChars")),
+        ],
+        r#"
+        local.get $text ref.test (ref $StaticString)
+        if
+          local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $offset
+          block $done loop $copy
+            local.get $i local.get $length i32.ge_s br_if $done
+            local.get $pointer local.get $i i32.const 1 i32.shl i32.add
+            local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u
+            i32.store16 $fs_intl_memory
+            local.get $i i32.const 1 i32.add local.set $i
+            br $copy
+          end end
+          return
+        end
+        local.get $text ref.cast (ref $String) local.set $string
+        local.get $string ref.as_non_null call $fs_string_flat local.set $data
+        local.get $string struct.get $String $info global.get $FS_STRING_START i32.and local.set $from
+        local.get $data ref.test (ref $StringBytes)
+        if
+          local.get $data ref.cast (ref $StringBytes) local.set $bytes
+          block $done loop $copy
+            local.get $i local.get $length i32.ge_s br_if $done
+            local.get $pointer local.get $i i32.const 1 i32.shl i32.add
+            local.get $bytes local.get $from local.get $i i32.add array.get_u $StringBytes
+            i32.store16 $fs_intl_memory
+            local.get $i i32.const 1 i32.add local.set $i
+            br $copy
+          end end
+          return
+        end
+        local.get $data ref.cast (ref $StringChars) local.set $chars
+        block $done loop $copy
+          local.get $i local.get $length i32.ge_s br_if $done
+          local.get $pointer local.get $i i32.const 1 i32.shl i32.add
+          local.get $chars local.get $from local.get $i i32.add array.get_u $StringChars
+          i32.store16 $fs_intl_memory
+          local.get $i i32.const 1 i32.add local.set $i
+          br $copy
+        end end
+        "#,
+    );
+    // Write one operand at slot `at`: numbers as themselves, strings as the
+    // text slot they were copied to, booleans as 0 or 1, anything else
+    // (undefined, null) as NaN.
+    raw(
+        m,
+        "fs_intl_put",
+        &[("$value", T::Anyref), ("$at", T::I32)],
+        None,
+        &[("$base", T::I32), ("$length", T::I32), ("$pointer", T::I32), ("$small", T::I32)],
+        r#"
+        call $fs_intl_io_base local.get $at i32.const 3 i32.shl i32.add local.set $base
+        local.get $value ref.test (ref $Number)
+        if
+          local.get $base local.get $value ref.cast (ref $Number) struct.get $Number $value f64.store $fs_intl_memory
+          return
+        end
+        local.get $value ref.test (ref $StaticString) local.get $value ref.test (ref $String) i32.or
+        if
+          local.get $value call $fs_regex_string_length local.set $length
+          global.get $fs_intl_slot local.get $length call $fs_intl_text_stub local.set $pointer
+          local.get $value local.get $pointer local.get $length call $fs_intl_write_units
+          local.get $base global.get $fs_intl_slot f64.convert_i32_s f64.store $fs_intl_memory
+          global.get $fs_intl_slot i32.const 1 i32.add global.set $fs_intl_slot
+          return
+        end
+        local.get $value ref.test (ref i31)
+        if
+          local.get $value ref.cast (ref i31) i31.get_u local.set $small
+          local.get $small i32.const 2 i32.lt_u
+          if
+            local.get $base local.get $small f64.convert_i32_u f64.store $fs_intl_memory
+            return
+          end
+        end
+        local.get $base f64.const nan f64.store $fs_intl_memory
+        "#,
+    );
+    // The engine's output text as a string.
+    raw(
+        m,
+        "fs_intl_output_string",
+        &[],
+        Some(T::Anyref),
+        &[("$pointer", T::I32), ("$length", T::I32), ("$bits", T::I32), ("$i", T::I32), ("$data", T::Anyref)],
+        r#"
+        call $fs_intl_output_stub local.set $pointer
+        call $fs_intl_output_length_stub local.set $length
+        block $done loop $scan
+          local.get $i local.get $length i32.ge_s br_if $done
+          local.get $bits local.get $pointer local.get $i i32.const 1 i32.shl i32.add i32.load16_u $fs_intl_memory i32.or local.set $bits
+          local.get $i i32.const 1 i32.add local.set $i
+          br $scan
+        end end
+        local.get $length local.get $bits i32.const 256 i32.ge_u call $fs_string_alloc local.set $data
+        i32.const 0 local.set $i
+        block $done loop $copy
+          local.get $i local.get $length i32.ge_s br_if $done
+          local.get $data local.get $i local.get $pointer local.get $i i32.const 1 i32.shl i32.add i32.load16_u $fs_intl_memory call $fs_units_set
+          local.get $i i32.const 1 i32.add local.set $i
+          br $copy
+        end end
+        local.get $data local.get $length local.get $bits i32.const 128 i32.lt_u call $fs_string_wrap
+        "#,
+    );
+    // Call operation `op` with the operands `arguments[first..]` and return
+    // its result.
+    raw(
+        m,
+        "fs_intl_invoke",
+        &[("$op", T::I32), ("$arguments", T::r#ref("$JSArgs")), ("$first", T::I32)],
+        Some(T::Anyref),
+        &[("$at", T::I32), ("$i", T::I32), ("$code", T::I32), ("$results", T::I32)],
+        &format!(
+            r#"
+        i32.const 0 global.set $fs_intl_slot
+        local.get $first local.set $i
+        block $done loop $operands
+          local.get $i local.get $arguments array.len i32.ge_s br_if $done
+          local.get $arguments local.get $i array.get $JSArgs local.get $at call $fs_intl_put
+          local.get $at i32.const 1 i32.add local.set $at
+          local.get $i i32.const 1 i32.add local.set $i
+          br $operands
+        end end
+        local.get $op local.get $at call $fs_intl_call_stub local.set $code
+        call $fs_intl_io_base i32.const 512 i32.add local.set $results
+        local.get $code i32.const 0 i32.lt_s
+        if
+          local.get $code i32.const -1 i32.eq
+          if (result i32) i32.const {range_error} else i32.const {type_error} end
+          call $fs_intl_output_string ref.cast (ref $String) call $create_error throw $JSException
+        end
+        local.get $code i32.eqz if ref.null any return end
+        local.get $code i32.const 1 i32.eq if local.get $results f64.load $fs_intl_memory call $new_number return end
+        local.get $code i32.const 2 i32.eq if call $fs_intl_output_string return end
+        local.get $results f64.load $fs_intl_memory f64.const 0 f64.ne call $new_boolean
+        "#
+        ),
+    );
+}
+
+/// The natives on `__es`, and `fs_intl_setup`, which installs them.
+fn natives(m: &mut tarnik_ast::WatModule) -> Result<()> {
+    let (intl, _) = m.add_data(utf16("Intl"));
+    let (name, _) = m.add_data(utf16("name"));
+    let natives: [(&str, &str); 5] = [
+        // intl_init(object, kind, slots): give a new object its slots.
+        (
+            "intl_init",
+            r#"local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+            local.get $value ref.cast (ref $Object)
+            i64.const 0
+            local.get $arguments i32.const 1 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s
+            local.get $arguments i32.const 2 call $get_arguments_element
+            i64.const 0
+            struct.new $IntlState
+            struct.set $Object $value
+            local.get $value"#,
+        ),
+        // intl_slots(value, kind): the slots of an Intl object of `kind`,
+        // else undefined.
+        (
+            "intl_slots",
+            r#"local.get $arguments i32.const 0 call $get_arguments_element local.set $value
+            local.get $value ref.test (ref $Object)
+            if
+              local.get $value ref.cast (ref $Object) struct.get $Object $value ref.test (ref $IntlState)
+              if
+                local.get $value ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $IntlState) struct.get $IntlState $intl_kind
+                local.get $arguments i32.const 1 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s
+                i32.eq
+                if
+                  local.get $value ref.cast (ref $Object) struct.get $Object $value ref.cast (ref $IntlState) struct.get $IntlState $intl_slots return
+                end
+              end
+            end
+            ref.null any"#,
+        ),
+        // intl_call(op, ...operands)
+        (
+            "intl_call",
+            "local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber struct.get $Number $value i32.trunc_sat_f64_s local.get $arguments i32.const 1 call $fs_intl_invoke",
+        ),
+        // intl_install(namespace): the global Intl property.
+        (
+            "intl_install",
+            &format!(
+                "global.get $global_this i32.const {intl} local.get $arguments i32.const 0 call $get_arguments_element i32.const 5 i32.const 0 struct.new $Property call $set_property ref.null any"
+            ),
+        ),
+        // intl_builtin(function, name): a built-in method, without
+        // [[Construct]] or a prototype, named `name` unless that is undefined.
+        (
+            "intl_builtin",
+            &format!(
+                r#"local.get $arguments i32.const 0 call $get_arguments_element ref.cast (ref $Function) local.set $function
+            local.get $function local.get $function struct.get $Function $builtin i32.const 11 i32.or struct.set $Function $builtin
+            local.get $arguments i32.const 1 call $get_arguments_element local.set $value
+            local.get $value ref.is_null i32.eqz
+            if
+              local.get $function struct.get $Function $properties ref.test (ref $PropertyMap)
+              if
+                local.get $function i32.const {name} local.get $value i32.const 4 i32.const 0 struct.new $Property call $set_property
+              else
+                local.get $function local.get $value struct.set $Function $properties
+              end
+            end
+            local.get $function"#
+            ),
+        ),
+    ];
+    let scope = T::r#ref("$Scope");
+    let mut setup = WatFunction::new("fs_intl_setup");
+    setup.add_local_exact("$object", T::Anyref);
+    let (es, _) = m.add_data(utf16("__es"));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope.clone()),
+        W::i32_const(es as i32),
+        W::call("$get_variable"),
+        W::local_set("$object"),
+    ]);
+    for (native, body) in natives {
+        let mut function = WatFunction::new(format!("fs_es_{native}"));
+        for (name, ty) in [
+            ("$scope", scope.clone()),
+            ("$this", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$meta", T::Anyref),
+        ] {
+            function.add_param(name, &ty);
+        }
+        function.add_result(T::Anyref);
+        function.add_local_exact("$value", T::Anyref);
+        function.add_local_exact("$function", T::ref_null("$Function"));
+        function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
+        m.add_function(function);
+        let (key, _) = m.add_data(utf16(native));
+        setup.add_instructions(vec![
+            W::local_get("$object"),
+            W::i32_const(key as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(scope.clone()),
+            W::ref_func(format!("$fs_es_{native}")),
+            W::ref_null_any(),
+            W::call("$create_property_function"),
+            W::call("$set_property"),
+        ]);
+    }
+    m.add_function(setup);
+    Ok(())
+}
+
+// ==== The host's data and locale services (the `ferroscript:intl` imports) ====
+
+use crate::host::Host;
+use wasmtime::{Caller, Memory};
+
+/// Register the `ferroscript:intl` imports. Every host that runs compiled
+/// programs links them; a program without Intl imports none of them.
+pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result<()> {
+    fn memory(caller: &mut Caller<'_, Host>) -> wasmtime::Result<Memory> {
+        caller
+            .get_export(MEMORY_EXPORT)
+            .and_then(|export| export.into_memory())
+            .ok_or_else(|| wasmtime::format_err!("missing Intl engine memory"))
+    }
+    fn read_string(caller: &mut Caller<'_, Host>, memory: Memory, pointer: i32, length: i32) -> wasmtime::Result<String> {
+        let mut bytes = vec![0; length.max(0) as usize];
+        memory.read(&*caller, pointer as u32 as usize, &mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+    linker.func_wrap(
+        HOST_MODULE,
+        "data_len",
+        |mut caller: Caller<'_, Host>, marker: i32, id: i32, length: i32, flags: i32| -> wasmtime::Result<i32> {
+            let memory = memory(&mut caller)?;
+            let id = read_string(&mut caller, memory, id, length)?;
+            Ok(match ferroscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
+                Ok(bytes) => {
+                    let length = bytes.len() as i32;
+                    caller.data_mut().intl_payload = Some(bytes);
+                    length
+                }
+                Err(code) => {
+                    caller.data_mut().intl_payload = None;
+                    code
+                }
+            })
+        },
+    )?;
+    linker.func_wrap(HOST_MODULE, "data_read", |mut caller: Caller<'_, Host>, out: i32| -> wasmtime::Result<()> {
+        let memory = memory(&mut caller)?;
+        if let Some(bytes) = caller.data_mut().intl_payload.take() {
+            memory.write(&mut caller, out as u32 as usize, &bytes)?;
+        }
+        Ok(())
+    })?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "locale_op",
+        |mut caller: Caller<'_, Host>, op: i32, input: i32, length: i32, out: i32, capacity: i32| -> wasmtime::Result<i32> {
+            let memory = memory(&mut caller)?;
+            let input = read_string(&mut caller, memory, input, length)?;
+            let result = match op {
+                0 => ferroscript_intl_host::canonicalize(&input),
+                1 => Some(ferroscript_intl_host::default_locale().to_string()),
+                2 => ferroscript_intl_host::best_available(&input),
+                3 => ferroscript_intl_host::maximize(&input),
+                4 => ferroscript_intl_host::minimize(&input),
+                _ => None,
+            };
+            let Some(result) = result else { return Ok(-1) };
+            if result.len() <= capacity.max(0) as usize {
+                memory.write(&mut caller, out as u32 as usize, result.as_bytes())?;
+            }
+            Ok(result.len() as i32)
+        },
+    )?;
+    Ok(())
+}

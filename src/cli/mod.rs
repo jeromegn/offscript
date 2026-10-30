@@ -549,6 +549,9 @@ pub fn run() -> Result<()> {
     }
     let options = Options::parse(&command, args.into_iter())?;
     ferroscript::script_sources::set_embedding(options.embed_source);
+    if matches!(command.as_str(), "run" | "repl" | "serve") {
+        ferroscript::intl_use_system_locale();
+    }
     match command.as_str() {
         "run" => {
             ferroscript::run_program(

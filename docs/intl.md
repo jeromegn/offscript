@@ -446,6 +446,77 @@ ICU4X's provider modules guarantee that the serde representation of data
 structs is stable, and incompatible changes get a new marker version, so a
 2.4 host can serve a 2.3 guest the markers they share.
 
+## Implementation status
+
+Branch `agent/intl`. The pieces follow the design below:
+
+| Piece | Where |
+| --- | --- |
+| Engine (ICU4X 2.3, no locale data), `src/intl.wasm` | `crates/intl`, `scripts/build-intl.sh` |
+| Host data and locale services | `crates/intl-host` (markers from `scripts/generate-intl-markers.py`) |
+| Runtime half: placeholder memory, stubs, host imports, natives | `src/intl.rs` |
+| JavaScript layer (ECMA-402 order of operations) | `src/intl.js` |
+| Reachability: `Feature::Intl` (`Intl`, `toLocaleString`) | `src/feature_use.rs` |
+| Linking engines with host imports (shared with the Temporal lane) | `src/regex_engine.rs` |
+
+The engine's imports resolve to the runtime's own `ferroscript:intl`
+imports. The host keeps the engine's memory exported as
+`ferroscript.intl.memory` and writes payloads into it. A runtime for script
+units always carries Intl.
+
+Like Temporal's, the Intl analysis does not treat computed keys or
+key-reading reflection as triggers. Without Intl, `toLocaleString` keeps its
+locale-independent version, so a program that reaches it only through a key
+assembled at run time still works. With the RegExp rules, 5 of the 6 Zoo
+workloads would have linked Intl. The default locale is `en-US`, except
+under the CLI's `run`, `repl` and `serve`, which follow the system locale
+(`FERROSCRIPT_INTL_LOCALE` overrides both). That keeps Test262 independent
+of the machine.
+
+### Step 1: locales, NumberFormat, PluralRules
+
+Implemented:
+
+- `Intl.getCanonicalLocales`, `supportedLocalesOf`, and CanonicalizeLocaleList
+  and ResolveLocale (lookup matcher, `-u-nu-`) through the host.
+- `Intl.NumberFormat`: decimal and percent styles, all digit and rounding
+  options (increments, modes, priority, trailing zeros), sign display,
+  grouping, scientific, engineering and compact notation, `format`,
+  `formatToParts`, `formatRange`, `formatRangeToParts`, `resolvedOptions`.
+- `Intl.PluralRules`: cardinal and ordinal, notation, `select`,
+  `selectRange`, `resolvedOptions`.
+- `Number.prototype.toLocaleString` and `BigInt.prototype.toLocaleString`.
+
+The REPL does not have Intl yet: the first cell could carry the layer, but
+using Intl in a later cell faults in the engine's memory, because the REPL's
+cross-cell engine sharing does not yet handle an engine with host imports
+and a host-visible memory export.
+
+Not yet: currency and unit styles (icu_experimental), localized NaN,
+numbering systems outside ICU4X's digit data, range affix collapsing, the
+legacy `Intl.FallbackSymbol` constructor chain, and `Intl.Locale` objects in
+locale lists.
+
+Measured (shipping configuration, units):
+
+| intl402 selection | Variants passing |
+| --- | ---: |
+| NumberFormat, PluralRules, Intl/getCanonicalLocales, Number, BigInt | 582 of 720 |
+
+| Cost | Bytes |
+| --- | ---: |
+| `src/intl.wasm` | 94,319 |
+| `print(1)` whole module | 890,545, unchanged (as are the six Zoo workloads) |
+| `(1234.5).toLocaleString('en-US')` whole module | 1,058,125 (+167,580: engine and the lowered JavaScript layer) |
+| the same as a linked unit | 11,348 (+184 over `print(1)`) |
+| CLI binary | 101,339,120 (+20.5 MB over trunk) |
+
+The CLI carries every locale of every marker the host serves (164,
+including word segmentation dictionaries and icu_experimental's units,
+currencies, display names and relative times). Subsetting them
+(`ICU4X_DATA_DIR`, as `bench/intl/tools/subset-data` does, or a blob) is
+the next size step.
+
 ## Fetched crates
 
 Fetched on 2026-10-30 with network access, after the user approved it. Each
