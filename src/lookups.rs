@@ -215,8 +215,9 @@ pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
 }
 
 /// Give each named property read, method lookup and store in `functions`
-/// private slot hints: zero-initialized 8-byte cells reserved after the data
-/// so far, passed to the `_at` variants. Returns the number of sites.
+/// private slot hints: zero-initialized 24-byte cells reserved after the data
+/// so far, passed to the `_at` variants (see fs_read_named_property_miss).
+/// Returns the number of sites.
 pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result<usize> {
     let start = module.data_offset.checked_add(3).context("read site alignment overflow")? & !3;
     let mut next = start;
@@ -230,7 +231,7 @@ pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result
     drop(cursor);
     ensure!(next <= i32::MAX as usize, "read sites exceed address space");
     module.data_offset = next;
-    Ok((next - start) / 8)
+    Ok((next - start) / 24)
 }
 
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
@@ -246,7 +247,7 @@ fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
         };
         if let Some(target) = site {
             cursor.replace_current(vec![W::I32Const(i32::try_from(*next)?), W::call(target)]);
-            *next += 8;
+            *next += 24;
         }
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();

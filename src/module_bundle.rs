@@ -437,7 +437,7 @@ mod tests {
         let main = "import { s } from './dép.mjs';\nconst j = await import('./dàta.json', { with: { type: 'json' } });\n";
         std::fs::write(root.join("whole.mjs"), format!("{main}console.log(s, s.length, j.default.k);\n")).unwrap();
         std::fs::write(root.join("linked.mjs"), format!("{main}console.log(s, s.length, j.default.k, eval(\"'ü☃'\").length);\n")).unwrap();
-        let options = || crate::RunOptions { initial_heap_bytes: None, fuel: None, stream_output: false };
+        let options = || crate::RunOptions { initial_heap_bytes: None, fuel: None, stream_output: false, ..Default::default() };
         let whole = super::compile(&root.join("whole.mjs"), Default::default()).unwrap();
         assert_eq!(crate::run_program(&whole.wasm, options()).unwrap(), "héllo ☃ 😀 10 ünï\n");
         assert!(super::compile(&root.join("linked.mjs"), Default::default()).is_err());

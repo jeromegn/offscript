@@ -295,5 +295,5 @@
 
   es.async_stack_setup(AsyncDisposableStack);
   return AsyncDisposableStack;
-})(__es, __fsAsyncAwait, __fsIntrinsicPromise, SuppressedError,
+})(__es, __es.promise_await_callbacks, Promise, SuppressedError,
   Symbol.asyncDispose, Symbol.dispose, Symbol.toStringTag);

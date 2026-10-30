@@ -11,7 +11,8 @@ use std::{
 const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
-  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--link whole|runtime] [--module]
+  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--microtask-budget N]
+                    [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
                     [--no-type-hints]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
@@ -36,6 +37,9 @@ its graph (relative paths and file: URLs) with native module records as linked
 units; compile does not bundle module graphs yet.
 In --mode js, TypeScript types also guide code generation as run-time-checked
 hints; --no-type-hints compiles the emitted JavaScript without them.
+A script's microtasks run in one checkpoint after its last statement, so run
+sets no limit on them by default; --microtask-budget N throws once one
+checkpoint has run N jobs (library and test harness default: 100000).
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
@@ -102,6 +106,7 @@ struct Options {
     type_hints: bool,
     heap: u64,
     fuel: Option<u64>,
+    microtask_budget: u32,
     listen: std::net::SocketAddr,
     workers: usize,
     timeout_ms: u64,
@@ -133,6 +138,7 @@ impl Options {
             type_hints: true,
             heap: 2 * 1024 * 1024,
             fuel: None,
+            microtask_budget: 0,
             listen: ([127, 0, 0, 1], 8000).into(),
             workers: 1,
             timeout_ms: 30_000,
@@ -208,6 +214,11 @@ impl Options {
                 "--fuel" if command == "run" => {
                     result.fuel = Some(value()?.parse()?);
                     ensure!(result.fuel != Some(0), "--fuel must be positive");
+                }
+                "--microtask-budget" if command == "run" => {
+                    result.microtask_budget = value()?
+                        .parse()
+                        .context("--microtask-budget must be a job count (0: no limit)")?;
                 }
                 "--listen" if command == "serve" => result.listen = value()?.parse()?,
                 "--workers" if command == "serve" => {
@@ -546,6 +557,7 @@ pub fn run() -> Result<()> {
                     initial_heap_bytes: Some(options.heap),
                     fuel: options.fuel,
                     stream_output: true,
+                    microtask_budget: Some(options.microtask_budget),
                 },
             )?;
             Ok(())

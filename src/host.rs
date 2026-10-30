@@ -109,6 +109,31 @@ pub struct RunOptions {
     pub initial_heap_bytes: Option<u64>,
     pub fuel: Option<u64>,
     pub stream_output: bool,
+    /// The most jobs one microtask checkpoint may run; see
+    /// [`set_microtask_budget`]. `None` keeps the module's default of 100,000.
+    pub microtask_budget: Option<u32>,
+}
+
+/// The microtask budget export of the Ferroscript runtime.
+pub const MICROTASK_BUDGET_EXPORT: &str = "ferroscript.microtask_budget";
+
+/// Set how many jobs one microtask checkpoint (`__fsDrain`) may run before it
+/// throws "Microtask budget exceeded"; 0 removes the limit. The default of
+/// 100,000 guards test harnesses against runaway job loops. A script program
+/// drains once, after its last statement, so the budget bounds all of its
+/// async work. Call on the runtime instance before the program runs or
+/// between checkpoints. Returns false if the module has no such export.
+pub fn set_microtask_budget<T>(
+    store: &mut Store<T>,
+    runtime: &Instance,
+    budget: u32,
+) -> wasmtime::Result<bool> {
+    let Some(set) = runtime.get_func(&mut *store, MICROTASK_BUDGET_EXPORT) else {
+        return Ok(false);
+    };
+    let budget = i32::try_from(budget).unwrap_or(i32::MAX);
+    set.typed::<i32, ()>(&*store)?.call(&mut *store, budget)?;
+    Ok(true)
 }
 
 /// Validate, compile and execute a Ferroscript core Wasm artifact.
@@ -138,7 +163,7 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
             store.set_fuel(fuel)?;
         }
         let linker = linker(&engine)?;
-        let instance = match crate::units::runtime_id(&module) {
+        let (runtime, instance) = match crate::units::runtime_id(&module) {
             Some(id) => {
                 let runtime = crate::units::script_runtime_module(&engine, &id)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -153,15 +178,18 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
                     crate::JavascriptOptions::default(),
                 )
                 .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                unit
+                (runtime, unit)
             }
             None => {
                 let instance = linker.instantiate(&mut store, &module)?;
                 crate::shared_memory::enable(&mut store, &instance)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                instance
+                (instance, instance)
             }
         };
+        if let Some(budget) = options.microtask_budget {
+            set_microtask_budget(&mut store, &runtime, budget)?;
+        }
         let run = instance
             .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
             .context("expected a Ferroscript core Wasm artifact")?;
