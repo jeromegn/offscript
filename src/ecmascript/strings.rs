@@ -290,14 +290,7 @@ pub(crate) fn install(module: &mut WatModule) {
         Some(T::I32),
         &[],
         r#"
-        local.get $text ref.test (ref $StaticString)
-        if (result i32)
-            local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset
-            local.get $i i32.const 1 i32.shl i32.add i32.load16_u
-        else
-            local.get $text ref.cast (ref $String) struct.get $String $data
-            local.get $i array.get $I32Array
-        end
+        local.get $text local.get $i call $fs_regex_string_code
     "#,
     );
     raw(
@@ -316,21 +309,12 @@ pub(crate) fn install(module: &mut WatModule) {
         ],
         r#"
         local.get $length array.new_default $I32Array local.set $out
-        local.get $text ref.test (ref $String)
-        if
-            local.get $out i32.const 0
-            local.get $text ref.cast (ref $String) struct.get $String $data
-            local.get $start local.get $length array.copy $I32Array $I32Array
-        else
-            local.get $text ref.cast (ref $StaticString) struct.get $StaticString $offset
-            local.get $start i32.const 1 i32.shl i32.add local.set $offset
-            block $done loop $copy
-                local.get $i local.get $length i32.ge_u br_if $done
-                local.get $out local.get $i
-                local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u array.set $I32Array
-                local.get $i i32.const 1 i32.add local.set $i br $copy
-            end end
-        end
+        block $done loop $copy
+            local.get $i local.get $length i32.ge_u br_if $done
+            local.get $out local.get $i
+            local.get $text local.get $start local.get $i i32.add call $fs_regex_string_code array.set $I32Array
+            local.get $i i32.const 1 i32.add local.set $i br $copy
+        end end
         local.get $out
     "#,
     );
@@ -350,9 +334,7 @@ pub(crate) fn install(module: &mut WatModule) {
         local.get $end local.get $length i32.gt_u if local.get $length local.set $end end
         local.get $start i32.eqz local.get $end local.get $length i32.eq i32.and
         if local.get $text return end
-        local.get $text local.get $start local.get $end local.get $start i32.sub
-        call $fs_http_string_copy
-        local.get $end local.get $start i32.sub struct.new $String
+        local.get $text local.get $start local.get $end local.get $length call $fs_indexed_slice
     "#,
     );
     raw(
@@ -512,7 +494,7 @@ pub(crate) fn install(module: &mut WatModule) {
             local.get $i i32.const 1 i32.add local.set $i br $chars
         end end
         local.get $out ref.is_null if local.get $text return end
-        local.get $out ref.as_non_null local.get $length struct.new $String
+        local.get $out ref.as_non_null local.get $length call $fs_string_from_prefix
     "#,
     );
     raw(

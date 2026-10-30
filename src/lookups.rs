@@ -119,16 +119,8 @@ fn reverse_lookup(module: &mut WatModule, units: bool) -> Result<()> {
         local.get $fs_low i32.const 3 i32.shl local.get $fs_table
         i32.add i32.const 4 i32.add local.tee $fs_entry i32.load
         local.get $target_offset i32.ne if ref.null $String return end
-        local.get $fs_entry i32.load offset=4 local.tee $fs_length
-        array.new_default $I32Array local.set $data
-        block $done loop $copy
-            local.get $fs_i local.get $fs_length i32.ge_u br_if $done
-            local.get $data local.get $fs_i
-            local.get $target_offset local.get $fs_i i32.const 1 i32.shl i32.add
-            i32.load16_u array.set $I32Array
-            local.get $fs_i i32.const 1 i32.add local.set $fs_i br $copy
-        end end
-        local.get $data call $create_string_from_array ref.cast (ref $String) local.set $result
+        local.get $fs_entry i32.load offset=4 local.set $fs_length
+        local.get $target_offset local.get $fs_length call $fs_memory_utf16_string local.set $result
         local.get $fs_length i32.const 64 i32.le_u
         if
             global.get $fs_name_cache_values ref.is_null
@@ -488,7 +480,7 @@ mod tests {
                         i32.const 0 local.set $j
                         block $done loop $chars
                             local.get $j local.get $length i32.ge_u br_if $done
-                            local.get $s struct.get $String $data local.get $j array.get $I32Array
+                            local.get $s ref.as_non_null local.get $j call $fs_string_code
                             local.get $offset local.get $j i32.const 1 i32.shl i32.add i32.load16_u
                             i32.ne if unreachable end
                             local.get $j i32.const 1 i32.add local.set $j br $chars

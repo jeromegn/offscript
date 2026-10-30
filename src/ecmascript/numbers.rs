@@ -40,7 +40,7 @@ pub(crate) fn install(module: &mut WatModule) {
       block $done loop $copy
         local.get $i local.get $length i32.ge_u br_if $done
         local.get $ptr local.get $i i32.add
-        local.get $text struct.get $String $data local.get $i array.get $I32Array i32.store8
+        local.get $text local.get $i call $fs_string_code i32.store8
         local.get $i i32.const 1 i32.add local.set $i br $copy
       end end
       local.get $ptr local.get $length call $fs_http_host_parse_decimal local.set $value_out

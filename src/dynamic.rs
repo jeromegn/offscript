@@ -142,7 +142,6 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         &[
             ("$length", T::I32),
             ("$i", T::I32),
-            ("$data", T::ref_null("$I32Array")),
         ],
         "local.get $value call $fs_dynamic_length local.tee $length i32.eqz if return end
          local.get $value ref.test (ref $StaticString)
@@ -152,13 +151,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            local.get $length i32.const 1 i32.shl
            memory.copy return
          end
-         local.get $value ref.cast (ref $String) struct.get $String $data local.set $data
-         block $done loop $copy
-           local.get $i local.get $length i32.ge_u br_if $done
-           local.get $at local.get $i i32.const 1 i32.shl i32.add
-           local.get $data local.get $i array.get $I32Array i32.store16
-           local.get $i i32.const 1 i32.add local.set $i br $copy
-         end end",
+         local.get $value ref.cast (ref $String) local.get $at call $fs_string_store_utf16",
     );
     let unavailable = throw(module, "EvalError", "Dynamic code compilation is not available");
     let syntax = throw(module, "SyntaxError", "Invalid dynamic source");
@@ -328,22 +321,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         &[("$name", T::r#ref("$String"))],
         None,
         &[
-            ("$data", T::ref_null("$I32Array")),
             ("$length", T::I32),
             ("$i", T::I32),
             ("$hash", T::I32),
             ("$bit", T::I32),
         ],
         &format!(
-            "local.get $name struct.get $String $data local.set $data
-             local.get $name struct.get $String $length local.set $length
-             i32.const -2128831035 local.set $hash
-             block $done loop $next
-               local.get $i local.get $length i32.ge_u br_if $done
-               local.get $hash local.get $data local.get $i array.get $I32Array i32.xor
-               i32.const 16777619 i32.mul local.set $hash
-               local.get $i i32.const 1 i32.add local.set $i br $next
-             end end
+            "local.get $name struct.get $String $length local.set $length
+             local.get $name call $fs_string_hash local.set $hash
              {bits}"
         ),
     );
@@ -1175,20 +1160,22 @@ fn literal_entry(
     let string = |caller: &mut wasmtime::Caller<'_, crate::host::Host>,
                   units: &[u16]|
      -> std::result::Result<wasmtime::Val, Failure> {
+        // Arbitrary UTF-16 units: the runtime stores them one-byte when they
+        // allow it (docs/strings.md).
         let create = runtime
-            .get_func(&mut *caller, "func/create_string_from_array")
-            .context("runtime create_string_from_array")?;
+            .get_func(&mut *caller, "func/fs_string_from_units")
+            .context("runtime fs_string_from_units")?;
         let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
-            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array parameter")));
+            return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units parameter")));
         };
         let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
-            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array array type")));
+            return Err(Failure::Trap(anyhow::anyhow!("fs_string_from_units array type")));
         };
         let elements: Vec<wasmtime::Val> =
             units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
         let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
         let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
-        call(caller, "func/create_string_from_array", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
+        call(caller, "func/fs_string_from_units", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
     };
     let value = match literal {
         Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
