@@ -173,4 +173,30 @@ check(grown.join() === '1,2,3,4,5', 'for-of sees additions');
 var stopped = new Set([1, 2, 3]).values(), firstOnly;
 for (var v of stopped) { firstOnly = v; break; }
 check(firstOnly === 1 && stopped.next().value === 2, 'break leaves the iterator where it was');
+// Array destructuring and for-of over Arrays step the intrinsic Array
+// iterator without result objects, and still observe a replaced next,
+// return or @@iterator.
+var pairs = [];
+for (const [k, v] of new Map([[1, 'a'], [2, 'b']])) pairs.push(k + v);
+var [d1, , d3 = 9, ...dRest] = [1, 2, undefined, 4, 5];
+check(pairs.join() === '1a,2b' && d1 === 1 && d3 === 9 && dRest.join() === '4,5', 'destructuring');
+var arrayIteratorPrototype = Object.getPrototypeOf([][Symbol.iterator]()), returns = 0;
+arrayIteratorPrototype.return = function () { returns++; return {}; };
+var [only] = [1, 2];
+delete arrayIteratorPrototype.return;
+check(only === 1 && returns === 1, 'destructuring closes through an inherited return');
+var arrayNext = arrayIteratorPrototype.next, nexts = 0;
+arrayIteratorPrototype.next = function () { nexts++; return arrayNext.call(this); };
+var [n1, n2] = [7, 8];
+for (var item of [1, 2]) {}
+arrayIteratorPrototype.next = arrayNext;
+check(n1 === 7 && n2 === 8 && nexts === 5, 'a replaced Array iterator next: ' + nexts);
+var arrayValues = Array.prototype[Symbol.iterator];
+Array.prototype[Symbol.iterator] = function* () { yield 'generated'; };
+var [generated] = [1];
+Array.prototype[Symbol.iterator] = arrayValues;
+check(generated === 'generated', 'a replaced Array @@iterator');
+var holes = [];
+for (var h of [1, , 3]) holes.push(h);
+check(holes.length === 3 && holes[1] === undefined, 'holes iterate as undefined');
 console.log('map-set-native ok');

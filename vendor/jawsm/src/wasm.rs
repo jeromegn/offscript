@@ -6669,6 +6669,10 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(iterator_func, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
             }
+            // This realm's %Array.prototype.values% only creates the iterator.
+            if !ref_test!(global_array_values, null) {
+                if (iterator_func as Function) == (global_array_values as Function) { return fs_array_iterator(target, 1); }
+            }
             let iterator: anyref = call_function(iterator_func, target, create_arguments_0(), null);
             if !is_object(iterator) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object")));
@@ -10844,29 +10848,36 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
+        // %ArrayIteratorPrototype%.next for an Array iterator: the next
+        // value, or fs_iterator_done_marker once it is done.
+        fn fs_array_iterator_step(array_iterator: ArrayIteratorRecord) -> anyref {
+            if ref_test!(array_iterator.target, null) { return fs_iterator_done_marker; }
+            let array_target: anyref = array_iterator.target;
+            let array_length: f64 = fs_array_iterator_length(array_target);
+            let array_index: f64 = array_iterator.next_index;
+            if array_index >= array_length {
+                array_iterator.target = null;
+                return fs_iterator_done_marker;
+            }
+            array_iterator.next_index = array_index + 1.0;
+            if array_iterator.kind == 0 { return new_number(array_index); }
+            let array_value: anyref = fs_array_iterator_value(array_target, array_index);
+            if array_iterator.kind == 1 { return array_value; }
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = pair.array;
+            elements[0] = new_number(array_index);
+            elements[1] = array_value;
+            return pair;
+        }
+
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let state: anyref = (this as Object).value;
             if ref_test!(state, ArrayIteratorRecord) {
-                let array_iterator: ArrayIteratorRecord = state as ArrayIteratorRecord;
-                if ref_test!(array_iterator.target, null) { return fs_iterator_result(null, 1); }
-                let array_target: anyref = array_iterator.target;
-                let array_length: f64 = fs_array_iterator_length(array_target);
-                let array_index: f64 = array_iterator.next_index;
-                if array_index >= array_length {
-                    array_iterator.target = null;
-                    return fs_iterator_result(null, 1);
-                }
-                array_iterator.next_index = array_index + 1.0;
-                if array_iterator.kind == 0 { return fs_iterator_result(new_number(array_index), 0); }
-                let array_value: anyref = fs_array_iterator_value(array_target, array_index);
-                if array_iterator.kind == 1 { return fs_iterator_result(array_value, 0); }
-                let pair: Array = create_array(2);
-                let elements: AnyrefArray = pair.array;
-                elements[0] = new_number(array_index);
-                elements[1] = array_value;
-                return fs_iterator_result(pair, 0);
+                let array_value: anyref = fs_array_iterator_step(state as ArrayIteratorRecord);
+                if fs_iterator_step_done(array_value) { return fs_iterator_result(null, 1); }
+                return fs_iterator_result(array_value, 0);
             }
             if !ref_test!(state, Uint8ArrayIteratorRecord) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let iterator: Uint8ArrayIteratorRecord = state as Uint8ArrayIteratorRecord;
@@ -23083,14 +23094,19 @@ pub fn generate_module() -> WatModule {
         }
 
         // IteratorStepValue with a cached next method (for-of, spread,
-        // Array.from): the next value, or the done marker that
-        // fs_iterator_step_done recognizes. When next is this realm's
-        // intrinsic Map or Set Iterator next and the iterator is one of
-        // theirs, the value comes straight from the table: the result object
-        // that next would have created is never observable.
+        // array destructuring, Array.from): the next value, or the done
+        // marker that fs_iterator_step_done recognizes. When next is this
+        // realm's intrinsic Array, Map or Set Iterator next and the iterator
+        // is one of theirs, the value comes straight from the source: the
+        // result object that next would have created is never observable.
         fn fs_iterator_step(iterator: anyref, next_method: anyref) -> anyref {
             if ref_test!(iterator, Object) && ref_test!(next_method, Function) {
                 let state: anyref = (iterator as Object).value;
+                if ref_test!(state, ArrayIteratorRecord) && !ref_test!(global_array_iterator_next, null) {
+                    if (next_method as Function) == (global_array_iterator_next as Function) {
+                        return fs_array_iterator_step(state as ArrayIteratorRecord);
+                    }
+                }
                 if ref_test!(state, CollectionIteratorRecord) {
                     let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
                     let intrinsic: Nullable<Function> = global_map_iterator_next;

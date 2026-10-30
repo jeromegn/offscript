@@ -52,6 +52,9 @@ CASES = {
     'set.has': ('SET', 'for (var i = 0; i < SIZE; i++) if (s.has(K[i])) S++;'),
     'set.forof': ('SET', 'for (var v of s) S++;'),
     'set.from': ('', 'S += new Set(K).size;'),
+    # Not collections: the Array iterator paths that Map entries go through.
+    'array.forof': ('', 'for (var v of K) S++;'),
+    'array.destructure': ('', 'for (var i = 0; i < SIZE; i++) { var [a, b] = E[i]; S += b; }'),
 }
 
 

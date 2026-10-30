@@ -76,11 +76,14 @@ arbitrary values by identity needs `ref.eq` on `(ref null eq)`, which the
 
 An object key costs nothing beyond its identity number. Functions are the
 exception: they have no property map until one is needed, and identity
-hashing materializes it, with `length`, `name` and, for a constructor, the
-`prototype` object, as on trunk. That costs 200 to 480 bytes per function
-key, which matters for Sets of listeners. A cheaper identity for functions
-would need a field on `Function` (16 bytes per closure) or a lazy map that
-records only the identity.
+hashing materializes it, with `length`, `name` and, for a non-arrow
+function, the `prototype` object, as on trunk. That costs about 430 bytes
+per `function` key and 160 per arrow function (the layout report below),
+which matters for Sets of listeners. A cheaper identity for functions would
+need a field on `Function` (16 bytes per closure) or a lazy representation
+that records the identity next to the lazy name; the second touches every
+reader of `Function.properties`, in the runtime, the compiler and
+`src/temporal.rs` and `src/intl.rs`.
 
 ## Live iteration
 
@@ -162,12 +165,17 @@ and an iterator gets the prototype of the realm whose method created it.
 **Iteration without result objects.** `fs_iterator_step(iterator, next)`
 is IteratorStepValue with a cached `next`. It returns the value or a done
 marker, an iterator record, which no JavaScript value can be. For-of, array
-and call spread, and the iterator path of `Array.from` use it. When `next`
-is the running realm's intrinsic Map or Set Iterator `next` and the iterator
-is one of theirs, the value comes straight from the table. The result
-object that `next` would have created is a fresh ordinary object with two
-data properties, so skipping it is unobservable. Any other `next`, including
-a replaced one or another realm's, is called as before.
+and call spread, array destructuring and the iterator path of `Array.from`
+use it. When `next` is the running realm's intrinsic Map, Set or Array
+Iterator `next` and the iterator is one of theirs, the value comes straight
+from the source. The result object that `next` would have created is a fresh
+ordinary object with two data properties, so skipping it is unobservable.
+Any other `next`, including a replaced one or another realm's, is called as
+before. `get_iterator` creates the Array iterator itself when the method is
+the realm's `%Array.prototype.values%`, which only does that. The Array
+paths are not specific to collections. They are there because
+`for (const [k, v] of map)` destructures every entry through the Array
+iterator, so they are a separate commit.
 
 ## Measurements
 
@@ -186,6 +194,15 @@ references.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Map | 207-210 | 197 | 207 | 38.9 | 14.5 | 18.4 |
 | Set | 207-210 | 197 | 207 | 32.5 | 10.4 | 13.1 |
+
+With function keys the same report adds about 430 bytes per key
+(`function () {}`) or 160 (`() => 0`) on trunk and branch alike: the
+key's materialized property map, measured at 100,000 keys.
+
+A copying collection copies exactly the live bytes, so these are also the
+bytes that every collection copies per entry: 11 to 20 times fewer than on
+trunk, and one or two arrays per collection instead of six objects per
+entry to forward and scan.
 
 At n=10 the Map or Set object's own 128 bytes are spread over the entries.
 At 100,000 the capacity is 131,071, 76% full. A full table needs 8 bytes
@@ -225,23 +242,23 @@ its own work (`S += ...`, about 430 instructions) are included.
 
 | Operation | Keys | Trunk 10 | 1,000 | 100,000 | Branch 10 | 1,000 | 100,000 | QuickJS 10 | 1,000 | 100,000 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `map.set` (new keys, new Map) | int | 20,229 | 37,190 | 54,553 | 4,092 | 2,830 | 2,928 | 1,565 | 21,108 | 5,416 |
-| | str | 21,774 | 37,348 | 59,326 | 5,806 | 4,032 | 4,301 | 1,676 | 1,416 | 1,559 |
-| `map.set` (overwrite) | int | 6,557 | 6,509 | 8,370 | 2,535 | 2,436 | 2,361 | 1,139 | 20,904 | 1,812 |
-| `map.get` | int | 6,347 | 6,311 | 8,160 | 2,540 | 2,437 | 2,360 | 1,069 | 20,835 | 1,757 |
-| | str | 6,320 | 6,669 | 8,801 | 3,115 | 3,383 | 3,461 | 1,009 | 1,018 | 1,063 |
-| `map.has` (miss) | int | 9,432 | 10,662 | 14,669 | 2,494 | 2,485 | 2,390 | 1,191 | 40,757 | 1,432 |
-| `map.delete` + `set` | int | 31,055 | 60,844 | 86,667 | 5,631 | 5,621 | 5,768 | 2,096 | 21,863 | 2,804 |
-| `for (e of map)` | int | 13,426 | 18,789 | 38,681 | 1,577 | 1,200 | 1,554 | 1,442 | 1,245 | 1,258 |
-| `for (v of map.values())` | int | 12,849 | 17,929 | 36,925 | 1,209 | 668 | 745 | 561 | 331 | 502 |
-| `for ([k, v] of map)` | int | 22,577 | 28,482 | 52,458 | 10,588 | 10,315 | 11,979 | 3,770 | 3,583 | 3,750 |
-| `[...map.keys()]` | int | 12,588 | 17,617 | 36,844 | 1,237 | 635 | 580 | 939 | 470 | 494 |
-| `map.forEach` | int | 12,222 | 17,792 | 36,329 | 1,130 | 847 | 877 | 713 | 407 | 418 |
-| `new Map(entries)` | int | 37,926 | 52,786 | 66,309 | 3,390 | 1,910 | 1,921 | 1,723 | 21,074 | 5,344 |
-| `set.add` (new Set) | int | 20,219 | 37,531 | 52,801 | 3,882 | 2,652 | 2,683 | 1,524 | 21,069 | 5,377 |
-| `set.has` | int | 8,141 | 8,032 | 9,265 | 2,564 | 2,452 | 2,384 | 1,055 | 20,821 | 1,763 |
-| `for (v of set)` | int | 12,613 | 17,780 | 34,011 | 994 | 586 | 598 | 490 | 294 | 327 |
-| `new Set(array)` | int | 36,327 | 50,046 | 67,397 | 2,725 | 1,298 | 1,324 | 1,566 | 20,920 | 5,190 |
+| `map.set` (new keys, new Map) | int | 20,229 | 37,190 | 54,553 | 4,028 | 2,827 | 2,926 | 1,565 | 21,108 | 5,416 |
+|  | str | 21,774 | 37,348 | 59,326 | 5,743 | 4,031 | 4,305 | 1,676 | 1,416 | 1,559 |
+| `map.set` (overwrite) | int | 6,557 | 6,509 | 8,370 | 2,538 | 2,438 | 2,359 | 1,139 | 20,904 | 1,812 |
+| `map.get` | int | 6,347 | 6,311 | 8,160 | 2,533 | 2,430 | 2,359 | 1,069 | 20,835 | 1,757 |
+|  | str | 6,320 | 6,669 | 8,801 | 3,110 | 3,378 | 3,465 | 1,009 | 1,018 | 1,063 |
+| `map.has` (miss) | int | 9,432 | 10,662 | 14,669 | 2,487 | 2,478 | 2,387 | 1,191 | 40,757 | 1,432 |
+| `map.delete` + `set` | int | 31,055 | 60,844 | 86,667 | 5,629 | 5,615 | 5,768 | 2,096 | 21,863 | 2,804 |
+| `for (e of map)` | int | 13,426 | 18,789 | 38,681 | 1,608 | 1,228 | 1,572 | 1,442 | 1,245 | 1,258 |
+| `for (v of map.values())` | int | 12,849 | 17,929 | 36,925 | 1,241 | 695 | 768 | 561 | 331 | 502 |
+| `for ([k, v] of map)` | int | 22,577 | 28,482 | 52,458 | 6,179 | 5,829 | 6,640 | 3,770 | 3,583 | 3,750 |
+| `[...map.keys()]` | int | 12,588 | 17,617 | 36,844 | 1,269 | 660 | 602 | 939 | 470 | 494 |
+| `map.forEach` | int | 12,222 | 17,792 | 36,329 | 1,124 | 847 | 873 | 713 | 407 | 418 |
+| `new Map(entries)` | int | 37,926 | 52,786 | 66,309 | 3,324 | 1,909 | 1,917 | 1,723 | 21,074 | 5,344 |
+| `set.add` (new Set) | int | 20,219 | 37,531 | 52,801 | 3,878 | 2,652 | 2,679 | 1,524 | 21,069 | 5,377 |
+| `set.has` | int | 8,141 | 8,032 | 9,265 | 2,562 | 2,451 | 2,381 | 1,055 | 20,821 | 1,763 |
+| `for (v of set)` | int | 12,613 | 17,780 | 34,011 | 1,024 | 612 | 627 | 490 | 294 | 327 |
+| `new Set(array)` | int | 36,327 | 50,046 | 67,397 | 2,725 | 1,299 | 1,323 | 1,566 | 20,920 | 5,190 |
 
 QuickJS-NG's hash of small integers collides badly at about 1,000 keys,
 hence its 20,000-instruction column. Its string and 10-key columns are its
@@ -252,12 +269,21 @@ What remains per operation is mostly the call. In the same loop,
 `S += m.get(K[i])` 2,207. So a builtin method call or getter costs about
 1,300 instructions before the table is touched, and the lookup itself
 about 450, including the argument array and a string key's hash.
-`for ([k, v] of map)` spends about 9,000 of its 10,300 instructions per
-entry destructuring the `[key, value]` pair through the Array iterator
-protocol (GetIterator, two `next` calls with result objects, and an
-IteratorClose lookup). That is the largest remaining cost of
-Map-heavy code, and it is not specific to Map: an array-pattern fast path
-for Arrays whose iteration is intrinsic would remove most of it.
+`for ([k, v] of map)` destructures each `[key, value]` pair through the
+Array iterator protocol. With only the Map paths, that cost about 9,000 of
+10,300 instructions per entry: a call of `@@iterator`, two calls of `next`
+with result objects, and IteratorClose's lookup of `return`. The Array
+iterator paths remove the calls and result objects, leaving about 4,600
+per entry. What remains is creating the Array iterator object (112 bytes)
+and IteratorClose's `return` lookup through three prototypes. A lowering
+of array patterns that reads a pristine Array by index, and proves that no
+`return` exists, would remove the rest; that is compiler work beyond this
+lane. The same paths speed up Arrays in general:
+
+| Per element | Trunk 10 | 1,000 | Branch 10 | 1,000 | QuickJS 10 | 1,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `for (v of array)` | 3,413 | 2,811 | 1,101 | 685 | 655 | 448 |
+| `var [a, b] = pair` | 11,942 | 11,947 | 7,343 | 7,203 | 3,007 | 2,968 |
 
 ### Workloads, output and start-up
 
@@ -273,6 +299,14 @@ The prelude lost its JavaScript hash table, which was compiled into every
 program, and start-up runs one native install instead of about 30
 `defineProperty` calls.
 
+`scripts/perf-gate.py` against trunk `8084880` (CPUs 22 and 23, one score
+repetition, two runs): Zoo instructions -0.7% (raytrace) to +0.1%
+(deltablue), compile instructions -4.4% to -5.3%, outputs -1.7% to -2.6%.
+The Zoo programs use no Map, Set or for-of. Both runs failed on wall-clock
+scores, but on different workloads each time: deltablue -30.6% and crypto
+-17.1%, then raytrace -32.4%, deltablue -17.6% and splay -29.8%, with
+richards +21.7% and +11.9%. The host's load average was 40 on 32 CPUs.
+
 ## Correctness
 
 - `tests/js/map-set-native.js` covers SameValueZero keys of every kind,
@@ -287,16 +321,20 @@ program, and start-up runs one native install instead of about 30
   churn, with and without a waiting iterator.
 - Test262 (pinned suite, both compiler configurations): built-ins/Map, Set,
   MapIteratorPrototype, SetIteratorPrototype, WeakMap, WeakSet, Iterator,
-  Array/from, Object/groupBy, WeakRef, FinalizationRegistry,
-  language/statements/for-of, and the array, call, new and super spread
-  directories. No variant that passes on trunk fails. The stratified sample
-  passes all 559 variants.
+  Array/from, Array/prototype/{values,keys,entries}, ArrayIteratorPrototype,
+  Object/groupBy, WeakRef, FinalizationRegistry, language/statements/for-of,
+  for and for-in, every `dstr` directory, language/destructuring,
+  assignment, rest parameters, yield, generators, and the array, call, new
+  and super spread directories: 20,261 variants. No variant that passes on
+  trunk fails, and 6 more pass (Array iterators over resizable buffers).
+  The stratified sample passes all 559 variants.
 
 ## Remaining costs
 
 - **Calls** (about 1,300 instructions per builtin method or getter) belong
   to the call path.
-- **Array destructuring of entries** (above).
+- **Array destructuring of entries** (above): about 4,600 instructions per
+  entry.
 - **Function keys** materialize the function's property map.
 - **String keys** are hashed on every lookup. A hash cached in the string
   would need a field on `String`, 16 bytes per string with the current
