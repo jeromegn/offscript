@@ -17195,6 +17195,14 @@ pub fn generate_module() -> WatModule {
             if count == 1 { return fs_char_string(fs_string_code(text, start)); }
             let data: anyref = fs_string_flat(text);
             let from: i32 = (text.info & FS_STRING_START) + start;
+            // Share the array when the slice is at least 32 units and a
+            // quarter of the array: a view then retains at most 4x its units,
+            // and a parsing loop's s = s.slice(n) is O(1) per step.
+            if count >= 32 && from <= FS_STRING_START {
+                if count >= (fs_units_capacity(data) >> 2) {
+                    return String { data: data, info: from | (text.info & FS_STRING_ASCII), length: count };
+                }
+            }
             if ref_test!(data, StringBytes) {
                 let source: StringBytes = data as StringBytes;
                 let bytes: StringBytes = [0; count];
@@ -17281,6 +17289,26 @@ pub fn generate_module() -> WatModule {
                 memory::<u16>[offset + i * 2] = chars[from + i];
                 i += 1;
             }
+        }
+
+        // Host crossings (docs/strings.md). For a string whose units are
+        // ASCII bytes, the flattened StringBytes array (its units start at
+        // fs_string_start); null for any other value. Those bytes are
+        // already UTF-8, so a host import can copy them with one memcpy.
+        fn fs_string_ascii_bytes(value: anyref) -> anyref {
+            if !ref_test!(value, String) { return null; }
+            let text: String = value as String;
+            if fs_text_kind(text) != 0 { return null; }
+            let data: anyref = fs_string_flat(text);
+            if !ref_test!(data, StringBytes) { return null; }
+            return data;
+        }
+
+        // Wrap host-created ASCII bytes (ArrayRef::new_from_i8_slices) as a
+        // string without copying or scanning them again. The caller has
+        // checked that every byte is below 0x80 and gives up the array.
+        fn fs_string_from_ascii_bytes(bytes: StringBytes, length: i32) -> String {
+            return String { data: bytes, info: FS_STRING_ASCII, length: length };
         }
 
         // A copy of an ASCII string's units, which are already UTF-8 bytes.

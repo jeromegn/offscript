@@ -1,6 +1,6 @@
 # String representation
 
-Lane: strings. Status: design; the stages at the end record what has landed.
+Lane: strings. Status: implemented (stages at the end), measured against trunk `6fac1e7`.
 
 ## Problem
 
@@ -144,10 +144,17 @@ then a unit loop specialized for one-byte/one-byte, two-byte/two-byte and mixed
 operands, and for literals in memory.
 
 **Hashing and property keys**: names known at compile time are data offsets,
-as today. A dynamic string used as a key hashes its units with FNV-1a (the
-hash is a function of the code units only, so both kinds of the same text hash
-equally) to probe the compile-time name index; per-object interners of
-dynamic names are searched by hash rather than by comparing every name.
+as before, so property access with a literal name never touches a string. A
+dynamic string used as a key is flattened and hashed with FNV-1a over its code
+units (so both kinds of the same text hash equally) to probe the compile-time
+name index. That index has exactly two 8-byte slots per name (load factor
+1/2) and starts a probe at the high half of hash * size, so its size grows by
+16 bytes per name instead of doubling at powers of two. A name that is not in
+it goes to the object's interner: below 8 names a scan comparing stored hashes
+first, from 8 names an open-addressing index of entry positions (at most half
+full, rebuilt from the stored hashes when it grows or a deletion moves
+entries). Method lookups on String wrappers skip building the name unless it
+is `length` or starts with a digit.
 
 **Indexing and `charCodeAt`**: one type test of `data` and an
 `array.get_u`; single ASCII characters come from a 128-entry pool.
@@ -160,25 +167,48 @@ The in-browser host stores DOM text in UTF-8 (Blitz). Today `br_encode`
 area of linear memory; `br_decode` copies bytes into an `i8` array and decodes
 it with `fs_http_utf8_decode`. With this representation:
 
-- A one-byte string with the ASCII flag is already UTF-8. The guest helper
+- One-byte strings are Latin-1, so bytes 0x80-0xFF are not UTF-8. The
+  explicit ASCII flag (bit 29 of `info`) marks one-byte strings whose units
+  are all below 0x80; producers set it when they know it (ASCII inputs to a
+  concatenation, numbers, base64/hex, literals scanned on conversion, slices
+  of ASCII strings) and leave it clear otherwise, so a clear flag only means
+  "not known to be ASCII". Two-byte strings never carry it.
+- A string with the flag is already UTF-8. The guest helper
   `fs_string_ascii_bytes(value) -> anyref` returns its flattened `StringBytes`
-  array (with `fs_string_start`/length) or null; a host import taking
-  `(ref $StringBytes) start length` copies it with one `memcpy`
+  array, whose units start at `fs_string_start(text)`, or null; a host import
+  taking `(ref $StringBytes) start length` copies it with one `memcpy`
   (`ArrayRef::copy_to_i8_slice`/`to_i8_vec_range`, which the vendored
   Wasmtime already has) and needs no validation. Other strings take the
   existing UTF-8 encoder, which reads units through `fs_string_code`.
+  `print`, `console.log` and the HTTP encoder (`fs_http_utf8_encode`)
+  already take this path in the guest.
 - In the other direction, host text that `is_ascii()` (a SIMD scan) becomes a
   one-byte string from its bytes with `ArrayRef::new_from_i8_slices` and
   `fs_string_from_ascii_bytes(bytes, length)`, which sets the flag without
-  scanning again. Other text is decoded as today.
+  copying or scanning again. In the guest, `fs_http_utf8_decode` checks for
+  ASCII input and copies it with `array.copy` (`fs_ascii_bytes_string`).
+  Other text is decoded as today.
 - The UTF-8 form is not cached on strings: for ASCII strings the units already
   are the bytes, and caching for others would add a field to every string for
   a case (non-ASCII text crossing repeatedly) that has not been measured.
 
-The browser host's two raw helpers must change when this lands, because
-`$String $data` is no longer an `I32Array`: `br_encode` should read units with
-`call $fs_string_code` (or take the ASCII path above), and `br_decode` is
-unchanged. `src/http/codecs.rs` makes the same change in this branch.
+The browser host's raw helpers must change when this lands, because
+`$String $data` is no longer an `I32Array`. In `br_encode`
+(`src/browser/mod.rs`), drop the `$data` local and replace
+
+```
+local.get $value call $ToString local.tee $text struct.get $String $data local.set $data
+...
+local.get $data local.get $i array.get $I32Array local.set $cp
+...
+local.get $data local.get $i array.get $I32Array local.set $low
+```
+
+with `local.get $value call $ToString local.set $text` and
+`local.get $text local.get $i call $fs_string_code` for both reads, or take
+the ASCII path above first. `br_decode` can stay as it is: it calls
+`fs_http_utf8_decode`, which now copies ASCII input in bulk.
+`src/http/codecs.rs` makes the same change in this branch.
 
 ## RegExp subjects
 
@@ -191,21 +221,88 @@ Wasm has no instruction that copies a GC array into linear memory, so the
 copy stays one store per unit; a Latin-1 input mode in the engine would halve
 those stores and is left for the RegExp lane.
 
-## Migration
+## Stages
 
-The `String` type is read in about 90 places in `vendor/jawsm/src/wasm.rs` and
-in raw helpers in `src/` (`lookups.rs`, `collections.rs`, `arrays.rs`,
-`ecmascript/*.rs`, `http/*.rs`, `constant_strings.rs`, `string_lengths.rs`).
-Each stage keeps every test green:
+Each commit keeps the unit tests, both `js_regressions` configurations and the
+shipping-configuration Test262 selections green.
 
-1. DSL support for `i16` arrays (`vendor/tarnik`, `vendor/tarnik-ast`).
-2. Compact storage: the new `String` layout, one-byte and two-byte arrays, the
-   ASCII flag, and accessors (`fs_string_code`, `fs_string_copy`,
-   `fs_string_units` for cold callers). Producers that compute arbitrary units
-   still fill an `I32Array` and convert it with `fs_string_from_units`; hot
-   producers write compact arrays directly. Readers dispatch on the kind.
-3. Ropes and owner append, flattening, template literal concatenation, and the
-   performance gate's string-append scaling guard.
-4. Slices with the retention bound.
-5. Equality, hashing and hashed interners.
-6. Host and RegExp crossings.
+1. This design and a live-heap probe (`string_memory_probe`).
+2. `i16` arrays in the `wasm!` DSL.
+3. One-byte and two-byte storage, the ASCII flag, kind-specialized readers;
+   cold producers that compute arbitrary units still fill an `I32Array` and
+   convert it once (`fs_string_from_prefix`), cold parsers widen once
+   (`fs_string_units`).
+4. Owner appends, ropes and iterative flattening, one-allocation template
+   literals, fast paths for unit access, search, join and JSON quoting, and
+   the performance gate's scaling guard.
+5. Hashed per-object interners.
+6. The name index sized by its name count.
+7. Slices with the retention bound and the host-crossing helpers.
+
+## Measurements
+
+Instructions in user space (`perf stat -e instructions:u`) of each workload
+inside a function, minus a run with only its setup, on CPUs 16-17; counts
+barely depend on load. Trunk is `6fac1e7`.
+
+| Workload | Trunk | This branch |
+| --- | ---: | ---: |
+| `s += 'x'`, 10,000 times | 1,674 M | 20 M |
+| `s += 'x'`, 100,000 times | 94,738 M | 164 M |
+| `s += 'x'`, 1,000,000 times, then `charCodeAt` | not run (quadratic) | 1,390 M |
+| 20,000 appends, each followed by `charCodeAt` | 7,189 M | 145 M |
+| 20,000 template appends `out += \`<li class="${n}">${i}</li>\`` | 28,297 M | 297 M |
+| `s = 'x' + s`, 20,000 times | 7,071 M | 57 M |
+| `join(',')` of 200,000 short strings, 5 times | 759 M | 1,171 M |
+| `join(',')` of 20 strings, 50,000 times | 1,299 M | 1,239 M |
+| `JSON.stringify` of 20,000 small objects, 3 times | 13,882 M | 15,303 M |
+| `charCodeAt` over 108,000 units, 3 times | 1,396 M | 1,370 M |
+| 100,000 `substring(i, i + 20)` | 498 M | 453 M |
+| 400 `indexOf` over a 900,000-unit string | 15,429 M | 6,319 M |
+| `split(' ')` of a 900,000-unit string | 346 M | 629 M |
+| 200,000 `===` of equal 9-unit strings | 184 M | 208 M |
+| 100,000 `o['k' + (i % 1000)] = i` | 10,971 M | 3,146 M |
+| `replace(/-/g)` and `split().join()`, 20 times | 828 M | 915 M |
+
+The single-operation rows that got slower (join of 200,000, split, JSON) are
+dominated by collection: the setup leaves a smaller live heap, so the
+8 MiB-initial heap grows less and the measured operation collects more often
+(with a 1 GiB initial heap the large join costs 150 M per join on trunk and
+174 M here). The same effect drives the Zoo `splay` row below.
+
+Live heap after collection (`string_memory_probe`, over an empty program):
+300,000 27-unit strings plus a 90,000-unit string: 52.8 MB on trunk, 25.3 MB
+here.
+
+Performance gate (`scripts/perf-gate.py`, CPUs 16-17, against `6fac1e7`):
+every Zoo workload's instructions are within -1.8% to +0.0% except
+`splay`, outputs grow 0.2-0.5% (a minimal program carries 3.7 KB more
+runtime), and `string-append.scaling` is 3.98 (trunk: quadratic, it does not
+finish within the guard's timeout). `splay.instructions` measures +63% and
+`splay.score` -25%; that is collection scheduling, not string work. Splay's
+setup leaves 115 MB live instead of 148 MB, so from the 8 MiB initial heap
+the heap reaches only 256 MiB during setup (trunk: 512 MiB) and its last
+growth, with two collections, falls in the measured run (trunk: one). With
+a 512 MiB initial heap the measured run costs 1.99 G instructions here and
+4.50 G on trunk, and over the whole program this branch collects 12 times in
+1.28 s against trunk's 13 in 1.48 s.
+
+## Remaining costs
+
+- A string built by appending keeps up to 50% spare capacity while it lives;
+  nothing trims it when appending stops.
+- Rope nodes cost 64 bytes per concatenation that made one; a prepend chain
+  holds at most 1,024 of them before it is flattened.
+- Producers that compute arbitrary units (case mapping, `fromCharCode` with
+  several arguments, escape/unescape, URI and HTTP helpers, normalization)
+  fill an `I32Array` and copy it once more into compact storage. Parsers
+  (`parseInt`, `parseFloat`, `ToNumber` of strings, BigInt parsing) widen
+  their input into an `I32Array` once.
+- `StaticString` literals stay UTF-16 in linear memory: concatenating one
+  scans it to choose the result's kind. Storing literals one-byte when they
+  allow it would remove the scan and halve their data, but changes the name
+  table every lookup reads.
+- `fs_text_kind`, `fs_regex_string_length` and `fs_string_write` are not
+  inlined by Wasmtime; loops that call them per piece pay a call each.
+- The RegExp engine still receives UTF-16 (one 16-bit store per unit); a
+  Latin-1 input mode would halve that copy.

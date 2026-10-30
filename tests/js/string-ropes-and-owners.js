@@ -79,4 +79,30 @@ copy.extra = 1;
 eq(copy.k2999, 2999, 'copied map');
 eq(map.extra, undefined, 'copy isolation');
 
+// Slices share large arrays and copy small pieces; either way they are
+// independent values.
+var text = 'The quick brown fox jumps over the lazy dog. '.repeat(1000);
+var rest = text, words = 0;
+while (rest.length) {
+  var space = rest.indexOf(' ');
+  if (space < 0) break;
+  words++;
+  rest = rest.slice(space + 1);
+}
+eq(words, 9000, 'slicing loop');
+var head = text.substring(0, 40000);
+eq(head.charCodeAt(39999), text.charCodeAt(39999), 'shared slice unit');
+eq(text.substring(5, 10), 'uick ', 'copied slice');
+var middle = text.slice(100, 300);
+eq(middle === text.substr(100, 200), true, 'slice equality');
+var extended = middle + '!';
+eq(extended.length, 201, 'append to a slice');
+eq(middle.length, 200, 'slice unchanged by append');
+var keyed = {};
+keyed[middle] = 3;
+eq(keyed[text.slice(100, 300)], 3, 'slice as key');
+var wide = '\u4e2d'.repeat(200) + 'abc';
+eq(wide.slice(50, 203).charCodeAt(152), 99, 'two-byte slice');
+eq(/lazy/.exec(text.slice(30, 100)).index, 5, 'RegExp on a slice');
+
 print('string ropes ok');
