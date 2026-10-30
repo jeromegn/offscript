@@ -253,22 +253,22 @@ per operation (best of the repetitions).
 
 ## Results
 
-Measured on 2026-10-30 against trunk `6d231c1` on a shared, loaded host.
+Measured on 2026-10-30 against trunk `1287ed3` on a shared, loaded host.
 Instruction counts are user-space instructions per operation, the
 difference between N = 20,000 and N = 0 (median of three); times are the best
 in-program elapsed time and vary by about 2x with host load.
 
 | Benchmark | Trunk instr/op | Lane instr/op | Ratio | Trunk µs/op | Lane µs/op |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `await` of a resolved promise | 39,581 | 2,412 | 16.4x | 2.95 | 0.20 |
-| `await` of a plain value | 57,170 | 2,284 | 25.0x | 4.40 | 0.30 |
-| 100 interleaved async functions | 57,271 | 1,933 | 29.6x | 3.85 | 0.10 |
-| async call awaited by its caller | 121,940 | 7,291 | 16.7x | 8.70 | 0.60 |
-| `await new Promise(r => r(1))` | 71,273 | 11,941 | 6.0x | 4.10 | 1.00 |
-| `then` chain link | 89,903 | 20,778 | 4.3x | 5.30 | 1.30 |
-| batched scheduler task | 81,048 | 16,455 | 4.9x | 5.15 | 1.05 |
-| `for await` over an async generator | 177,453 | 19,794 | 9.0x | 11.2 | 1.20 |
-| `for await` over an array | 165,386 | 32,135 | 5.1x | 9.70 | 1.10 |
+| `await` of a resolved promise | 38,540 | 2,704 | 14.3x | 3.60 | 0.15 |
+| `await` of a plain value | 63,065 | 2,316 | 27.2x | 3.05 | 0.15 |
+| 100 interleaved async functions | 63,773 | 2,038 | 31.3x | 3.15 | 0.10 |
+| async call awaited by its caller | 129,662 | 7,214 | 18.0x | 13.25 | 0.65 |
+| `await new Promise(r => r(1))` | 71,648 | 12,938 | 5.5x | 3.45 | 0.65 |
+| `then` chain link | 95,463 | 21,077 | 4.5x | 5.35 | 1.05 |
+| batched scheduler task | 78,360 | 15,775 | 5.0x | 4.05 | 0.90 |
+| `for await` over an async generator | 178,709 | 17,427 | 10.3x | 8.75 | 0.90 |
+| `for await` over an array | 170,654 | 29,186 | 5.8x | 7.30 | 0.70 |
 
 What remains per operation is mostly not promise machinery:
 
@@ -295,17 +295,18 @@ generator's queue release storage above 256 entries and four requests once
 drained. Peak RSS of the CLI is dominated by Wasmtime compilation (about
 1.1 GB), so it does not show these differences.
 
-Zoo instruction counts (perf gate against `6d231c1`) do not involve
-promises, but they move by up to 4% with unrelated changes to interned string
-offsets. The global and named-property lookup caches are direct-mapped by
-string offset, so any prelude or runtime string change reshuffles their
-collisions. With this branch's strings, DeltaBlue measured +3.8% and
-Richards +0.3%; lengthening one prelude error message by 20 characters gave
-DeltaBlue +0.2% and Richards +3.7%. Of five message lengths tried, the one
-kept ("The Promise executor must be a function") measured Richards +0.2% and
-DeltaBlue -0.6%. The choice only selects a collision pattern; the cache
-itself is the fix (the performance lane's), and until then every change to
-runtime strings can move these two workloads by a few percent.
+Zoo instruction counts do not involve promises, but before
+`agent/perf-layout` they moved by up to 4% with unrelated changes to interned
+string offsets: the global and named-property lookup caches were
+direct-mapped by string offset. With this branch's strings DeltaBlue measured
++3.8% and Richards +0.3%; lengthening one prelude error message by 20
+characters gave DeltaBlue +0.2% and Richards +3.7%. The branch carried a
+lengthened message ("The Promise executor must be a function") that happened
+to keep both within 1%. With the layout fix on trunk `6e4a6f2` the natural
+message is back. Against a fresh build of trunk `1287ed3` the perf gate
+measures raytrace -0.1%, richards -0.7%, navier-stokes -0.0%, deltablue
++0.2%, splay +0.1% and crypto -0.0%; outputs grow by 0.2-0.4% (the native
+promise core, queueMicrotask and the budget export ship in every program).
 
 The guest queue's fixed budget of 100,000 jobs per drain, which a
 `for await` over about 50,000 async-generator items (two jobs each) already
