@@ -175,14 +175,14 @@ preludes should keep helpers in closures or on `__es`; this branch adds one
 lexical name (`__fsDrain`) and removes one (`__fsSpeciesSymbol`), so the
 filter holds as many runtime names as on trunk.
 
-`tests/js/prelude_globals.js` fails on any `__fs` property of `globalThis`
-outside an explicit list of the names other lanes' preludes still define:
-
-- `src/ecmascript/strings.js`: `__fsStringSlice`, `__fsStringIndexOf`;
-- `src/iterables.js`: `__fsIteratorPrototype`, `__fsObject`, `__fsEach`,
-  `__fsIterator`;
-- `src/collections.js`: 27 `__fsCollection*`, `__fsMapCollection*` and
-  `__fsSetCollection*` names.
+`tests/js/prelude_globals.js` fails on any `__fs` property of `globalThis`, and
+on a former helper name that is visible as a binding. `src/iterables.js` and
+`src/collections.js` are now each one closure, and `src/ecmascript/strings.js`
+no longer binds the two string helpers nothing used. The four iterator helpers
+other preludes need (`each`, `is_object`, `iterator`, `iterator_prototype`) are
+handed over on `__es`, which promises.js, url.js and timers.js read;
+`tests/js/prelude_globals_shadow.js` declares page globals with the old names
+and runs Map, Set, WeakMap, iterators, strings and Promise.all.
 
 `JAWSM` (`vendor/jawsm/prepend.js`) is also a global helper object, and HTTP
 programs still see `__fsOwner` and the HTTP runtime's own helpers. A script

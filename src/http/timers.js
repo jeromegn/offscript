@@ -57,7 +57,7 @@ AbortSignal.timeout = function (milliseconds) {
 };
 AbortSignal.any = function (signals) {
   var sources = [];
-  __fsEach(signals, function (signal) {
+  __es.each(signals, function (signal) {
     if (!(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
     if (sources.indexOf(signal) < 0) sources.push(signal);
   });
