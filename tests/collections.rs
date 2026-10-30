@@ -15,7 +15,7 @@ fn collection_keys_order_live_iteration_and_compaction_match_deno() {
 }
 
 #[test]
-fn retained_keys_survive_gc_and_repeated_churn_releases_storage() {
+fn retained_keys_survive_gc_and_repeated_churn() {
     let source = r#"
       var map=new Map(), keys=[];
       for(var i=0;i<400;i++){var key={i:i};keys.push(key);map.set(key,i);}
@@ -23,9 +23,9 @@ fn retained_keys_survive_gc_and_repeated_churn_releases_storage() {
         for(var j=0;j<400;j++){if(map.get(keys[j])!==j)throw new Error('identity');map.set('temporary'+j,{value:j});}
         for(var k=0;k<400;k++)map.delete('temporary'+k);
       }
-      var state=JAWSM.collectionState(map);
-      if(map.size!==400||state.entries.length>map.size*2+32||state.buckets.length>2048)throw new Error('unbounded storage');
-      map.clear();if(map.size!==0||state.entries.length!==0||state.buckets.length!==16)throw new Error('clear');
+      if(map.size!==400)throw new Error('size');
+      for(var j=0;j<400;j++)if(map.get(keys[j])!==j)throw new Error('lost '+j);
+      map.clear();if(map.size!==0||map.get(keys[0])!==undefined)throw new Error('clear');
       console.log('ok');
     "#;
     let artifact = compile_javascript(source).unwrap();

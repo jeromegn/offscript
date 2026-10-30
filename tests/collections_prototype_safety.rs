@@ -12,10 +12,9 @@ fn map_and_set_storage_ignores_mutable_array_prototype_slots_and_push() {
         }
         map.set(identity, 'identity');
         set.add(identity);
-        var mapState = JAWSM.collectionState(map), setState = JAWSM.collectionState(set);
-        check(Array.isArray(mapState.buckets) && Array.isArray(setState.buckets) &&
-          Object.getPrototypeOf(mapState.buckets) === null && Object.getPrototypeOf(setState.buckets) === null,
-          label + ': buckets retain indexed arrays without inherited slots');
+        // The tables are Wasm arrays (docs/collections.md), not JavaScript objects.
+        check(JAWSM.collectionState(map) === undefined && JAWSM.collectionState(set) === undefined,
+          label + ': no JavaScript-visible table state');
         check(map.size === 41 && map.get(0) === 'v0' && map.get(39) === 'v39' &&
           map.get(identity) === 'identity', label + ': Map lookup and object key identity');
         check(set.size === 41 && set.has(0) && set.has(39) && set.has(identity),

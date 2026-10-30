@@ -575,6 +575,38 @@ pub fn generate_module() -> WatModule {
 
         type AnyrefArray = [mut anyref];
 
+        // [[MapData]] or [[SetData]], held in the Map or Set object's value
+        // field (docs/collections.md). An insertion-ordered hash table:
+        // `entries` holds key, value pairs (a Map) or keys (a Set) at the
+        // positions 0..used in insertion order; a deleted entry's key is the
+        // empty marker (3i31). Up to 7 entries are found by scanning;
+        // larger tables have `index`: one chain head per bucket, then one
+        // link per entry (-1 ends a chain). `size` counts live entries.
+        // flags: bit 0 a Set, bit 1 a cursor (iterator, forEach) may still
+        // read the table, bit 2 cleared. A table that a cursor may read is
+        // never compacted in place: compaction and clear() move the entries
+        // to a new table, set `next`, and keep in `index` the positions that
+        // were removed, so a cursor can find its place (fs_collection_follow).
+        rec! {
+            struct CollectionTable {
+                entries: mut AnyrefArray,
+                index: mut I32Array,
+                used: mut i32,
+                size: mut i32,
+                flags: mut i32,
+                next: mut Nullable<CollectionTable>,
+            }
+        }
+        // A Map or Set iterator's slots, in the iterator object's value
+        // field: the table and the next position to read (the table is null
+        // once the iterator is done). kind: 0 keys, 1 values, 2 entries,
+        // plus 4 for a Set iterator.
+        struct CollectionIteratorRecord {
+            table: mut Nullable<CollectionTable>,
+            position: mut i32,
+            kind: i32,
+        }
+
         // values holds a struct with one field per per-realm global, whose
         // type src/realms.rs generates; tag is the realm's Function.strict tag.
         struct Realm {
@@ -755,6 +787,8 @@ pub fn generate_module() -> WatModule {
         static fs_global_reads_offset: i32 = 0;
         // Returned by fs_read_inherited_at when a cached chain no longer holds.
         static fs_inherited_miss: Number = Number { value: 0.0 };
+        // What fs_iterator_step returns for a finished iterator.
+        static fs_iterator_done_marker: CollectionIteratorRecord = CollectionIteratorRecord { table: null, position: 0, kind: 0 };
         static mut fs_global_read_epoch: i32 = 1;
         // Names of a separately compiled script unit (docs/runtime-split.md):
         // its sorted offset/length table, its hash index and its first data
@@ -940,6 +974,10 @@ pub fn generate_module() -> WatModule {
         static mut global_iterator_constructor: Nullable<Function> = null;
         static mut global_iterator_constructor_key: Nullable<String> = null;
         static mut global_string_iterator_prototype: Nullable<Object> = null;
+        static mut global_map_iterator_prototype: Nullable<Object> = null;
+        static mut global_set_iterator_prototype: Nullable<Object> = null;
+        static mut global_map_iterator_next: Nullable<Function> = null;
+        static mut global_set_iterator_next: Nullable<Function> = null;
         static mut global_disposable_stack_prototype: Nullable<Object> = null;
         static mut fs_disposable_stack_constructor: Nullable<Function> = null;
         static mut global_async_disposable_stack_prototype: Nullable<Object> = null;
@@ -2978,13 +3016,8 @@ pub fn generate_module() -> WatModule {
                 }
                 let mut index: f64 = 0.0;
                 while 1 {
-                    let step: anyref = call_function(next_method as Function, iterator, create_arguments_0(), null);
-                    if !is_object(step) {
-                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
-                    }
-                    let done: anyref = get_property_value(step, data!("done"));
-                    if is_true(ToBoolean(done)) { break; }
-                    let value: anyref = get_property_value(step, data!("value"));
+                    let value: anyref = fs_iterator_step(iterator, next_method);
+                    if fs_iterator_step_done(value) { break; }
                     if index >= SAFE_INTEGER {
                         try {
                             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array.from index exceeds the maximum safe integer")));
@@ -6644,6 +6677,10 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(iterator_func, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator method is not callable")));
             }
+            // This realm's %Array.prototype.values% only creates the iterator.
+            if !ref_test!(global_array_values, null) {
+                if (iterator_func as Function) == (global_array_values as Function) { return fs_array_iterator(target, 1); }
+            }
             let iterator: anyref = call_function(iterator_func, target, create_arguments_0(), null);
             if !is_object(iterator) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Iterator is not an object")));
@@ -6829,9 +6866,8 @@ pub fn generate_module() -> WatModule {
             let iterator: anyref = get_iterator(source);
             let next_method: anyref = get_iterator_next_method(iterator);
             while 1 {
-                let step: anyref = get_iterator_next(iterator, next_method);
-                if is_iterator_done(step) { return; }
-                let value: anyref = get_iterator_result_value(step);
+                let value: anyref = fs_iterator_step(iterator, next_method);
+                if fs_iterator_step_done(value) { return; }
                 fs_spread_append(target, value);
             }
             return;
@@ -10831,29 +10867,36 @@ pub fn generate_module() -> WatModule {
             }
             return result;
         }
+        // %ArrayIteratorPrototype%.next for an Array iterator: the next
+        // value, or fs_iterator_done_marker once it is done.
+        fn fs_array_iterator_step(array_iterator: ArrayIteratorRecord) -> anyref {
+            if ref_test!(array_iterator.target, null) { return fs_iterator_done_marker; }
+            let array_target: anyref = array_iterator.target;
+            let array_length: f64 = fs_array_iterator_length(array_target);
+            let array_index: f64 = array_iterator.next_index;
+            if array_index >= array_length {
+                array_iterator.target = null;
+                return fs_iterator_done_marker;
+            }
+            array_iterator.next_index = array_index + 1.0;
+            if array_iterator.kind == 0 { return new_number(array_index); }
+            let array_value: anyref = fs_array_iterator_value(array_target, array_index);
+            if array_iterator.kind == 1 { return array_value; }
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = pair.array;
+            elements[0] = new_number(array_index);
+            elements[1] = array_value;
+            return pair;
+        }
+
         fn ArrayIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             if !ref_test!(this, Object) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let state: anyref = (this as Object).value;
             if ref_test!(state, ArrayIteratorRecord) {
-                let array_iterator: ArrayIteratorRecord = state as ArrayIteratorRecord;
-                if ref_test!(array_iterator.target, null) { return fs_iterator_result(null, 1); }
-                let array_target: anyref = array_iterator.target;
-                let array_length: f64 = fs_array_iterator_length(array_target);
-                let array_index: f64 = array_iterator.next_index;
-                if array_index >= array_length {
-                    array_iterator.target = null;
-                    return fs_iterator_result(null, 1);
-                }
-                array_iterator.next_index = array_index + 1.0;
-                if array_iterator.kind == 0 { return fs_iterator_result(new_number(array_index), 0); }
-                let array_value: anyref = fs_array_iterator_value(array_target, array_index);
-                if array_iterator.kind == 1 { return fs_iterator_result(array_value, 0); }
-                let pair: Array = create_array(2);
-                let elements: AnyrefArray = pair.array;
-                elements[0] = new_number(array_index);
-                elements[1] = array_value;
-                return fs_iterator_result(pair, 0);
+                let array_value: anyref = fs_array_iterator_step(state as ArrayIteratorRecord);
+                if fs_iterator_step_done(array_value) { return fs_iterator_result(null, 1); }
+                return fs_iterator_result(array_value, 0);
             }
             if !ref_test!(state, Uint8ArrayIteratorRecord) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Array iterator receiver required"))); }
             let iterator: Uint8ArrayIteratorRecord = state as Uint8ArrayIteratorRecord;
@@ -22811,6 +22854,758 @@ pub fn generate_module() -> WatModule {
             });
         }
 
+        // Map and Set (docs/collections.md). Their methods are builtins;
+        // src/collections.js keeps the constructors, the Set methods that
+        // take a set-like argument, Map.groupBy and @@species.
+        //
+        // SameValueZero hash of a key: equal keys hash alike (+0 and -0, any
+        // NaN, equal strings in either representation, equal BigInts); an
+        // object or symbol by an identity number assigned on first use.
+        // src/collections.rs replaces this stub, and fs_collection_find's,
+        // with WAT: comparing any two values by identity needs ref.eq.
+        fn fs_collection_hash(key: anyref) -> i32 {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collections are not installed")));
+        }
+
+        // The position of the entry whose key is SameValueZero to `key`
+        // (whose hash is `hash`), or -1.
+        fn fs_collection_find(table: CollectionTable, key: anyref, hash: i32) -> i32 {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collections are not installed")));
+        }
+
+        fn fs_collection_table(set: i32) -> CollectionTable {
+            return CollectionTable { entries: fs_empty_array_elements, index: fs_empty_i32_array, used: 0, size: 0, flags: set, next: null };
+        }
+
+        // The receiver's table, if it is a Map (set 0) or a Set (set 1).
+        fn fs_collection_receiver(this: anyref, set: i32) -> CollectionTable {
+            if ref_test!(this, Object) {
+                let value: anyref = (this as Object).value;
+                if ref_test!(value, CollectionTable) {
+                    let table: CollectionTable = value as CollectionTable;
+                    if (table.flags & 1) == set { return table; }
+                }
+            }
+            if set { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Set method called on an incompatible receiver"))); }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Map method called on an incompatible receiver")));
+        }
+
+        // CanonicalizeKeyedCollectionKey: -0 becomes +0.
+        fn fs_collection_key(key: anyref) -> anyref {
+            if ref_test!(key, Number) {
+                let number: f64 = (key as Number).value;
+                if number == 0.0 && 1.0 / number < 0.0 { return new_number(0.0); }
+            }
+            return key;
+        }
+
+        // Capacities are 2^k - 1 entries, which fill their arrays' 16-byte
+        // allocation units; a table of 15 entries or more has an index of
+        // (capacity + 1) / 2 buckets.
+        fn fs_collection_capacity(table: CollectionTable) -> i32 {
+            let entries: AnyrefArray = table.entries;
+            return len!(entries) >> (1 - (table.flags & 1));
+        }
+
+        // Rebuild the table at `capacity` with only its live entries, in
+        // order. Positions change when there were deleted entries; if a
+        // cursor may read the table, the entries then move to a new table
+        // that replaces it in its owner, and the old one keeps the removed
+        // positions for the cursor. Returns the table that holds the entries.
+        fn fs_collection_rehash(owner: Object, table: CollectionTable, capacity: i32) -> CollectionTable {
+            let stride: i32 = 2 - (table.flags & 1);
+            let old: AnyrefArray = table.entries;
+            let used: i32 = table.used;
+            let removed_count: i32 = used - table.size;
+            let entries: AnyrefArray = fs_empty_array_elements;
+            if capacity > 0 { entries = [null; capacity * stride]; }
+            let index: I32Array = fs_empty_i32_array;
+            let buckets: i32 = 0;
+            if capacity >= 15 {
+                buckets = (capacity + 1) >> 1;
+                let none: i32 = -1;
+                index = [none; buckets + capacity];
+            }
+            let keep_removed: i32 = removed_count > 0 && (table.flags & 2) != 0;
+            let removed: I32Array = fs_empty_i32_array;
+            if keep_removed { removed = [0; removed_count]; }
+            let mut from: i32 = 0;
+            let mut to: i32 = 0;
+            let mut gone: i32 = 0;
+            while from < used {
+                let key: anyref = old[from * stride];
+                if is_empty(key) {
+                    if keep_removed { removed[gone] = from; }
+                    gone += 1;
+                } else {
+                    entries[to * stride] = key;
+                    if stride == 2 { entries[to * 2 + 1] = old[from * 2 + 1]; }
+                    if buckets > 0 {
+                        let bucket: i32 = fs_collection_hash(key) & (buckets - 1);
+                        index[buckets + to] = index[bucket];
+                        index[bucket] = to;
+                    }
+                    to += 1;
+                }
+                from += 1;
+            }
+            if keep_removed {
+                let moved: CollectionTable = CollectionTable { entries: entries, index: index, used: to, size: to, flags: table.flags, next: null };
+                table.next = moved;
+                table.index = removed;
+                table.entries = fs_empty_array_elements;
+                table.used = 0;
+                table.size = 0;
+                owner.value = moved;
+                return moved;
+            }
+            table.entries = entries;
+            table.index = index;
+            table.used = to;
+            return table;
+        }
+
+        // Add or update an entry; `key` is canonical. Returns the table.
+        fn fs_collection_put(owner: Object, table: CollectionTable, key: anyref, value: anyref) -> CollectionTable {
+            let hash: i32 = fs_collection_hash(key);
+            let found: i32 = fs_collection_find(table, key, hash);
+            if found >= 0 {
+                if (table.flags & 1) == 0 {
+                    let current: AnyrefArray = table.entries;
+                    current[found * 2 + 1] = value;
+                }
+                return table;
+            }
+            let capacity: i32 = fs_collection_capacity(table);
+            if table.used >= capacity {
+                // Compact in place when at least half the entries are
+                // deleted; otherwise grow.
+                let live: i32 = table.size + 1;
+                let next_capacity: i32 = capacity * 2 + 1;
+                if capacity == 0 { next_capacity = 3; }
+                if live * 2 <= capacity { next_capacity = capacity; }
+                table = fs_collection_rehash(owner, table, next_capacity);
+            }
+            let entries: AnyrefArray = table.entries;
+            let position: i32 = table.used;
+            if (table.flags & 1) == 0 {
+                entries[position * 2] = key;
+                entries[position * 2 + 1] = value;
+            } else {
+                entries[position] = key;
+            }
+            let index: I32Array = table.index;
+            let buckets: i32 = len!(index) - fs_collection_capacity(table);
+            if buckets > 0 {
+                let bucket: i32 = hash & (buckets - 1);
+                index[buckets + position] = index[bucket];
+                index[bucket] = position;
+            }
+            table.used = position + 1;
+            table.size = table.size + 1;
+            return table;
+        }
+
+        // Remove the entry for `key`. Returns whether there was one.
+        fn fs_collection_remove(owner: Object, table: CollectionTable, key: anyref) -> i32 {
+            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            if found < 0 { return 0; }
+            let entries: AnyrefArray = table.entries;
+            let empty: i31ref = 3 as i31ref;
+            if (table.flags & 1) == 0 {
+                entries[found * 2] = empty;
+                entries[found * 2 + 1] = null;
+            } else {
+                entries[found] = empty;
+            }
+            let size: i32 = table.size - 1;
+            table.size = size;
+            if (table.flags & 2) == 0 && size == 0 {
+                // Nothing can read the deleted entries: drop the storage.
+                table.entries = fs_empty_array_elements;
+                table.index = fs_empty_i32_array;
+                table.used = 0;
+                return 1;
+            }
+            let capacity: i32 = fs_collection_capacity(table);
+            if capacity >= 31 && size * 4 < capacity {
+                fs_collection_rehash(owner, table, capacity >> 1);
+            }
+            return 1;
+        }
+
+        fn fs_collection_clear(owner: Object, table: CollectionTable) {
+            if table.used == 0 { return; }
+            if (table.flags & 2) != 0 {
+                // Cursors continue in a new, empty table.
+                let fresh: CollectionTable = fs_collection_table(table.flags & 3);
+                table.next = fresh;
+                table.flags = table.flags | 4;
+                owner.value = fresh;
+            }
+            table.entries = fs_empty_array_elements;
+            table.index = fs_empty_i32_array;
+            table.used = 0;
+            table.size = 0;
+        }
+
+        // Advance a cursor: the position of its next live entry in
+        // record.table, after moving it to the table that now holds the
+        // entries, or -1 when there is none (and the cursor is done).
+        fn fs_collection_cursor_next(record: CollectionIteratorRecord) -> i32 {
+            if ref_test!(record.table, null) { return -1; }
+            let mut table: CollectionTable = record.table as CollectionTable;
+            let mut position: i32 = record.position;
+            while !ref_test!(table.next, null) {
+                if (table.flags & 4) != 0 {
+                    position = 0;
+                } else {
+                    // Entries before the cursor that were removed.
+                    let removed: I32Array = table.index;
+                    let mut low: i32 = 0;
+                    let mut high: i32 = len!(removed);
+                    while low < high {
+                        let middle: i32 = (low + high) >> 1;
+                        if removed[middle] < position { low = middle + 1; } else { high = middle; }
+                    }
+                    position = position - low;
+                }
+                table = table.next as CollectionTable;
+            }
+            let entries: AnyrefArray = table.entries;
+            let stride: i32 = 2 - (table.flags & 1);
+            let used: i32 = table.used;
+            while position < used {
+                if !is_empty(entries[position * stride]) {
+                    record.table = table;
+                    record.position = position + 1;
+                    return position;
+                }
+                position += 1;
+            }
+            // A finished iterator stays finished and releases the table.
+            record.table = null;
+            return -1;
+        }
+
+        fn fs_collection_cursor(table: CollectionTable, kind: i32) -> CollectionIteratorRecord {
+            table.flags = table.flags | 2;
+            return CollectionIteratorRecord { table: table, position: 0, kind: kind };
+        }
+
+        fn fs_collection_iterator(this: anyref, set: i32, kind: i32) -> Object {
+            let table: CollectionTable = fs_collection_receiver(this, set);
+            let iterator: Object = create_object();
+            if set { iterator.own_prototype = global_set_iterator_prototype; }
+            else { iterator.own_prototype = global_map_iterator_prototype; }
+            iterator.value = fs_collection_cursor(table, kind | (set << 2));
+            return iterator;
+        }
+
+        // The value an iterator's step yields for the entry at `position`
+        // of record.table: its key, its value, or a new [key, value] Array.
+        fn fs_collection_step_value(record: CollectionIteratorRecord, position: i32) -> anyref {
+            let table: CollectionTable = record.table as CollectionTable;
+            let entries: AnyrefArray = table.entries;
+            let kind: i32 = record.kind & 3;
+            let stride: i32 = 2 - (table.flags & 1);
+            let key: anyref = entries[position * stride];
+            if kind == 0 { return key; }
+            let value: anyref = entries[position * stride + stride - 1];
+            if kind == 1 { return value; }
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = pair.array;
+            elements[0] = key;
+            elements[1] = value;
+            return pair;
+        }
+
+        fn fs_collection_iterator_next(this: anyref, set: i32) -> anyref {
+            if ref_test!(this, Object) {
+                let state: anyref = (this as Object).value;
+                if ref_test!(state, CollectionIteratorRecord) {
+                    let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
+                    if (record.kind >> 2) == set {
+                        let position: i32 = fs_collection_cursor_next(record);
+                        if position < 0 { return fs_iterator_result(null, 1); }
+                        return fs_iterator_result(fs_collection_step_value(record, position), 0);
+                    }
+                }
+            }
+            if set { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Set Iterator next called on an incompatible receiver"))); }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Map Iterator next called on an incompatible receiver")));
+        }
+
+        // IteratorStepValue with a cached next method (for-of, spread,
+        // array destructuring, Array.from): the next value, or the done
+        // marker that fs_iterator_step_done recognizes. When next is this
+        // realm's intrinsic Array, Map or Set Iterator next and the iterator
+        // is one of theirs, the value comes straight from the source: the
+        // result object that next would have created is never observable.
+        fn fs_iterator_step(iterator: anyref, next_method: anyref) -> anyref {
+            if ref_test!(iterator, Object) && ref_test!(next_method, Function) {
+                let state: anyref = (iterator as Object).value;
+                if ref_test!(state, ArrayIteratorRecord) && !ref_test!(global_array_iterator_next, null) {
+                    if (next_method as Function) == (global_array_iterator_next as Function) {
+                        return fs_array_iterator_step(state as ArrayIteratorRecord);
+                    }
+                }
+                if ref_test!(state, CollectionIteratorRecord) {
+                    let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
+                    let intrinsic: Nullable<Function> = global_map_iterator_next;
+                    if (record.kind >> 2) != 0 { intrinsic = global_set_iterator_next; }
+                    if !ref_test!(intrinsic, null) && (next_method as Function) == (intrinsic as Function) {
+                        let position: i32 = fs_collection_cursor_next(record);
+                        if position < 0 { return fs_iterator_done_marker; }
+                        return fs_collection_step_value(record, position);
+                    }
+                }
+            }
+            let step: anyref = get_iterator_next(iterator, next_method);
+            if is_iterator_done(step) { return fs_iterator_done_marker; }
+            return get_iterator_result_value(step);
+        }
+
+        // No JavaScript value is an iterator record.
+        fn fs_iterator_step_done(value: anyref) -> i32 {
+            return ref_test!(value, CollectionIteratorRecord);
+        }
+
+        fn MapIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator_next(this, 0);
+        }
+
+        fn SetIterator_next(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator_next(this, 1);
+        }
+
+        fn fs_collection_for_each(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+            let table: CollectionTable = fs_collection_receiver(this, set);
+            let callback: anyref = first_argument_or_null(arguments);
+            if !ref_test!(callback, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("forEach callback must be callable")));
+            }
+            let callback_this: anyref = second_argument_or_null(arguments);
+            let record: CollectionIteratorRecord = fs_collection_cursor(table, 0);
+            let stride: i32 = 2 - set;
+            let mut position: i32 = fs_collection_cursor_next(record);
+            while position >= 0 {
+                let current: CollectionTable = record.table as CollectionTable;
+                let entries: AnyrefArray = current.entries;
+                let key: anyref = entries[position * stride];
+                let value: anyref = entries[position * stride + stride - 1];
+                fs_call_explicit(callback as Function, callback_this, create_arguments_3(value, key, this), null);
+                position = fs_collection_cursor_next(record);
+            }
+            return null;
+        }
+
+        fn fs_collection_size(this: anyref, set: i32) -> anyref {
+            return new_number(fs_collection_receiver(this, set).size as f64);
+        }
+
+        fn Map_get(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 0);
+            let key: anyref = first_argument_or_null(arguments);
+            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            if found < 0 { return null; }
+            let entries: AnyrefArray = table.entries;
+            return entries[found * 2 + 1];
+        }
+
+        fn Map_set(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 0);
+            fs_collection_put(this as Object, table, fs_collection_key(first_argument_or_null(arguments)), second_argument_or_null(arguments));
+            return this;
+        }
+
+        fn fs_collection_has(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+            let table: CollectionTable = fs_collection_receiver(this, set);
+            let key: anyref = first_argument_or_null(arguments);
+            return new_boolean(fs_collection_find(table, key, fs_collection_hash(key)) >= 0);
+        }
+
+        fn fs_collection_delete(this: anyref, arguments: JSArgs, set: i32) -> anyref {
+            let table: CollectionTable = fs_collection_receiver(this, set);
+            return new_boolean(fs_collection_remove(this as Object, table, first_argument_or_null(arguments)));
+        }
+
+        fn Map_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_has(this, arguments, 0);
+        }
+
+        fn Map_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_delete(this, arguments, 0);
+        }
+
+        fn Map_clear(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 0);
+            fs_collection_clear(this as Object, table);
+            return null;
+        }
+
+        fn Map_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_for_each(this, arguments, 0);
+        }
+
+        fn Map_keys(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator(this, 0, 0);
+        }
+
+        fn Map_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator(this, 0, 1);
+        }
+
+        fn Map_entries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator(this, 0, 2);
+        }
+
+        fn Map_size(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_size(this, 0);
+        }
+
+        fn Map_getOrInsert(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 0);
+            let key: anyref = fs_collection_key(first_argument_or_null(arguments));
+            let hash: i32 = fs_collection_hash(key);
+            let found: i32 = fs_collection_find(table, key, hash);
+            if found >= 0 {
+                let entries: AnyrefArray = table.entries;
+                return entries[found * 2 + 1];
+            }
+            let value: anyref = second_argument_or_null(arguments);
+            fs_collection_put(this as Object, table, key, value);
+            return value;
+        }
+
+        // The callback may change the map, even replace its table; Set then
+        // overwrites an entry the callback added for the same key.
+        fn Map_getOrInsertComputed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 0);
+            let callback: anyref = second_argument_or_null(arguments);
+            if !ref_test!(callback, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("getOrInsertComputed callback must be callable")));
+            }
+            let key: anyref = fs_collection_key(first_argument_or_null(arguments));
+            let found: i32 = fs_collection_find(table, key, fs_collection_hash(key));
+            if found >= 0 {
+                let entries: AnyrefArray = table.entries;
+                return entries[found * 2 + 1];
+            }
+            let value: anyref = fs_call_explicit(callback as Function, null, create_arguments_1(key), null);
+            fs_collection_put(this as Object, fs_collection_receiver(this, 0), key, value);
+            return value;
+        }
+
+        fn Set_add(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 1);
+            fs_collection_put(this as Object, table, fs_collection_key(first_argument_or_null(arguments)), null);
+            return this;
+        }
+
+        fn Set_has(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_has(this, arguments, 1);
+        }
+
+        fn Set_delete(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_delete(this, arguments, 1);
+        }
+
+        fn Set_clear(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let table: CollectionTable = fs_collection_receiver(this, 1);
+            fs_collection_clear(this as Object, table);
+            return null;
+        }
+
+        fn Set_forEach(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_for_each(this, arguments, 1);
+        }
+
+        fn Set_values(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator(this, 1, 1);
+        }
+
+        fn Set_entries(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_iterator(this, 1, 2);
+        }
+
+        fn Set_size(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_collection_size(this, 1);
+        }
+
+        // The internal operations of src/collections.js, which JAWSM's
+        // collectionInstall returns. They check their arguments: user code
+        // can reach them through JAWSM.
+
+        // (object, set): give a new Map (set false) or Set (set true) its table.
+        // A collection's table or a WeakRef's state is bound once, to an
+        // ordinary object (src/collections.rs's bind throws this too).
+        fn fs_collection_bound_error() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection receiver is already initialized")));
+        }
+
+        fn JAWSM_CollectionBind(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let object: anyref = first_argument_or_null(arguments);
+            if !ref_test!(object, Object) || !ref_test!((object as Object).value, null) { fs_collection_bound_error(); }
+            (object as Object).value = fs_collection_table(is_true(second_argument_or_null(arguments)));
+            return object;
+        }
+
+        // (iterator, absent): the next key of an iterator that a Set's values
+        // method returned, or absent once it is done. The Set methods iterate
+        // their receiver's live SetData with it.
+        fn JAWSM_CollectionStep(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let iterator: anyref = first_argument_or_null(arguments);
+            if ref_test!(iterator, Object) {
+                let state: anyref = (iterator as Object).value;
+                if ref_test!(state, CollectionIteratorRecord) {
+                    let record: CollectionIteratorRecord = state as CollectionIteratorRecord;
+                    let position: i32 = fs_collection_cursor_next(record);
+                    if position < 0 { return second_argument_or_null(arguments); }
+                    let table: CollectionTable = record.table as CollectionTable;
+                    let entries: AnyrefArray = table.entries;
+                    return entries[position * (2 - (table.flags & 1))];
+                }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection iterator required")));
+        }
+
+        // (target, source): copy the source Set's live keys, in order, into
+        // the empty Set target.
+        fn JAWSM_CollectionCopy(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let target: anyref = first_argument_or_null(arguments);
+            let into: CollectionTable = fs_collection_receiver(target, 1);
+            let from: CollectionTable = fs_collection_receiver(second_argument_or_null(arguments), 1);
+            if into.used != 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection copy target must be empty")));
+            }
+            let source: AnyrefArray = from.entries;
+            if from.used == from.size && from.used > 0 {
+                // Nothing deleted: the same positions and chains.
+                let entries: AnyrefArray = [null; len!(source)];
+                array_copy(AnyrefArray, AnyrefArray, entries, 0, source, 0, from.used);
+                let index: I32Array = from.index;
+                if len!(index) > 0 {
+                    let copied: I32Array = [0; len!(index)];
+                    array_copy(I32Array, I32Array, copied, 0, index, 0, len!(index));
+                    index = copied;
+                }
+                into.entries = entries;
+                into.index = index;
+                into.used = from.used;
+                into.size = from.size;
+                return target;
+            }
+            let mut position: i32 = 0;
+            while position < from.used {
+                let key: anyref = source[position];
+                if !is_empty(key) { into = fs_collection_put(target as Object, into, key, null); }
+                position += 1;
+            }
+            return target;
+        }
+
+        // (map, key, value): append value to the group array for key,
+        // created on its first value (Map.groupBy).
+        fn JAWSM_CollectionGroup(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let map: anyref = first_argument_or_null(arguments);
+            let table: CollectionTable = fs_collection_receiver(map, 0);
+            let key: anyref = fs_collection_key(second_argument_or_null(arguments));
+            let hash: i32 = fs_collection_hash(key);
+            let found: i32 = fs_collection_find(table, key, hash);
+            let mut group: anyref = null;
+            if found >= 0 {
+                let entries: AnyrefArray = table.entries;
+                group = entries[found * 2 + 1];
+            } else {
+                group = create_array(0);
+                fs_collection_put(map as Object, table, key, group);
+            }
+            if !ref_test!(group, Array) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection group must be an array")));
+            }
+            let value: anyref = null;
+            if len!(arguments) > 2 { value = arguments[2]; }
+            fs_spread_append(group as Array, value);
+            return null;
+        }
+
+        // (collection, iterable, method): when method is the intrinsic
+        // Array.prototype.values, %ArrayIteratorPrototype%.next is intact
+        // and iterable is an Array, add its elements as the constructor's
+        // iteration with the intrinsic adder would, without iterator
+        // objects or results, and return true. Otherwise return false and
+        // add nothing. Elements are read by index each step, after reading
+        // the length, as the Array iterator does, so getters that change the
+        // array or the collection are seen alike; errors after a Map entry
+        // is read close an equivalent Array iterator.
+        fn JAWSM_CollectionFill(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let owner: anyref = first_argument_or_null(arguments);
+            if !ref_test!(owner, Object) { return new_boolean(0); }
+            let state: anyref = (owner as Object).value;
+            if !ref_test!(state, CollectionTable) { return new_boolean(0); }
+            let set: i32 = (state as CollectionTable).flags & 1;
+            let iterable: anyref = second_argument_or_null(arguments);
+            if !ref_test!(iterable, Array) || len!(arguments) < 3 { return new_boolean(0); }
+            let method: anyref = arguments[2];
+            if !ref_test!(method, Function) || ref_test!(global_array_values, null) { return new_boolean(0); }
+            if !((method as Function) == (global_array_values as Function)) { return new_boolean(0); }
+            let next_property: Nullable<Property> = get_own_property(global_array_iterator_prototype as Object, data!("next"));
+            if ref_test!(next_property, null) { return new_boolean(0); }
+            let next: anyref = (next_property as Property).value;
+            if !ref_test!(next, Function) || ref_test!(global_array_iterator_next, null) { return new_boolean(0); }
+            if !((next as Function) == (global_array_iterator_next as Function)) { return new_boolean(0); }
+            let source: Array = iterable as Array;
+            let mut index: i32 = 0;
+            while index < source.length {
+                let item: anyref = fs_array_iterator_value(source, index as f64);
+                index += 1;
+                if set {
+                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 1), fs_collection_key(item), null);
+                } else {
+                    let key: anyref = null;
+                    let value: anyref = null;
+                    try {
+                        if !is_object(item) {
+                            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Map entry must be an object")));
+                        }
+                        key = fs_array_iterator_value(item, 0.0);
+                        value = fs_array_iterator_value(item, 1.0);
+                    } catch(JSException, exception: anyref) {
+                        let iterator: Object = fs_array_iterator(source, 1);
+                        let iterator_record: ArrayIteratorRecord = iterator.value as ArrayIteratorRecord;
+                        iterator_record.next_index = index as f64;
+                        fs_iterator_close(iterator, 1);
+                        throw!(JSException, exception);
+                    }
+                    fs_collection_put(owner as Object, fs_collection_receiver(owner, 0), fs_collection_key(key), value);
+                }
+            }
+            return new_boolean(1);
+        }
+
+        fn fs_collection_method(target: Object, name: i32, callable: Function, length: i32) -> Function {
+            let method: Function = fs_lazy_builtin(callable, name, length);
+            set_property(target, name, Property { value: method, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            return method;
+        }
+
+        fn fs_collection_getter(target: Object, name: i32, getter_name: i32, callable: Function) {
+            let getter: Function = fs_lazy_builtin(callable, getter_name, 0);
+            set_property(target, name, Property {
+                value: AccessorMethod { get: getter, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
+        fn fs_collection_internal(callable: Function) -> Function {
+            callable.builtin = 3;
+            return callable;
+        }
+
+        // (Map.prototype, Set.prototype): define their builtin methods and
+        // return [bind, step, copy, group, fill] for the prelude.
+        fn JAWSM_CollectionInstall(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let map_value: anyref = first_argument_or_null(arguments);
+            let set_value: anyref = second_argument_or_null(arguments);
+            if !ref_test!(map_value, Object) || !ref_test!(set_value, Object) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Collection prototypes required")));
+            }
+            let map_prototype: Object = map_value as Object;
+            let set_prototype: Object = set_value as Object;
+            fs_collection_method(map_prototype, data!("clear"), new_function(global_scope as Scope, Map_clear, null), 0);
+            fs_collection_method(map_prototype, data!("delete"), new_function(global_scope as Scope, Map_delete, null), 1);
+            let map_entries: Function = fs_collection_method(map_prototype, data!("entries"), new_function(global_scope as Scope, Map_entries, null), 0);
+            fs_collection_method(map_prototype, data!("forEach"), new_function(global_scope as Scope, Map_forEach, null), 1);
+            fs_collection_method(map_prototype, data!("get"), new_function(global_scope as Scope, Map_get, null), 1);
+            fs_collection_method(map_prototype, data!("getOrInsert"), new_function(global_scope as Scope, Map_getOrInsert, null), 2);
+            fs_collection_method(map_prototype, data!("getOrInsertComputed"), new_function(global_scope as Scope, Map_getOrInsertComputed, null), 2);
+            fs_collection_method(map_prototype, data!("has"), new_function(global_scope as Scope, Map_has, null), 1);
+            fs_collection_method(map_prototype, data!("keys"), new_function(global_scope as Scope, Map_keys, null), 0);
+            fs_collection_method(map_prototype, data!("set"), new_function(global_scope as Scope, Map_set, null), 2);
+            fs_collection_getter(map_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Map_size, null));
+            fs_collection_method(map_prototype, data!("values"), new_function(global_scope as Scope, Map_values, null), 0);
+            set_property_sym(map_prototype, symbol_iterator as Symbol, Property {
+                value: map_entries, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(map_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Map"), 3), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            fs_collection_method(set_prototype, data!("add"), new_function(global_scope as Scope, Set_add, null), 1);
+            fs_collection_method(set_prototype, data!("clear"), new_function(global_scope as Scope, Set_clear, null), 0);
+            fs_collection_method(set_prototype, data!("delete"), new_function(global_scope as Scope, Set_delete, null), 1);
+            fs_collection_method(set_prototype, data!("entries"), new_function(global_scope as Scope, Set_entries, null), 0);
+            fs_collection_method(set_prototype, data!("forEach"), new_function(global_scope as Scope, Set_forEach, null), 1);
+            fs_collection_method(set_prototype, data!("has"), new_function(global_scope as Scope, Set_has, null), 1);
+            let set_values: Function = fs_lazy_builtin(new_function(global_scope as Scope, Set_values, null), data!("values"), 0);
+            let values_property: Property = Property { value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
+            set_property(set_prototype, data!("keys"), values_property);
+            fs_collection_getter(set_prototype, data!("size"), data!("get size"), new_function(global_scope as Scope, Set_size, null));
+            set_property(set_prototype, data!("values"), Property { value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(set_prototype, symbol_iterator as Symbol, Property {
+                value: set_values, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(set_prototype, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Set"), 3), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            let natives: Array = create_array(5);
+            let elements: AnyrefArray = natives.array;
+            elements[0] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionBind, null));
+            elements[1] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionStep, null));
+            elements[2] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionCopy, null));
+            elements[3] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionGroup, null));
+            elements[4] = fs_collection_internal(new_function(global_scope as Scope, JAWSM_CollectionFill, null));
+            return natives;
+        }
+
+        // %MapIteratorPrototype% and %SetIteratorPrototype%.
+        fn fs_create_collection_iterator_prototypes() {
+            let map_iterator: Object = create_object();
+            map_iterator.own_prototype = global_iterator_prototype;
+            let map_next: Function = fs_lazy_builtin(new_function(global_scope as Scope, MapIterator_next, null), data!("next"), 0);
+            global_map_iterator_next = map_next;
+            set_property(map_iterator, data!("next"), Property {
+                value: map_next, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(map_iterator, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Map Iterator"), 12), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            global_map_iterator_prototype = map_iterator;
+            let set_iterator: Object = create_object();
+            set_iterator.own_prototype = global_iterator_prototype;
+            let set_next: Function = fs_lazy_builtin(new_function(global_scope as Scope, SetIterator_next, null), data!("next"), 0);
+            global_set_iterator_next = set_next;
+            set_property(set_iterator, data!("next"), Property {
+                value: set_next, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property_sym(set_iterator, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("Set Iterator"), 12), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            global_set_iterator_prototype = set_iterator;
+        }
+
         fn fs_brand_private_element(target: anyref, environment: PrivateEnvironment, slot: i32) {
             let maybe_descriptor: Nullable<PrivateElementDescriptor> = fs_private_descriptor(environment, slot);
             if ref_test!(maybe_descriptor, null) { fs_private_type_error(); }
@@ -29259,6 +30054,8 @@ pub fn generate_module() -> WatModule {
             set_property(JAWSM, data!("CreateCall3"),
                 create_property_function(global_scope as Scope, JAWSM_CreateCall3, null));
             fs_install_weak_collections(JAWSM);
+            set_property(JAWSM, data!("collectionInstall"),
+                create_property_function(global_scope as Scope, JAWSM_CollectionInstall, null));
         }
 
         fn setup_math_namespace() {
@@ -29554,6 +30351,7 @@ pub fn generate_module() -> WatModule {
             // their shared base prototype here so string prototype construction
             // does not depend on the later typed-array setup order.
             global_iterator_prototype = create_iterator_prototype();
+            fs_create_collection_iterator_prototypes();
             // SetterThatIgnoresPrototypeProperties eventually uses ordinary
             // [[Set]], whose named-key path expects a materialized String.
             // Keep one immutable key instead of allocating it per assignment.

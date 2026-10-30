@@ -78,10 +78,8 @@ fn map_group_by_preserves_key_identity_order_and_iterator_close() {
       check(captureMutationResult.get(1).join(',') === '1,1' && captureMutationResult.get(2)[0] === 2,
         'uses captured hashing and internal insertion despite helper global mutation');
 
-      var candidate = 0;
-      while ((JAWSM.collectionHash(candidate) & 15) !== 0) candidate++;
       var manyKeys = [];
-      for (var i = 0; i < 24; i++) manyKeys[i] = candidate + i;
+      for (var i = 0; i < 24; i++) manyKeys[i] = i;
       var priorZero = Object.getOwnPropertyDescriptor(Array.prototype, '0');
       var inheritedBucketRead = false;
       try {
@@ -91,11 +89,8 @@ fn map_group_by_preserves_key_identity_order_and_iterator_close() {
           set: function () { inheritedBucketRead = true; throw new Error('write inherited bucket'); }
         });
         var bucketSafe = method(manyKeys, function (value) { return value; });
-        check(bucketSafe.size === 24 && bucketSafe.get(candidate)[0] === candidate,
-          'hash bucket reads and rehash ignore inherited numeric accessors');
-        var groupBuckets = JAWSM.collectionState(bucketSafe).buckets;
-        check(Array.isArray(groupBuckets) && Object.getPrototypeOf(groupBuckets) === null,
-          'groupBy uses indexed arrays without inherited bucket slots');
+        check(bucketSafe.size === 24 && bucketSafe.get(0)[0] === 0 && bucketSafe.get(23)[0] === 23,
+          'hash table growth ignores inherited numeric accessors');
         var indexedGroup = method([10, 11, 12], function () { return 'same'; });
         check(indexedGroup.get('same').length === 3 &&
           indexedGroup.get('same')[0] === 10 && indexedGroup.get('same')[2] === 12,

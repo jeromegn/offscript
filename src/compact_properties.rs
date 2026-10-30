@@ -434,3 +434,96 @@ fn compact_layouts_share_keys_keep_values_private_and_bound_retention() {
         23
     );
 }
+
+/// Bytes of ordinary objects (docs/object-model.md). Run with
+/// `scripts/agent-cargo.sh test --lib -- object_layout_report --ignored --nocapture`.
+#[cfg(test)]
+mod object_layout {
+    /// GC heap bytes after `source` ran as a unit: live bytes after a full
+    /// collection, or everything allocated since the last one.
+    fn heap(source: &str, collect: bool) -> usize {
+        let unit = crate::units::testing::unit(source);
+        let (mut store, _, result) = crate::units::testing::start(Default::default(), &unit, false);
+        assert!(result.is_ok_and(|code| code == 0), "{}", String::from_utf8_lossy(&store.data().stdout));
+        if collect {
+            store.gc(None).unwrap();
+        }
+        store.gc_heap_allocated_bytes()
+    }
+
+    const SETUP: &str = "var V = {}; function P(x, y) { this.x = x; this.y = y; }\n\
+        class C { x = V; y = V; }\n\
+        class D { constructor(x, y) { this.x = x; this.y = y; } }\n";
+
+    #[test]
+    #[ignore]
+    fn object_layout_report() {
+        let n = 10_000;
+        let program = |make: &str| {
+            format!("{SETUP}var held = []; for (var i = 0; i < {n}; i++) held.push({make});")
+        };
+        let base = heap(&program("null"), true);
+        let props = |count: usize| {
+            let fields: Vec<String> = (0..count).map(|i| format!("p{i}: V")).collect();
+            format!("{{{}}}", fields.join(", "))
+        };
+        let cases: Vec<(String, String)> = vec![
+            ("{}".into(), "{}".into()),
+            ("{x, y}".into(), "{x: V, y: V}".into()),
+            ("5 properties".into(), props(5)),
+            ("8 properties".into(), props(8)),
+            ("16 properties".into(), props(16)),
+            ("17 properties".into(), props(17)),
+            ("new P(V, V), this.x = x".into(), "new P(V, V)".into()),
+            ("new C(), class fields".into(), "new C()".into()),
+            ("new D(V, V), class this.x = x".into(), "new D(V, V)".into()),
+            ("{x, y, z} then delete z".into(), "(function () { var o = {x: V, y: V, z: V}; delete o.z; return o; })()".into()),
+            ("{x, y} plus a symbol key".into(), "(function () { var o = {x: V, y: V}; o[Symbol.iterator] = V; return o; })()".into()),
+            ("{x, y} after getOwnPropertyDescriptor".into(), "(function () { var o = {x: V, y: V}; Object.getOwnPropertyDescriptor(o, 'x'); return o; })()".into()),
+            ("{x, y} built by o.x = V".into(), "(function () { var o = {}; o.x = V; o.y = V; return o; })()".into()),
+            ("[V, V]".into(), "[V, V]".into()),
+            ("closure over i".into(), "(function (j) { return function () { return j; }; })(i)".into()),
+        ];
+        println!("{:<40} {:>10}", "object", "live bytes");
+        for (label, make) in &cases {
+            let bytes = heap(&program(make), true);
+            println!("{label:<40} {:>10.1}", (bytes as f64 - base as f64) / n as f64);
+        }
+        // Allocation per construction, garbage included: few enough objects
+        // that no collection runs.
+        let loop_of = |count: usize, body: &str| {
+            format!("{SETUP}var sink; for (var i = 0; i < {count}; i++) {{ sink = {body}; }}")
+        };
+        for (label, body) in [
+            ("the loop alone", "V"),
+            ("{x, y} literal", "{x: V, y: V}"),
+            ("new P(V, V)", "new P(V, V)"),
+            ("new C()", "new C()"),
+            ("new D(V, V)", "new D(V, V)"),
+        ] {
+            let small = heap(&loop_of(1000, body), false);
+            let large = heap(&loop_of(3000, body), false);
+            println!("{label:<40} {:>10.1} bytes allocated each", (large as f64 - small as f64) / 2000.0);
+        }
+    }
+
+    /// Shapes are capped at 512 per agent; later layouts are dictionaries.
+    #[test]
+    #[ignore]
+    fn object_shape_cap_report() {
+        let n = 10_000;
+        // Each of these 600 literals has its own two-key layout (two shapes).
+        let mut warm = String::from("var V = {}, warm = [];\n");
+        for i in 0..300 {
+            warm.push_str(&format!("warm.push({{a{i}: V, b{i}: V}});\n"));
+        }
+        let program = |prefix: &str, make: &str| {
+            format!("{prefix}var V2 = {{}}, held = []; for (var i = 0; i < {n}; i++) held.push({make});")
+        };
+        for (label, prefix) in [("fresh program", "var V = {};\n"), ("after 600 shapes", warm.as_str())] {
+            let base = heap(&program(prefix, "null"), true);
+            let bytes = heap(&program(prefix, "{x: V2, y: V2}"), true);
+            println!("{{x, y}} {label:<20} {:>8.1} live bytes", (bytes as f64 - base as f64) / n as f64);
+        }
+    }
+}

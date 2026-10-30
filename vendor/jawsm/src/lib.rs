@@ -2738,20 +2738,18 @@ impl WasmTranslator {
     ) -> InstructionsList {
         let mut available = Vec::new();
         if read_value {
-            available.extend([
-                W::local_get(step), W::call("$get_iterator_result_value"),
-                W::local_set(value),
-            ]);
+            available.extend([W::local_get(step), W::local_set(value)]);
         }
         available.extend([W::i32_const(0), W::local_set(done)]);
+        // fs_iterator_step returns the value itself, or a done marker.
         vec![
             W::ref_null_any(), W::local_set(value),
             W::local_get(done), W::I32Eqz,
             W::r#if(vec![
                 W::i32_const(1), W::local_set(done),
                 W::local_get(iterator), W::local_get(next),
-                W::call("$get_iterator_next"), W::local_set(step),
-                W::local_get(step), W::call("$is_iterator_done"), W::I32Eqz,
+                W::call("$fs_iterator_step"), W::local_set(step),
+                W::local_get(step), W::call("$fs_iterator_step_done"), W::I32Eqz,
                 W::r#if(available, None),
                 W::ref_null_any(), W::local_set(step),
             ], None),
@@ -8834,17 +8832,31 @@ impl WasmTranslator {
                 W::call("$fs_async_iterator_result"),
             ]
         } else {
-            vec![W::local_get(&iterator), W::local_get(&next_method), W::call("$get_iterator_next")]
+            // IteratorStepValue in one call, which takes Map and Set entries
+            // without creating result objects (fs_iterator_step).
+            vec![W::local_get(&iterator), W::local_get(&next_method), W::call("$fs_iterator_step")]
         };
-        let mut block_instructions = vec![
-            ..step,
-            W::local_tee(&iterator_result),
-            W::call("$is_iterator_done"),
-            W::br_if(&current_loop_break_name),
-            W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
-            W::ref_null_any(), W::local_set(&iterator_result),
-            W::i32_const(1), W::local_set(&close_needed),
-        ];
+        let mut block_instructions = if asynchronous {
+            vec![
+                ..step,
+                W::local_tee(&iterator_result),
+                W::call("$is_iterator_done"),
+                W::br_if(&current_loop_break_name),
+                W::local_get(&iterator_result), W::call("$get_iterator_result_value"), W::local_set(&current),
+                W::ref_null_any(), W::local_set(&iterator_result),
+                W::i32_const(1), W::local_set(&close_needed),
+            ]
+        } else {
+            vec![
+                ..step,
+                W::local_tee(&iterator_result),
+                W::call("$fs_iterator_step_done"),
+                W::br_if(&current_loop_break_name),
+                W::local_get(&iterator_result), W::local_set(&current),
+                W::ref_null_any(), W::local_set(&iterator_result),
+                W::i32_const(1), W::local_set(&close_needed),
+            ]
+        };
         let mut iteration_instructions = Vec::new();
         if lexical.is_some() {
             if !localized {

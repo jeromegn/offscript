@@ -1,17 +1,17 @@
 'use strict';
-// Hash buckets give expected constant-time lookup. Ordered slots have monotonic
-// sequence numbers; iterators survive compaction without retaining deleted keys.
+// Map and Set are runtime builtins over an insertion-ordered hash table in
+// Wasm GC arrays (vendor/jawsm/src/wasm.rs, docs/collections.md). This file
+// keeps their constructors, the Set methods that take a set-like argument,
+// Map.groupBy and @@species; WeakRef and FinalizationRegistry share the
+// hidden-state helpers below.
 // The whole file is one closure: none of its helpers is a binding of the global
 // scope or a property of globalThis, so a page's own globals cannot reach or
 // replace them. Map and Set are the only names it assigns on the global object
 // (the runtime preinstalls them as non-enumerable data properties).
 (function () {
 // Shared with iterables.js through the private __es object.
-var __fsObject = __es.is_object, __fsEach = __es.each, __fsIteratorPrototype = __es.iterator_prototype;
-var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
+var __fsObject = __es.is_object, __fsEach = __es.each;
 var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
-var __fsCollectionObjectCreate = Object.create, __fsCollectionTrunc = Math.trunc;
-var __fsCollectionDefineProperty = Object.defineProperty;
 var __fsCollectionSetArraySlot = (function () {
   var defineProperty = Object.defineProperty;
   var defineArrayDataProperty = __es.define_array_data_property;
@@ -29,639 +29,254 @@ var __fsCollectionSetArraySlot = (function () {
     defineProperty(array, index, descriptor);
   };
 })();
-var __fsCollectionFreshBuckets = (function () {
-  var ArrayConstructor = Array, setPrototypeOf = Object.setPrototypeOf;
-  return function (capacity) {
-    // A real Array keeps the engine's indexed lookup path. Its null prototype
-    // prevents any inherited numeric getter or setter from observing slots.
-    return setPrototypeOf(new ArrayConstructor(capacity), null);
-  };
-})();
 function __fsCollection(self, kind) {
   var state = __fsCollectionState(self);
   if (!state || state.kind !== kind) throw new TypeError('Incompatible collection receiver');
   return state;
 }
-function __fsCollectionFreshState(kind) {
-  return {kind:kind, buckets:__fsCollectionFreshBuckets(16), mask:15, entries:[], size:0, sequence:0};
-}
-function __fsCollectionNew(self, kind) {
-  return __fsCollectionBind(self, __fsCollectionFreshState(kind));
-}
-function __fsCollectionFind(state, key, hash) {
-  var node = state.buckets[hash & state.mask];
-  while (node) { if (node.hash === hash && __fsCollectionEqual(node.key, key)) return node; node = node.next; }
-  return undefined;
-}
-function __fsCollectionRehash(state, capacity) {
-  var buckets = __fsCollectionFreshBuckets(capacity), entries = [], mask = capacity - 1;
-  for (var i = 0; i < state.entries.length; i++) {
-    var node = state.entries[i];
-    if (node.alive) {
-      var slot = node.hash & mask;
-      node.next = buckets[slot];
-      buckets[slot] = node;
-      __fsCollectionSetArraySlot(entries, entries.length, node);
-    }
-  }
-  state.entries = entries; state.buckets = buckets; state.mask = mask;
-}
-function __fsCollectionPut(state, key, value) {
-  if (key === 0) key = 0; // Canonicalize negative zero without coercing keys.
-  var hash = __fsCollectionHash(key), node = __fsCollectionFind(state,key,hash);
-  if (node) { node.value = value; return; }
-  if ((state.size + 1) * 4 > (state.mask + 1) * 3) __fsCollectionRehash(state,(state.mask + 1) * 2);
-  if (state.sequence >= 9007199254740991) throw new RangeError('Collection insertion sequence exhausted');
-  var slot = hash & state.mask;
-  node = {key:key,value:value,hash:hash,sequence:++state.sequence,alive:true,next:state.buckets[slot]};
-  state.buckets[slot] = node;
-  __fsCollectionSetArraySlot(state.entries, state.entries.length, node);
-  state.size++;
-}
-function __fsCollectionDelete(state, key) {
-  var hash = __fsCollectionHash(key), slot = hash & state.mask, node = state.buckets[slot], previous;
-  while (node) {
-    if (node.hash === hash && __fsCollectionEqual(node.key,key)) {
-      if (previous) previous.next = node.next; else state.buckets[slot] = node.next;
-      node.alive = false; node.key = undefined; node.value = undefined; node.next = undefined; state.size--;
-      if (state.entries.length > state.size * 2 + 32) {
-        var capacity = state.mask + 1; while (capacity > 16 && state.size * 4 < capacity) capacity /= 2;
-        __fsCollectionRehash(state,capacity);
-      }
-      return true;
-    }
-    previous = node; node = node.next;
-  }
-  return false;
-}
-function __fsCollectionClear(state) { state.entries = []; state.buckets = __fsCollectionFreshBuckets(16); state.mask = 15; state.size = 0; }
-function __fsCollectionNext(state, sequence) {
-  var lo = 0, hi = state.entries.length;
-  while (lo < hi) { var mid = (lo + hi) >>> 1; if (state.entries[mid].sequence <= sequence) lo = mid + 1; else hi = mid; }
-  while (lo < state.entries.length) { var node = state.entries[lo++]; if (node.alive) return node; }
-  return undefined;
-}
-function __fsCollectionIteratorNext(receiver, expectedKind) {
-  var record = __fsCollectionState(receiver);
-  if (!record || record.collectionKind !== expectedKind) {
-    throw new TypeError('Incompatible collection iterator receiver');
-  }
-  if (record.done) return {value:undefined,done:true};
-  var node = __fsCollectionNext(record.state,record.sequence);
-  if (!node) {
-    record.done = true;
-    // Drop the collection reference on completion so an exhausted iterator
-    // does not keep a large, otherwise unreachable collection alive.
-    record.state = undefined;
-    return {value:undefined,done:true};
-  }
-  record.sequence = node.sequence;
-  return {value:record.kind === 0 ? node.key : record.kind === 1 ? node.value : [node.key,node.value],done:false};
-}
-var __fsMapCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,0); }}).next;
-var __fsSetCollectionIteratorNext = ({next() { return __fsCollectionIteratorNext(this,1); }}).next;
-var __fsCollectionIteratorPrototype = __fsIteratorPrototype;
-var __fsMapCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
-var __fsSetCollectionIteratorPrototype = __fsCollectionObjectCreate(__fsCollectionIteratorPrototype);
-__fsCollectionDefineProperty(__fsMapCollectionIteratorPrototype,'next',{
-  value:__fsMapCollectionIteratorNext,writable:true,configurable:true
-});
-__fsCollectionDefineProperty(__fsSetCollectionIteratorPrototype,'next',{
-  value:__fsSetCollectionIteratorNext,writable:true,configurable:true
-});
-__fsCollectionDefineProperty(__fsMapCollectionIteratorPrototype,Symbol.toStringTag,{
-  value:'Map Iterator',configurable:true
-});
-__fsCollectionDefineProperty(__fsSetCollectionIteratorPrototype,Symbol.toStringTag,{
-  value:'Set Iterator',configurable:true
-});
-function __fsCollectionIterator(state, kind) {
-  var iterator = {__proto__:state.kind === 0 ? __fsMapCollectionIteratorPrototype : __fsSetCollectionIteratorPrototype};
-  __fsCollectionBind(iterator,{state:state,kind:kind,collectionKind:state.kind,sequence:0,done:false});
-  return iterator;
-}
-// Set-like keys methods return an iterator directly. GetIteratorFromMethod
-// reads `next` once, does not perform a second @@iterator lookup, and the
-// caller propagates IteratorStepValue errors without IteratorClose.
-function __fsCollectionEachIterator(iterator, callback) {
-  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
-  var next = iterator.next;
-  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
-  while (true) {
-    var step = __es.call0(next,iterator);
-    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
-    if (step.done) return;
-    callback(step.value);
-  }
-}
 // The constructors and their methods share one scope. The runtime preinstalls
 // the Map and Set global properties as writable and configurable, so these
 // `var` bindings keep the spec descriptors and stay on the global-object path.
 var __fsCollectionIntrinsics = (function () {
+var call0 = __es.call0, call1 = __es.call1, call2 = __es.call2;
+var objectCreate = Object.create, defineProperty = Object.defineProperty, trunc = Math.trunc;
+var getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+var iteratorSymbol = __es.iterator_symbol;
+var TypeErrorConstructor = TypeError, RangeErrorConstructor = RangeError;
+var ABSENT = {};
+// bind(object, isSet) gives a new object its table; step(iterator, absent)
+// reads a Set's live SetData through an iterator of its values; copy(target,
+// source) copies SetData into an empty Set; group(map, key, value) appends
+// to a Map.groupBy group; fill(collection, iterable, method) adds a plain
+// Array's elements when the constructor's iteration would be the intrinsic
+// one, or returns false.
+var bind, step, copy, group, fill, mapSet, setAdd, setHas, setDelete, setValues, setSize;
+
 function Map(iterable = undefined) {
-  if (!new.target) throw new TypeError('Map requires new');
-  __fsCollectionNew(this,0);
+  if (!new.target) throw new TypeErrorConstructor('Map requires new');
+  bind(this, false);
   if (iterable !== undefined && iterable !== null) {
-    var self = this, add = self.set; if (typeof add !== 'function') throw new TypeError('Invalid Map.set');
-    __fsEach(iterable,function(entry){if(!__fsObject(entry))throw new TypeError('Map entry must be an object');add.call(self,entry[0],entry[1]);});
+    var self = this, add = self.set;
+    if (typeof add !== 'function') throw new TypeErrorConstructor('Invalid Map.set');
+    var method = iterable[iteratorSymbol];
+    if (add === mapSet && fill(self, iterable, method)) return;
+    __fsEach(iterable, function (entry) {
+      if (!__fsObject(entry)) throw new TypeErrorConstructor('Map entry must be an object');
+      call2(add, self, entry[0], entry[1]);
+    }, method);
   }
 }
-// Methods use method definitions, so they have no [[Construct]] and take their
-// names from the property keys. A default parameter gives forEach length 1.
-Map.prototype.set = ({set(key,value) { __fsCollectionPut(__fsCollection(this,0),key,value); return this; }}).set;
-Map.prototype.get = ({get(key) { var state=__fsCollection(this,0),node=__fsCollectionFind(state,key,__fsCollectionHash(key));return node?node.value:undefined; }}).get;
-Map.prototype.has = ({has(key) { var state=__fsCollection(this,0);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined; }}).has;
-Map.prototype.delete = ({delete(key) { return __fsCollectionDelete(__fsCollection(this,0),key); }}).delete;
-Map.prototype.clear = ({clear() { __fsCollectionClear(__fsCollection(this,0)); }}).clear;
-Map.prototype.keys = ({keys() { return __fsCollectionIterator(__fsCollection(this,0),0); }}).keys;
-Map.prototype.values = ({values() { return __fsCollectionIterator(__fsCollection(this,0),1); }}).values;
-Map.prototype.entries = ({entries() { return __fsCollectionIterator(__fsCollection(this,0),2); }}).entries;
-Map.prototype[Symbol.iterator] = Map.prototype.entries;
-Map.prototype.forEach = ({forEach(callback,thisArg = undefined) {
-  var state=__fsCollection(this,0);if(typeof callback!=='function')throw new TypeError('Callback required');
-  var sequence=0,node;
-  while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.value,node.key,this);}
-}}).forEach;
-// Upsert methods. GetOrInsert and GetOrInsertComputed look up the canonical key
-// first. An insertion made by the callback is overwritten, as the spec requires.
-Map.prototype.getOrInsert = ({getOrInsert(key,value) {
-  var state=__fsCollection(this,0); if (key === 0) key = 0;
-  var node=__fsCollectionFind(state,key,__fsCollectionHash(key));
-  if (node) return node.value;
-  __fsCollectionPut(state,key,value);
-  return value;
-}}).getOrInsert;
-Map.prototype.getOrInsertComputed = ({getOrInsertComputed(key,callbackfn) {
-  var state=__fsCollection(this,0);
-  if (typeof callbackfn!=='function') throw new TypeError('Callback required');
-  if (key === 0) key = 0;
-  var node=__fsCollectionFind(state,key,__fsCollectionHash(key));
-  if (node) return node.value;
-  var value=__es.call1(callbackfn,undefined,key);
-  __fsCollectionPut(state,key,value);
-  return value;
-}}).getOrInsertComputed;
-Object.defineProperty(Map.prototype,'size',{configurable:true,get:Object.getOwnPropertyDescriptor({get size() { return __fsCollection(this,0).size; }},'size').get});
-Object.defineProperty(Map.prototype,Symbol.toStringTag,{value:'Map',configurable:true});
 function Set(iterable = undefined) {
-  if (!new.target) throw new TypeError('Set requires new');
-  __fsCollectionNew(this,1);
-  if (iterable !== undefined && iterable !== null) { var self=this,add=self.add;if(typeof add!=='function')throw new TypeError('Invalid Set.add');__fsEach(iterable,function(value){add.call(self,value);}); }
+  if (!new.target) throw new TypeErrorConstructor('Set requires new');
+  bind(this, true);
+  if (iterable !== undefined && iterable !== null) {
+    var self = this, add = self.add;
+    if (typeof add !== 'function') throw new TypeErrorConstructor('Invalid Set.add');
+    var method = iterable[iteratorSymbol];
+    if (add === setAdd && fill(self, iterable, method)) return;
+    __fsEach(iterable, function (value) { call1(add, self, value); }, method);
+  }
 }
-Set.prototype.add = ({add(value) {if(value===0)value=0;__fsCollectionPut(__fsCollection(this,1),value,value);return this;}}).add;
-Set.prototype.has = ({has(key) {var state=__fsCollection(this,1);return __fsCollectionFind(state,key,__fsCollectionHash(key))!==undefined;}}).has;
-Set.prototype.delete = ({delete(key) {return __fsCollectionDelete(__fsCollection(this,1),key);}}).delete;
-Set.prototype.clear = ({clear() {__fsCollectionClear(__fsCollection(this,1));}}).clear;
-Set.prototype.values = ({values() {return __fsCollectionIterator(__fsCollection(this,1),1);}}).values;
-Set.prototype.keys = Set.prototype.values;
-Set.prototype.entries = ({entries() {return __fsCollectionIterator(__fsCollection(this,1),2);}}).entries;
-Set.prototype[Symbol.iterator] = Set.prototype.values;
-Set.prototype.forEach = ({forEach(callback,thisArg = undefined) {
-  var state=__fsCollection(this,1);if(typeof callback!=='function')throw new TypeError('Callback required');
-  var sequence=0,node;while((node=__fsCollectionNext(state,sequence))!==undefined){sequence=node.sequence;callback.call(thisArg,node.key,node.key,this);}
-}}).forEach;
-var __fsSetPrototype = Set.prototype;
-Set.prototype.union = ({union(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.union requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
+var MapPrototype = Map.prototype, SetPrototype = Set.prototype;
+var natives = JAWSM.collectionInstall(MapPrototype, SetPrototype);
+bind = natives[0]; step = natives[1]; copy = natives[2]; group = natives[3]; fill = natives[4];
+mapSet = MapPrototype.set; setAdd = SetPrototype.add; setHas = SetPrototype.has;
+setDelete = SetPrototype['delete']; setValues = SetPrototype.values;
+setSize = getOwnPropertyDescriptor(SetPrototype, 'size').get;
 
-  // GetIteratorFromMethod precedes the receiver snapshot. The keys method may
-  // mutate this Set, and that mutation is therefore part of the copied SetData.
-  var iterator = __es.call0(otherKeys,other);
-  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
+// GetSetRecord: [size, has, keys] of a set-like argument.
+function setRecord(other) {
+  if (!__fsObject(other)) throw new TypeErrorConstructor('Set method requires a set-like object argument');
+  var rawSize = +other.size;
+  if (rawSize !== rawSize) throw new TypeErrorConstructor('Set-like size must be a number');
+  var size = trunc(rawSize);
+  if (size < 0) throw new RangeErrorConstructor('Set-like size must not be negative');
+  var has = other.has;
+  if (typeof has !== 'function') throw new TypeErrorConstructor('Set-like has must be callable');
+  var keys = other.keys;
+  if (typeof keys !== 'function') throw new TypeErrorConstructor('Set-like keys must be callable');
+  return [size, has, keys];
+}
+// GetIteratorFromMethod: [iterator, next]. The Set methods propagate errors
+// of IteratorStepValue without IteratorClose.
+function keysIterator(other, keys) {
+  var iterator = call0(keys, other);
+  if (!__fsObject(iterator)) throw new TypeErrorConstructor('Invalid Set-like keys iterator');
   var next = iterator.next;
-  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
-
-  var resultState = __fsCollectionFreshState(1);
-  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
-  for (var i=0;i<sourceLength;i++) {
-    var node = sourceEntries[i];
-    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
-  }
-
-  // IteratorStepValue abrupt completions propagate directly for Set-like
-  // operations; union never exits early, so IteratorClose is not applicable.
-  while (true) {
-    var step = __es.call0(next,iterator);
-    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
-    if (step.done) {
-      var result = __fsCollectionObjectCreate(__fsSetPrototype);
-      __fsCollectionBind(result,resultState);
-      return result;
-    }
-    var value = step.value;
-    if (value === 0) value = 0;
-    // Put preserves an existing key's position, and the canonicalized value
-    // is unchanged for duplicates. Avoid hashing and traversing the bucket twice.
-    __fsCollectionPut(resultState,value,value);
-  }
-}}).union;
-
-Set.prototype.difference = ({difference(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.difference requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-
-  // Copy SetData before a call to user-provided has or keys code. This keeps
-  // the result and the small-side traversal independent of receiver mutation.
-  var result = __fsCollectionObjectCreate(__fsSetPrototype);
-  __fsCollectionNew(result,1);
-  var resultState = __fsCollectionState(result);
-  var i, node;
-  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
-  for (i=0;i<sourceLength;i++) {
-    node = sourceEntries[i];
-    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
-  }
-
-  if (thisState.size <= otherSize) {
-    sourceEntries = resultState.entries;
-    sourceLength = sourceEntries.length;
-    for (i=0;i<sourceLength;i++) {
-      node = sourceEntries[i];
-      if (!node.alive) continue;
-      if (__es.call1(otherHas,other,node.key)) __fsCollectionDelete(resultState,node.key);
-    }
-  } else {
-    var otherIterator = __es.call0(otherKeys,other);
-    __fsCollectionEachIterator(otherIterator,function(value) { __fsCollectionDelete(resultState,value); });
-  }
+  if (typeof next !== 'function') throw new TypeErrorConstructor('Invalid Set-like iterator next');
+  return [iterator, next];
+}
+// IteratorStepValue: the next value, or ABSENT when done.
+function nextKey(keys) {
+  var result = call0(keys[1], keys[0]);
+  if (!__fsObject(result)) throw new TypeErrorConstructor('Invalid Set-like iterator result');
+  return result.done ? ABSENT : result.value;
+}
+// IteratorClose with a normal completion.
+function closeKeys(keys) {
+  var iterator = keys[0], close = iterator.return;
+  if (close === undefined || close === null) return;
+  if (typeof close !== 'function') throw new TypeErrorConstructor('Set-like iterator return must be callable');
+  if (!__fsObject(call0(close, iterator))) throw new TypeErrorConstructor('Invalid Set-like iterator return result');
+}
+function newSet() {
+  var result = objectCreate(SetPrototype);
+  bind(result, true);
   return result;
-}}).difference;
-Object.defineProperty(Set.prototype,'size',{configurable:true,get:Object.getOwnPropertyDescriptor({get size() { return __fsCollection(this,1).size; }},'size').get});
-Object.defineProperty(Set.prototype,Symbol.toStringTag,{value:'Set',configurable:true});
-
-Set.prototype.intersection = ({intersection(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.intersection requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-
-  var result = __fsCollectionObjectCreate(__fsSetPrototype);
-  __fsCollectionNew(result,1);
-  var resultState = __fsCollectionState(result);
-  if (thisState.size <= otherSize) {
-    // Traverse SetData by sequence so mutations from has callbacks are visible
-    // without retaining an array that may become stale after compaction.
-    var sequence = 0, node;
-    while ((node = __fsCollectionNext(thisState,sequence)) !== undefined) {
-      sequence = node.sequence;
-      var value = node.key;
-      if (__es.call1(otherHas,other,value)) __fsCollectionPut(resultState,value,value);
-    }
-  } else {
-    var otherIterator = __es.call0(otherKeys,other);
-    __fsCollectionEachIterator(otherIterator,function(value) {
-      // SetData stores +0 for every zero key. A Set-like keys iterator may
-      // still yield -0, so canonicalize the value as well as the hash key.
-      if (value === 0) value = 0;
-      var hash = __fsCollectionHash(value);
-      if (__fsCollectionFind(thisState,value,hash) !== undefined &&
-          __fsCollectionFind(resultState,value,hash) === undefined) {
-        __fsCollectionPut(resultState,value,value);
+}
+// The Set methods take a set-like argument; SetData operations call the
+// intrinsic methods captured above, never the receiver's properties. Loops
+// over the receiver read its live SetData, as the specification's index loops
+// do: entries added by callbacks are visited, deleted ones are not.
+var setMethods = {
+  union(other) {
+    call0(setSize, this);
+    var record = setRecord(other);
+    // GetIteratorFromMethod precedes the SetData copy, so changes that keys
+    // makes to this Set are part of the result.
+    var keys = keysIterator(other, record[2]);
+    var result = copy(newSet(), this), value;
+    while ((value = nextKey(keys)) !== ABSENT) call1(setAdd, result, value);
+    return result;
+  },
+  intersection(other) {
+    call0(setSize, this);
+    var record = setRecord(other), result = newSet(), value;
+    if (call0(setSize, this) <= record[0]) {
+      var cursor = call0(setValues, this), has = record[1];
+      while ((value = step(cursor, ABSENT)) !== ABSENT) {
+        if (call1(has, other, value)) call1(setAdd, result, value);
       }
-    });
-  }
-  return result;
-}}).intersection;
-
-Set.prototype.symmetricDifference = ({symmetricDifference(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.symmetricDifference requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-
-  // GetIteratorFromMethod runs before the SetData copy. keys() and the
-  // iterator's next getter may mutate the receiver, so snapshot after both.
-  var iterator = __es.call0(otherKeys,other);
-  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
-  var next = iterator.next;
-  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
-
-  var resultState = __fsCollectionFreshState(1);
-  var sourceEntries = thisState.entries, sourceLength = sourceEntries.length;
-  for (var i=0;i<sourceLength;i++) {
-    var node = sourceEntries[i];
-    if (node.alive) __fsCollectionPut(resultState,node.key,node.key);
-  }
-
-  // SetDataHas queries the live receiver on every key, while membership in
-  // resultState reflects the snapshot plus earlier iterator values.
-  while (true) {
-    var step = __es.call0(next,iterator);
-    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
-    if (step.done) {
-      var result = __fsCollectionObjectCreate(__fsSetPrototype);
-      __fsCollectionBind(result,resultState);
-      return result;
-    }
-    var value = step.value;
-    if (value === 0) value = 0;
-    var hash = __fsCollectionHash(value);
-    // Delete and Put already perform their own membership check. Both are
-    // no-ops for a missing deletion or a duplicate insertion, respectively.
-    if (__fsCollectionFind(thisState,value,hash) !== undefined) {
-      __fsCollectionDelete(resultState,value);
     } else {
-      __fsCollectionPut(resultState,value,value);
-    }
-  }
-}}).symmetricDifference;
-
-Set.prototype.isSubsetOf = ({isSubsetOf(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.isSubsetOf requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-  if (thisState.size > otherSize) return false;
-  var sequence = 0, node;
-  while ((node = __fsCollectionNext(thisState,sequence)) !== undefined) {
-    sequence = node.sequence;
-    if (!__es.call1(otherHas,other,node.key)) return false;
-  }
-  return true;
-}}).isSubsetOf;
-
-Set.prototype.isSupersetOf = ({isSupersetOf(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.isSupersetOf requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-  if (thisState.size < otherSize) return false;
-
-  var iterator = __es.call0(otherKeys,other);
-  if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
-  var next = iterator.next;
-  if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
-  while (true) {
-    var step = __es.call0(next,iterator);
-    if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
-    if (step.done) return true;
-    var value = step.value;
-    if (__fsCollectionFind(thisState,value,__fsCollectionHash(value)) === undefined) {
-      var close = iterator.return;
-      if (close !== undefined && close !== null) {
-        if (typeof close !== 'function') throw new TypeError('Set-like iterator return must be callable');
-        var closeResult = __es.call0(close,iterator);
-        if (!__fsObject(closeResult)) throw new TypeError('Invalid Set-like iterator return result');
-      }
-      return false;
-    }
-  }
-}}).isSupersetOf;
-
-Set.prototype.isDisjointFrom = ({isDisjointFrom(other) {
-  var thisState = __fsCollection(this,1);
-  if (!__fsObject(other)) throw new TypeError('Set.prototype.isDisjointFrom requires an object argument');
-  var rawSize = +other.size;
-  if (rawSize !== rawSize) throw new TypeError('Set-like size must be a number');
-  var otherSize = __fsCollectionTrunc(rawSize);
-  if (otherSize < 0) throw new RangeError('Set-like size must not be negative');
-  var otherHas = other.has;
-  if (typeof otherHas !== 'function') throw new TypeError('Set-like has must be callable');
-  var otherKeys = other.keys;
-  if (typeof otherKeys !== 'function') throw new TypeError('Set-like keys must be callable');
-
-  if (thisState.size <= otherSize) {
-    var sequence = 0, node;
-    while ((node = __fsCollectionNext(thisState,sequence)) !== undefined) {
-      sequence = node.sequence;
-      if (__es.call1(otherHas,other,node.key)) return false;
-    }
-  } else {
-    var iterator = __es.call0(otherKeys,other);
-    if (!__fsObject(iterator)) throw new TypeError('Invalid Set-like keys iterator');
-    var next = iterator.next;
-    if (typeof next !== 'function') throw new TypeError('Invalid Set-like iterator next');
-    while (true) {
-      var step = __es.call0(next,iterator);
-      if (!__fsObject(step)) throw new TypeError('Invalid Set-like iterator result');
-      if (step.done) return true;
-      var value = step.value;
-      if (__fsCollectionFind(thisState,value,__fsCollectionHash(value)) !== undefined) {
-        var close = iterator.return;
-        if (close !== undefined && close !== null) {
-          if (typeof close !== 'function') throw new TypeError('Set-like iterator return must be callable');
-          var closeResult = __es.call0(close,iterator);
-          if (!__fsObject(closeResult)) throw new TypeError('Invalid Set-like iterator return result');
-        }
-        return false;
+      var keys = keysIterator(other, record[2]);
+      while ((value = nextKey(keys)) !== ABSENT) {
+        if (call1(setHas, this, value)) call1(setAdd, result, value);
       }
     }
+    return result;
+  },
+  difference(other) {
+    call0(setSize, this);
+    var record = setRecord(other);
+    var result = copy(newSet(), this), value;
+    if (call0(setSize, this) <= record[0]) {
+      var cursor = call0(setValues, result), has = record[1];
+      while ((value = step(cursor, ABSENT)) !== ABSENT) {
+        if (call1(has, other, value)) call1(setDelete, result, value);
+      }
+    } else {
+      var keys = keysIterator(other, record[2]);
+      while ((value = nextKey(keys)) !== ABSENT) call1(setDelete, result, value);
+    }
+    return result;
+  },
+  symmetricDifference(other) {
+    call0(setSize, this);
+    var record = setRecord(other);
+    var keys = keysIterator(other, record[2]);
+    var result = copy(newSet(), this), value;
+    while ((value = nextKey(keys)) !== ABSENT) {
+      // SetDataHas reads the live receiver for every value.
+      if (call1(setHas, this, value)) call1(setDelete, result, value);
+      else call1(setAdd, result, value);
+    }
+    return result;
+  },
+  isSubsetOf(other) {
+    call0(setSize, this);
+    var record = setRecord(other);
+    if (call0(setSize, this) > record[0]) return false;
+    var cursor = call0(setValues, this), has = record[1], value;
+    while ((value = step(cursor, ABSENT)) !== ABSENT) {
+      if (!call1(has, other, value)) return false;
+    }
+    return true;
+  },
+  isSupersetOf(other) {
+    call0(setSize, this);
+    var record = setRecord(other);
+    if (call0(setSize, this) < record[0]) return false;
+    var keys = keysIterator(other, record[2]), value;
+    while ((value = nextKey(keys)) !== ABSENT) {
+      if (!call1(setHas, this, value)) { closeKeys(keys); return false; }
+    }
+    return true;
+  },
+  isDisjointFrom(other) {
+    call0(setSize, this);
+    var record = setRecord(other), value;
+    if (call0(setSize, this) <= record[0]) {
+      var cursor = call0(setValues, this), has = record[1];
+      while ((value = step(cursor, ABSENT)) !== ABSENT) {
+        if (call1(has, other, value)) return false;
+      }
+    } else {
+      var keys = keysIterator(other, record[2]);
+      while ((value = nextKey(keys)) !== ABSENT) {
+        if (call1(setHas, this, value)) { closeKeys(keys); return false; }
+      }
+    }
+    return true;
   }
-  return true;
-}}).isDisjointFrom;
+};
+var setMethodNames = ['union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom'];
+for (var i = 0; i < setMethodNames.length; i++) {
+  defineProperty(SetPrototype, setMethodNames[i], {
+    value: setMethods[setMethodNames[i]], writable: true, enumerable: false, configurable: true
+  });
+}
 
-// Standard method descriptors; state remains an internal GC slot. The
-// helpers are not globals: called by user code, they would read any
-// property they are given (docs/regexp-elision.md).
-(function () {
 // Each constructor gets its own @@species getter, named "get [Symbol.species]".
 function species() {
-  return Object.getOwnPropertyDescriptor({get [Symbol.species]() { return this; }}, Symbol.species).get;
+  return getOwnPropertyDescriptor({get [Symbol.species]() { return this; }}, Symbol.species).get;
 }
-function methods(constructor, names) {
-  for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
-  Object.defineProperty(constructor.prototype,Symbol.iterator,{value:constructor.prototype[Symbol.iterator],writable:true,configurable:true,enumerable:false});
-  Object.defineProperty(constructor,Symbol.species,{get:species(),configurable:true});
+defineProperty(Map, Symbol.species, {get:species(), configurable:true});
+defineProperty(Set, Symbol.species, {get:species(), configurable:true});
+defineProperty(Map, 'name', {value:'Map', configurable:true});
+defineProperty(Set, 'name', {value:'Set', configurable:true});
+defineProperty(Map, 'prototype', {writable:false});
+defineProperty(Set, 'prototype', {writable:false});
+
+// IteratorClose for a throw completion: errors from return are ignored.
+function closeThrowing(iterator) {
+  try {
+    var close = iterator.return;
+    if (close !== undefined && close !== null) call0(close, iterator);
+  } catch (ignored) {}
 }
-methods(Map,['set','get','has','delete','clear','keys','values','entries','forEach','getOrInsert','getOrInsertComputed']);
-methods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);
-})();
-Object.defineProperty(Map,'name',{value:'Map',configurable:true});
-Object.defineProperty(Set,'name',{value:'Set',configurable:true});
-Object.defineProperty(Map,'prototype',{writable:false});
-Object.defineProperty(Set,'prototype',{writable:false});
-
-// Map.groupBy builds groups using the runtime's MapData helpers directly, so
-// later changes to Map.prototype.set do not affect the static algorithm.
-(function () {
-  var mapConstructor = Map;
-  var iteratorSymbol = Symbol.iterator;
-  var call0 = __es.call0, call2 = __es.call2;
-  var hash = __fsCollectionHash, equal = __fsCollectionEqual;
-  var bindState = __fsCollectionBind;
-  var defineProperty = Object.defineProperty, ArrayConstructor = Array;
-  var setPrototypeOf = Object.setPrototypeOf;
-  var defineArrayDataProperty = __es.define_array_data_property;
-  var TypeErrorConstructor = TypeError, RangeErrorConstructor = RangeError;
-
-  function createBuckets(capacity) {
-    return setPrototypeOf(new ArrayConstructor(capacity), null);
-  }
-
-  function findGroup(state, key, keyHash) {
-    var node = state.buckets[keyHash & state.mask];
-    while (node) {
-      if (node.hash === keyHash && equal(node.key, key)) return node;
-      node = node.next;
-    }
-    return undefined;
-  }
-  function rehashGroups(state, capacity, slotDescriptor) {
-    var buckets = createBuckets(capacity);
-    var entries = [];
-    var mask = capacity - 1;
-    for (var i = 0; i < state.entries.length; i++) {
-      var node = state.entries[i];
-      var slot = node.hash & mask;
-      node.next = buckets[slot];
-      slotDescriptor.value = node;
-      buckets[slot] = node;
-      appendGroupValue(entries, i, node, slotDescriptor);
-    }
-    state.entries = entries;
-    state.buckets = buckets;
-    state.mask = mask;
-  }
-  function insertGroup(state, key, keyHash, group, slotDescriptor) {
-    if (key === 0) key = 0;
-    if ((state.size + 1) * 4 > (state.mask + 1) * 3) {
-      rehashGroups(state, (state.mask + 1) * 2, slotDescriptor);
-    }
-    if (state.sequence >= 9007199254740991) throw new RangeErrorConstructor('Map.groupBy sequence exceeds the safe integer limit');
-    var slot = keyHash & state.mask;
-    var node = {key:key, value:group, hash:keyHash, sequence:state.sequence + 1, alive:true, next:state.buckets[slot]};
-    slotDescriptor.value = node;
-    state.buckets[slot] = node;
-    appendGroupValue(state.entries, state.entries.length, node, slotDescriptor);
-    state.sequence++;
-    state.size++;
-    return node;
-  }
-
-  function appendGroupValue(group, index, value, descriptor) {
-    if (index <= 2147483647) {
-      defineArrayDataProperty(group, index, value);
-      return;
-    }
-    descriptor.value = value;
-    defineProperty(group, '' + index, descriptor);
-  }
-
-  var groupBy = ({ groupBy(items, callback) {
-    'use strict';
+// Map.groupBy groups into a Map that user code cannot reach until it is
+// returned, through the runtime's MapData operations, so later changes to
+// Map.prototype.set do not affect the algorithm.
+defineProperty(Map, 'groupBy', {
+  value: ({ groupBy(items, callback) {
     if (items === null || items === undefined) throw new TypeErrorConstructor('Map.groupBy items must not be null or undefined');
     if (typeof callback !== 'function') throw new TypeErrorConstructor('Map.groupBy callback must be callable');
-
     var method = items[iteratorSymbol];
-    if (method === null || method === undefined || typeof method !== 'function') {
-      throw new TypeErrorConstructor('Map.groupBy items must be iterable');
-    }
+    if (typeof method !== 'function') throw new TypeErrorConstructor('Map.groupBy items must be iterable');
     var iterator = call0(method, items);
-    if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
-      throw new TypeErrorConstructor('Map.groupBy iterator must be an object');
-    }
+    if (!__fsObject(iterator)) throw new TypeErrorConstructor('Map.groupBy iterator must be an object');
     var next = iterator.next;
     if (typeof next !== 'function') throw new TypeErrorConstructor('Map.groupBy iterator next must be callable');
-
-    // Group by keys in an internal temporary state. Construct the public Map
-    // only after all callbacks and iterator steps have completed, as required.
-    var state = {kind:0, buckets:createBuckets(16), mask:15, entries:[], size:0, sequence:0};
-    var index = 0;
-    var descriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
-    var slotDescriptor = { value: undefined, writable: true, enumerable: true, configurable: true };
+    var map = objectCreate(MapPrototype), index = 0;
+    bind(map, false);
     while (true) {
       if (index >= 9007199254740991) {
-        try { throw new TypeErrorConstructor('Map.groupBy index exceeds the safe integer limit'); }
-        catch (error) {
-          try {
-            var close = iterator.return;
-            if (close !== undefined && close !== null) {
-              if (typeof close !== 'function') throw new TypeErrorConstructor('Iterator return must be callable');
-              var closeResult = call0(close, iterator);
-              if (closeResult === null || (typeof closeResult !== 'object' && typeof closeResult !== 'function')) {
-                throw new TypeErrorConstructor('Iterator return result must be an object');
-              }
-            }
-          } catch (ignored) {}
-          throw error;
-        }
-      }
-      var step = call0(next, iterator);
-      if (step === null || (typeof step !== 'object' && typeof step !== 'function')) {
-        throw new TypeErrorConstructor('Map.groupBy iterator result must be an object');
-      }
-      if (step.done) {
-        var result = new mapConstructor();
-        bindState(result, state);
-        return result;
-      }
-      var value = step.value;
-      try {
-        var key = call2(callback, undefined, value, index);
-        if (key === 0) key = 0;
-        var keyHash = hash(key);
-        var node = findGroup(state, key, keyHash);
-        var group;
-        if (node) {
-          group = node.value;
-        } else {
-          group = [];
-          insertGroup(state, key, keyHash, group, slotDescriptor);
-        }
-        var groupIndex = group.length;
-        appendGroupValue(group, groupIndex, value, descriptor);
-        index++;
-      } catch (error) {
-        try {
-          var close = iterator.return;
-          if (close !== undefined && close !== null) {
-            if (typeof close !== 'function') throw new TypeErrorConstructor('Iterator return must be callable');
-            var closeResult = call0(close, iterator);
-            if (closeResult === null || (typeof closeResult !== 'object' && typeof closeResult !== 'function')) {
-              throw new TypeErrorConstructor('Iterator return result must be an object');
-            }
-          }
-        } catch (ignored) {}
+        var error = new TypeErrorConstructor('Map.groupBy index exceeds the safe integer limit');
+        closeThrowing(iterator);
         throw error;
       }
+      var result = call0(next, iterator);
+      if (!__fsObject(result)) throw new TypeErrorConstructor('Map.groupBy iterator result must be an object');
+      if (result.done) return map;
+      var value = result.value, key;
+      try { key = call2(callback, undefined, value, index); }
+      catch (thrown) { closeThrowing(iterator); throw thrown; }
+      group(map, key, value);
+      index++;
     }
-  }}).groupBy;
-
-  defineProperty(mapConstructor, 'groupBy', {
-    value: groupBy, writable: true, enumerable: false, configurable: true
-  });
-})();
+  }}).groupBy,
+  writable: true, enumerable: false, configurable: true
+});
 
 return {Map:Map,Set:Set};
 })();
