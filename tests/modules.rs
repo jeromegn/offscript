@@ -716,3 +716,45 @@ console.log(run(f, 10), sum(f, 4), sum(f, 5), at([1, 2] as any, 1));
     let (output, _) = hinted_and_plain(&p, "main.ts");
     assert_eq!(output, "46 10 NaN 4\n");
 }
+
+#[test]
+fn typed_array_hints_read_and_write_shared_views() {
+    // A view of a SharedArrayBuffer is a typed array with Number elements:
+    // the guard passes and the element helpers take their shared path.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function total(x: Float64Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { s = s + x[i]!; }
+    return s;
+}
+function scaled(dst: Float64Array, src: Float64Array, k: number): void {
+    for (let i = 0; i < dst.length; i++) { dst[i]! = src[i]! * k; }
+}
+function wrap(x: Int8Array, n: number): number {
+    let s = 0;
+    for (let i = 0; i < n; i++) { x[i]! = x[i]! + 100; s = s + x[i]!; }
+    return s;
+}
+const shared = new Float64Array(new SharedArrayBuffer(32));
+shared.set([1.5, 2.5, 3.5]);
+const copy = new Float64Array(new SharedArrayBuffer(32));
+scaled(copy, shared, 2);
+const bytes = new Int8Array(new SharedArrayBuffer(4));
+bytes.set([1, 50, -100, 127]);
+console.log(total(shared, 4), total(shared, 5), Array.from(copy).join(), wrap(bytes, 4), Array.from(bytes).join());
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 3);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "7.5 NaN 3,5,7,0 -34 101,-106,0,-29\n");
+}
