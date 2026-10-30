@@ -64,4 +64,19 @@ eq(t, '<' + name + '>1000000</' + name + '>', 'template');
 eq(`${''}`, '', 'empty template');
 eq(`a${1}b${'c'}`, 'a1bc', 'short template');
 
+// Many dynamic keys on one object use the hashed interner.
+var map = {};
+for (var i = 0; i < 3000; i++) map['k' + i] = i;
+for (var i = 0; i < 3000; i++) eq(map['k' + i], i, 'dynamic key');
+for (var i = 0; i < 3000; i += 2) delete map['k' + i];
+for (var i = 0; i < 3000; i++) eq(map['k' + i], i % 2 ? i : undefined, 'after delete');
+map['k0'] = 'again';
+eq(map['k0'], 'again', 'reinsert');
+eq(Object.keys(map)[0], 'k1', 'key order');
+eq(Object.keys(map).length, 1501, 'key count');
+var copy = Object.assign({}, map);
+copy.extra = 1;
+eq(copy.k2999, 2999, 'copied map');
+eq(map.extra, undefined, 'copy isolation');
+
 print('string ropes ok');

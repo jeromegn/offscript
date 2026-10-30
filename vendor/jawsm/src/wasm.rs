@@ -210,6 +210,7 @@ pub fn generate_module() -> WatModule {
         struct InternedString {
             value: String,
             offset: i32,
+            hash: i32,
         }
         type InternedStringArray = [mut Nullable<InternedString>];
 
@@ -290,6 +291,10 @@ pub fn generate_module() -> WatModule {
             // cold auxiliary record is created only when a map needs uncommon
             // string storage or a private field.
             private_brands: mut PrivateBrandArray,
+            // Open-addressing index of `entries` by name hash (position + 1;
+            // 0 is empty), built once a map has 8 dynamic names and dropped
+            // when a deletion moves entries.
+            index: mut I32Array,
         }
         rec! {
             struct PropertyShape {
@@ -18075,6 +18080,7 @@ pub fn generate_module() -> WatModule {
                 sym_entries: fs_empty_symbol_entries,
                 sym_size: 0,
                 private_brands: fs_empty_private_brands,
+                index: fs_empty_i32_array,
             };
         }
 
@@ -21145,6 +21151,8 @@ pub fn generate_module() -> WatModule {
                 // A map clone copies only public property storage. Private
                 // brands belong to the original object and must not transfer.
                 private_brands: fs_empty_private_brands,
+                // Rebuilt on demand for the copied entries.
+                index: fs_empty_i32_array,
             };
             let old_symbol_entries: SymPropertyEntriesArray = interner.sym_entries;
             let i: i32 = 0;
@@ -22131,49 +22139,88 @@ pub fn generate_module() -> WatModule {
             return 1;
         }
 
-        fn get_or_create_interned_string(interner: Interner, name: String) -> i32 {
-            let mut entries: InternedStringArray = interner.entries;
-            let capacity: i32 = len!(entries);
-            let mut entry: InternedString;
-            let new_size: i32;
-            let new_entries: InternedStringArray;
+        // The position of `name` among the interner's entries, or -1. Small
+        // interners are scanned; larger ones use the hash index.
+        fn fs_interner_find(interner: Interner, name: String, hash: i32) -> i32 {
+            let entries: InternedStringArray = interner.entries;
             let length: i32 = interner.length;
-
             let i: i32 = 0;
-            while i < length {
-                if !ref_test!(entries[i], null) {
-                    entry = entries[i] as InternedString;
-                    if are_strings_eq(entry.value, name) {
-                        return entry.offset;
-                    }
-                }
-                i += 1;
-            }
-
-            // we haven't found the string we were looking for, so let's add it
-            if interner.length >= capacity {
-                // there is still capacity
-                new_size  = capacity * 2;
-                if new_size == 0 { new_size = 2; }
-                new_entries = [null; new_size];
-
-                // Copy old entries to new array
-                i = 0;
+            if length < 8 {
                 while i < length {
-                    new_entries[i] = entries[i];
+                    let candidate: InternedString = entries[i] as InternedString;
+                    if candidate.hash == hash {
+                        if fs_string_equals(candidate.value, name) { return i; }
+                    }
                     i += 1;
                 }
+                return -1;
+            }
+            let index: I32Array = interner.index;
+            if len!(index) < length * 2 { index = fs_interner_reindex(interner); }
+            let mask: i32 = len!(index) - 1;
+            let slot: i32 = hash & mask;
+            while 1 {
+                let at: i32 = index[slot];
+                if at == 0 { return -1; }
+                let entry: InternedString = entries[at - 1] as InternedString;
+                if entry.hash == hash {
+                    if fs_string_equals(entry.value, name) { return at - 1; }
+                }
+                slot = (slot + 1) & mask;
+            }
+            return -1;
+        }
 
+        fn fs_interner_reindex(interner: Interner) -> I32Array {
+            let length: i32 = interner.length;
+            let capacity: i32 = 16;
+            while capacity < length * 4 { capacity = capacity * 2; }
+            let index: I32Array = [0; capacity];
+            let entries: InternedStringArray = interner.entries;
+            let i: i32 = 0;
+            while i < length {
+                fs_interner_index_insert(index, (entries[i] as InternedString).hash, i);
+                i += 1;
+            }
+            interner.index = index;
+            return index;
+        }
+
+        fn fs_interner_index_insert(index: I32Array, hash: i32, position: i32) {
+            let mask: i32 = len!(index) - 1;
+            let slot: i32 = hash & mask;
+            while index[slot] != 0 { slot = (slot + 1) & mask; }
+            index[slot] = position + 1;
+        }
+
+        fn get_or_create_interned_string(interner: Interner, name: String) -> i32 {
+            let hash: i32 = fs_string_hash(name);
+            let found: i32 = fs_interner_find(interner, name, hash);
+            let mut entries: InternedStringArray = interner.entries;
+            if found >= 0 { return (entries[found] as InternedString).offset; }
+            let capacity: i32 = len!(entries);
+            let length: i32 = interner.length;
+
+            if length >= capacity {
+                let new_size: i32 = capacity * 2;
+                if new_size == 0 { new_size = 2; }
+                let new_entries: InternedStringArray = [null; new_size];
+                array_copy(InternedStringArray, InternedStringArray, new_entries, 0, entries, 0, length);
                 interner.entries = new_entries;
                 entries = new_entries;
             }
 
             interner.current_offset = interner.current_offset - 1;
-            entries[interner.length] = InternedString {
+            entries[length] = InternedString {
                 value: name,
-                offset: interner.current_offset
+                offset: interner.current_offset,
+                hash: hash,
             };
-            interner.length = interner.length + 1;
+            interner.length = length + 1;
+            // Keep a built index current while it stays at most half full;
+            // otherwise the next search rebuilds it.
+            let index: I32Array = interner.index;
+            if len!(index) >= (length + 1) * 2 { fs_interner_index_insert(index, hash, length); }
 
             return interner.current_offset;
         }
@@ -22492,24 +22539,11 @@ pub fn generate_module() -> WatModule {
         fn get_interned_string(maybe_interner: Nullable<Interner>, name: String) -> i32 {
             if ref_test!(maybe_interner, null) { return 0; }
             let interner: Interner = maybe_interner as Interner;
-            let mut entries: InternedStringArray = interner.entries;
-            let length: i32 = interner.length;
-            let mut entry: InternedString;
-
-            let i: i32 = 0;
-            while i < length {
-                if !ref_test!(entries[i], null) {
-                    // not sure why we would ahve a null here
-                    entry = entries[i] as InternedString;
-                    if are_strings_eq(entry.value, name) {
-                        return entry.offset;
-                    }
-
-                }
-                i += 1;
-            }
-
-            return 0;
+            if interner.length == 0 { return 0; }
+            let found: i32 = fs_interner_find(interner, name, fs_string_hash(name));
+            if found < 0 { return 0; }
+            let entries: InternedStringArray = interner.entries;
+            return (entries[found] as InternedString).offset;
         }
 
         fn propertymap_get_sym(map: PropertyMap, key: Symbol) -> Nullable<Property> {
@@ -22617,6 +22651,7 @@ pub fn generate_module() -> WatModule {
                                 }
                                 interner.length = interner.length - 1;
                                 names[interner.length] = null;
+                                interner.index = fs_empty_i32_array;
                                 // No live map-local keys remain. Reusing the
                                 // negative key space is now safe.
                                 if interner.length == 0 { interner.current_offset = 0; }
