@@ -202,18 +202,7 @@ fn graph(entry: &Path) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)>
 fn loader(table: &BTreeMap<String, String>, base: &str) -> Result<String> {
     Ok(format!(
         r#"var __fsBundleTable = {table};
-function __fsBundleResolve(referrer, specifier) {{
-  if (specifier.slice(0, 2) !== './' && specifier.slice(0, 3) !== '../') return undefined;
-  var parts = referrer.split('/'); parts.pop();
-  var segments = specifier.split('/');
-  for (var i = 0; i < segments.length; i++) {{
-    var segment = segments[i];
-    if (segment === '.' || segment === '') continue;
-    if (segment === '..' && parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
-    else parts.push(segment);
-  }}
-  return parts.join('/');
-}}
+{resolve}
 function __fsModuleCompile(kind, referrer, specifier) {{
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsModuleMap[referrer];
@@ -228,8 +217,72 @@ function __fsModuleCompile(kind, referrer, specifier) {{
 }}
 __fsModuleSetFileUrls({base});"#,
         table = serde_json::to_string(table)?,
+        resolve = RESOLVE,
         base = serde_json::to_string(base)?,
     ))
+}
+
+/// Lexical resolution of a relative specifier against a referrer's key.
+const RESOLVE: &str = r#"function __fsBundleResolve(referrer, specifier) {
+  if (specifier.slice(0, 2) !== './' && specifier.slice(0, 3) !== '../') return undefined;
+  var parts = referrer.split('/'); parts.pop();
+  var segments = specifier.split('/');
+  for (var i = 0; i < segments.length; i++) {
+    var segment = segments[i];
+    if (segment === '.' || segment === '') continue;
+    if (segment === '..' && parts.length > 0 && parts[parts.length - 1] !== '..') parts.pop();
+    else parts.push(segment);
+  }
+  return parts.join('/');
+}"#;
+
+/// Compile the module graph at `entry` into a program unit linked against
+/// the runtime (`compile --link runtime`): the graph's sources are embedded,
+/// and the runtime's compiler compiles each module when it is first loaded.
+pub fn compile_linked(entry: &Path) -> Result<crate::Artifact> {
+    let (modules, table, _) = graph(entry)?;
+    let base = std::fs::canonicalize(entry)?
+        .parent()
+        .map(|dir| format!("{}/", dir.display()))
+        .unwrap_or_default();
+    let sources: BTreeMap<&str, &str> = modules.iter().map(|m| (m.key.as_str(), m.source.as_str())).collect();
+    let loader = format!(
+        r#"var __fsBundleTable = {table};
+var __fsBundleSources = {sources};
+var __fsBundleCompile = __fsModuleCompile;
+{resolve}
+function __fsBundleLoad(key, specifier) {{
+  if (key in __fsModuleMap) return key;
+  var source = __fsBundleSources[key];
+  if (source === undefined) throw new TypeError('The module ' + specifier + ' is not in this bundle');
+  return __fsBundleCompile(6, key, source);
+}}
+__fsModuleCompile = function (kind, referrer, specifier) {{
+  var type = kind >> 8;
+  if ((kind & 255) === 6) return __fsBundleLoad(referrer, referrer);
+  var key = __fsBundleTable[referrer + ' ' + specifier + ' ' + type];
+  if (key === undefined) {{
+    key = __fsBundleResolve(referrer, specifier);
+    if (key !== undefined && type === 1) key = 'json:' + key;
+    if (key !== undefined && type === 2) key = 'text:' + key;
+  }}
+  if (key === undefined) throw new TypeError('The module ' + specifier + ' is not in this bundle');
+  return __fsBundleLoad(key, specifier);
+}};
+__fsModuleSetFileUrls({base});"#,
+        table = serde_json::to_string(&table)?,
+        sources = serde_json::to_string(&sources)?,
+        resolve = RESOLVE,
+        base = serde_json::to_string(&base)?,
+    );
+    let link = format!("__fsModuleLinkEntry({}, '');", serde_json::to_string(&modules[0].key)?);
+    crate::units::compile_script_unit(&[
+        loader.as_str(),
+        link.as_str(),
+        "__fsModuleEvaluateEntry();",
+        "__fsDrain();",
+        "__fsModuleCheck();",
+    ])
 }
 
 /// Compile the module graph at `entry` into one whole module.

@@ -307,10 +307,9 @@ impl Options {
             if run && !(self.link_explicit && !self.link_runtime) {
                 return ferroscript::units::compile_module_entry(path);
             }
-            ensure!(
-                !self.link_runtime,
-                "compile --link runtime does not embed module graphs yet (docs/modules.md)"
-            );
+            if self.link_runtime {
+                return ferroscript::module_bundle::compile_linked(path);
+            }
             return ferroscript::module_bundle::compile(
                 path,
                 ferroscript::JavascriptOptions {

@@ -1618,6 +1618,11 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
     })
 }
 
+/// A program unit of the given scripts against the script runtime.
+pub fn compile_script_unit(scripts: &[&str]) -> Result<crate::Artifact> {
+    on_compiler_thread(|| runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(scripts, |_, _| {}))
+}
+
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
     let options = crate::JavascriptOptions::default();

@@ -267,9 +267,12 @@ read in `fs_scope_read` and the module natives. They are added only when the
 program contains a module, so programs without modules keep byte-identical
 output; the cost for programs with modules is measured (expected: the
 prelude's code, one type and a type test on scope reads in that program).
-`compile --link runtime` instead emits the program unit above with every
-graph source embedded as data, compiled at startup by the linked runtime's
-compiler.
+`compile --link runtime` (implemented) instead emits a program unit with
+every graph source embedded as a string and the same table, whose loader
+hands each source to the linked runtime's compiler when the module is
+first loaded; embedded modules keep their relative keys. A three-file
+graph (two modules and a JSON file) is 24 KB this way, and runs without
+its sources.
 
 **TypeScript.** Once the native path covers the bundler's cases, TypeScript
 graphs can keep TypeScript 7 for checking and emit ES modules (`module:
@@ -285,7 +288,8 @@ with an ambiguity, a namespace, top-level await ordering, `import()` of a
 bundled and an unbundled module, JSON.
 
 **Order of work.** `run` first (it is the Test262 path with a file loader),
-then `compile` bundling, then `--link runtime` embedding, then TypeScript.
+then `compile` bundling, then `--link runtime` embedding (these three are
+done), then TypeScript.
 Each step reports compile time, artifact size and startup for a small graph
 and keeps every script's output byte-identical.
 

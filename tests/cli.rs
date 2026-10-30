@@ -318,11 +318,14 @@ fn compile_bundles_es_module_graphs_into_one_whole_module() {
     file("keep.mjs", "import('./lib/later.mjs');\n");
     file("entry.mjs", "import './keep.mjs';\nimport './main.mjs';\n");
     success(dir.call(&["compile", "entry.mjs", "-o", "bundle.wasm"]));
+    // A linked bundle embeds the sources, which the runtime compiles.
+    success(dir.call(&["compile", "entry.mjs", "--link", "runtime", "-o", "linked.wasm"]));
     let moved = dir.0.join("moved.wasm");
     fs::rename(dir.0.join("bundle.wasm"), &moved).unwrap();
     fs::remove_file(dir.0.join("lib/dep.mjs")).unwrap();
-    // The bundle does not read the sources again.
+    // Neither reads the sources again.
     assert_eq!(success(dir.call(&["run", "moved.wasm"])), "2 2 main 2 later TypeError true\n");
+    assert_eq!(success(dir.call(&["run", "linked.wasm"])), "2 2 main 2 later TypeError true\n");
     // run --link whole bundles too; an unresolvable static import is a
     // compile error naming the file.
     file("lib/dep.mjs", "export let n = 1;\nexport function inc() { n++; }\nimport { fromMain } from '../main.mjs';\nexport const readMain = () => fromMain;\n");

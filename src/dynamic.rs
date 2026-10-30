@@ -919,9 +919,15 @@ fn compile(
     // each key once per store; an import of a compiled module gets its key.
     let (kind, kind_and_flags, parameters, body) = match kind {
         DynamicKind::Module => {
-            let key = std::fs::canonicalize(&parameters)
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or(parameters);
+            // Absolute keys are files (Test262, run); a linked bundle's
+            // embedded modules keep their keys relative to its entry.
+            let key = if parameters.starts_with('/') {
+                std::fs::canonicalize(&parameters)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or(parameters)
+            } else {
+                parameters
+            };
             caller.data_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
             (kind, kind_and_flags, key, body)
         }
