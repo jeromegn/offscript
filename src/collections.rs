@@ -78,22 +78,18 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
       else
         local.get $key ref.test (ref $String) local.get $key ref.test (ref $StaticString) i32.or if
           local.get $key ref.test (ref $String) if
-            local.get $key ref.cast (ref $String) struct.get $String $data local.set $digits
-            local.get $key ref.cast (ref $String) struct.get $String $length local.set $n
+            local.get $key ref.cast (ref $String) call $fs_string_hash local.set $hash
           else
-            i32.const 1 local.set $static
             local.get $key ref.cast (ref $StaticString) struct.get $StaticString $offset local.set $offset
             local.get $key ref.cast (ref $StaticString) struct.get $StaticString $length local.set $n
-          end
-          i32.const -2128831035 local.set $hash
-          block $end loop $chars
-            local.get $i local.get $n i32.ge_u br_if $end
-            local.get $static if (result i32)
+            i32.const -2128831035 local.set $hash
+            block $end loop $chars
+              local.get $i local.get $n i32.ge_u br_if $end
               local.get $offset local.get $i i32.const 1 i32.shl i32.add i32.load16_u
-            else local.get $digits local.get $i array.get $I32Array end
-            local.get $hash i32.xor i32.const 16777619 i32.mul local.set $hash
-            local.get $i i32.const 1 i32.add local.set $i br $chars
-          end end
+              local.get $hash i32.xor i32.const 16777619 i32.mul local.set $hash
+              local.get $i i32.const 1 i32.add local.set $i br $chars
+            end end
+          end
         else
           local.get $key ref.test (ref $BigInt) if
             local.get $key ref.cast (ref $BigInt) struct.get $BigInt $digits local.tee $digits array.len local.set $n

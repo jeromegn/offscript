@@ -111,7 +111,7 @@ pub(super) fn install(m: &mut WatModule) {
             end end
             local.get $i i32.const 1 i32.add local.set $i br $copy_segments
         end end
-        local.get $out local.get $size struct.new $String i32.const 3 call $fs_http_url_encode
+        local.get $out local.get $size call $fs_string_from_prefix i32.const 3 call $fs_http_url_encode
     "#,
     );
     raw(
@@ -231,7 +231,7 @@ pub(super) fn install(m: &mut WatModule) {
                 local.get $at i32.const 1 i32.add local.set $at local.get $j i32.const 1 i32.add local.set $j br $copy
             end end
             local.get $i i32.const 1 i32.add local.set $i br $parts
-        end end local.get $out local.get $n struct.new $String
+        end end local.get $out local.get $n call $fs_string_from_prefix
     "#,
     );
 }

@@ -212,7 +212,7 @@ fn shrinking_releases_truncated_roots_even_when_storage_is_reused() {
             global.get $held_array ref.as_non_null i32.const 256 call $array_set_length drop
             loop $next
                 global.get $held_array struct.get $Array $array local.get $i
-                i32.const 0 i32.const 1024 array.new $I32Array call $create_string_from_array
+                i32.const 0 i32.const 1024 array.new $StringBytes call $create_string_from_array
                 array.set $AnyrefArray
                 local.get $i i32.const 1 i32.add local.tee $i i32.const 256 i32.lt_u br_if $next
             end)
@@ -244,12 +244,12 @@ fn shrinking_releases_truncated_roots_even_when_storage_is_reused() {
     let full = store.gc_heap_allocated_bytes();
     call(&mut store, &instance, "trim");
     store.gc(None).unwrap();
-    // Each payload: 4,128-byte i32 array plus 32-byte String on Wasmtime 50.
-    assert_eq!(full - store.gc_heap_allocated_bytes(), 96 * 4160);
+    // Each payload: 1,056-byte one-byte array plus 32-byte String on Wasmtime 50.
+    assert_eq!(full - store.gc_heap_allocated_bytes(), 96 * 1088);
     call(&mut store, &instance, "regrow");
     call(&mut store, &instance, "small");
     store.gc(None).unwrap();
-    assert_eq!(store.gc_heap_allocated_bytes() - before, 4160 + 32);
+    assert_eq!(store.gc_heap_allocated_bytes() - before, 1088 + 32);
     call(&mut store, &instance, "empty");
     store.gc(None).unwrap();
     assert_eq!(store.gc_heap_allocated_bytes(), before);

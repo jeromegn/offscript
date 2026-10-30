@@ -9,7 +9,9 @@ and runtime start-up and barely depends on host load. The workloads' own
 wall-clock scores remain a secondary metric with a loose budget, for slowdowns
 that instruction counts miss (cache misses, memory traffic). Exits 1 when the
 instructions or a score, a compile time or an output size regress beyond their
-budgets. With --reference, the reference CLI is measured in the same run,
+budgets, or when building a string by repeated appends scales worse than
+--scaling-budget (instructions for 4n appends over those for n). With
+--reference, the reference CLI is measured in the same run,
 alternating with the candidate, so load on a busy host affects both; --baseline
 compares with a recording instead. perf must be able to count instructions:u
 (kernel.perf_event_paranoid <= 2); the gate fails otherwise.
@@ -45,6 +47,13 @@ MINIMAL = 'print(1);\n'
 # variation. Changing them changes the metric; record a new baseline.
 ITERATIONS = {'raytrace': 4, 'richards': 30, 'navier-stokes': 3, 'deltablue': 20, 'splay': 60, 'crypto': 1}
 DRIVER_DONE = 'ferroscript-perf-gate: done'
+# Scaling guard: building a string by repeated `+=` must stay amortized
+# linear (docs/strings.md). The same instruction counting measures n and 4n
+# appends, minus a zero-append run; the 4n run may cost at most --scaling-budget
+# times the n run (4.0 is linear; a quadratic implementation measures ~16).
+# Only the candidate is checked, and a run that times out counts as failing.
+APPEND_COUNT = 250000
+APPEND_TIMEOUT = 60
 
 
 def driver(source, iterations):
@@ -65,6 +74,39 @@ for (var __fsSuite = 0; __fsSuite < BenchmarkSuite.suites.length; __fsSuite++) {
 }}
 print('{DRIVER_DONE}');
 '''
+
+
+def append_driver(count):
+    """A string of `count` units built one `+=` at a time inside a function."""
+    return f'''(function () {{
+  var s = '';
+  for (var i = 0; i < {count}; i++) s += 'x';
+  if (s.length !== {count}) throw new Error('string-append: wrong length');
+}})();
+print('{DRIVER_DONE}');
+'''
+
+
+def append_scaling(ferro, directory, cpus, timeout, repetitions, env):
+    """Instructions for APPEND_COUNT and 4 * APPEND_COUNT appends, each minus a
+    zero-append run, and their ratio; infinite when a run fails or times out."""
+    counts = {}
+    for count in (0, APPEND_COUNT, 4 * APPEND_COUNT):
+        script = directory / f'string-append-{count}.js'
+        script.write_text(append_driver(count))
+        module = directory / f'string-append-{count}.wasm'
+        compile_program(ferro, script, module, cpus, timeout)
+        samples = []
+        for _ in range(repetitions):
+            try:
+                samples.append(run_driver(ferro, module, cpus, APPEND_TIMEOUT, env))
+            except (RuntimeError, subprocess.TimeoutExpired):
+                return {'append_count': APPEND_COUNT, 'scaling': float('inf')}
+        counts[count] = statistics.median(samples)
+    small = counts[APPEND_COUNT] - counts[0]
+    large = counts[4 * APPEND_COUNT] - counts[0]
+    return {'append_count': APPEND_COUNT, 'instructions_n': small, 'instructions_4n': large,
+            'scaling': large / small if small > 0 else float('inf')}
 
 
 def parse_instructions(text):
@@ -196,6 +238,9 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
                     entry['setup_instructions'] = count
                 else:
                     entry.setdefault('instruction_samples', []).append(count)
+        # The scaling guard is absolute, so only the candidate is measured.
+        metrics[0]['string-append'] = append_scaling(executables[0], directory, cpus, timeout,
+                                                     instruction_repetitions, env)
         order = list(range(len(executables)))
         for repetition in range(repetitions):
             for name in zoo.BENCHMARKS:
@@ -222,9 +267,13 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
 def compare(baseline, candidate, budgets):
     """Rows of (metric, baseline, candidate, relative change, failed)."""
     rows = []
+    scaling = candidate.get('string-append', {}).get('scaling')
+    if scaling is not None:
+        # Reported against linear growth (4.0); fails above the budget.
+        rows.append(('string-append.scaling', 4.0, scaling, scaling / 4.0 - 1, scaling > budgets['scaling']))
     for name, entry in candidate.items():
         old = baseline['metrics'].get(name)
-        if old is None:
+        if old is None or name == 'string-append':
             continue
         checks = [('compile_seconds', -1, budgets['compile']), ('compile_instructions', -1, budgets['compile']),
                   ('wasm_bytes', -1, budgets['size'])]
@@ -267,6 +316,8 @@ def main():
     parser.add_argument('--identical-score-budget', type=float, default=0.15,
                         help='largest allowed score drop for a workload whose module is byte-identical')
     parser.add_argument('--size-budget', type=float, default=0.02, help='largest allowed output-size growth')
+    parser.add_argument('--scaling-budget', type=float, default=4.5,
+                        help='largest allowed instructions(4n)/instructions(n) of the string-append workload')
     parser.add_argument('--output', type=Path, help='write the measurements and comparison as JSON')
     args = parser.parse_args()
     if not shutil.which('taskset'):
@@ -285,6 +336,9 @@ def main():
     if args.record:
         args.record.write_text(json.dumps(result, indent=2) + '\n')
         for name, entry in metrics.items():
+            if name == 'string-append':
+                print(f'{name:14} scaling={entry["scaling"]:.2f}')
+                continue
             print(f'{name:14} instructions={entry.get("instructions", "-")} score={entry.get("score", "-")} '
                   f'compile={entry["compile_seconds"]:.2f}s wasm={entry["wasm_bytes"]:,}')
         print(f'recorded {args.record}')
@@ -296,7 +350,7 @@ def main():
         baseline = json.loads(args.baseline.read_text())
     budgets = {'instructions': args.instruction_budget, 'score': args.score_budget,
                'compile': args.compile_budget, 'size': args.size_budget,
-               'identical_score': args.identical_score_budget}
+               'identical_score': args.identical_score_budget, 'scaling': args.scaling_budget}
     rows = compare(baseline, metrics, budgets)
     for metric, old, new, change, failed in rows:
         print(f'{"FAIL" if failed else "ok  "} {metric:32} {old:>12,.2f} -> {new:>12,.2f} ({change:+.1%})')

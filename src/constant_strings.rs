@@ -7,6 +7,8 @@ use tarnik_ast::{
     Global, WasmType as T, WatInstruction as W, WatModule, cursor::InstructionsCursor,
 };
 const MAX_CONSTANTS: usize = 512;
+/// The ASCII flag of a flat String's `info` (vendor/jawsm/src/wasm.rs).
+const STRING_ASCII: i32 = 1 << 29;
 fn visit(
     cursor: &mut InstructionsCursor<'_>,
     counts: &mut BTreeMap<(i32, i32), usize>,
@@ -115,7 +117,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     for i in 0u16..128 {
         init.extend([
             W::I32Const(i32::from(i)),
-            W::ArrayNewFixed("$I32Array".into(), 1),
+            W::ArrayNewFixed("$StringBytes".into(), 1),
+            W::I32Const(STRING_ASCII),
             W::I32Const(1),
             W::StructNew("$String".into()),
         ]);
@@ -137,7 +140,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ty: T::r#ref("$String"),
             mutable: false,
             init: vec![
-                W::ArrayNewFixed("$I32Array".into(), 0),
+                W::ArrayNewFixed("$StringBytes".into(), 0),
+                W::I32Const(STRING_ASCII),
                 W::I32Const(0),
                 W::StructNew("$String".into()),
             ],
@@ -164,26 +168,12 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             if global.get $fs_ascii_strings local.get $fs_char array.get $fs_ascii_strings return end
         end
     "#)));
-    let f = module.get_function_mut("get_string_character").unwrap();
-    f.add_local_exact("$fs_char", T::I32);
-    f.body.borrow_mut().clear();
-    f.add_instruction(W::Identifier(crate::allocator::flat_body(
-        r#"
-        local.get $i i32.const 0 i32.lt_s
-        if ref.null any return end
-        local.get $str struct.get $String $data local.set $data
-        local.get $i local.get $data array.len i32.lt_s
-        if
-            local.get $data local.get $i array.get $I32Array local.tee $fs_char
-            i32.const 128 i32.lt_u
-            if
-                global.get $fs_ascii_strings local.get $fs_char array.get $fs_ascii_strings return
-            end
-            local.get $fs_char array.new_fixed $I32Array 1 call $create_string_from_array return
-        end
-        ref.null any return
-    "#,
-    )));
+    // Single-unit strings (indexing, charAt, fromCharCode) share the pool.
+    let f = module.get_function_mut("fs_char_string").unwrap();
+    f.body.borrow_mut().insert(0, W::Identifier(crate::allocator::flat_body(r#"
+        local.get $code i32.const 128 i32.lt_u
+        if global.get $fs_ascii_strings local.get $code array.get $fs_ascii_strings return end
+    "#)));
     Ok(())
 }
 
@@ -207,7 +197,7 @@ mod tests {
                 (func (export "convert") (param $char i32) (result i32)
                     i32.const 0 local.get $char i32.store16
                     global.get $test_static call $convert_static_string_to_string
-                    struct.get $String $data i32.const 0 array.get $I32Array
+                    i32.const 0 call $fs_string_code
                     global.get $test_empty call $convert_static_string_to_string
                     struct.get $String $length i32.add
                 )
@@ -226,8 +216,10 @@ mod tests {
             for i in (0..128).chain([233, 55357, 56832]) {
                 let before = counter.get(&mut store).i64().unwrap();
                 assert_eq!(run.call(&mut store, i).unwrap(), i);
+                // A one-unit string is its array and struct; the empty one is
+                // a struct over a shared empty array.
                 let expected = if !optimize_strings {
-                    4
+                    3
                 } else if i < 128 {
                     0
                 } else {

@@ -761,6 +761,29 @@ class PerfGateTests(unittest.TestCase):
                 gate.require_perf('0')
         self.assertIn('perf_event_paranoid', str(raised.exception))
 
+    def test_string_append_scaling_guard(self):
+        program = gate.append_driver(1234)
+        self.assertIn("i < 1234; i++) s += 'x'", program)
+        self.assertIn(gate.DRIVER_DONE, program)
+        budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02,
+                   'scaling': 4.5}
+        def row(scaling):
+            rows = gate.compare({'metrics': {}}, {'string-append': {'scaling': scaling}}, budgets)
+            return {row[0]: row for row in rows}['string-append.scaling']
+        self.assertFalse(row(4.1)[-1])  # linear, with measurement noise
+        self.assertTrue(row(16.2)[-1])  # quadratic
+        self.assertTrue(row(float('inf'))[-1])  # a run failed or timed out
+        self.assertAlmostEqual(row(4.4)[3], 0.1)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
+             patch.object(gate, 'run_driver', side_effect=[100, 100, 1100, 1100, 4300, 4300]):
+            measured = gate.append_scaling('ferro', Path(directory), '0', 10, 2, {})
+        self.assertEqual(measured['scaling'], 4.2)
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(gate, 'compile_program', return_value=(0.0, 0, 0)), \
+             patch.object(gate, 'run_driver', side_effect=subprocess.TimeoutExpired('ferro', 1)):
+            self.assertEqual(gate.append_scaling('ferro', Path(directory), '0', 10, 1, {})['scaling'], float('inf'))
+
     def test_instructions_gate_tightly_and_scores_loosely(self):
         budgets = {'instructions': 0.03, 'score': 0.15, 'identical_score': 0.15, 'compile': 0.2, 'size': 0.02}
         old = {'instructions': 1000, 'score': 100, 'compile_seconds': 1.0, 'wasm_bytes': 100, 'wasm_sha256': 'a'}

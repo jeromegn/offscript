@@ -84,17 +84,19 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                 anyhow::bail!("String is not a struct")
             };
             ensure!(
-                fields.len() == 2
+                fields.len() == 3
                     && fields[0].name.as_deref() == Some("data")
-                    && fields[0].ty == T::r#ref("$I32Array")
-                    && fields[1].name.as_deref() == Some("length")
-                    && fields[1].ty == T::I32,
+                    && fields[0].ty == T::Anyref
+                    && fields[1].name.as_deref() == Some("info")
+                    && fields[1].ty == T::I32
+                    && fields[2].name.as_deref() == Some("length")
+                    && fields[2].ty == T::I32
+                    && !fields[2].mutable,
                 "String representation changed"
             );
-            // The runtime initializes, but never changes, these two fields.
-            // Wasm validation enforces that invariant for future constructors.
-            fields[0].mutable = false;
-            fields[1].mutable = false;
+            // `length` never changes (Wasm validation enforces it), so a
+            // cached box stays valid; flattening and ownership only change
+            // `data` and `info` (docs/strings.md).
             fields.push(StructField {
                 name: Some("length_box".into()),
                 ty: T::ref_null("$Number"),
@@ -174,7 +176,7 @@ mod tests {
     (func (export "test_length") (result f64) (local $i i32) (local $value anyref)
         global.get $test_string ref.is_null
         if
-            i32.const 65 i32.const 300 array.new $I32Array
+            i32.const 65 i32.const 300 array.new $StringBytes
             call $create_string_from_array global.set $test_string
         end
         loop $again

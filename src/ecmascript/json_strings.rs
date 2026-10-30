@@ -36,8 +36,8 @@ pub(crate) fn install(module: &mut WatModule) {
         Some(T::r#ref("$String")),
         &[
             ("$text", T::r#ref("$String")),
-            ("$data", T::r#ref("$I32Array")),
-            ("$out", T::ref_null("$I32Array")),
+            ("$out", T::Anyref),
+            ("$kind", T::I32),
             ("$length", T::I32),
             ("$i", T::I32),
             ("$n", T::I32),
@@ -49,15 +49,16 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$esc", T::I32),
         ],
         r#"
-        local.get $value call $ToString local.tee $text struct.get $String $data local.set $data
-        local.get $text struct.get $String $length local.set $length
+        local.get $value call $ToString local.tee $text struct.get $String $length local.set $length
         local.get $length i32.const 357913940 i32.gt_u if unreachable end
+        local.get $text call $fs_json_plain if local.get $text call $fs_json_quote_plain return end
+        local.get $text call $fs_text_kind local.set $kind
         loop $pass_loop
             i32.const 0 local.set $i i32.const 1 local.set $n
-            local.get $pass if local.get $out ref.as_non_null i32.const 0 i32.const 34 array.set $I32Array end
+            local.get $pass if local.get $out i32.const 0 i32.const 34 call $fs_units_set end
             block $done loop $chars
                 local.get $i local.get $length i32.ge_u br_if $done
-                local.get $data local.get $i array.get $I32Array local.set $c
+                local.get $text local.get $i call $fs_string_code local.set $c
                 local.get $c local.set $esc
                 i32.const 1 local.set $width i32.const 0 local.set $pair
                 local.get $c i32.const 34 i32.eq local.get $c i32.const 92 i32.eq i32.or
@@ -77,7 +78,7 @@ pub(crate) fn install(module: &mut WatModule) {
                         local.get $c i32.const 56319 i32.le_u
                         local.get $i i32.const 1 i32.add local.get $length i32.lt_u i32.and
                         if
-                            local.get $data local.get $i i32.const 1 i32.add array.get $I32Array local.set $low
+                            local.get $text local.get $i i32.const 1 i32.add call $fs_string_code local.set $low
                             local.get $low i32.const 56320 i32.ge_u local.get $low i32.const 57343 i32.le_u i32.and
                             if i32.const 1 local.set $pair i32.const 2 local.set $width end
                         end
@@ -85,21 +86,21 @@ pub(crate) fn install(module: &mut WatModule) {
                 end
                 local.get $pass if
                     local.get $pair if
-                        local.get $out ref.as_non_null local.get $n local.get $c array.set $I32Array
-                        local.get $out ref.as_non_null local.get $n i32.const 1 i32.add local.get $low array.set $I32Array
+                        local.get $out local.get $n local.get $c call $fs_units_set
+                        local.get $out local.get $n i32.const 1 i32.add local.get $low call $fs_units_set
                     else
                         local.get $width i32.const 1 i32.eq if
-                            local.get $out ref.as_non_null local.get $n local.get $c array.set $I32Array
+                            local.get $out local.get $n local.get $c call $fs_units_set
                         else
-                            local.get $out ref.as_non_null local.get $n i32.const 92 array.set $I32Array
+                            local.get $out local.get $n i32.const 92 call $fs_units_set
                             local.get $width i32.const 2 i32.eq if
-                                local.get $out ref.as_non_null local.get $n i32.const 1 i32.add local.get $esc array.set $I32Array
+                                local.get $out local.get $n i32.const 1 i32.add local.get $esc call $fs_units_set
                             else
-                                local.get $out ref.as_non_null local.get $n i32.const 1 i32.add i32.const 117 array.set $I32Array
-                                local.get $out ref.as_non_null local.get $n i32.const 2 i32.add local.get $c i32.const 12 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit array.set $I32Array
-                                local.get $out ref.as_non_null local.get $n i32.const 3 i32.add local.get $c i32.const 8 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit array.set $I32Array
-                                local.get $out ref.as_non_null local.get $n i32.const 4 i32.add local.get $c i32.const 4 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit array.set $I32Array
-                                local.get $out ref.as_non_null local.get $n i32.const 5 i32.add local.get $c i32.const 15 i32.and call $fs_http_json_digit array.set $I32Array
+                                local.get $out local.get $n i32.const 1 i32.add i32.const 117 call $fs_units_set
+                                local.get $out local.get $n i32.const 2 i32.add local.get $c i32.const 12 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit call $fs_units_set
+                                local.get $out local.get $n i32.const 3 i32.add local.get $c i32.const 8 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit call $fs_units_set
+                                local.get $out local.get $n i32.const 4 i32.add local.get $c i32.const 4 i32.shr_u i32.const 15 i32.and call $fs_http_json_digit call $fs_units_set
+                                local.get $out local.get $n i32.const 5 i32.add local.get $c i32.const 15 i32.and call $fs_http_json_digit call $fs_units_set
                             end
                         end
                     end
@@ -108,10 +109,12 @@ pub(crate) fn install(module: &mut WatModule) {
                 local.get $i i32.const 1 i32.add local.get $pair i32.add local.set $i br $chars
             end end
             local.get $pass if
-                local.get $out ref.as_non_null local.get $n i32.const 34 array.set $I32Array
-                local.get $out ref.as_non_null local.get $n i32.const 1 i32.add struct.new $String return
+                local.get $out local.get $n i32.const 34 call $fs_units_set
+                local.get $out local.get $n i32.const 1 i32.add local.get $kind i32.eqz call $fs_string_wrap return
             end
-            local.get $n i32.const 1 i32.add array.new_default $I32Array local.set $out
+            local.get $n local.get $length i32.const 1 i32.add i32.eq
+            if local.get $text call $fs_json_quote_plain return end
+            local.get $n i32.const 1 i32.add local.get $kind i32.const 2 i32.eq call $fs_string_alloc local.set $out
             i32.const 1 local.set $pass br $pass_loop
         end
         unreachable
@@ -140,8 +143,8 @@ pub(crate) fn install(module: &mut WatModule) {
         Some(T::r#ref("$Array")),
         &[
             ("$text", T::r#ref("$String")),
-            ("$data", T::r#ref("$I32Array")),
-            ("$out", T::ref_null("$I32Array")),
+            ("$out", T::Anyref),
+            ("$bits", T::I32),
             ("$length", T::I32),
             ("$at", T::I32),
             ("$n", T::I32),
@@ -152,37 +155,36 @@ pub(crate) fn install(module: &mut WatModule) {
             ("$pass", T::I32),
         ],
         r#"
-        local.get $value call $ToString local.tee $text struct.get $String $data local.set $data
-        local.get $text struct.get $String $length local.set $length
+        local.get $value call $ToString local.tee $text struct.get $String $length local.set $length
         local.get $start i32.const 1 i32.add local.set $at
         block $invalid
             local.get $start local.get $length i32.ge_u br_if $invalid
-            local.get $data local.get $start array.get $I32Array i32.const 34 i32.ne br_if $invalid
+            local.get $text local.get $start call $fs_string_code i32.const 34 i32.ne br_if $invalid
             loop $pass_loop
                 local.get $start i32.const 1 i32.add local.set $at i32.const 0 local.set $n
                 loop $chars
                     local.get $at local.get $length i32.ge_u br_if $invalid
-                    local.get $data local.get $at array.get $I32Array local.set $c
+                    local.get $text local.get $at call $fs_string_code local.set $c
                     local.get $at i32.const 1 i32.add local.set $at
                     local.get $c i32.const 34 i32.eq if
                         local.get $pass if
-                            local.get $out ref.as_non_null local.get $n struct.new $String
+                            local.get $out local.get $n local.get $bits i32.const 128 i32.lt_u call $fs_string_wrap
                             local.get $at call $fs_http_json_string_result return
                         end
-                        local.get $n array.new_default $I32Array local.set $out
+                        local.get $n local.get $bits i32.const 256 i32.ge_u call $fs_string_alloc local.set $out
                         i32.const 1 local.set $pass br $pass_loop
                     end
                     local.get $c i32.const 32 i32.lt_u br_if $invalid
                     local.get $c i32.const 92 i32.eq if
                         i32.const -1 local.set $c
                         local.get $at local.get $length i32.lt_u
-                        if local.get $data local.get $at array.get $I32Array local.set $c end
+                        if local.get $text local.get $at call $fs_string_code local.set $c end
                         local.get $at i32.const 1 i32.add local.set $at
                         local.get $c i32.const 117 i32.eq if
                             i32.const 0 local.set $code i32.const 0 local.set $j
                             loop $hex
                                 local.get $at local.get $length i32.ge_u br_if $invalid
-                                local.get $data local.get $at array.get $I32Array call $fs_http_json_hex local.set $h
+                                local.get $text local.get $at call $fs_string_code call $fs_http_json_hex local.set $h
                                 local.get $at i32.const 1 i32.add local.set $at
                                 local.get $h i32.const 0 i32.lt_s br_if $invalid
                                 local.get $code i32.const 4 i32.shl local.get $h i32.or local.set $code
@@ -203,7 +205,8 @@ pub(crate) fn install(module: &mut WatModule) {
                             end
                         end
                     end
-                    local.get $pass if local.get $out ref.as_non_null local.get $n local.get $c array.set $I32Array end
+                    local.get $pass if local.get $out local.get $n local.get $c call $fs_units_set
+                    else local.get $bits local.get $c i32.or local.set $bits end
                     local.get $n i32.const 1 i32.add local.set $n br $chars
                 end
             end

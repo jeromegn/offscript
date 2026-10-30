@@ -56,7 +56,7 @@ pub(super) fn install(module: &mut WatModule) {
                 local.get $i i32.const 1 i32.add local.set $i br $chars
             end end
             local.get $out ref.is_null if local.get $text return end
-            local.get $out ref.as_non_null local.get $length struct.new $String
+            local.get $out ref.as_non_null local.get $length call $fs_string_from_prefix
         "#
             ),
         );
@@ -175,7 +175,7 @@ pub(super) fn install(module: &mut WatModule) {
             end
             local.get $i i32.const 1 i32.add local.set $i br $encode
         end end
-        local.get $out local.get $n struct.new $String
+        local.get $out local.get $n call $fs_string_from_prefix
     "#,
     );
     raw(

@@ -46,7 +46,6 @@ pub(super) fn install(module: &mut WatModule) {
         Some(T::r#ref("$fs_http_bytes")),
         &[
             ("$text", T::r#ref("$String")),
-            ("$data", T::r#ref("$I32Array")),
             ("$bytes", T::ref_null("$fs_http_bytes")),
             ("$length", T::I32),
             ("$i", T::I32),
@@ -57,19 +56,20 @@ pub(super) fn install(module: &mut WatModule) {
             ("$pass", T::I32),
         ],
         r#"
-      local.get $value call $ToString local.tee $text struct.get $String $data local.set $data
-      local.get $text struct.get $String $length local.set $length
+      local.get $value call $ToString local.tee $text struct.get $String $length local.set $length
+      local.get $text call $fs_text_kind i32.eqz
+      if local.get $text call $fs_string_ascii_copy return end
       loop $pass_loop
         i32.const 0 local.set $i i32.const 0 local.set $n
         block $done loop $chars
           local.get $i local.get $length i32.ge_u br_if $done
-          local.get $data local.get $i array.get $I32Array local.set $cp
+          local.get $text local.get $i call $fs_string_code local.set $cp
           local.get $i i32.const 1 i32.add local.set $i
           local.get $cp i32.const 55296 i32.ge_u local.get $cp i32.const 56319 i32.le_u i32.and
           if
             i32.const 0 local.set $low
             local.get $i local.get $length i32.lt_u
-            if local.get $data local.get $i array.get $I32Array local.set $low end
+            if local.get $text local.get $i call $fs_string_code local.set $low end
             local.get $low i32.const 56320 i32.ge_u local.get $low i32.const 57343 i32.le_u i32.and
             if
               local.get $cp i32.const 55296 i32.sub i32.const 10 i32.shl
@@ -135,6 +135,7 @@ pub(super) fn install(module: &mut WatModule) {
         Some(T::r#ref("$String")),
         &[
             ("$data", T::r#ref("$I32Array")),
+            ("$ascii", T::ref_null("$String")),
             ("$i", T::I32),
             ("$end", T::I32),
             ("$n", T::I32),
@@ -159,6 +160,8 @@ pub(super) fn install(module: &mut WatModule) {
         local.get $bytes local.get $i i32.const 2 i32.add array.get_u $fs_http_bytes i32.const 191 i32.eq i32.and
         if local.get $i i32.const 3 i32.add local.set $i end
       end
+      local.get $bytes local.get $i local.get $end local.get $i i32.sub call $fs_ascii_bytes_string
+      local.tee $ascii ref.is_null i32.eqz if local.get $ascii ref.as_non_null return end
       block $done loop $chars
         local.get $i local.get $end i32.ge_u br_if $done
         local.get $bytes local.get $i array.get_u $fs_http_bytes local.tee $c local.set $cp
@@ -205,7 +208,7 @@ pub(super) fn install(module: &mut WatModule) {
         local.get $n i32.const 1 i32.add local.set $n br $chars
       end end
       local.get $data local.get $n
-      struct.new $String
+      call $fs_string_from_prefix
     "#,
     );
     raw(
