@@ -19151,6 +19151,21 @@ pub fn generate_module() -> WatModule {
         // enumerable, configurable data property on the receiver, so an
         // inherited setter is not called. A proxy receiver keeps its traps.
         fn fs_define_field(target: anyref, name: i32, value: anyref) {
+            // A compact map holds only writable, enumerable, configurable data
+            // properties, which is what a field defines. On a plain extensible
+            // Object, CreateDataPropertyOrThrow replaces or appends the value
+            // without consulting the prototype chain.
+            if ref_test!(target, Object) {
+                let object: Object = target as Object;
+                if ref_test!(object.value, null) {
+                    let map: PropertyMap = object.properties;
+                    if !ref_test!(map.shape, null) {
+                        if map.identity >= 0 {
+                            if fs_compact_store(map, name, value) { return; }
+                        }
+                    }
+                }
+            }
             if !ref_test!(fs_proxy_record(target), null) {
                 set_property_value(target, name, value);
                 return;
