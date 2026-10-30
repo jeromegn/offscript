@@ -12922,7 +12922,7 @@ pub fn generate_module() -> WatModule {
                 let count: i32 = total - position;
                 if count > FS_SOURCE_CHUNK { count = FS_SOURCE_CHUNK; }
                 if host_script_source(id_low, id_high, length, start + position, scratch, count) != count { return null; }
-                let piece: String = convert_static_string_to_string(new_static_string(scratch, count));
+                let piece: String = fs_memory_utf16_string(scratch, count);
                 if position == 0 { result = piece; } else { result = add_strings(result as String, piece); }
                 position += count;
             }
@@ -12958,22 +12958,24 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_native_name_allowed(name: String) -> i32 {
-            let data: I32Array = name.data;
             let length: i32 = name.length;
             let i: i32 = 0;
             if length == 0 { return 0; }
             if length > 4 {
-                if data[1] == 'e' && data[2] == 't' && data[3] == ' ' && (data[0] == 'g' || data[0] == 's') { i = 4; }
+                if fs_string_code(name, 1) == 'e' && fs_string_code(name, 2) == 't' && fs_string_code(name, 3) == ' ' {
+                    let first: i32 = fs_string_code(name, 0);
+                    if first == 'g' || first == 's' { i = 4; }
+                }
             }
-            if data[i] == '[' {
-                return (length - i > 2 && data[length - 1] == ']') as i32;
+            if fs_string_code(name, i) == '[' {
+                return (length - i > 2 && fs_string_code(name, length - 1) == ']') as i32;
             }
-            let first: i32 = i;
+            let leading: i32 = i;
             while i < length {
-                let c: i32 = data[i];
+                let c: i32 = fs_string_code(name, i);
                 let letter: i32 = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
                 let digit: i32 = c >= '0' && c <= '9';
-                if letter == 0 && (digit == 0 || i == first) { return 0; }
+                if letter == 0 && (digit == 0 || i == leading) { return 0; }
                 i += 1;
             }
             return 1;

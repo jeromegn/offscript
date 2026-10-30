@@ -103,9 +103,11 @@ at unit `start` to linear-memory address `destination` and returns `count`.
 Any other result means "text unavailable", and `toString` falls back to a
 NativeFunction string. The guest uses the scratch area at `free_memory_offset`
 and asks for at most 8,192 units (16 KiB) at a time, so a large function costs
-several calls; the string is built by `new_static_string` /
-`convert_static_string_to_string` / `add_strings`, existing constructors, so
-the string representation work in `agent/strings` does not touch it.
+several calls. Each chunk becomes a string with `fs_memory_utf16_string`
+(one-byte when the units allow it, which source text nearly always does) and
+the chunks are joined with `fs_string_concat` (`add_strings`), the string
+representation's own helpers (docs/strings.md); the code never looks inside a
+string except for the name check, which reads units with `fs_string_code`.
 
 Every host that instantiates compiled modules must provide the import.
 `host::linker` does, so the CLI, the Test262 executor, the REPL and the HTTP
@@ -184,9 +186,12 @@ loaded host); the instruction counts agree within 1.1%. Closure creation runs
 the same instructions as before, so no run-time difference is expected, and
 `Function` objects are not larger.
 
-`toString` itself: a 507-character function takes about 5.8 microseconds per
-call (one host call, one allocation), and a 140,701-character function about
-2.4 ms (18 host calls and 17 concatenations).
+`toString` itself, with the one-byte string representation: a 507-character
+function takes about 3.2 microseconds per call (one host call, one
+allocation), and a 140,701-character function about 0.95 ms (18 host calls
+and 17 appends that share one growing array). With the two-byte
+`I32Array` strings they were 5.8 microseconds and 2.4 ms, the latter
+quadratic in the number of chunks.
 
 Test262: `built-ins/Function/prototype/toString` 128 to 152 of 160 variants with
 the base this was first measured on, and 160 of 160 once the dynamic `Function`,
@@ -202,14 +207,11 @@ stratified sample (559 variants) matches trunk exactly.
 
 ### Remaining costs
 
-* Each `toString` call on a source function allocates its string (4 bytes per
-  unit while `String` is an `I32Array`) and calls the host once per 8,192 units.
-  Nothing is cached in the guest. A large function printed repeatedly pays the
-  copy each time; the string lane's one-byte strings will shrink it.
-* A function larger than one chunk is concatenated chunk by chunk
-  (`add_strings`), which is quadratic in the number of chunks; that is the 2.4 ms
-  of the 140,701-character case above. It becomes linear once `agent/strings`
-  lands, so that figure is expected to drop with no change here: only
-  `add_strings` and `convert_static_string_to_string` handle the string
-  representation. Functions of hundreds of kilobytes are unusual in any case.
+* Each `toString` call on a source function allocates its string (one byte per
+  unit for ordinary source) and calls the host once per 8,192 units. Nothing is
+  cached in the guest, so a large function printed repeatedly pays the copy
+  each time.
+* A function larger than one chunk costs one host call and one intermediate
+  string per chunk; the joins are amortized linear (appends into a growing
+  owner array), so the cost is proportional to the function's size.
 * The registry keeps compiled text for the life of the process, up to its cap.
