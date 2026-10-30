@@ -793,6 +793,10 @@ fn finish_unit(
         .map_or(0, |table| table.functions.len());
     lower_tables(&mut module, manifest, options, runtime_length)?;
     drop(tables);
+    let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
+    if crate::timings::enabled() {
+        eprintln!("[timings] function splitting: {split:?}");
+    }
     let entry = entry(&module)?;
     module.add_function(entry);
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;

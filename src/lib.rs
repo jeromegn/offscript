@@ -27,6 +27,7 @@ mod empty_arguments;
 mod exceptions;
 mod feature_use;
 mod frontend;
+mod function_splitting;
 mod function_tables;
 mod host;
 #[cfg(feature = "http")]

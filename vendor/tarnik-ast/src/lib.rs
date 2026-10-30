@@ -500,6 +500,28 @@ pub enum WatInstruction {
     RefEq,
 }
 
+/// The number of instructions in `list`, counting nested ones.
+pub fn instruction_count(list: &[WatInstruction]) -> usize {
+    list.iter()
+        .map(|instruction| {
+            1 + match instruction {
+                WatInstruction::Block { instructions, .. }
+                | WatInstruction::Loop { instructions, .. } => instruction_count(&instructions.borrow()),
+                WatInstruction::If { then, r#else } => {
+                    instruction_count(&then.borrow())
+                        + r#else.as_ref().map_or(0, |list| instruction_count(&list.borrow()))
+                }
+                WatInstruction::Try { try_block, catches, catch_all } => {
+                    instruction_count(&try_block.borrow())
+                        + catches.iter().map(|(_, arm)| instruction_count(&arm.borrow())).sum::<usize>()
+                        + catch_all.as_ref().map_or(0, |list| instruction_count(&list.borrow()))
+                }
+                _ => 0,
+            }
+        })
+        .sum()
+}
+
 /// Copy instructions with fresh nested lists. `Clone` shares the nested
 /// `Rc` lists, so mutating one copy of a block would also change the other.
 pub fn deep_clone_instructions(list: &[WatInstruction]) -> InstructionsList {

@@ -1273,6 +1273,13 @@ struct LexicalFunction {
     renames: HashMap<Sym, u32>,
 }
 
+/// Function bodies with at least this many instructions keep each top-level
+/// statement in a block labelled [`SPLIT_BLOCK_LABEL`].
+pub const SPLIT_BODY_INSTRUCTIONS: usize = 20_000;
+
+/// The label of a statement block in a large function body.
+pub const SPLIT_BLOCK_LABEL: &str = "$fs_split";
+
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
@@ -3703,15 +3710,34 @@ impl WasmTranslator {
             self.forwarded_functions.push(function_name.clone());
             self.current_function().add_instructions(instructions);
         } else {
-            let mut body_instructions = Vec::new();
+            let mut statements = Vec::with_capacity(body.statements().len());
             for statement in body.statements() {
-                match statement {
-                    boa_ast::StatementListItem::Statement(statement) => {
-                        body_instructions.extend(self.translate_statement(statement));
-                    }
+                statements.push(match statement {
+                    boa_ast::StatementListItem::Statement(statement) => self.translate_statement(statement),
                     boa_ast::StatementListItem::Declaration(declaration) => {
-                        body_instructions.extend(self.translate_declaration(declaration));
+                        self.translate_declaration(declaration)
                     }
+                });
+            }
+            // A very large body keeps each statement in its own block, so
+            // that passes rewriting one statement do not shift the whole
+            // body, and so that `function_splitting` can move runs of them
+            // into functions of their own (docs/large-scripts.md). Suspending
+            // and derived-constructor bodies are transformed as a whole.
+            let split = ordinary
+                && !async_boundary
+                && !generator_boundary
+                && !is_derived_constructor
+                && resource_stack.is_none()
+                && statements.len() > 1
+                && statements.iter().map(|code| tarnik_ast::instruction_count(code)).sum::<usize>()
+                    >= SPLIT_BODY_INSTRUCTIONS;
+            let mut body_instructions = Vec::new();
+            for code in statements {
+                if split && !code.is_empty() {
+                    body_instructions.push(W::block(SPLIT_BLOCK_LABEL, Signature::default(), code));
+                } else {
+                    body_instructions.extend(code);
                 }
             }
             if let Some(resource_stack) = resource_stack {
