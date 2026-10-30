@@ -235,8 +235,10 @@ pub(crate) fn install(
         .checked_add(3)
         .context("slot cache alignment overflow")?
         & !3;
+    // Two 512-entry slot caches, then the global read cache's 256 two-way
+    // sets of 16-byte entries.
     let cache_end = cache_start
-        .checked_add(2 * 512 * 4)
+        .checked_add(2 * 512 * 4 + 256 * 32)
         .context("slot cache size overflow")?;
     ensure!(
         cache_end <= i32::MAX as usize,
@@ -252,6 +254,11 @@ pub(crate) fn install(
         module,
         "$fs_variable_slots_offset",
         i32::try_from(cache_start + 512 * 4)?,
+    );
+    constant(
+        module,
+        "$fs_global_reads_offset",
+        i32::try_from(cache_start + 2 * 512 * 4)?,
     );
     Ok(())
 }
@@ -292,6 +299,7 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
         "$fs_small_index_offset",
         "$fs_property_slots_offset",
         "$fs_variable_slots_offset",
+        "$fs_global_reads_offset",
         "$fs_string_concat_enabled",
         "$fs_compact_properties_enabled",
     ] {

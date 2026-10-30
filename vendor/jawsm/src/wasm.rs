@@ -582,6 +582,11 @@ pub fn generate_module() -> WatModule {
         static fs_string_concat_enabled: i32 = 0;
         static fs_property_slots_offset: i32 = 0;
         static fs_variable_slots_offset: i32 = 0;
+        // Global var/function reads: 256 two-way sets of (name, entry index
+        // in the global object's map, epoch), private to these reads. See
+        // get_variable.
+        static fs_global_reads_offset: i32 = 0;
+        static mut fs_global_read_epoch: i32 = 1;
         // Names of a separately compiled script unit (docs/runtime-split.md):
         // its sorted offset/length table, its hash index and its first data
         // offset. A whole module keeps these zero and Ferroscript folds them.
@@ -17981,17 +17986,19 @@ pub fn generate_module() -> WatModule {
         fn fs_global_own_property(name: i32) -> Nullable<Property> {
             let map: PropertyMap = (global_this as GlobalThis).properties;
             if name == 0 || !ref_test!(map.shape, null) { return propertymap_get(map, name); }
+            let index: i32 = fs_global_own_property_index(map, name);
+            if index < 0 { return null; }
+            let entries: PropertyEntriesArray = map.entries;
+            return entries[index] as Property;
+        }
+
+        // The entry index of a named own property of the global object's
+        // map, which must have entries (no compact shape). A hash index of
+        // validated entry hints answers without the shared slot cache, whose
+        // collisions depend on unrelated names' data offsets.
+        fn fs_global_own_property_index(map: PropertyMap, name: i32) -> i32 {
             let entries: PropertyEntriesArray = map.entries;
             let size: i32 = map.size;
-            // The shared slot cache answers most reads without any probing.
-            let cache_slot: i32 = (name ^ (name >> 9)) & 511;
-            if fs_lookup_cache_enabled {
-                let cached: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
-                if cached < size {
-                    let hit: Property = entries[cached] as Property;
-                    if hit.key == name { return hit; }
-                }
-            }
             // Conditions are not short-circuiting: test for null before casting.
             let reset: i32 = ref_test!(fs_global_property_map, null);
             if !reset { reset = !((fs_global_property_map as PropertyMap) == map); }
@@ -18011,10 +18018,7 @@ pub fn generate_module() -> WatModule {
                 let index: i32 = table[at] - 1;
                 if index < size {
                     let candidate: Property = entries[index] as Property;
-                    if candidate.key == name {
-                        if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = index; }
-                        return candidate;
-                    }
+                    if candidate.key == name { return index; }
                 }
                 at = (at + 1) & mask;
             }
@@ -18024,12 +18028,11 @@ pub fn generate_module() -> WatModule {
                 if entry.key == name {
                     table[at] = i + 1;
                     fs_global_property_hints += 1;
-                    if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
-                    return entry;
+                    return i;
                 }
                 i += 1;
             }
-            return null;
+            return -1;
         }
 
         // The own global-object property backing a var/function binding of
@@ -18164,6 +18167,7 @@ pub fn generate_module() -> WatModule {
             // avoid repeating global lookup and descriptor checks here.
             variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
             fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
+            fs_global_read_epoch += 1;
         }
 
         fn fs_script_lexicals_instantiated() {}
@@ -18250,6 +18254,7 @@ pub fn generate_module() -> WatModule {
                 // configurable object property of the same name.
                 variablemap_set(scope, fs_binding_metadata(name, var_flag), value);
                 fs_global_lexical_filter = fs_global_lexical_filter | fs_property_key_bit(name);
+                fs_global_read_epoch += 1;
                 return;
             }
             if existing < 0 {
@@ -18412,7 +18417,10 @@ pub fn generate_module() -> WatModule {
                     map.size = size - 1;
                     // Later slots moved down; rebuild the global index lazily.
                     if !ref_test!(global_scope, null) {
-                        if map == (global_scope as Scope) { fs_global_slot_count = -1; }
+                        if map == (global_scope as Scope) {
+                            fs_global_slot_count = -1;
+                            fs_global_read_epoch += 1;
+                        }
                     }
                     return;
                 }
@@ -18449,33 +18457,65 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
-        // A var or function binding of the global scope whose slot and
-        // global-object property are both found through the slot caches: small
-        // enough for the engine to inline at reads in top-level functions. Any
-        // other case, including lexical bindings, accessors and cache misses,
-        // takes the complete lookup.
+        // A var or function binding of the global scope whose global-object
+        // data property is in the global read cache: small enough for the
+        // engine to inline at reads in top-level functions. The cache is
+        // private to global reads and two-way, so its hits do not depend on
+        // other names' data offsets, and a miss takes fs_global_read's hash
+        // probes rather than the complete lookup. Cached entries hold names
+        // proven to be object-backed bindings; the epoch changes whenever a
+        // global lexical could shadow one or a binding is deleted, and each
+        // read validates the entry index against the property's name.
         fn get_variable(scope: Scope, name: i32) -> anyref {
             if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
                 if scope == (global_scope as Scope) {
-                    let slot: i32 = memory::<i32>[fs_variable_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
-                    if slot < scope.size {
-                        let entries: EntriesArray = scope.entries;
-                        let metadata: anyref = entries[slot * 2];
-                        if ref_test!(metadata, BindingMetadata) {
-                            let binding: BindingMetadata = metadata as BindingMetadata;
-                            let possible: i64 = fs_global_lexical_filter & ((1 as i64) << (((name ^ (name >> 9)) & 63) as i64));
-                            if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 && possible == (0 as i64) {
-                                let map: PropertyMap = (global_this as GlobalThis).properties;
-                                if ref_test!(map.shape, null) {
-                                    let index: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
-                                    if index < map.size {
-                                        let properties: PropertyEntriesArray = map.entries;
-                                        let property: Property = properties[index] as Property;
-                                        if property.key == name {
-                                            let value: anyref = property.value;
-                                            if !ref_test!(value, AccessorMethod) { return value; }
-                                        }
+                    let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                    if memory::<i32>[way] != name { way = way + 16; }
+                    if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
+                        let map: PropertyMap = (global_this as GlobalThis).properties;
+                        let index: i32 = memory::<i32>[way + 4];
+                        if index < map.size && ref_test!(map.shape, null) {
+                            let properties: PropertyEntriesArray = map.entries;
+                            let property: Property = properties[index] as Property;
+                            if property.key == name {
+                                let value: anyref = property.value;
+                                if !ref_test!(value, AccessorMethod) { return value; }
+                            }
+                        }
+                    }
+                    return fs_global_read(scope, name);
+                }
+            }
+            return get_variable_slow(scope, name);
+        }
+
+        fn fs_global_read(scope: Scope, name: i32) -> anyref {
+            let map: PropertyMap = (global_this as GlobalThis).properties;
+            if name != 0 && ref_test!(map.shape, null) {
+                // The global index keeps a lexical binding ahead of an
+                // object-backed one of the same name.
+                let slot: i32 = variablemap_get(scope, name);
+                if slot >= 0 {
+                    let entries: EntriesArray = scope.entries;
+                    let metadata: anyref = entries[slot * 2];
+                    if ref_test!(metadata, BindingMetadata) {
+                        let binding: BindingMetadata = metadata as BindingMetadata;
+                        if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 {
+                            let index: i32 = fs_global_own_property_index(map, name);
+                            if index >= 0 {
+                                let properties: PropertyEntriesArray = map.entries;
+                                let value: anyref = (properties[index] as Property).value;
+                                if !ref_test!(value, AccessorMethod) {
+                                    let set: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                                    if memory::<i32>[set] != name {
+                                        memory::<i32>[set + 16] = memory::<i32>[set];
+                                        memory::<i32>[set + 20] = memory::<i32>[set + 4];
+                                        memory::<i32>[set + 24] = memory::<i32>[set + 8];
+                                        memory::<i32>[set] = name;
                                     }
+                                    memory::<i32>[set + 4] = index;
+                                    memory::<i32>[set + 8] = fs_global_read_epoch;
+                                    return value;
                                 }
                             }
                         }
