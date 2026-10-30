@@ -1,0 +1,1 @@
+ReferenceError | 1 | 1 | 2 | ReferenceError | property | lexical | property | 0,1,2 | 0,1,2 | inner13undefined,inner23undefined,4function,3 | param | block1 | 4 | number | undefined,undefined,true | undefined,undefined,true | number,undefined,false | 2 | 3

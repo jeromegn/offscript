@@ -61,6 +61,7 @@ pub(crate) struct Stats {
     pub fallback_local_functions: usize,
     pub fallback_locals: usize,
     pub elided_fallback_arguments: usize,
+    pub skipped_scope_reads: usize,
 }
 
 fn walk(cursor: &mut InstructionsCursor<'_>, visit: &mut impl FnMut(&mut InstructionsCursor<'_>)) {
@@ -331,6 +332,33 @@ fn outer_slot(
         }
         if info.declarations.contains_key(&id) {
             return info.captures.get(&id).map(|slot| (depth, *slot));
+        }
+        depth += usize::from(!info.captures.is_empty());
+        current = parent;
+    }
+}
+
+/// The number of captured environments between a function's parent scope
+/// and the scope its outermost eligible ancestor was created in, when no
+/// eligible ancestor declares `id`. Those environments hold exactly their
+/// owners' captured declarations, so a lookup of `id` that passes through
+/// them may start beyond them: at the global scope when that ancestor was
+/// created by top-level script code, where reads hit the global read cache.
+fn free_depth(name: &str, id: i32, functions: &BTreeMap<String, Function>) -> Option<usize> {
+    let mut current = name;
+    let mut depth = 0;
+    let mut visited = BTreeSet::new();
+    loop {
+        if !visited.insert(current) {
+            return None;
+        }
+        let parent = functions.get(current)?.parents.iter().next()?;
+        let info = functions.get(parent)?;
+        if !info.eligible {
+            return Some(depth);
+        }
+        if info.declarations.contains_key(&id) {
+            return None;
         }
         depth += usize::from(!info.captures.is_empty());
         current = parent;
@@ -671,7 +699,20 @@ pub(crate) fn optimize(
             let args = cursor.get_call_arguments().unwrap();
             let id = identifier(&args).unwrap();
             if !cells.contains(&id) && !locals.contains(&id) {
-                return; // Globals or a reference crossing an unoptimized scope.
+                // Globals or a reference crossing an unoptimized scope. A read
+                // skips the environments that cannot hold the name.
+                if matches!(target.as_str(), "$get_variable" | "$get_variable_for_typeof")
+                    && scope_argument(&args)
+                    && let Some(depth) = free_depth(name, id, &functions)
+                    && (depth > 0 || !info.captures.is_empty())
+                {
+                    let mut code = owner_load("$parentScope", depth);
+                    code.extend(args[1].clone());
+                    code.push(W::call(target.clone()));
+                    cursor.replace_current_call_with_arguments(code);
+                    stats.skipped_scope_reads += 1;
+                }
+                return;
             }
             // A function-level var/parameter binding cannot be deleted or
             // shadowed while an assignment evaluates its right-hand side, so

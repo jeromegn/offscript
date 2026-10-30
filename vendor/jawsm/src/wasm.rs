@@ -387,6 +387,9 @@ pub fn generate_module() -> WatModule {
         static VARIABLE_FUNC: i32      = 0b00010000;
         // Bindings backed by the global object's environment record.
         static VARIABLE_GLOBAL_OBJECT: i32 = 0b00100000;
+        // Marks a global read cache entry (see get_variable) whose index is
+        // a declarative binding's slot in the global scope.
+        static GLOBAL_LEXICAL_READ: i32 = 1073741824;
         // Unlike intrinsic properties, declared global vars prevent later
         // global lexical declarations with the same name.
         static VARIABLE_GLOBAL_DECLARED: i32 = 0b01000000;
@@ -20966,6 +20969,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn assign_variable(scope: Scope, name: i32, value: anyref) {
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                if scope == (global_scope as Scope) {
+                    if fs_global_cached_write(scope, name, value) { return; }
+                }
+            }
             let mut current_scope: Nullable<Scope> = scope;
             let slot: i32;
             let flags: i32;
@@ -21014,6 +21022,15 @@ pub fn generate_module() -> WatModule {
         // A Reference remembers its environment before RHS evaluation. Never
         // resolve an originally missing identifier again after RHS side effects.
         fn fs_resolve_binding(scope: Scope, name: i32) -> Nullable<Scope> {
+            // The global read cache holds names that resolve to a global
+            // binding until a declaration, deletion or realm switch.
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) {
+                if scope == (global_scope as Scope) {
+                    let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                    if memory::<i32>[way] != name { way = way + 16; }
+                    if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch { return scope; }
+                }
+            }
             let current: Nullable<Scope> = scope;
             while !ref_test!(current, null) {
                 let slot: i32 = variablemap_get(current as Scope, name);
@@ -22098,7 +22115,73 @@ pub fn generate_module() -> WatModule {
             return get_variable_slow(scope, name);
         }
 
+        // An assignment to a global binding the read cache holds: a writable
+        // data property of the global object (var, function or implicit
+        // global), or an initialized let. Anything else (accessors, read-only
+        // properties, const, TDZ, a moved binding) takes the general path,
+        // which also applies strict-mode errors.
+        fn fs_global_cached_write(scope: Scope, name: i32, value: anyref) -> i32 {
+            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+            if memory::<i32>[way] != name { way = way + 16; }
+            if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return 0; }
+            let index: i32 = memory::<i32>[way + 4];
+            if index >= GLOBAL_LEXICAL_READ {
+                let slot: i32 = index - GLOBAL_LEXICAL_READ;
+                if slot >= scope.size { return 0; }
+                let entries: EntriesArray = scope.entries;
+                let metadata: anyref = entries[slot * 2];
+                if ref_test!(metadata, null) { return 0; }
+                if fs_binding_key(metadata) != name { return 0; }
+                if fs_binding_flags(metadata) & (VARIABLE_CONST | VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 { return 0; }
+                let current: anyref = entries[slot * 2 + 1];
+                if !ref_test!(current, null) {
+                    if ref_test!(current, i31ref) {
+                        if (current as i31ref) == (4 as i31ref) { return 0; }
+                    }
+                }
+                entries[slot * 2 + 1] = value;
+                return 1;
+            }
+            let map: PropertyMap = (global_this as GlobalThis).properties;
+            if index >= map.size || !ref_test!(map.shape, null) { return 0; }
+            let properties: PropertyEntriesArray = map.entries;
+            let property: Property = properties[index] as Property;
+            if property.key != name { return 0; }
+            if ref_test!(property.value, AccessorMethod) { return 0; }
+            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+            if property.flags & PROPERTY_WRITABLE == 0 { return 0; }
+            property.value = value;
+            return 1;
+        }
+
         fn fs_global_read(scope: Scope, name: i32) -> anyref {
+            // A declarative (let, const, class) binding cached by get_variable's
+            // read cache: its slot in the global scope, tagged by
+            // GLOBAL_LEXICAL_READ. Global bindings only move when the epoch
+            // changes.
+            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+            if memory::<i32>[way] != name { way = way + 16; }
+            if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
+                let index: i32 = memory::<i32>[way + 4];
+                if index >= GLOBAL_LEXICAL_READ {
+                    let slot: i32 = index - GLOBAL_LEXICAL_READ;
+                    if slot < scope.size {
+                        let entries: EntriesArray = scope.entries;
+                        let metadata: anyref = entries[slot * 2];
+                        let value: anyref = entries[slot * 2 + 1];
+                        // ref_test!(_, i31ref) also holds for null (undefined).
+                        let uninitialized: i32 = 0;
+                        if !ref_test!(value, null) {
+                            if ref_test!(value, i31ref) {
+                                uninitialized = (value as i31ref) == (4 as i31ref);
+                            }
+                        }
+                        if uninitialized == 0 && !ref_test!(metadata, null) {
+                            if fs_binding_key(metadata) == name { return value; }
+                        }
+                    }
+                }
+            }
             let map: PropertyMap = (global_this as GlobalThis).properties;
             if name != 0 && ref_test!(map.shape, null) {
                 // The global index keeps a lexical binding ahead of an
@@ -22107,6 +22190,36 @@ pub fn generate_module() -> WatModule {
                 if slot >= 0 {
                     let entries: EntriesArray = scope.entries;
                     let metadata: anyref = entries[slot * 2];
+                    // Remember an initialized declarative binding's slot.
+                    // Object-backed bindings carry VARIABLE_GLOBAL_OBJECT and
+                    // var/function flags, and read the global object instead.
+                    let declarative: i32 = 0;
+                    if !ref_test!(metadata, null) {
+                        declarative = fs_binding_flags(metadata) & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) == 0
+                            && fs_binding_key(metadata) == name;
+                    }
+                    if declarative {
+                        let value: anyref = entries[slot * 2 + 1];
+                        // ref_test!(_, i31ref) also holds for null (undefined).
+                        let uninitialized: i32 = 0;
+                        if !ref_test!(value, null) {
+                            if ref_test!(value, i31ref) {
+                                uninitialized = (value as i31ref) == (4 as i31ref);
+                            }
+                        }
+                        if uninitialized == 0 {
+                            let set: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                            if memory::<i32>[set] != name {
+                                memory::<i32>[set + 16] = memory::<i32>[set];
+                                memory::<i32>[set + 20] = memory::<i32>[set + 4];
+                                memory::<i32>[set + 24] = memory::<i32>[set + 8];
+                                memory::<i32>[set] = name;
+                            }
+                            memory::<i32>[set + 4] = GLOBAL_LEXICAL_READ + slot;
+                            memory::<i32>[set + 8] = fs_global_read_epoch;
+                            return value;
+                        }
+                    }
                     if ref_test!(metadata, BindingMetadata) {
                         let binding: BindingMetadata = metadata as BindingMetadata;
                         if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 {
@@ -24602,6 +24715,59 @@ pub fn generate_module() -> WatModule {
             return fs_read_named_property_miss(target, name, site);
         }
 
+        // fs_read_named_property_at for a method call's callee, which is
+        // usually inherited from the receiver's direct prototype: try the
+        // site's record of that holder first. A recorded receiver shape lacks
+        // the name, so the order of the two checks does not matter.
+        fn fs_read_method_at(target: anyref, name: i32, site: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            if memory::<i32>[site + 8] == (shape as PropertyShape).id + 1 {
+                                if memory::<i32>[site + 20] == 1 {
+                                    let parent: anyref = object.own_prototype;
+                                    if ref_test!(parent, Object) {
+                                        let holder: Object = parent as Object;
+                                        let held: PropertyMap = holder.properties;
+                                        let hint: i32 = memory::<i32>[site + 4];
+                                        if ref_test!(holder.value, null) && hint < held.size {
+                                            let held_shape: Nullable<PropertyShape> = held.shape;
+                                            if ref_test!(held_shape, null) {
+                                                let entries: PropertyEntriesArray = held.entries;
+                                                let property: Property = entries[hint] as Property;
+                                                if property.key == name && (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                                    return property.value;
+                                                }
+                                            } else {
+                                                let held_keys: I32Array = (held_shape as PropertyShape).keys;
+                                                if held_keys[hint] == name {
+                                                    let held_values: PropertyValuesArray = held.values;
+                                                    return held_values[hint];
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let slot: i32 = memory::<i32>[site];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_miss(target, name, site);
+        }
+
         // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
         // own compact slot hint (fs_read_named_property_at); then, for names a
         // plain Object inherits, the holder's slot hint, the receiver shape
@@ -24626,6 +24792,35 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
                             if memory::<i32>[site + 8] == shape.id + 1 {
+                                // The common case, a holder that is the direct
+                                // prototype (a class instance's method, say):
+                                // fs_read_inherited_at's checks for depth 1.
+                                if memory::<i32>[site + 20] == 1 {
+                                    let parent: anyref = object.own_prototype;
+                                    if ref_test!(parent, Object) {
+                                        let holder: Object = parent as Object;
+                                        if ref_test!(holder.value, null) {
+                                            let held: PropertyMap = holder.properties;
+                                            let hint: i32 = memory::<i32>[site + 4];
+                                            if hint < held.size {
+                                                let held_shape: Nullable<PropertyShape> = held.shape;
+                                                if !ref_test!(held_shape, null) {
+                                                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                                                    if keys[hint] == name {
+                                                        let values: PropertyValuesArray = held.values;
+                                                        return values[hint];
+                                                    }
+                                                } else {
+                                                    let entries: PropertyEntriesArray = held.entries;
+                                                    let property: Property = entries[hint] as Property;
+                                                    if property.key == name {
+                                                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return property.value; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 let found: anyref = fs_read_inherited_at(object, name, site);
                                 if !ref_test!(found, Number) { return found; }
                                 if !((found as Number) == fs_inherited_miss) { return found; }

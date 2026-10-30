@@ -237,10 +237,10 @@ pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result
 
 fn sites(cursor: &mut InstructionsCursor<'_>, next: &mut usize) -> Result<()> {
     while let Some(instruction) = cursor.next() {
-        let site = if instruction == W::call("$fs_read_named_property")
-            || instruction == W::call("$fs_get_call_property")
-        {
+        let site = if instruction == W::call("$fs_read_named_property") {
             Some("$fs_read_named_property_at")
+        } else if instruction == W::call("$fs_get_call_property") {
+            Some("$fs_read_method_at")
         } else if instruction == W::call("$set_property_value") {
             Some("$set_property_value_at")
         } else {
