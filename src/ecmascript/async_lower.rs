@@ -9,15 +9,39 @@ use tarnik_ast::{
 };
 
 pub(crate) fn install(module: &mut WatModule, http: bool) {
-    for (name, js, count) in [
-        ("fs_http_async_start", "__fsAsyncStart", 2),
-        ("fs_http_async_await", "__fsAsyncAwait", 3),
-        ("fs_http_async_settle", "__fsAsyncSettle", 3),
-        ("fs_http_ready_check", "__fsReady", 0),
-    ] {
-        if !http && name == "fs_http_ready_check" {
-            continue;
-        }
+    // Start creates the result promise of a call; its presence also selects
+    // this lowering. Awaits and settlement call the native promise core.
+    let mut start = WatFunction::new("fs_http_async_start");
+    start.add_param("$constructing", &T::I32);
+    start.add_result(T::Anyref);
+    start.add_instructions(vec![
+        W::local_get("$constructing"),
+        W::call("$fs_async_start"),
+    ]);
+    module.add_function(start);
+    if !http {
+        return;
+    }
+    // HTTP jobs carry the request that registered them in __fsOwner.
+    let (owner, _) = module.add_data("__fsOwner".encode_utf16().flat_map(u16::to_le_bytes).collect());
+    let scope = || [W::global_get("$global_scope"), W::ref_cast(T::r#ref("$Scope"))];
+    let get = module
+        .get_function_mut("fs_job_owner_get")
+        .expect("native promise core");
+    let mut body = scope().to_vec();
+    body.extend([W::i32_const(owner as i32), W::call("$get_variable")]);
+    get.set_body(body);
+    let set = module
+        .get_function_mut("fs_job_owner_set")
+        .expect("native promise core");
+    let mut body = scope().to_vec();
+    body.extend([
+        W::i32_const(owner as i32),
+        W::local_get("$owner"),
+        W::call("$assign_variable"),
+    ]);
+    set.set_body(body);
+    for (name, js, count) in [("fs_http_ready_check", "__fsReady", 0)] {
         let (key, _) = module.add_data(js.encode_utf16().flat_map(u16::to_le_bytes).collect());
         let mut f = WatFunction::new(name);
         f.add_result(T::Anyref);
@@ -41,9 +65,6 @@ pub(crate) fn install(module: &mut WatModule, http: bool) {
             W::call("$call_function"),
         ]);
         module.add_function(f);
-    }
-    if !http {
-        return;
     }
     let mut ready = WatFunction::new("fs_http_ready");
     ready.add_result(T::I32);
@@ -226,21 +247,10 @@ impl<'a> Compiler<'a> {
         for id in 0..self.nodes.len() {
             self.emit_node(id)?;
         }
-        let entry_name = format!("fs_async_{}_entry", self.original.name);
-        let mut entry = self.callback(&entry_name);
-        entry.add_instructions(vec![
-            W::local_get("$frame"),
-            W::local_get("$arguments"),
-            W::i32_const(0),
-            W::call("$get_arguments_element"),
-            W::struct_set(&self.frame, "$async_promise"),
-            W::local_get("$frame"),
-            W::return_call(format!("${}", self.node_name(first))),
-        ]);
-        self.module.add_function(entry);
         let mut wrapper = self.original.clone();
         wrapper.locals.clear();
         wrapper.add_local_exact("$frame", T::r#ref(&self.frame));
+        wrapper.add_local_exact("$promise", T::Anyref);
         let mut code = vec![
             W::Identifier(format!("struct.new_default {}", self.frame)),
             W::local_set("$frame"),
@@ -253,14 +263,22 @@ impl<'a> Compiler<'a> {
                 W::struct_set(&self.frame, name),
             ]);
         }
-        code.extend(self.closure(&entry_name));
+        // The body runs in this call's own execution context. Every node
+        // catches its exceptions and settles the promise, which the frame
+        // releases on completion; the local keeps it for the return.
         code.extend([
+            W::local_get("$frame"),
             W::local_get("$meta"),
             W::RefTest(T::NullRef),
             W::I32Eqz,
-            W::RefI31,
+            W::call("$fs_http_async_start"),
+            W::local_tee("$promise"),
+            W::struct_set(&self.frame, "$async_promise"),
+            W::local_get("$frame"),
+            W::call(format!("${}", self.node_name(first))),
+            W::Drop,
+            W::local_get("$promise"),
         ]);
-        code.push(W::call("$fs_http_async_start"));
         wrapper.set_body(code);
         self.module
             .get_function_mut(&self.original.name)
@@ -438,6 +456,9 @@ impl<'a> Compiler<'a> {
                         labels,
                     )?;
                     let saved = self.saves(&stack);
+                    // The site's continuation Function, created lazily.
+                    self.fields
+                        .insert(format!("$async_resume_{id}"), T::ref_null("$Function"));
                     Some(End::Await {
                         next: after,
                         bad,
@@ -571,6 +592,8 @@ impl<'a> Compiler<'a> {
         // Their existing settlement/resumption ownership remains unchanged.
         code
     }
+    /// A continuation Function: its receiver is the frame, and it keeps the
+    /// source function's [[HomeObject]] and strictness for the resumed code.
     fn closure(&self, name: &str) -> Vec<W> {
         vec![
             W::global_get("$global_scope"),
@@ -580,6 +603,7 @@ impl<'a> Compiler<'a> {
             W::call("$new_function"),
             W::global_get("$current_home_object"),
             W::call("$fs_set_function_execution_context"),
+            W::call("$fs_async_continuation"),
         ]
     }
     fn callback(&self, name: &str) -> WatFunction {
@@ -614,10 +638,8 @@ impl<'a> Compiler<'a> {
         settle.extend(self.get("$async_promise"));
         settle.extend([
             W::i32_const(i32::from(fulfilled)),
-            W::RefI31,
             W::local_get("$value"),
-            W::call("$fs_http_async_settle"),
-            W::Drop,
+            W::call("$fs_async_settle"),
         ]);
         let mut code = self.get("$async_completed");
         code.extend([W::I32Eqz, W::r#if(settle, None)]);
@@ -744,29 +766,56 @@ impl<'a> Compiler<'a> {
                     }
                     body.extend(self.clear_before_await(next, bad, handler.as_ref()));
                     body.push(W::local_get("$value"));
-                    for (suffix, target, value) in [("ok", next, used), ("bad", bad, true)] {
-                        let name = format!("{}_{}", self.node_name(id), suffix);
-                        let mut callback = self.callback(&name);
+                    // One continuation per await site resumes either edge.
+                    // fs_async_resume passes the outcome in two globals.
+                    let name = format!("{}_resume", self.node_name(id));
+                    let mut callback = self.callback(&name);
+                    callback.add_local_exact("$value", T::Anyref);
+                    callback.add_instructions(vec![
+                        W::global_get("$fs_async_resume_value"),
+                        W::local_set("$value"),
+                    ]);
+                    let mut arms = Vec::new();
+                    for (target, value) in [(next, used), (bad, true)] {
+                        let mut arm = Vec::new();
                         for name in &saved {
-                            callback.add_instructions(self.get(name));
+                            arm.extend(self.get(name));
                             // The resumed operand stack now owns this value.
-                            callback.add_instructions(self.clear(name));
+                            arm.extend(self.clear(name));
                         }
                         if value {
-                            callback.add_instructions(vec![
-                                W::local_get("$arguments"),
-                                W::i32_const(0),
-                                W::call("$get_arguments_element"),
-                            ]);
+                            arm.push(W::local_get("$value"));
                         }
-                        callback.add_instructions(vec![
+                        arm.extend([
                             W::local_get("$frame"),
                             W::return_call(format!("${}", self.node_name(target))),
                         ]);
-                        self.module.add_function(callback);
-                        body.extend(self.closure(&name));
+                        arms.push(arm);
                     }
-                    body.extend([W::call("$fs_http_async_await"), W::Return]);
+                    let bad_arm = arms.pop();
+                    callback.add_instructions(vec![
+                        W::global_get("$fs_async_resume_ok"),
+                        W::r#if(arms.pop().unwrap(), bad_arm),
+                        W::ref_null_any(),
+                    ]);
+                    self.module.add_function(callback);
+                    // The site's continuation is created on its first await in
+                    // this activation and kept in the frame.
+                    let field = format!("$async_resume_{id}");
+                    let mut create = vec![W::local_get("$frame")];
+                    create.extend(self.closure(&name));
+                    create.push(W::struct_set(&self.frame, &field));
+                    body.extend([
+                        W::local_get("$frame"),
+                        W::struct_get(&self.frame, &field),
+                        W::RefTest(T::NullRef),
+                        W::r#if(create, None),
+                        W::local_get("$frame"),
+                        W::struct_get(&self.frame, &field),
+                        W::ref_cast(T::r#ref("$Function")),
+                        W::call("$fs_async_await"),
+                        W::Return,
+                    ]);
                 }
                 _ => unreachable!(),
             }

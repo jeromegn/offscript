@@ -1,0 +1,4 @@
+x p,1,2,y p,3,4
+z p,1,2
+ctor,ctor,ctor,slow p,then p,1,2,3
+a p,c r,own then,1,d own,2,b q,3,4,5

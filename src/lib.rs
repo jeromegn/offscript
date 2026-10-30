@@ -63,7 +63,8 @@ pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 pub use deno::{DenoBenchmark, benchmark_deno};
 pub use host::{
-    Execution, RunOptions, execute, execute_javascript, execute_javascript_module, run_program,
+    Execution, MICROTASK_BUDGET_EXPORT, RunOptions, execute, execute_javascript,
+    execute_javascript_module, run_program, set_microtask_budget,
     runtime_config,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};

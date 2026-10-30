@@ -14,7 +14,7 @@ var __fsFromAsyncIteratorSymbol = Symbol.iterator;
 var __fsFromAsyncAsyncIteratorSymbol = Symbol.asyncIterator;
 
 function __fsFromAsyncAwait(value, fulfilled, rejected) {
-  try { __fsAsyncAwait(value, fulfilled, rejected); }
+  try { __es.promise_await_callbacks(value, fulfilled, rejected); }
   catch (error) { rejected(error); }
 }
 

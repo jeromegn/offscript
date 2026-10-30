@@ -40,6 +40,11 @@ never exposed, so its own properties are a private record for the driver.
 
 ## Driver: the spec's request queue in the shared promise runtime
 
+Update: the driver and %AsyncFromSyncIteratorPrototype% described below are
+now native, over internal slots, and the promise runtime they share is the
+native promise core; see `docs/async-performance.md`. The steps and their
+order are unchanged.
+
 `src/ecmascript/async_generators.js` implements AsyncGeneratorEnqueue,
 AsyncGeneratorResume, AsyncGeneratorYield, AsyncGeneratorUnwrapYieldResumption,
 AsyncGeneratorAwaitReturn, AsyncGeneratorCompleteStep and
