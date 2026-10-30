@@ -11062,13 +11062,316 @@ pub fn generate_module() -> WatModule {
             return fs_string_substring(target, index_start, index_end);
         }
 
+        // Correctly rounded decimal conversion for StringToNumber, and so for
+        // Number(string), parseFloat and ToNumber. The input is a validated
+        // decimal literal in data[start..end]: digits, an optional fraction and
+        // an optional exponent. Its value is D * 10^E for the integer D of its
+        // significant digits. At most 800 significant digits are kept and sticky
+        // records a dropped nonzero digit. A binary64 halfway point has at most
+        // 767 significant decimal digits, so 800 digits decide every tie exactly.
+        fn fs_decimal_power_of_ten(exponent: i32) -> BigInt {
+            // 10^18 is the largest power of ten below 2^63.
+            if exponent <= 18 {
+                let mut power: i64 = 1 as i64;
+                let mut k: i32 = 0;
+                while k < exponent {
+                    power = power * (10 as i64);
+                    k += 1;
+                }
+                return fs_bigint_from_64_bits(power, 0);
+            }
+            return fs_bigint_pow(fs_bigint_from_64_bits(10 as i64, 0), fs_bigint_from_64_bits(exponent as i64, 0));
+        }
+
+        // 2^exponent with one limb of 24 bits set; limbs are little-endian.
+        fn fs_decimal_power_of_two(exponent: i32) -> BigInt {
+            let limb: i32 = exponent / 24;
+            let digits: I32Array = [0; limb + 1];
+            digits[limb] = 1 << (exponent % 24);
+            return BigInt { negative: 0, digits: digits };
+        }
+
+        // numerator * 2^s when s >= 0; the quotient is then taken without
+        // scaling the denominator, so either side may carry the power of two.
+        fn fs_decimal_scaled_numerator(numerator: BigInt, s: i32) -> BigInt {
+            if s >= 0 {
+                return fs_bigint_mul(numerator, fs_decimal_power_of_two(s));
+            }
+            return numerator;
+        }
+
+        fn fs_decimal_scaled_denominator(denominator: BigInt, s: i32) -> BigInt {
+            if s < 0 {
+                return fs_bigint_mul(denominator, fs_decimal_power_of_two(0 - s));
+            }
+            return denominator;
+        }
+
+        // Round numerator / denominator, both positive, to binary64 with ties
+        // to even. sticky means the exact value is above numerator / denominator
+        // by less than one unit of the last kept digit.
+        fn fs_decimal_round_quotient(numerator: BigInt, denominator: BigInt, sticky: i32) -> f64 {
+            // 2^52 <= floor(numerator * 2^s / denominator) < 2^53 gives a normal
+            // significand. Subnormal results use the fixed scale 2^1074 instead.
+            let bit_difference: i64 = fs_bigint_bit_length(numerator) - fs_bigint_bit_length(denominator);
+            let mut s: i32 = 52 - (bit_difference as i32);
+            if s > 1074 { s = 1074; }
+            let mut quotient: BigInt = fs_bigint_divmod(fs_decimal_scaled_numerator(numerator, s), fs_decimal_scaled_denominator(denominator, s), 0);
+            let mut quotient_bits: i64 = fs_bigint_bit_length(quotient);
+            while quotient_bits > (53 as i64) {
+                s -= 1;
+                quotient = fs_bigint_divmod(fs_decimal_scaled_numerator(numerator, s), fs_decimal_scaled_denominator(denominator, s), 0);
+                quotient_bits = fs_bigint_bit_length(quotient);
+            }
+            while quotient_bits < (53 as i64) && s < 1074 {
+                s += 1;
+                quotient = fs_bigint_divmod(fs_decimal_scaled_numerator(numerator, s), fs_decimal_scaled_denominator(denominator, s), 0);
+                quotient_bits = fs_bigint_bit_length(quotient);
+            }
+
+            let scaled_denominator: BigInt = fs_decimal_scaled_denominator(denominator, s);
+            let remainder: BigInt = fs_bigint_divmod(fs_decimal_scaled_numerator(numerator, s), scaled_denominator, 1);
+            let order: i32 = fs_bigint_compare_bigint(fs_bigint_add(remainder, remainder), scaled_denominator);
+            let mut round_up: i32 = 0;
+            if order > 0 {
+                round_up = 1;
+            } else if order == 0 {
+                // A tie rounds to the even quotient. A sticky tail lies above the tie.
+                if sticky != 0 {
+                    round_up = 1;
+                } else {
+                    let quotient_digits: I32Array = quotient.digits;
+                    if len!(quotient_digits) > 0 {
+                        if (quotient_digits[0] & 1) != 0 { round_up = 1; }
+                    }
+                }
+            }
+            if round_up != 0 {
+                quotient = fs_bigint_add(quotient, fs_bigint_from_64_bits(1 as i64, 0));
+            }
+
+            // quotient has at most 53 significant bits, so it converts exactly.
+            // Scaling by 2^-s is exact too: the result is representable, and
+            // every halving stays representable on the way down.
+            let mut value: f64 = fs_bigint_number(quotient).value;
+            let mut shift: i32 = s;
+            while shift > 0 {
+                value = value / (2 as f64);
+                shift -= 1;
+            }
+            while shift < 0 {
+                value = value * (2 as f64);
+                shift += 1;
+            }
+            return value;
+        }
+
+        fn fs_decimal_bit_length(value: i64) -> i32 {
+            let mut bits: i32 = 0;
+            let mut v: i64 = value;
+            while v > (0 as i64) {
+                bits += 1;
+                v = v >> (1 as i64);
+            }
+            return bits;
+        }
+
+        // Exact conversion when the significant digits fit an i64 (count <= 18)
+        // and the exponent keeps the result in 64-bit range: -18 <= E and
+        // E <= 18 - count. The quotient is computed by 64 restoring division
+        // steps on a 128-bit numerator, then rounded to 53 bits. Returns NaN if
+        // the caller must use the BigInt path.
+        fn fs_decimal_small_to_number(digits: I32Array, count: i32, decimal_exponent: i32) -> f64 {
+            let mut value: i64 = 0 as i64;
+            let mut k: i32 = 0;
+            while k < count {
+                value = value * (10 as i64) + (digits[k] as i64);
+                k += 1;
+            }
+            if decimal_exponent >= 0 {
+                let mut scaled: i64 = value;
+                let mut e: i32 = 0;
+                while e < decimal_exponent {
+                    scaled = scaled * (10 as i64);
+                    e += 1;
+                }
+                // scaled < 10^18, so the conversion rounds once, to nearest even.
+                return scaled as f64;
+            }
+
+            let mut power: i64 = 1 as i64;
+            let mut e2: i32 = 0;
+            while e2 < 0 - decimal_exponent {
+                power = power * (10 as i64);
+                e2 += 1;
+            }
+            // Choose s so that floor(value * 2^s / power) has 53 bits.
+            let mut s: i32 = 52 - (fs_decimal_bit_length(value) - fs_decimal_bit_length(power));
+            let mut divisor: i64 = power;
+            let mut quotient: i64 = 0 as i64;
+            let mut remainder: i64 = 0 as i64;
+            let mut attempts: i32 = 0;
+            let two_53: i64 = 9007199254740992;
+            let two_52: i64 = 4503599627370496;
+            while attempts < 4 {
+                attempts += 1;
+                // The numerator value * 2^s is the pair (high, low) of 64-bit halves.
+                let mut high: i64 = 0 as i64;
+                let mut low: i64 = value;
+                divisor = power;
+                if s > 0 {
+                    if s < 64 {
+                        low = value << (s as i64);
+                        high = value >> ((64 - s) as i64);
+                    } else {
+                        low = 0 as i64;
+                        high = value << ((s - 64) as i64);
+                    }
+                } else if s < 0 {
+                    divisor = power << ((0 - s) as i64);
+                }
+                // The quotient fits in 64 bits only when high < divisor.
+                if high >= divisor {
+                    return f64::NAN;
+                }
+                remainder = high;
+                quotient = 0 as i64;
+                let mut bit: i32 = 63;
+                while bit >= 0 {
+                    remainder = remainder * (2 as i64) + ((low >> (bit as i64)) & (1 as i64));
+                    quotient = quotient * (2 as i64);
+                    if remainder >= divisor {
+                        remainder -= divisor;
+                        quotient += 1;
+                    }
+                    bit -= 1;
+                }
+                if quotient >= two_53 {
+                    s -= 1;
+                } else if quotient < two_52 {
+                    s += 1;
+                } else {
+                    break;
+                }
+            }
+            if quotient >= two_53 { return f64::NAN; }
+            if quotient < two_52 { return f64::NAN; }
+
+            // Ties to even: twice the remainder against the divisor.
+            let twice: i64 = remainder * (2 as i64);
+            if twice > divisor || (twice == divisor && (quotient & (1 as i64)) == (1 as i64)) {
+                quotient += 1;
+            }
+            // quotient <= 2^53 converts exactly; scaling by 2^-s is exact here.
+            let mut result: f64 = quotient as f64;
+            let mut shift: i32 = s;
+            while shift > 0 {
+                result = result / (2 as f64);
+                shift -= 1;
+            }
+            while shift < 0 {
+                result = result * (2 as f64);
+                shift += 1;
+            }
+            return result;
+        }
+
+        fn fs_decimal_to_number(data: I32Array, start: i32, end: i32) -> f64 {
+            let mut capacity: i32 = end - start;
+            if capacity > 800 { capacity = 800; }
+            let digits: I32Array = [0; capacity];
+            let mut count: i32 = 0;
+            let mut dropped: i32 = 0;
+            let mut sticky: i32 = 0;
+            let mut fraction: i32 = 0;
+            let mut after_point: i32 = 0;
+            let mut i: i32 = start;
+            let mut c: i32 = 0;
+            while i < end {
+                c = data[i];
+                if c == '.' {
+                    after_point = 1;
+                } else if c == 'e' || c == 'E' {
+                    break;
+                } else {
+                    if after_point != 0 { fraction += 1; }
+                    // Leading zeros are not significant.
+                    if count != 0 || c != '0' {
+                        if count < capacity {
+                            digits[count] = c - '0';
+                            count += 1;
+                        } else {
+                            // Each digit dropped after the kept ones raises E by one.
+                            dropped += 1;
+                            if c != '0' { sticky = 1; }
+                        }
+                    }
+                }
+                i += 1;
+            }
+
+            let mut exponent: i32 = 0;
+            let mut exponent_sign: i32 = 1;
+            if i < end {
+                i += 1;
+                if i < end {
+                    if data[i] == '+' {
+                        i += 1;
+                    } else if data[i] == '-' {
+                        exponent_sign = -1;
+                        i += 1;
+                    }
+                }
+                while i < end {
+                    c = data[i];
+                    if exponent < 100000000 { exponent = exponent * 10 + (c - '0'); }
+                    i += 1;
+                }
+            }
+
+            if count == 0 { return 0.0; }
+            // value = numerator * 10^decimal_exponent, with dropped digits included.
+            let decimal_exponent: i32 = exponent_sign * exponent - fraction + dropped;
+            // The value lies in [10^(magnitude - 1), 10^magnitude).
+            let magnitude: i32 = count + decimal_exponent;
+            if magnitude >= 310 { return f64::INFINITY; }
+            if magnitude <= -324 { return 0.0; }
+
+            if count <= 18 && decimal_exponent >= -18 && decimal_exponent <= 18 - count {
+                let small: f64 = fs_decimal_small_to_number(digits, count, decimal_exponent);
+                if small == small {
+                    return small;
+                }
+            }
+
+            let mut numerator: BigInt = fs_zero_bigint;
+            if count <= 18 {
+                // At most 18 digits fit in an i64 exactly.
+                let mut value: i64 = 0 as i64;
+                let mut k: i32 = 0;
+                while k < count {
+                    value = value * (10 as i64) + (digits[k] as i64);
+                    k += 1;
+                }
+                numerator = fs_bigint_from_64_bits(value, 0);
+            } else {
+                let exact: I32Array = [0; count];
+                array_copy(I32Array, I32Array, exact, 0, digits, 0, count);
+                numerator = bigint_from_digits(exact, 10, 0);
+            }
+            if decimal_exponent >= 0 {
+                // Here sticky is zero: a sticky tail needs 800 digits, so magnitude >= 310.
+                return fs_bigint_number(fs_bigint_mul(numerator, fs_decimal_power_of_ten(decimal_exponent))).value;
+            }
+            return fs_decimal_round_quotient(numerator, fs_decimal_power_of_ten(0 - decimal_exponent), sticky);
+        }
+
         fn StringToNumber(target: String) -> Number {
             // Variable declarations
             let mut sign: f64 = 1.0;
             let mut start: i32 = 0;
-            let mut value: f64 = 0.0;
-            let mut fractional_multiplier: f64 = 0.0;
             let mut exponent_value: i32 = 0;
+            let mut exponent_saturated: i32 = 0;
             let mut exponent_sign: i32 = 1;
             let mut decimal_point_found: i32 = 0;
             let mut decimal_digits: i32 = 0;
@@ -11082,10 +11385,6 @@ pub fn generate_module() -> WatModule {
             let mut offset: i32 = 0;
             let mut i: i32 = 0;
             let mut c: i32 = ' ';
-            let mut digit: f64 = 0.0;
-            let mut total_exp: i32 = 0;
-            let mut remaining: i32 = 0;
-            let mut prev: f64 = 0.0;
             let trimmed: String;
             let data: I32Array;
             let len: i32 = 0;
@@ -11143,7 +11442,6 @@ pub fn generate_module() -> WatModule {
 
                 if c >= '0' && c <= '9' {
                     decimal_digits += 1;
-                    digit = (c - '0') as f64;
                     if mantissa_is_exact {
                         let integer_digit: i64 = (c - '0') as i64;
                         if exact_mantissa > (max_exact_integer - integer_digit) / (10 as i64) {
@@ -11152,17 +11450,8 @@ pub fn generate_module() -> WatModule {
                             exact_mantissa = exact_mantissa * (10 as i64) + integer_digit;
                         }
                     }
-
                     if decimal_point_found {
-                        if fraction_digits < 20000 { fraction_digits += 1; }
-                        if fractional_multiplier == 0.0 {
-                            fractional_multiplier = 0.1;
-                        } else {
-                            fractional_multiplier = fractional_multiplier * 0.1;
-                        }
-                        value = value + digit * fractional_multiplier;
-                    } else {
-                        value = value * 10.0 + digit;
+                        fraction_digits += 1;
                     }
                 } else if c == '.' {
                     if decimal_point_found {
@@ -11188,12 +11477,13 @@ pub fn generate_module() -> WatModule {
                         c = data[i];
                         if c >= '0' && c <= '9' {
                             exponent_digits += 1;
-                            // Saturation avoids wrapping i32 or spending time
-                            // proportional to an arbitrarily large exponent.
-                            if exponent_value < 10000 {
+                            // The exponent saturates at 10^8. A saturated exponent
+                            // disables the fast path below; the exact path reads the
+                            // exponent digits itself.
+                            if exponent_value < 100000000 {
                                 exponent_value = exponent_value * 10 + (c - '0');
-                                if exponent_value > 10000 { exponent_value = 10000; }
                             }
+                            if exponent_value >= 100000000 { exponent_saturated = 1; }
                         } else {
                             valid_chars = 0;
                             break;
@@ -11213,12 +11503,10 @@ pub fn generate_module() -> WatModule {
                 return new_number(f64::NAN);
             }
 
-            // Both operands are exact binary64 integers in this range. One
-            // IEEE-754 operation then rounds the mathematical decimal once.
-            // The range is far from subnormal and overflow boundaries.
+            // Clinger's fast path: an exact mantissa of at most 2^53 with a power
+            // of ten of at most 10^22 gives one correctly rounded operation.
             let decimal_exponent: i32 = exponent_sign * exponent_value - fraction_digits;
-            // 10^0 through 10^22 are exactly representable: 5^22 < 2^53.
-            if mantissa_is_exact && decimal_exponent >= -22 && decimal_exponent <= 22 {
+            if mantissa_is_exact && exponent_saturated == 0 && decimal_exponent >= -22 && decimal_exponent <= 22 {
                 let factor: f64 = 1.0;
                 let steps: i32 = decimal_exponent;
                 if steps < 0 { steps = -steps; }
@@ -11229,38 +11517,8 @@ pub fn generate_module() -> WatModule {
                 return new_number(sign * result);
             }
 
-            // In particular, do not loop thousands of times for "0e...".
-            if value == 0.0 { return new_number(sign * value); }
-            total_exp = exponent_sign * exponent_value;
-            if total_exp > 0 {
-                remaining = total_exp;
-                while remaining > 0 {
-                    if value == f64::INFINITY || value == f64::NEG_INFINITY {
-                        break;
-                    }
-
-                    value = value * 10.0;
-                    remaining = remaining - 1;
-                }
-            } else if total_exp < 0 {
-                remaining = -total_exp;
-                while remaining > 0 {
-                    prev = value;
-                    value = value / 10.0;
-                    if value == prev {
-                        value = 0.0;
-                        break;
-                    }
-                    remaining = remaining - 1;
-                }
-            }
-
-            value = value * sign;
-            if value == 0.0 && sign < 0.0 {
-                value = -0.0 as f64;
-            }
-
-            return new_number(value);
+            // Every other finite decimal is converted exactly.
+            return new_number(sign * fs_decimal_to_number(data, start, len));
         }
 
         fn parse_non_decimal(data: I32Array, start: i32, end: i32, base: i32, sign: f64) -> Number {
