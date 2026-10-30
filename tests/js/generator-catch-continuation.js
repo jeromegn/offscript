@@ -7,9 +7,9 @@ function* afterThrow() {
   try { yield 0; return 'try'; } catch (error) { var resumed = yield error; return 'catch ' + resumed; }
 }
 var it = afterThrow();
-check(result(it.next()) === '{"done":false,"value":0}', 'first yield');
-check(result(it.throw(1)) === '{"done":false,"value":1}', 'yield inside catch');
-check(result(it.next(7)) === '{"done":true,"value":"catch 7"}', 'catch continuation');
+check(result(it.next()) === '{"value":0,"done":false}', 'first yield');
+check(result(it.throw(1)) === '{"value":1,"done":false}', 'yield inside catch');
+check(result(it.next(7)) === '{"value":"catch 7","done":true}', 'catch continuation');
 
 function* nested() {
   var log = [];
@@ -25,7 +25,7 @@ function* nested() {
 it = nested();
 check(it.next().value === 'inner', 'inner catch yield');
 check(it.next('a').value === 'outer', 'outer catch yield');
-check(result(it.next('b')) === '{"done":true,"value":"a,after inner,b"}', 'nested catch continuation');
+check(result(it.next('b')) === '{"value":"a,after inner,b","done":true}', 'nested catch continuation');
 
 function* loopInCatch() {
   var total = 0;
@@ -38,5 +38,5 @@ it = loopInCatch();
 it.next();
 it.next(1);
 it.next(2);
-check(result(it.next(4)) === '{"done":true,"value":7}', 'loop inside catch');
+check(result(it.next(4)) === '{"value":7,"done":true}', 'loop inside catch');
 console.log('generator catch continuation ok');
