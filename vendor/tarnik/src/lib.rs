@@ -923,6 +923,311 @@ fn translate_unary(
     Ok(())
 }
 
+// The i32 scratch local through which `&&` and `||` pass their result. The
+// hyphen keeps it apart from DSL variables, which are Rust identifiers.
+const LOGICAL_RESULT_LOCAL: &str = "$logical-result";
+
+// Longest right operand that `&&` or `||` may evaluate without a branch, such
+// as a range test `c >= 48 && c <= 57` (7 instructions).
+const EAGER_LOGICAL_OPERAND_LIMIT: usize = 8;
+
+/// Whether an operand of a logical operator is known to be 0 or 1.
+fn is_boolean_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Binary(binary) => match binary.op {
+            syn::BinOp::Eq(_)
+            | syn::BinOp::Ne(_)
+            | syn::BinOp::Lt(_)
+            | syn::BinOp::Le(_)
+            | syn::BinOp::Gt(_)
+            | syn::BinOp::Ge(_)
+            | syn::BinOp::And(_)
+            | syn::BinOp::Or(_) => true,
+            syn::BinOp::BitAnd(_) | syn::BinOp::BitOr(_) | syn::BinOp::BitXor(_) => {
+                is_boolean_expr(&binary.left) && is_boolean_expr(&binary.right)
+            }
+            _ => false,
+        },
+        Expr::Unary(unary) => matches!(unary.op, syn::UnOp::Not(_)),
+        Expr::Paren(paren) => is_boolean_expr(&paren.expr),
+        Expr::Macro(mac) => mac.mac.path.is_ident("ref_test"),
+        Expr::Lit(syn::ExprLit {
+            lit: Lit::Int(int), ..
+        }) => matches!(int.base10_parse::<i32>(), Ok(0 | 1)),
+        _ => false,
+    }
+}
+
+/// Whether evaluating these instructions is unobservable and costs about as
+/// much as a branch: no calls, writes, possible traps (null dereferences,
+/// casts, bounds, integer division, float-to-int truncation) or control flow.
+/// `ref.test` of a concrete type is excluded: Wasmtime lowers it to null and
+/// i31 branches and a header load, so skipping it is cheaper.
+fn is_cheap_pure_operand(instructions: &[WatInstruction]) -> bool {
+    use WatInstruction as W;
+    instructions.iter().all(|instruction| {
+        matches!(
+            instruction,
+            W::RefTest(WasmType::NullRef | WasmType::I31Ref | WasmType::Anyref)
+                | W::LocalGet(_)
+                | W::GlobalGet(_)
+                | W::I32Const(_)
+                | W::I64Const(_)
+                | W::F32Const(_)
+                | W::F64Const(_)
+                | W::F64Inf
+                | W::F64Nan
+                | W::F64NegInf
+                | W::RefNull(_)
+                | W::RefI31
+                | W::RefEq
+                | W::I32Eqz
+                | W::I64Eqz
+                | W::I32Eq
+                | W::I64Eq
+                | W::F32Eq
+                | W::F64Eq
+                | W::I32Ne
+                | W::I64Ne
+                | W::F32Ne
+                | W::F64Ne
+                | W::I32LtS
+                | W::I64LtS
+                | W::I32LtU
+                | W::I64LtU
+                | W::F32Lt
+                | W::F64Lt
+                | W::I32LeS
+                | W::I64LeS
+                | W::I32LeU
+                | W::I64LeU
+                | W::F32Le
+                | W::F64Le
+                | W::I32GeS
+                | W::I64GeS
+                | W::I32GeU
+                | W::I64GeU
+                | W::F32Ge
+                | W::F64Ge
+                | W::I32GtS
+                | W::I64GtS
+                | W::I32GtU
+                | W::I64GtU
+                | W::F32Gt
+                | W::F64Gt
+                | W::I32Add
+                | W::I64Add
+                | W::F32Add
+                | W::F64Add
+                | W::I32Sub
+                | W::I64Sub
+                | W::F32Sub
+                | W::F64Sub
+                | W::I32Mul
+                | W::I64Mul
+                | W::F32Mul
+                | W::F64Mul
+                | W::F32Div
+                | W::F64Div
+                | W::I32And
+                | W::I64And
+                | W::I32Or
+                | W::I64Or
+                | W::I32Xor
+                | W::I64Xor
+                | W::I32Shl
+                | W::I64Shl
+                | W::I32ShrS
+                | W::I64ShrS
+                | W::I32ShrU
+                | W::I64ShrU
+                | W::F32Neg
+                | W::F64Neg
+                | W::F32Floor
+                | W::F64Floor
+                | W::F32Trunc
+                | W::F64Trunc
+                | W::I64ExtendI32S
+                | W::I32WrapI64
+                | W::F64PromoteF32
+                | W::F32DemoteF64
+                | W::F32ConvertI32S
+                | W::F32ConvertI32U
+                | W::F32ConvertI64S
+                | W::F32ConvertI64U
+                | W::F64ConvertI32S
+                | W::F64ConvertI32U
+                | W::F64ConvertI64S
+                | W::F64ConvertI64U
+                | W::I32ReinterpretF32
+                | W::F32ReinterpretI32
+                | W::I64ReinterpretF64
+                | W::F64ReinterpretI64
+        )
+    })
+}
+
+/// Turn an operand of `&&` or `||` into an i32 condition.
+fn logical_operand(
+    module: &WatModule,
+    function: &WatFunction,
+    operator: &str,
+    expr: &Expr,
+    instructions: &mut InstructionsList,
+) -> Result<()> {
+    match get_type(module, function, instructions) {
+        Some(WasmType::I32 | WasmType::I8) => Ok(()),
+        Some(WasmType::I31Ref) => {
+            instructions.push(WatInstruction::I31GetS);
+            Ok(())
+        }
+        Some(ty) => Err(syn::Error::new_spanned(
+            expr,
+            format!("operands of {operator} must be i32 conditions, found {ty}"),
+        )),
+        None => Err(syn::Error::new_spanned(
+            expr,
+            "Types need to be known for binary operation",
+        )),
+    }
+}
+
+// Compare a condition with zero, giving 0 or 1.
+fn normalize(list: &mut InstructionsList) {
+    list.push(WatInstruction::I32Const(0));
+    list.push(WatInstruction::I32Ne);
+}
+
+fn is_eager_operand(instructions: &[WatInstruction]) -> bool {
+    instructions.len() <= EAGER_LOGICAL_OPERAND_LIMIT && is_cheap_pure_operand(instructions)
+}
+
+/// The operands of a chain of `&&`: `a && (b && c) && d` yields a, b, c, d.
+fn conjuncts<'a>(expr: &'a Expr, operands: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::Binary(binary) if matches!(binary.op, syn::BinOp::And(_)) => {
+            conjuncts(&binary.left, operands);
+            conjuncts(&binary.right, operands);
+        }
+        Expr::Paren(paren) if matches!(&*paren.expr, Expr::Binary(b) if matches!(b.op, syn::BinOp::And(_))) => {
+            conjuncts(&paren.expr, operands)
+        }
+        _ => operands.push(expr),
+    }
+}
+
+/// Translate an `if` or `while` condition that is a chain of `&&` into
+/// conditions that must all hold, one branch each, in order. An eager operand
+/// joins the preceding condition with i32.and. Returns None for other
+/// conditions.
+fn translate_conjunction(
+    module: &mut WatModule,
+    function: &mut WatFunction,
+    condition: &Expr,
+) -> Result<Option<Vec<InstructionsList>>> {
+    let mut operands = Vec::new();
+    conjuncts(condition, &mut operands);
+    if operands.len() < 2 {
+        return Ok(None);
+    }
+    let mut groups: Vec<(InstructionsList, bool)> = Vec::new();
+    for operand in operands {
+        let mut list = Vec::new();
+        translate_expression(module, function, &mut list, operand, None, None)?;
+        logical_operand(module, function, "&&", operand, &mut list)?;
+        let boolean = is_boolean_expr(operand);
+        match groups.last_mut() {
+            Some((group, group_boolean)) if is_eager_operand(&list) => {
+                // i32.and of two nonzero values can be zero.
+                if !*group_boolean {
+                    normalize(group);
+                }
+                group.append(&mut list);
+                if !boolean {
+                    normalize(group);
+                }
+                group.push(WatInstruction::I32And);
+                *group_boolean = true;
+            }
+            _ => groups.push((list, boolean)),
+        }
+    }
+    Ok(Some(groups.into_iter().map(|(group, _)| group).collect()))
+}
+
+/// Lower `&&` and `||`. Like Rust's, they evaluate the right operand only
+/// when the left one does not decide the result, so it may guard a call, a
+/// cast, an index or a trapping conversion. Operands are i32 conditions (zero
+/// is false) and the result is 0 or 1. If blocks in this AST have no result
+/// type, so the result passes through one scratch local per function:
+///
+/// ```text
+/// a && b:  a  local.tee $r          if  b  local.set $r  end  local.get $r
+/// a || b:  a  local.tee $r  i32.eqz if  b  local.set $r  end  local.get $r
+/// ```
+///
+/// Each use reads the local right after its `end`. A nested operator writes it
+/// only inside the outer operator's `if`, whose own `local.set` follows.
+///
+/// A short right operand without side effects or traps is evaluated
+/// unconditionally and combined with i32.and or i32.or instead: skipping it
+/// is unobservable and would cost a branch. Operands that are not provably
+/// 0 or 1, such as calls and flag locals, are compared with zero first.
+fn translate_logical(
+    module: &mut WatModule,
+    function: &mut WatFunction,
+    current_block: &mut InstructionsList,
+    binary: &ExprBinary,
+    left: &mut InstructionsList,
+    right: &mut InstructionsList,
+) -> Result<()> {
+    let and = matches!(binary.op, syn::BinOp::And(_));
+    let operator = if and { "&&" } else { "||" };
+    logical_operand(module, function, operator, &binary.left, left)?;
+    logical_operand(module, function, operator, &binary.right, right)?;
+    let left_boolean = is_boolean_expr(&binary.left);
+    let right_boolean = is_boolean_expr(&binary.right);
+    if is_eager_operand(right) {
+        current_block.append(left);
+        if and {
+            // i32.and of two nonzero values can be zero.
+            if !left_boolean {
+                normalize(current_block);
+            }
+            current_block.append(right);
+            if !right_boolean {
+                normalize(current_block);
+            }
+            current_block.push(WatInstruction::I32And);
+        } else {
+            current_block.append(right);
+            current_block.push(WatInstruction::I32Or);
+            if !left_boolean || !right_boolean {
+                normalize(current_block);
+            }
+        }
+        return Ok(());
+    }
+    function.add_local_exact(LOGICAL_RESULT_LOCAL, WasmType::I32);
+    current_block.append(left);
+    // `&&` keeps its left operand only when that is zero, so only `||`
+    // compares it with zero.
+    if !and && !left_boolean {
+        normalize(current_block);
+    }
+    current_block.push(WatInstruction::local_tee(LOGICAL_RESULT_LOCAL));
+    if !and {
+        current_block.push(WatInstruction::I32Eqz);
+    }
+    if !right_boolean {
+        normalize(right);
+    }
+    right.push(WatInstruction::local_set(LOGICAL_RESULT_LOCAL));
+    current_block.push(WatInstruction::r#if(std::mem::take(right), None));
+    current_block.push(WatInstruction::local_get(LOGICAL_RESULT_LOCAL));
+    Ok(())
+}
+
 fn translate_binary(
     module: &mut WatModule,
     function: &mut WatFunction,
@@ -931,6 +1236,17 @@ fn translate_binary(
     left_instructions: &mut InstructionsList,
     right_instructions: &mut InstructionsList,
 ) -> Result<()> {
+    if matches!(binary.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+        return translate_logical(
+            module,
+            function,
+            current_block,
+            binary,
+            left_instructions,
+            right_instructions,
+        );
+    }
+
     let left_ty = get_type(module, function, left_instructions);
     let right_ty = get_type(module, function, right_instructions);
 
@@ -1072,35 +1388,8 @@ fn translate_binary(
 
             current_block.push(instruction);
         }
-        syn::BinOp::And(op) => {
-            let instruction = match ty {
-                WasmType::I32 => WatInstruction::I32And,
-                WasmType::I64 => WatInstruction::I64And,
-                WasmType::I8 => WatInstruction::I32And,
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        op,
-                        "|| can only be performed on integers",
-                    ));
-                }
-            };
-
-            current_block.push(instruction);
-        }
-        syn::BinOp::Or(op) => {
-            let instruction = match ty {
-                WasmType::I32 => WatInstruction::I32Or,
-                WasmType::I64 => WatInstruction::I64Or,
-                WasmType::I8 => WatInstruction::I32Or,
-                _ => {
-                    return Err(syn::Error::new_spanned(
-                        op,
-                        "|| can only be performed on integers",
-                    ));
-                }
-            };
-
-            current_block.push(instruction);
+        syn::BinOp::And(_) | syn::BinOp::Or(_) => {
+            unreachable!("translate_logical lowers && and ||")
         }
         syn::BinOp::BitXor(op) => {
             let instruction = match ty {
@@ -1752,17 +2041,25 @@ fn translate_while_loop(
     body: &Vec<BodyElement>,
 ) -> Result<()> {
     let mut instructions = Vec::new();
-    translate_expression(
-        module,
-        function,
-        &mut instructions,
-        condition,
-        None,
-        Some(&WasmType::I32),
-    )?;
-
-    instructions.push(WatInstruction::i32_eqz());
-    instructions.push(WatInstruction::br_if("$block-label"));
+    // `while a && b` leaves the loop at the first operand that is zero.
+    if let Some(groups) = translate_conjunction(module, function, condition)? {
+        for mut group in groups {
+            instructions.append(&mut group);
+            instructions.push(WatInstruction::i32_eqz());
+            instructions.push(WatInstruction::br_if("$block-label"));
+        }
+    } else {
+        translate_expression(
+            module,
+            function,
+            &mut instructions,
+            condition,
+            None,
+            Some(&WasmType::I32),
+        )?;
+        instructions.push(WatInstruction::i32_eqz());
+        instructions.push(WatInstruction::br_if("$block-label"));
+    }
 
     {
         let _loop_labels = LoopLabelsGuard::push(LoopLabels {
@@ -4032,6 +4329,23 @@ fn translate_body_element(
             body,
             r#else,
         } => {
+            // `if a && b { .. }` is `if a { if b { .. } }`.
+            let groups = match r#else {
+                None => translate_conjunction(module, function, condition)?,
+                Some(_) => None,
+            };
+            if let Some(groups) = groups {
+                let mut nested = Vec::new();
+                for stmt in body {
+                    translate_body_element(module, function, &mut nested, stmt)?;
+                }
+                for mut group in groups.into_iter().rev() {
+                    group.push(WatInstruction::r#if(nested, None));
+                    nested = group;
+                }
+                instructions.append(&mut nested);
+                return Ok(());
+            }
             translate_expression(module, function, instructions, condition, None, None)?;
             let mut then_instructions = Vec::new();
 

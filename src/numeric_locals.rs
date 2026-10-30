@@ -685,41 +685,59 @@ fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
 
 // Numeric specializations may cast a slow result only when an operand is
 // proven Number; a BigInt/Number pair must throw, not reach that cast.
+// `bigints` has bit 0 (1) set where `$arg1` is known to be a BigInt and bit 1
+// (2) where `$arg2` is.
 fn check_numeric_returns(
     input: &[W],
     number_calls: &[&str],
     bigint_returns: &[&str],
-    both_bigints: bool,
+    bigints: u8,
 ) -> Result<()> {
+    let test = |arg: &str| [W::local_get(arg), W::ref_test(T::r#ref("$BigInt"))];
+    // `ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt)` as a value: the
+    // wasm! macro's short-circuit lowering.
+    let both = [
+        W::local_get("$arg1"),
+        W::ref_test(T::r#ref("$BigInt")),
+        W::local_tee("$logical-result"),
+        W::r#if(
+            vec![
+                W::local_get("$arg2"),
+                W::ref_test(T::r#ref("$BigInt")),
+                W::local_set("$logical-result"),
+            ],
+            None,
+        ),
+        W::local_get("$logical-result"),
+    ];
     for (i, w) in input.iter().enumerate() {
         match w {
             W::Return => ensure!(
                 i > 0
                     && (number_calls.iter().any(|name| input[i - 1] == W::call(*name))
-                        || (both_bigints
+                        || (bigints == 3
                             && bigint_returns.iter().any(|name| input[i - 1] == W::call(*name)))),
                 "numeric runtime result changed"
             ),
             W::If { then, r#else } => {
                 // A specialized slow path may cast its result to Number only
                 // because a BigInt result requires *both* converted operands
-                // to be BigInts. Fail closed if that guard changes.
-                let guard = [
-                    W::local_get("$arg1"),
-                    W::ref_test(T::r#ref("$BigInt")),
-                    W::local_get("$arg2"),
-                    W::ref_test(T::r#ref("$BigInt")),
-                    W::I32And,
-                ];
-                let guarded = i >= guard.len() && input[i - guard.len()..i] == guard;
-                check_numeric_returns(
-                    &then.borrow(),
-                    number_calls,
-                    bigint_returns,
-                    both_bigints || guarded,
-                )?;
+                // to be BigInts. Fail closed if that guard changes. As an
+                // `if` condition, the macro tests one operand per nested `if`.
+                let before = &input[..i];
+                let mut known = bigints;
+                if before.ends_with(&test("$arg1")) {
+                    known |= 1;
+                }
+                if before.ends_with(&test("$arg2")) {
+                    known |= 2;
+                }
+                if before.ends_with(&both) {
+                    known = 3;
+                }
+                check_numeric_returns(&then.borrow(), number_calls, bigint_returns, known)?;
                 if let Some(other) = r#else {
-                    check_numeric_returns(&other.borrow(), number_calls, bigint_returns, both_bigints)?;
+                    check_numeric_returns(&other.borrow(), number_calls, bigint_returns, bigints)?;
                 }
             }
             W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::ReturnCall(_) => {
@@ -744,7 +762,7 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
         &body("fs_bitwise")?,
         &["$new_number"],
         &["$fs_bigint_bitwise", "$fs_bigint_shift"],
-        false,
+        0,
     )?;
     ensure!(
         matches!(body("fs_bitwise")?.last(), Some(W::Throw(_))),
@@ -752,11 +770,11 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
     );
     for name in ["and", "or", "xor", "shl", "shr"] {
         let helper = body(&format!("fs_bit_{name}"))?;
-        check_numeric_returns(&helper, &["$new_number", "$fs_bitwise"], &[], false)?;
+        check_numeric_returns(&helper, &["$new_number", "$fs_bitwise"], &[], 0)?;
     }
     // `>>>` throws for two BigInts, so the general helper returns a Number.
     let ushr = body("fs_bit_ushr")?;
-    check_numeric_returns(&ushr, &["$new_number", "$fs_bitwise"], &[], false)?;
+    check_numeric_returns(&ushr, &["$new_number", "$fs_bitwise"], &[], 0)?;
     let bitwise = body("fs_bitwise")?;
     let unsigned_bigint = bitwise.iter().any(|w| matches!(w, W::If { then, .. }
         if then.borrow().iter().any(|w| matches!(w, W::If { .. }))));
@@ -789,7 +807,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
             &f.body.borrow(),
             &["$new_number"],
             bigint_return.as_slice(),
-            false,
+            0,
         )?;
         if let Some(helper) = bigint_return {
             ensure!(
