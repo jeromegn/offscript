@@ -1284,6 +1284,10 @@ pub struct WasmTranslator {
     /// regex engine. Ferroscript's feature analysis clears it for programs
     /// that provably cannot; it stays set wherever the analysis did not run.
     pub may_use_regexp: bool,
+    /// Whether the program may call `String.prototype.normalize` or
+    /// `localeCompare`, which links the Unicode normalizer; analysed and
+    /// defaulted like `may_use_regexp`.
+    pub may_use_normalizer: bool,
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
@@ -1398,6 +1402,7 @@ impl WasmTranslator {
             module_code: false,
             legacy_timers: true,
             may_use_regexp: true,
+            may_use_normalizer: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             optimize_argument_forwarding: false,

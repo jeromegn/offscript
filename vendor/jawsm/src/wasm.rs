@@ -33,6 +33,12 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:memory")]
         memory!("fs_regex_memory", 0);
 
+        // The Unicode normalizer's linear memory, linked the same way under
+        // the `fs-norm:` prefix when the program can reach
+        // String.prototype.normalize or localeCompare (docs/string-normalize.md).
+        #[export("fs-norm:memory")]
+        memory!("fs_norm_memory", 0);
+
         type InternalExceptionType = fn(i32);
         type JSExceptionType = fn(anyref);
         type GeneratorReturnType = fn(anyref);
@@ -12780,6 +12786,14 @@ pub fn generate_module() -> WatModule {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_search, null), data!("search"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
+            set_property(object, data!("normalize"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_normalize, null), data!("normalize"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(object, data!("localeCompare"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, String_localeCompare, null), data!("localeCompare"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
             set_property(object, data!("split"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, String_split, null), data!("split"), 2),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
@@ -12854,6 +12868,225 @@ pub fn generate_module() -> WatModule {
         fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
         fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+
+        // Stubs for the Unicode normalizer's exports (crates/normalizer). The
+        // linker replaces each body with a call into the normalizer. A program
+        // compiled without it keeps these bodies; reaching one means the
+        // reachability analysis was wrong, so say so instead of trapping on
+        // the empty placeholder memory.
+        fn fs_norm_engine_missing() {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Unicode normalizer not linked; this is a Ferroscript bug")));
+        }
+        #[export("fs-norm:fs_norm_input")]
+        fn fs_norm_engine_input(units: i32) -> i32 { fs_norm_engine_missing(); return 0; }
+        #[export("fs-norm:fs_norm_output")]
+        fn fs_norm_engine_output() -> i32 { fs_norm_engine_missing(); return 0; }
+        #[export("fs-norm:fs_norm_normalize")]
+        fn fs_norm_engine_normalize(units: i32, form: i32) -> i32 { fs_norm_engine_missing(); return 0; }
+        #[export("fs-norm:fs_norm_compare")]
+        fn fs_norm_engine_compare(first: i32, total: i32) -> i32 { fs_norm_engine_missing(); return 0; }
+
+        // Copy `length` code units of `text`, starting at `start`, into the
+        // normalizer's memory at `pointer`.
+        fn fs_norm_write_units(text: anyref, start: i32, pointer: i32, length: i32) {
+            let i: i32 = 0;
+            if ref_test!(text, StaticString) {
+                let offset: i32 = (text as StaticString).offset + start * 2;
+                while i < length {
+                    fs_norm_memory::<u16>[pointer + i * 2] = memory::<u16>[offset + i * 2];
+                    i += 1;
+                }
+                return;
+            }
+            let data: I32Array = (text as String).data;
+            while i < length {
+                fs_norm_memory::<u16>[pointer + i * 2] = data[start + i];
+                i += 1;
+            }
+        }
+
+        // The normalization form named by `form`, as the index the
+        // normalizer takes: NFC 0, NFD 1, NFKC 2, NFKD 3. Undefined is NFC.
+        fn fs_normalize_form(form: anyref) -> i32 {
+            if ref_test!(form, null) { return 0; }
+            let name: String = ToString(form);
+            if fs_base64_matches_option_literal(name, data!("NFC"), 3) { return 0; }
+            if fs_base64_matches_option_literal(name, data!("NFD"), 3) { return 1; }
+            if fs_base64_matches_option_literal(name, data!("NFKC"), 4) { return 2; }
+            if fs_base64_matches_option_literal(name, data!("NFKD"), 4) { return 3; }
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array("The normalization form should be one of NFC, NFD, NFKC, NFKD.")));
+        }
+
+        // Code units below this bound are in the form already and cannot
+        // combine with their neighbours (checked against the whole of Unicode
+        // by crates/normalizer's tests), so such text never reaches the
+        // normalizer: NFC U+0300, NFD U+00C0, NFKC and NFKD U+00A0.
+        fn fs_normalize_bound(form: i32) -> i32 {
+            if form == 0 { return 768; }
+            if form == 1 { return 192; }
+            return 160;
+        }
+
+        // `prefix` units of `text` followed by the `produced` units the
+        // normalizer left in its output buffer.
+        fn fs_norm_result(text: anyref, prefix: i32, produced: i32) -> anyref {
+            if produced > 2147483638 - prefix {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let total: i32 = prefix + produced;
+            let output: I32Array = [0; total];
+            if prefix > 0 {
+                if ref_test!(text, String) {
+                    array_copy(I32Array, I32Array, output, 0, (text as String).data, 0, prefix);
+                } else {
+                    let j: i32 = 0;
+                    while j < prefix { output[j] = fs_regex_string_code(text, j); j += 1; }
+                }
+            }
+            let pointer: i32 = fs_norm_engine_output();
+            let i: i32 = 0;
+            while i < produced {
+                output[prefix + i] = fs_norm_memory::<u16>[pointer + i * 2];
+                i += 1;
+            }
+            return String { data: output, length: total };
+        }
+
+        // The index of the first code unit of `text` that is `bound` or more,
+        // or `length` if there is none: the scan that decides whether text can
+        // skip normalization. (A loop condition `i < length && ...` would
+        // evaluate its right side past the end, so the tests are separate.)
+        fn fs_first_unit_from(text: anyref, bound: i32, length: i32) -> i32 {
+            let i: i32 = 0;
+            if ref_test!(text, String) {
+                let data: I32Array = (text as String).data;
+                while i < length {
+                    if data[i] >= bound { return i; }
+                    i += 1;
+                }
+                return length;
+            }
+            let offset: i32 = (text as StaticString).offset;
+            while i < length {
+                if memory::<u16>[offset + i * 2] >= bound { return i; }
+                i += 1;
+            }
+            return length;
+        }
+
+        // The first index below `limit` at which two strings' code units
+        // differ, or `limit` if they agree up to it.
+        fn fs_first_difference(left: anyref, right: anyref, limit: i32) -> i32 {
+            let i: i32 = 0;
+            if ref_test!(left, String) {
+                let a: I32Array = (left as String).data;
+                if ref_test!(right, String) {
+                    let b: I32Array = (right as String).data;
+                    while i < limit {
+                        if a[i] != b[i] { return i; }
+                        i += 1;
+                    }
+                } else {
+                    let offset: i32 = (right as StaticString).offset;
+                    while i < limit {
+                        if a[i] != memory::<u16>[offset + i * 2] { return i; }
+                        i += 1;
+                    }
+                }
+                return limit;
+            }
+            let first: i32 = (left as StaticString).offset;
+            if ref_test!(right, String) {
+                let b: I32Array = (right as String).data;
+                while i < limit {
+                    if memory::<u16>[first + i * 2] != b[i] { return i; }
+                    i += 1;
+                }
+                return limit;
+            }
+            let second: i32 = (right as StaticString).offset;
+            while i < limit {
+                if memory::<u16>[first + i * 2] != memory::<u16>[second + i * 2] { return i; }
+                i += 1;
+            }
+            return limit;
+        }
+
+        fn String_normalize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let text: anyref = fs_indexed_string_receiver(this);
+            let form: i32 = fs_normalize_form(first_argument_or_null(arguments));
+            let length: i32 = fs_regex_string_length(text);
+            let bound: i32 = fs_normalize_bound(form);
+            let start: i32 = fs_first_unit_from(text, bound, length);
+            if start == length { return text; }
+            // Only the text from the starter before the first unit that can
+            // change goes to the normalizer.
+            if start > 0 { start -= 1; }
+            let count: i32 = length - start;
+            fs_norm_write_units(text, start, fs_norm_engine_input(count), count);
+            let produced: i32 = fs_norm_engine_normalize(count, form);
+            if produced == -1 { return text; }
+            if produced < 0 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            return fs_norm_result(text, start, produced);
+        }
+
+        // Strings that are canonically equivalent compare as equal; the
+        // others compare by the code units of their canonical decompositions
+        // (NFD), so that accented letters sort beside their base letters.
+        // Text that decides the comparison before any code unit that
+        // normalization could change never reaches the normalizer.
+        fn String_localeCompare(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let left: anyref = fs_indexed_string_receiver(this);
+            let right: anyref = ToString(first_argument_or_null(arguments));
+            let left_length: i32 = fs_regex_string_length(left);
+            let right_length: i32 = fs_regex_string_length(right);
+            let shared: i32 = left_length;
+            if right_length < shared { shared = right_length; }
+            let i: i32 = fs_first_difference(left, right, shared);
+            let a: i32 = 0;
+            let b: i32 = 0;
+            if i < shared {
+                a = fs_regex_string_code(left, i);
+                b = fs_regex_string_code(right, i);
+            }
+            if i == shared {
+                if left_length == right_length { return new_number(0.0); }
+                if left_length > right_length {
+                    if fs_regex_string_code(left, i) < 192 { return new_number(1.0); }
+                } else {
+                    if fs_regex_string_code(right, i) < 192 { return new_number(-1 as f64); }
+                }
+            } else {
+                if a < 192 && b < 192 {
+                    if a < b { return new_number(-1 as f64); }
+                    return new_number(1.0);
+                }
+            }
+            // The strings agree up to `i`; compare their decompositions from
+            // the last unit before it that no normalization changes.
+            let start: i32 = i;
+            while start > 0 {
+                start -= 1;
+                if fs_regex_string_code(left, start) < 192 { break; }
+            }
+            let left_count: i32 = left_length - start;
+            let right_count: i32 = right_length - start;
+            if left_count > 536870911 || right_count > 536870911 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            let pointer: i32 = fs_norm_engine_input(left_count + right_count);
+            fs_norm_write_units(left, start, pointer, left_count);
+            fs_norm_write_units(right, start, pointer + left_count * 2, right_count);
+            let order: i32 = fs_norm_engine_compare(left_count, left_count + right_count);
+            if order < -1 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid string length")));
+            }
+            return new_number(order as f64);
+        }
 
         // %RegExp.prototype%, %RegExp%, %RegExp.prototype.exec% and
         // %RegExpStringIteratorPrototype%, set up by fs_setup_regexp.

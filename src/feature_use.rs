@@ -1,10 +1,15 @@
-//! Whether a program can create or run a regular expression.
+//! Whether a program can create or run a regular expression, or call
+//! `String.prototype.normalize` or `localeCompare`.
 //!
-//! The embedded regex engine (docs/regexp-engine.md) is large, so programs
-//! that provably cannot reach it are compiled without it. This is a sound,
+//! The embedded regex engine (docs/regexp-engine.md) and the Unicode
+//! normalizer (docs/string-normalize.md) are large, so programs that provably
+//! cannot reach one are compiled without it. The two analyses differ only in
+//! the entry points they look for ([`Feature`]): every path to a built-in
+//! that the program does not name goes through the same reflection, computed
+//! keys and dynamic code. This is a sound,
 //! deliberately conservative syntactic analysis of the program's own scripts
 //! (the user's source and, for Test262, the harness), run once over the AST.
-//! The runtime preludes are trusted: they never name the engine's entry
+//! The runtime preludes are trusted: they never name an engine's entry
 //! points (checked by a test below), and the gadgets they could otherwise
 //! provide are listed in docs/regexp-elision.md, which explains every rule.
 //!
@@ -16,7 +21,7 @@
 //! the program "may use RegExp" when any of these appears:
 //!
 //! - a regular expression literal;
-//! - a trigger name ([`TRIGGERS`]) as an identifier, property name, object
+//! - a trigger name ([`Feature::entries`], [`COMMON_TRIGGERS`]) as an identifier, property name, object
 //!   or pattern key, string literal or template string;
 //! - a property read or write whose key is not provably harmless: a
 //!   constant other than a trigger name, a primitive that is not a string
@@ -67,16 +72,44 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::ControlFlow;
 
-/// Names whose every appearance makes the program "may use RegExp": the
-/// RegExp entry points, reflection that hands out properties by enumerated
-/// or dynamic name, dynamic code, and the runtime's internal objects, which
-/// user code can reach by name. Names starting with `__fs` (the preludes'
-/// globals) are triggers too.
-pub(crate) const TRIGGERS: &[&str] = &[
-    "RegExp",
-    "match",
-    "matchAll",
-    "search",
+/// What a program might reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feature {
+    /// The regex engine: a RegExp is created by a literal, the `RegExp`
+    /// constructor, or `match`, `matchAll` and `search` with a pattern that is
+    /// not already a RegExp.
+    RegExp,
+    /// The Unicode normalizer: `normalize` and `localeCompare` are the only
+    /// callers of it.
+    Normalizer,
+}
+
+impl Feature {
+    /// The entry points: names whose every appearance makes the program
+    /// "may use" the feature.
+    fn entries(self) -> &'static [&'static str] {
+        match self {
+            Self::RegExp => &["RegExp", "match", "matchAll", "search"],
+            Self::Normalizer => &["normalize", "localeCompare"],
+        }
+    }
+
+    /// Whether a regular expression literal reaches the feature.
+    fn literal(self) -> bool {
+        self == Self::RegExp
+    }
+
+    fn triggers(self) -> impl Iterator<Item = &'static str> {
+        self.entries().iter().chain(COMMON_TRIGGERS).copied()
+    }
+}
+
+/// Names whose every appearance makes the program "may use" any feature:
+/// reflection that hands out properties by enumerated or dynamic name,
+/// dynamic code, and the runtime's internal objects, which user code can
+/// reach by name. Names starting with `__fs` (the preludes' globals) are
+/// triggers too.
+pub(crate) const COMMON_TRIGGERS: &[&str] = &[
     "Proxy",
     "getOwnPropertyNames",
     "getOwnPropertyDescriptors",
@@ -99,7 +132,7 @@ const HARMLESS_INTERNALS: &[&str] = &["__fs_test262_html_dda", "__fs_test262_cre
 /// Names that are harmless in some shapes only; see [`Class`].
 const CONDITIONAL: &[&str] = &["Reflect", "getOwnPropertyDescriptor", "stringify", "constructor"];
 
-/// Why a program may use RegExp.
+/// Why a program may use the feature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
     /// A regular expression literal.
@@ -132,17 +165,26 @@ impl fmt::Display for Reason {
 /// Whether `scripts`, the program's own scripts without the runtime
 /// preludes, may create or run a RegExp. Stops at the first reason.
 pub(crate) fn may_use_regexp(scripts: &[&Script], interner: &Interner) -> bool {
-    !Analyzer::run(scripts, interner, false).reasons.is_empty()
+    may_use(scripts, interner, Feature::RegExp)
 }
 
-/// The full analysis of `scripts`, for diagnostics.
-pub(crate) fn analyze(scripts: &[&Script], interner: &Interner) -> Analysis {
-    Analyzer::run(scripts, interner, true)
+/// Whether the scripts may call `normalize` or `localeCompare`.
+pub(crate) fn may_use_normalizer(scripts: &[&Script], interner: &Interner) -> bool {
+    may_use(scripts, interner, Feature::Normalizer)
+}
+
+pub(crate) fn may_use(scripts: &[&Script], interner: &Interner, feature: Feature) -> bool {
+    !Analyzer::run(scripts, interner, false, feature).reasons.is_empty()
+}
+
+/// The full analysis of `scripts` for `feature`, for diagnostics.
+pub(crate) fn analyze(scripts: &[&Script], interner: &Interner, feature: Feature) -> Analysis {
+    Analyzer::run(scripts, interner, true, feature)
 }
 
 pub(crate) struct Analysis {
-    /// Every distinct reason why the program may use RegExp; empty if it
-    /// cannot.
+    /// Every distinct reason why the program may use the feature; empty if
+    /// it cannot.
     pub reasons: Vec<Reason>,
     /// Source text of some rejected property keys.
     pub keys: Vec<String>,
@@ -165,11 +207,11 @@ enum Class {
     Constructor,
 }
 
-fn classify(name: &str) -> Class {
+fn classify(name: &str, feature: Feature) -> Class {
     if name.starts_with(INTERNAL_PREFIX) && !HARMLESS_INTERNALS.contains(&name) {
         return Class::Trigger(INTERNAL_PREFIX);
     }
-    if let Some(trigger) = TRIGGERS.iter().find(|trigger| **trigger == name) {
+    if let Some(trigger) = feature.triggers().find(|trigger| *trigger == name) {
         return Class::Trigger(trigger);
     }
     match name {
@@ -182,17 +224,17 @@ fn classify(name: &str) -> Class {
 }
 
 /// Whether a computed key of this exact value could select a value that
-/// leads to RegExp (or a conditional reflective function).
-fn dangerous_key(name: &str) -> bool {
-    classify(name) != Class::Plain
+/// leads to the feature (or a conditional reflective function).
+fn dangerous_key(name: &str, feature: Feature) -> bool {
+    classify(name, feature) != Class::Plain
 }
 
 /// Whether every string starting with `prefix` is a harmless key.
-fn safe_prefix(prefix: &str) -> bool {
+fn safe_prefix(prefix: &str, feature: Feature) -> bool {
     !prefix.is_empty()
         && !prefix.starts_with(INTERNAL_PREFIX)
         && !INTERNAL_PREFIX.starts_with(prefix)
-        && !TRIGGERS.iter().chain(CONDITIONAL).any(|name| name.starts_with(prefix))
+        && !feature.triggers().chain(CONDITIONAL.iter().copied()).any(|name| name.starts_with(prefix))
 }
 
 /// How a property name is used.
@@ -226,6 +268,7 @@ const DEPTH: usize = 64;
 
 struct Analyzer<'i> {
     interner: &'i Interner,
+    feature: Feature,
     collect_all: bool,
     reasons: Vec<Reason>,
     /// The parent of each scope; scope 0, the script scope shared by all
@@ -254,9 +297,10 @@ struct Analyzer<'i> {
 }
 
 impl<'i> Analyzer<'i> {
-    fn run(scripts: &[&Script], interner: &'i Interner, collect_all: bool) -> Analysis {
+    fn run(scripts: &[&Script], interner: &'i Interner, collect_all: bool, feature: Feature) -> Analysis {
         let mut analyzer = Self {
             interner,
+            feature,
             collect_all,
             reasons: Vec::new(),
             parents: vec![0],
@@ -290,7 +334,7 @@ impl<'i> Analyzer<'i> {
     }
 
     fn class(&self, sym: Sym) -> Class {
-        classify(&self.text(sym))
+        classify(&self.text(sym), self.feature)
     }
 
     fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
@@ -453,7 +497,7 @@ impl<'i> Analyzer<'i> {
         match expression {
             Expression::Binary(binary) => match binary.op() {
                 BinaryOp::Arithmetic(ArithmeticOp::Add) => {
-                    if self.literal_prefix(binary.lhs(), depth).is_some_and(|p| safe_prefix(&p)) {
+                    if self.literal_prefix(binary.lhs(), depth).is_some_and(|p| safe_prefix(&p, self.feature)) {
                         return Some(vec![Vec::new()]);
                     }
                     let sides: Vec<Deps> = [binary.lhs(), binary.rhs()]
@@ -477,7 +521,7 @@ impl<'i> Analyzer<'i> {
                 self.key_at(assign.rhs(), depth + 1)
             }
             Expression::Literal(Literal::String(sym)) => {
-                (!dangerous_key(&self.text(*sym))).then(|| vec![Vec::new()])
+                (!dangerous_key(&self.text(*sym), self.feature)).then(|| vec![Vec::new()])
             }
             Expression::TemplateLiteral(template) => {
                 self.template_key(template, depth).map(|deps| vec![deps])
@@ -504,9 +548,9 @@ impl<'i> Analyzer<'i> {
             Some(TemplateElement::String(sym)) => {
                 let text = self.text(*sym);
                 if template.elements().len() == 1 {
-                    (!dangerous_key(&text)).then(Vec::new)
+                    (!dangerous_key(&text, self.feature)).then(Vec::new)
                 } else {
-                    safe_prefix(&text).then(Vec::new)
+                    safe_prefix(&text, self.feature).then(Vec::new)
                 }
             }
             Some(TemplateElement::Expr(expression)) => self.primitive_at(expression, depth + 1),
@@ -591,7 +635,7 @@ impl<'i> Analyzer<'i> {
             | Expression::GeneratorExpression(_)
             | Expression::AsyncGeneratorExpression(_) => true,
             Expression::ArrayLiteral(list) => list.as_ref().iter().all(|element| match element {
-                Some(Expression::Literal(Literal::String(sym))) => !dangerous_key(&self.text(*sym)),
+                Some(Expression::Literal(Literal::String(sym))) => !dangerous_key(&self.text(*sym), self.feature),
                 Some(Expression::Literal(Literal::Num(_) | Literal::Int(_))) => true,
                 _ => false,
             }),
@@ -883,7 +927,10 @@ impl<'ast> Visitor<'ast> for Analyzer<'_> {
     type BreakTy = ();
 
     fn visit_reg_exp_literal(&mut self, _: &'ast RegExpLiteral) -> ControlFlow<()> {
-        self.reason(Reason::Literal)
+        if self.feature.literal() {
+            return self.reason(Reason::Literal);
+        }
+        ControlFlow::Continue(())
     }
 
     fn visit_identifier(&mut self, identifier: &'ast Identifier) -> ControlFlow<()> {
@@ -1315,11 +1362,15 @@ mod tests {
     }
 
     fn reasons(source: &str) -> Vec<Reason> {
+        feature_reasons(source, Feature::RegExp)
+    }
+
+    fn feature_reasons(source: &str, feature: Feature) -> Vec<Reason> {
         let (scripts, interner) = parse(&[source]);
         let scripts: Vec<&Script> = scripts.iter().collect();
-        let all = analyze(&scripts, &interner).reasons;
+        let all = analyze(&scripts, &interner, feature).reasons;
         // The early-exit form must agree.
-        assert_eq!(may_use_regexp(&scripts, &interner), !all.is_empty(), "{source}");
+        assert_eq!(may_use(&scripts, &interner, feature), !all.is_empty(), "{source}");
         all
     }
 
@@ -1539,7 +1590,12 @@ mod tests {
     fn primitive_strings_are_never_an_affix_of_a_trigger() {
         let affixes = ["undefined", "null", "true", "false", "NaN", "Infinity"];
         let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '.');
-        let mut names: Vec<String> = TRIGGERS.iter().chain(CONDITIONAL).map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = [Feature::RegExp, Feature::Normalizer]
+            .into_iter()
+            .flat_map(Feature::triggers)
+            .chain(CONDITIONAL.iter().copied())
+            .map(|s| s.to_string())
+            .collect();
         let (scripts, interner) = parse(crate::backend::RUNTIME_SOURCES);
         for script in &scripts {
             for name in boa_ast::operations::var_declared_names(script)
@@ -1549,7 +1605,9 @@ mod tests {
                 names.push(interner.resolve_expect(name.sym()).to_string());
             }
         }
-        for name in names.iter().filter(|name| dangerous_key(name)) {
+        for name in names.iter().filter(|name| {
+            [Feature::RegExp, Feature::Normalizer].into_iter().any(|feature| dangerous_key(name, feature))
+        }) {
             assert!(!digit(name.chars().next()) && !digit(name.chars().last()), "{name}");
             for affix in affixes {
                 assert!(!name.starts_with(affix) && !name.ends_with(affix), "{name}");
@@ -1695,7 +1753,7 @@ mod tests {
             variants += count;
             let scripts: Vec<&Script> = scripts.iter().collect();
             let start = std::time::Instant::now();
-            let found = analyze(&scripts, &interner).reasons;
+            let found = analyze(&scripts, &interner, Feature::RegExp).reasons;
             elapsed += start.elapsed();
             if found.is_empty() {
                 omitted_files += 1;
@@ -1734,7 +1792,7 @@ mod tests {
         for source in crate::backend::RUNTIME_SOURCES {
             let (scripts, interner) = parse(&[source]);
             let scripts: Vec<&Script> = scripts.iter().collect();
-            let found: Vec<_> = analyze(&scripts, &interner)
+            let found: Vec<_> = analyze(&scripts, &interner, Feature::RegExp)
                 .reasons
                 .into_iter()
                 .filter(|reason| {
@@ -1746,6 +1804,194 @@ mod tests {
                 })
                 .collect();
             assert!(found.is_empty(), "{found:?} in {}", &source[..source.len().min(80)]);
+        }
+    }
+
+    #[track_caller]
+    fn normalizer_omitted(source: &str) {
+        let found = feature_reasons(source, Feature::Normalizer);
+        assert!(found.is_empty(), "expected no normalizer use in {source:?}, found {found:?}");
+    }
+
+    #[track_caller]
+    fn normalizer_included(source: &str, reason: Reason) {
+        let found = feature_reasons(source, Feature::Normalizer);
+        assert!(found.contains(&reason), "expected {reason:?} in {source:?}, found {found:?}");
+    }
+
+    /// The normalizer's entry points are its own two names; everything the
+    /// RegExp analysis forbids as an indirect route is forbidden here too, and
+    /// the RegExp entry points and literals are harmless.
+    #[test]
+    fn normalizer_entry_points_are_triggers() {
+        normalizer_included("'a'.normalize('NFD');", Reason::Name("normalize"));
+        normalizer_included("'a'.localeCompare('b');", Reason::Name("localeCompare"));
+        normalizer_included("var f = String.prototype['normalize'];", Reason::Name("normalize"));
+        normalizer_included("var { localeCompare } = String.prototype;", Reason::Name("localeCompare"));
+        normalizer_included("var s = `localeCompare`;", Reason::Name("localeCompare"));
+        normalizer_included("var o = { normalize() {} };", Reason::Name("normalize"));
+        normalizer_included("class A { localeCompare() {} }", Reason::Name("localeCompare"));
+        // A prefix of an entry point does not exclude its completion.
+        normalizer_included("var k = 'no'; 'a'[k + 'rmalize']('NFC');", Reason::ComputedRead);
+        normalizer_included("function f(k) { return 'a'['loc' + k]; }", Reason::ComputedRead);
+        normalizer_omitted("'abc'.match(/b/).index; 'abc'.search('b'); new RegExp('a');");
+        normalizer_omitted("/x/.test('x'); 'a b'.split(' '); 'abc'.toUpperCase();");
+        normalizer_omitted("print(1 + 2); var o = { a: 1 }; o.a;");
+        // Reflection and dynamic code reach it without naming it.
+        normalizer_included("Object.getOwnPropertyNames(String.prototype);", Reason::Name("getOwnPropertyNames"));
+        normalizer_included("Reflect.ownKeys(String.prototype);", Reason::Name("ownKeys"));
+        normalizer_included("new Proxy({}, {});", Reason::Name("Proxy"));
+        normalizer_included("eval('x');", Reason::Name("eval"));
+        normalizer_included("f.constructor('return 1')();", Reason::DynamicCode("call of a constructor property"));
+        normalizer_included("function f(k) { return String.prototype[k]; }", Reason::ComputedRead);
+        normalizer_included("function f(k) { Reflect.get(String.prototype, k); }", Reason::ComputedRead);
+        normalizer_included("print(__fsDrain);", Reason::Name("__fs"));
+        // Harmless computed keys stay harmless.
+        normalizer_omitted("function f(a) { for (var i = 0; i < a.length; i++) a[i]; }");
+        normalizer_omitted("var o = {}; var n = 'x'; o['on' + n] = 1;");
+        normalizer_omitted("var o = { a: 1 }; o['a'];");
+    }
+
+    #[test]
+    fn the_test262_bootstrap_cannot_reach_the_normalizer() {
+        normalizer_omitted(include_str!("../scripts/test262-bootstrap.js"));
+    }
+
+    /// The two analyses are independent: each program is judged by its own
+    /// entry points.
+    #[test]
+    fn features_are_decided_independently() {
+        let (scripts, interner) = parse(&["'abc'.search('b');", "print('x'.normalize());"]);
+        let scripts: Vec<&Script> = scripts.iter().collect();
+        assert!(may_use_regexp(&scripts, &interner));
+        assert!(may_use_normalizer(&scripts, &interner));
+        let (scripts, interner) = parse(&["'abc'.search('b');"]);
+        let scripts: Vec<&Script> = scripts.iter().collect();
+        assert!(may_use_regexp(&scripts, &interner));
+        assert!(!may_use_normalizer(&scripts, &interner));
+        let (scripts, interner) = parse(&["print('x'.localeCompare('y'));"]);
+        let scripts: Vec<&Script> = scripts.iter().collect();
+        assert!(!may_use_regexp(&scripts, &interner));
+        assert!(may_use_normalizer(&scripts, &interner));
+    }
+
+    /// The preludes and the runtime's globals never call the normalizer's
+    /// entry points, so only the program's own scripts need analysis.
+    #[test]
+    fn runtime_preludes_never_name_the_normalizer_entry_points() {
+        for source in crate::backend::RUNTIME_SOURCES {
+            let (scripts, interner) = parse(&[source]);
+            let scripts: Vec<&Script> = scripts.iter().collect();
+            let found: Vec<_> = analyze(&scripts, &interner, Feature::Normalizer)
+                .reasons
+                .into_iter()
+                .filter(|reason| matches!(reason, Reason::Name("normalize" | "localeCompare")))
+                .collect();
+            assert!(found.is_empty(), "{found:?} in {}", &source[..source.len().min(80)]);
+        }
+    }
+
+    /// The decision covers the program but not the preludes, and the option
+    /// overrides it.
+    #[test]
+    fn compilation_links_the_normalizer_as_decided() {
+        use crate::{JavascriptOptions, Normalizer};
+        for (source, choice, linked) in [
+            ("print(1);", Normalizer::Auto, false),
+            ("print('abc'.search('b'));", Normalizer::Auto, false),
+            ("print('abc'.normalize());", Normalizer::Auto, true),
+            ("print('a'.localeCompare('b'));", Normalizer::Auto, true),
+            ("print(1);", Normalizer::Always, true),
+            ("print('abc'.normalize());", Normalizer::Never, false),
+        ] {
+            let options = JavascriptOptions { normalizer: choice, ..JavascriptOptions::UNOPTIMIZED };
+            let artifact = crate::compile_javascript_with_options(source, options).unwrap();
+            let expected = format!(
+                ";; Unicode normalizer: {} ({choice:?})",
+                if linked { "linked" } else { "omitted" }
+            );
+            assert!(artifact.wat.contains(&expected), "{source} {choice:?}");
+        }
+    }
+
+    /// An omitted normalizer leaves the module, and reaching it anyway is a
+    /// clear internal error rather than a trap; the RegExp engine is
+    /// unaffected.
+    #[test]
+    fn an_omitted_normalizer_is_absent_and_reports_unsoundness() {
+        use crate::{JavascriptOptions, Normalizer, RegExpEngine};
+        let compile = |source: &str, choice: Normalizer| {
+            let options = JavascriptOptions {
+                normalizer: choice,
+                regexp_engine: RegExpEngine::Always,
+                ..JavascriptOptions::UNOPTIMIZED
+            };
+            crate::compile_javascript_with_options(source, options).unwrap()
+        };
+        let omitted = compile("print(1);", Normalizer::Auto).wasm.len();
+        let linked = compile("print(1);", Normalizer::Always).wasm.len();
+        assert!(linked > omitted + 100_000, "{omitted} omitted, {linked} linked");
+        let source = "try { print('e\\u0301'.normalize() === '\\u00e9'); } catch (e) { print(e.message); }";
+        let run = |choice| crate::run_program(&compile(source, choice).wasm, Default::default()).unwrap();
+        assert_eq!(run(Normalizer::Auto).trim(), "true");
+        assert_eq!(run(Normalizer::Never).trim(), "Unicode normalizer not linked; this is a Ferroscript bug");
+        // The regex engine still works without the normalizer.
+        let source = "print(new RegExp('a+').exec('baa')[0]);";
+        assert_eq!(
+            crate::run_program(&compile(source, Normalizer::Never).wasm, Default::default()).unwrap().trim(),
+            "aa"
+        );
+    }
+
+    /// The same measurement for both features at once, over the cases of
+    /// FERROSCRIPT_REGEXP_CASES: how many files need each engine and how many
+    /// the normalizer needs only because of the shared triggers.
+    #[test]
+    #[ignore = "manual measurement; set FERROSCRIPT_REGEXP_CASES"]
+    fn measure_test262_features() {
+        let path = std::env::var("FERROSCRIPT_REGEXP_CASES").expect("FERROSCRIPT_REGEXP_CASES");
+        let text = std::fs::read_to_string(path).unwrap();
+        // [files, variants] that need neither, only the RegExp engine, only the
+        // normalizer, or both.
+        let mut counts = [[0usize; 2]; 4];
+        let mut parsed_cases = 0;
+        for line in text.lines() {
+            let case: serde_json::Value = serde_json::from_str(line).unwrap();
+            let variants = case["variants"].as_u64().unwrap() as usize;
+            let mut interner = Interner::default();
+            let mut scripts = Vec::new();
+            let mut parsed = true;
+            for part in ["harness", "source"] {
+                let source = case[part].as_str().unwrap();
+                if source.is_empty() {
+                    continue;
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Parser::new(Source::from_bytes(source))
+                        .parse_script(&boa_ast::scope::Scope::default(), &mut interner)
+                }));
+                match result {
+                    Ok(Ok(script)) => scripts.push(script),
+                    _ => parsed = false,
+                }
+            }
+            if !parsed {
+                continue;
+            }
+            parsed_cases += 1;
+            let scripts: Vec<&Script> = scripts.iter().collect();
+            let class = match (may_use_regexp(&scripts, &interner), may_use_normalizer(&scripts, &interner)) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            };
+            counts[class][0] += 1;
+            counts[class][1] += variants;
+        }
+        println!("parsed files {parsed_cases}");
+        for (name, [files, variants]) in ["neither", "RegExp only", "normalizer only", "both"].iter().zip(counts) {
+            println!("  {name:16} {files:6} files {variants:6} variants");
         }
     }
 }
