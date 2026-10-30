@@ -28,7 +28,10 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_error_data_marker",
     "$fs_weak_generations",
     "$fs_weak_free",
+    "$fs_regex_subject_data",
+    "$fs_regex_subject_data_1",
     "$fs_regex_subject_text",
+    "$fs_regex_subject_text_1",
     "$fs_test_thrown",
     "$fs_benchmark_state",
     // Registers of dynamic code and modules (src/dynamic.rs) that hand a

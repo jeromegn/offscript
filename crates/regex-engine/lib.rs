@@ -34,7 +34,10 @@ struct Entry {
 
 struct State {
     input: Vec<u16>,
-    subject: Vec<u16>,
+    /// Two subject buffers, so that matches can alternate between a long
+    /// subject (a tokenizer's source text) and short ones without copying
+    /// the long one again.
+    subjects: [Vec<u16>; 2],
     output: Vec<u16>,
     captures: Vec<i32>,
     slots: Vec<Option<Entry>>,
@@ -52,7 +55,7 @@ fn state() -> &'static mut State {
     let state = unsafe { &mut *STATE.0.get() };
     state.get_or_insert_with(|| State {
         input: Vec::new(),
-        subject: Vec::new(),
+        subjects: [Vec::new(), Vec::new()],
         output: Vec::new(),
         captures: Vec::new(),
         slots: (0..CACHE_SLOTS).map(|_| None).collect(),
@@ -101,13 +104,13 @@ pub extern "C" fn fs_regex_input(units: u32) -> *mut u16 {
     prepare(&mut state.input, units as usize)
 }
 
-/// The buffer for a subject string of `units` code units. It keeps its
-/// contents until the next call, so repeated matches against one subject
-/// need not copy it again.
+/// Subject buffer `buffer` (0 or 1), sized for a subject string of `units`
+/// code units. It keeps its contents until the next call for the same
+/// buffer, so repeated matches against one subject need not copy it again.
 #[unsafe(no_mangle)]
-pub extern "C" fn fs_regex_subject(units: u32) -> *mut u16 {
+pub extern "C" fn fs_regex_subject(buffer: u32, units: u32) -> *mut u16 {
     let state = state();
-    prepare(&mut state.subject, units as usize)
+    prepare(&mut state.subjects[(buffer & 1) as usize], units as usize)
 }
 
 /// The text produced by the last call that reports one.
@@ -222,11 +225,12 @@ pub extern "C" fn fs_regex_group_names(id: i64) -> i32 {
     1
 }
 
-/// Match the first `units` code units of the subject buffer from `start`.
-/// Returns 1 with the offsets in the capture buffer, 0 for no match, and -1
-/// when the handle was evicted.
+/// Match the `units` code units of subject buffer `buffer` (0 or 1) that
+/// begin at unit `base`, from `start`: a subject that is a slice of the one
+/// copied. Returns 1 with the offsets (relative to `base`) in the capture
+/// buffer, 0 for no match, and -1 when the handle was evicted.
 #[unsafe(no_mangle)]
-pub extern "C" fn fs_regex_exec(id: i64, units: u32, start: u32, sticky: u32) -> i32 {
+pub extern "C" fn fs_regex_exec(id: i64, buffer: u32, base: u32, units: u32, start: u32, sticky: u32) -> i32 {
     let state = state();
     let Some(slot) = lookup(state, id) else {
         return -1;
@@ -237,6 +241,6 @@ pub extern "C" fn fs_regex_exec(id: i64, units: u32, start: u32, sticky: u32) ->
     if captures.len() < count {
         captures.resize(count, -1);
     }
-    let subject = &state.subject[..units as usize];
+    let subject = &state.subjects[(buffer & 1) as usize][base as usize..(base + units) as usize];
     i32::from(entry.regex.exec_utf16(subject, start as usize, sticky != 0, &mut captures[..count]))
 }

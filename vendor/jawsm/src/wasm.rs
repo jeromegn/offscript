@@ -15149,7 +15149,7 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:fs_regex_input")]
         fn fs_regex_engine_input(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_subject")]
-        fn fs_regex_engine_subject(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        fn fs_regex_engine_subject(slot: i32, units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output")]
         fn fs_regex_engine_output() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output_length")]
@@ -15163,7 +15163,7 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:fs_regex_group_names")]
         fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
-        fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        fn fs_regex_engine_exec(handle: i64, slot: i32, base: i32, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
 
         // Stubs for the Unicode normalizer's exports (crates/normalizer). The
         // linker replaces each body with a call into the normalizer. A program
@@ -15391,12 +15391,27 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_constructor: anyref = null;
         static mut fs_regexp_exec: anyref = null;
         static mut fs_regexp_string_iterator_prototype: anyref = null;
-        // The subject string last copied into the engine. Matching the same
-        // string again, as global matching, replace and split do, skips the
-        // copy. Literal subjects are identified by their static offset.
+        // What the engine's two subject buffers hold: the String copied
+        // into each (null for a literal), its flat units (null for a
+        // literal), the index of its first unit there (a literal's byte
+        // offset) and its length (-1: nothing). A subject that one holds,
+        // as the same string or as a slice of the same units, is matched
+        // there without a copy: a global or sticky loop, replace and split
+        // over one string, a tokenizer that matches its source between
+        // matches against short strings (the other buffer), or one that
+        // consumes its input with slice() or substring().
         static mut fs_regex_subject_text: anyref = null;
-        static mut fs_regex_subject_offset: i32 = -2;
+        static mut fs_regex_subject_data: anyref = null;
+        static mut fs_regex_subject_start: i32 = 0;
         static mut fs_regex_subject_units: i32 = -1;
+        static mut fs_regex_subject_text_1: anyref = null;
+        static mut fs_regex_subject_data_1: anyref = null;
+        static mut fs_regex_subject_start_1: i32 = 0;
+        static mut fs_regex_subject_units_1: i32 = -1;
+        // The buffer of the subject loaded last, which the next run matches,
+        // and the index of the subject's first unit in it.
+        static mut fs_regex_subject_slot: i32 = 0;
+        static mut fs_regex_subject_base: i32 = 0;
         static mut fs_regex_captures_pointer: i32 = 0;
 
         fn fs_regexp_record_of(value: anyref) -> anyref {
@@ -15407,15 +15422,22 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Copy `bytes` of the runtime's memory to the engine's. Its body
+        // becomes one memory.copy (src/ecmascript/strings.rs).
+        fn fs_regex_copy_memory(to: i32, from: i32, bytes: i32) {
+            let i: i32 = 0;
+            while i < bytes {
+                fs_regex_memory::<u16>[to + i] = memory::<u16>[from + i];
+                i += 2;
+            }
+        }
+
         fn fs_regex_write_units(text: anyref, pointer: i32, length: i32) {
             let i: i32 = 0;
             if ref_test!(text, StaticString) {
-                let literal: StaticString = text as StaticString;
-                let offset: i32 = literal.offset;
-                while i < length {
-                    fs_regex_memory::<u16>[pointer + i * 2] = memory::<u16>[offset + i * 2];
-                    i += 1;
-                }
+                // One memory.copy (src/ecmascript/strings.rs). The empty
+                // literal's offset is not an address.
+                if length != 0 { fs_regex_copy_memory(pointer, (text as StaticString).offset, length * 2); }
                 return;
             }
             // One store per unit: Wasm cannot copy a GC array to memory.
@@ -15458,24 +15480,89 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
+        // Where a buffer holding `held_units` units of `held_data` from
+        // `held_start` has the `length` units of `data` from `start`, or -1.
+        // A null `data` is a literal at byte offset `start`.
+        fn fs_regex_subject_range(data: anyref, start: i32, length: i32, held_data: anyref, held_start: i32, held_units: i32) -> i32 {
+            if held_units < length { return -1; }
+            let delta: i32 = start - held_start;
+            if ref_test!(data, null) {
+                if !ref_test!(held_data, null) { return -1; }
+                if delta < 0 || (delta & 1) != 0 || (delta >> 1) + length > held_units { return -1; }
+                return delta >> 1;
+            }
+            if delta < 0 || delta + length > held_units { return -1; }
+            if ref_test!(data, StringBytes) {
+                if !ref_test!(held_data, StringBytes) { return -1; }
+                let bytes: StringBytes = data as StringBytes;
+                let held_bytes: StringBytes = held_data as StringBytes;
+                if bytes == held_bytes { return delta; }
+                return -1;
+            }
+            if !ref_test!(held_data, StringChars) { return -1; }
+            let chars: StringChars = data as StringChars;
+            let held_chars: StringChars = held_data as StringChars;
+            if chars == held_chars { return delta; }
+            return -1;
+        }
+
+        // Make `text` the subject of the next run (fs_regex_subject_slot and
+        // _base); returns its length. A subject neither buffer holds is
+        // copied into the one not used last.
         fn fs_regex_load_subject(text: anyref) -> i32 {
             let length: i32 = fs_regex_string_length(text);
+            let data: anyref = null;
+            let start: i32 = 0;
             if ref_test!(text, StaticString) {
-                let literal: StaticString = text as StaticString;
-                if fs_regex_subject_units == length && fs_regex_subject_offset == literal.offset { return length; }
-                fs_regex_subject_text = null;
-                fs_regex_subject_offset = literal.offset;
+                start = (text as StaticString).offset;
             } else {
-                if fs_regex_subject_units == length && ref_test!(fs_regex_subject_text, String) {
-                    let previous: String = fs_regex_subject_text as String;
-                    let current: String = text as String;
-                    if previous == current { return length; }
+                let string: String = text as String;
+                if ref_test!(fs_regex_subject_text, String) {
+                    if string == (fs_regex_subject_text as String) {
+                        fs_regex_subject_slot = 0;
+                        fs_regex_subject_base = 0;
+                        return length;
+                    }
                 }
-                fs_regex_subject_text = text;
-                fs_regex_subject_offset = -2;
+                if ref_test!(fs_regex_subject_text_1, String) {
+                    if string == (fs_regex_subject_text_1 as String) {
+                        fs_regex_subject_slot = 1;
+                        fs_regex_subject_base = 0;
+                        return length;
+                    }
+                }
+                data = fs_string_flat(string);
+                start = string.info & FS_STRING_START;
             }
-            fs_regex_subject_units = length;
-            fs_regex_write_units(text, fs_regex_engine_subject(length), length);
+            let base: i32 = fs_regex_subject_range(data, start, length, fs_regex_subject_data, fs_regex_subject_start, fs_regex_subject_units);
+            if base >= 0 {
+                fs_regex_subject_slot = 0;
+                fs_regex_subject_base = base;
+                return length;
+            }
+            base = fs_regex_subject_range(data, start, length, fs_regex_subject_data_1, fs_regex_subject_start_1, fs_regex_subject_units_1);
+            if base >= 0 {
+                fs_regex_subject_slot = 1;
+                fs_regex_subject_base = base;
+                return length;
+            }
+            let held: anyref = null;
+            if !ref_test!(data, null) { held = text; }
+            let slot: i32 = 1 - fs_regex_subject_slot;
+            if slot == 0 {
+                fs_regex_subject_text = held;
+                fs_regex_subject_data = data;
+                fs_regex_subject_start = start;
+                fs_regex_subject_units = length;
+            } else {
+                fs_regex_subject_text_1 = held;
+                fs_regex_subject_data_1 = data;
+                fs_regex_subject_start_1 = start;
+                fs_regex_subject_units_1 = length;
+            }
+            fs_regex_subject_slot = slot;
+            fs_regex_subject_base = 0;
+            fs_regex_write_units(text, fs_regex_engine_subject(slot, length), length);
             return length;
         }
 
@@ -15922,10 +16009,10 @@ pub fn generate_module() -> WatModule {
         // from the record's retained source.
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
-            let found: i32 = fs_regex_engine_exec(record.handle, units, start, sticky);
+            let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             if found < 0 {
                 record.handle = fs_regex_compile_pattern(record.source, record.bits);
-                found = fs_regex_engine_exec(record.handle, units, start, sticky);
+                found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
             if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
             return found;

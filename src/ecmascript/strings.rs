@@ -3,6 +3,15 @@ use super::raw;
 use tarnik_ast::{WasmType as T, WatModule};
 
 pub(crate) fn install(module: &mut WatModule) {
+    // The runtime's fs_regex_copy_memory (a literal's code units for the
+    // regular expression engine) as one memory.copy between the memories.
+    if let Some(function) = module.get_function_mut("fs_regex_copy_memory") {
+        function.locals.clear();
+        function.body.borrow_mut().clear();
+        function.add_instruction(tarnik_ast::WatInstruction::Identifier(crate::allocator::flat_body(
+            "local.get $to local.get $from local.get $bytes memory.copy $fs_regex_memory $memory",
+        )));
+    }
     // Generated Unicode 17.0 case mapping tables.
     // Fixed-width records keep lookup compact and entirely inside guest Wasm.
     let (uppercase_table_offset, uppercase_table_bytes) =
