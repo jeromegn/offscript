@@ -1,0 +1,422 @@
+{
+ "note": "three runs of intl-host decimal.buffer.wasm decimal.baked.wasm (1 MiB default stack); see docs/intl.md",
+ "runs": [
+  {
+   "baked": {
+    "instantiate_us": 70.531,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 92254,
+    "module_compile_ms": 47.363975,
+    "ns_cached_formatter": 346.01906,
+    "ns_new_formatter": 1077.28195,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    }
+   },
+   "buffer": {
+    "cold_stats": {
+     "bytes_copied": 380000,
+     "data_len_ns_per_request": 93.0377,
+     "data_read_ns_per_request": 60.9336,
+     "encode_ns_per_first_request": 0.0,
+     "encoded": 0,
+     "not_found": 0,
+     "requests": 20000
+    },
+    "cycle_stats": {
+     "bytes_copied": 2645,
+     "data_len_ns_per_request": 372.0615384615385,
+     "data_read_ns_per_request": 62.12307692307692,
+     "encode_ns_per_first_request": 531.4324324324324,
+     "encoded": 37,
+     "not_found": 0,
+     "requests": 130
+    },
+    "host_encoded_payload_bytes": 1043,
+    "host_encoded_payloads": 51,
+    "instantiate_us": 55.102999999999994,
+    "memory_after_cycling_40_locales_bytes": 1179648,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 79151,
+    "module_compile_ms": 36.11308399999999,
+    "ns_cache_clear_only": 13.54725,
+    "ns_cached_formatter": 357.8897,
+    "ns_cold_construct_and_format": 1541.6845,
+    "ns_new_formatter_cached_payloads": 1001.9635,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    },
+    "requests": [
+     [
+      "DecimalSymbolsV1",
+      "en-US",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/latn",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ja",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "pl",
+      19
+     ],
+     [
+      "DecimalSymbolsV1",
+      "de",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "fr",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar",
+      24
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar-EG",
+      24
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/arab",
+      30
+     ],
+     [
+      "DecimalSymbolsV1",
+      "hi-IN",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en/thai",
+      0
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "en/thai",
+      40
+     ],
+     [
+      "DecimalSymbolsV1",
+      "xx",
+      18
+     ]
+    ]
+   }
+  },
+  {
+   "baked": {
+    "instantiate_us": 56.345,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 92254,
+    "module_compile_ms": 39.412999,
+    "ns_cached_formatter": 327.06212,
+    "ns_new_formatter": 1078.45065,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    }
+   },
+   "buffer": {
+    "cold_stats": {
+     "bytes_copied": 380000,
+     "data_len_ns_per_request": 91.02535,
+     "data_read_ns_per_request": 60.3357,
+     "encode_ns_per_first_request": 0.0,
+     "encoded": 0,
+     "not_found": 0,
+     "requests": 20000
+    },
+    "cycle_stats": {
+     "bytes_copied": 2645,
+     "data_len_ns_per_request": 245.07692307692307,
+     "data_read_ns_per_request": 61.52307692307692,
+     "encode_ns_per_first_request": 357.7027027027027,
+     "encoded": 37,
+     "not_found": 0,
+     "requests": 130
+    },
+    "host_encoded_payload_bytes": 1043,
+    "host_encoded_payloads": 51,
+    "instantiate_us": 55.393,
+    "memory_after_cycling_40_locales_bytes": 1179648,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 79151,
+    "module_compile_ms": 36.440806,
+    "ns_cache_clear_only": 13.0949,
+    "ns_cached_formatter": 323.02558,
+    "ns_cold_construct_and_format": 1576.7,
+    "ns_new_formatter_cached_payloads": 1018.67715,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    },
+    "requests": [
+     [
+      "DecimalSymbolsV1",
+      "en-US",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/latn",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ja",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "pl",
+      19
+     ],
+     [
+      "DecimalSymbolsV1",
+      "de",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "fr",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar",
+      24
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar-EG",
+      24
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/arab",
+      30
+     ],
+     [
+      "DecimalSymbolsV1",
+      "hi-IN",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en/thai",
+      0
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "en/thai",
+      40
+     ],
+     [
+      "DecimalSymbolsV1",
+      "xx",
+      18
+     ]
+    ]
+   }
+  },
+  {
+   "baked": {
+    "instantiate_us": 65.20100000000001,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 92254,
+    "module_compile_ms": 53.825886000000004,
+    "ns_cached_formatter": 335.01464,
+    "ns_new_formatter": 1081.3766,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    }
+   },
+   "buffer": {
+    "cold_stats": {
+     "bytes_copied": 380000,
+     "data_len_ns_per_request": 89.89265,
+     "data_read_ns_per_request": 61.53605,
+     "encode_ns_per_first_request": 0.0,
+     "encoded": 0,
+     "not_found": 0,
+     "requests": 20000
+    },
+    "cycle_stats": {
+     "bytes_copied": 2645,
+     "data_len_ns_per_request": 463.1461538461538,
+     "data_read_ns_per_request": 78.76153846153846,
+     "encode_ns_per_first_request": 655.8378378378378,
+     "encoded": 37,
+     "not_found": 0,
+     "requests": 130
+    },
+    "host_encoded_payload_bytes": 1043,
+    "host_encoded_payloads": 51,
+    "instantiate_us": 47.379000000000005,
+    "memory_after_cycling_40_locales_bytes": 1179648,
+    "memory_after_locales_bytes": 1179648,
+    "memory_initial_bytes": 1114112,
+    "module_bytes": 79151,
+    "module_compile_ms": 36.208081,
+    "ns_cache_clear_only": 23.4843,
+    "ns_cached_formatter": 341.72536,
+    "ns_cold_construct_and_format": 1588.9385,
+    "ns_new_formatter_cached_payloads": 1016.47505,
+    "outputs": {
+     "ar": "‎-1,234,567.891",
+     "ar-EG": "؜-١٬٢٣٤٬٥٦٧٫٨٩١",
+     "de": "-1.234.567,891",
+     "en-US": "-1,234,567.891",
+     "en-u-nu-thai": "-๑,๒๓๔,๕๖๗.๘๙๑",
+     "fr": "-1 234 567,891",
+     "hi-IN": "-12,34,567.891",
+     "ja": "-1,234,567.891",
+     "pl": "-1 234 567,891",
+     "xx": "-1,234,567.891"
+    },
+    "requests": [
+     [
+      "DecimalSymbolsV1",
+      "en-US",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/latn",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ja",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "pl",
+      19
+     ],
+     [
+      "DecimalSymbolsV1",
+      "de",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "fr",
+      20
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar",
+      24
+     ],
+     [
+      "DecimalSymbolsV1",
+      "ar-EG",
+      24
+     ],
+     [
+      "DecimalDigitsV1",
+      "und/arab",
+      30
+     ],
+     [
+      "DecimalSymbolsV1",
+      "hi-IN",
+      18
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en/thai",
+      0
+     ],
+     [
+      "DecimalSymbolsV1",
+      "en",
+      18
+     ],
+     [
+      "DecimalDigitsV1",
+      "en/thai",
+      40
+     ],
+     [
+      "DecimalSymbolsV1",
+      "xx",
+      18
+     ]
+    ]
+   }
+  }
+ ]
+}
