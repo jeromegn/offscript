@@ -124,14 +124,17 @@ decoded from them. This cut the engine's data from 309 KB to 85 KB.
 ## Size and time cost
 
 Measured on the minimal program `print(1);` (the fixed runtime every whole
-module carries) against the separately compiled runtime's base, 0e75683:
+module carries) against test262/trunk eadd5e2, and for units against the
+separately compiled runtime's base 0e75683 (at eadd5e2, shipping-configuration
+units fail to compile with "bitwise runtime fallthrough changed" and fall back
+to whole modules, with and without this branch):
 
-| | 0e75683 | this branch | change |
+| | base | this branch | change |
 | --- | ---: | ---: | ---: |
-| `compile` output size | 1,306,902 B | 1,576,344 B | +269,442 B (+20.6%) |
+| `compile` output size (eadd5e2) | 1,374,327 B | 1,638,233 B | +263,906 B (+19.2%) |
 | of which engine code / data | — | 156,555 / 85,294 B | |
-| `compile`, instructions | 7.07 G | 7.33 G | +3.7% |
-| `compile --link runtime` unit, warm cache | 6,671 B, 0.164 G | 6,843 B, 0.173 G | +172 B |
+| `compile`, instructions (eadd5e2) | 7.55 G | 7.77 G | +2.8% |
+| `compile --link runtime` unit, warm cache (0e75683) | 6,671 B, 0.164 G | 6,843 B, 0.173 G | +172 B |
 | Wasmtime compile + run of the whole `.wasm` (7abb055) | 4.49 s | 4.86 s | +0.37 s |
 
 Instruction counts are deterministic (`perf stat -e instructions:u`);
