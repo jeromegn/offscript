@@ -980,20 +980,13 @@ fn finish_unit(
             .unwrap()
             .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
     }
-    let wat = crate::timings::time("print WAT", || {
-        print_unit(
-            &module,
-            manifest,
-            baseline_globals,
-            Entry::Program { data: &bytes, variant: runtime.variant },
-        )
-    })?;
-    crate::timings::size("unit WAT", wat.len());
+    let (wat, wasm) = emit_unit(
+        &module,
+        manifest,
+        baseline_globals,
+        Entry::Program { data: &bytes, variant: runtime.variant },
+    )?;
     crate::timings::time("drop module", || drop(module));
-    let wat = crate::timings::time("exception modernization", || crate::exceptions::modernize(&wat))?;
-    dump("unit", &wat);
-    let wasm = crate::timings::time("WAT to Wasm", || wat::parse_str(&wat))?;
-    let wasm = if bytes.len() >= BINARY_DATA_BYTES { fill_unit_data(wasm, &bytes)? } else { wasm };
     let wasm = crate::timings::time("prune names", || crate::wasm_names::prune(wasm))?;
     let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     crate::timings::size("unit Wasm", wasm.len());
@@ -1288,14 +1281,183 @@ enum Entry<'a> {
     Dynamic,
 }
 
-fn print_unit(
-    module: &WatModule,
+/// A unit's module as text without its functions and data (for
+/// `encode::encode`), the functions in order, and, when asked for, the
+/// whole module's text.
+struct UnitText<'m> {
+    declarations: String,
+    functions: Vec<&'m WatFunction>,
+    wat: Option<String>,
+}
+
+/// Every `$` name a function's text would contain: what `identifiers`
+/// would find in it, without printing it.
+fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
+    fn add(name: &str, out: &mut BTreeSet<String>) {
+        if name.starts_with('$') && !out.contains(name) {
+            out.insert(name.to_owned());
+        }
+    }
+    fn names_in_type(ty: &T, out: &mut BTreeSet<String>) {
+        let signature = |signature: &tarnik_ast::Signature, out: &mut BTreeSet<String>| {
+            for (name, param) in &signature.params {
+                if let Some(name) = name {
+                    add(name, out);
+                }
+                names_in_type(param, out);
+            }
+            if let Some(result) = &signature.result {
+                names_in_type(result, out);
+            }
+        };
+        match ty {
+            T::Ref(name, _) => add(name, out),
+            T::Array { ty: element, .. } => names_in_type(element, out),
+            T::Struct(fields) => {
+                for field in fields {
+                    // Printed with a `$` added when it lacks one.
+                    let name = field.name.as_deref().unwrap_or_default();
+                    if name.starts_with('$') {
+                        add(name, out);
+                    } else {
+                        add(&format!("${name}"), out);
+                    }
+                    names_in_type(&field.ty, out);
+                }
+            }
+            T::Func { name, signature: inner } => {
+                if let Some(name) = name {
+                    add(name, out);
+                }
+                signature(inner, out);
+            }
+            T::Tag { name, signature: inner } => {
+                add(name, out);
+                signature(inner, out);
+            }
+            _ => {}
+        }
+    }
+    fn names_in_list(list: &[W], out: &mut BTreeSet<String>) {
+        for instruction in list {
+            match instruction {
+                W::Local { name, ty: local } => {
+                    add(name, out);
+                    names_in_type(local, out);
+                }
+                W::GlobalGet(name)
+                | W::GlobalSet(name)
+                | W::LocalGet(name)
+                | W::LocalSet(name)
+                | W::LocalTee(name)
+                | W::Call(name)
+                | W::CallRef(name)
+                | W::ReturnCall(name)
+                | W::StructNew(name)
+                | W::ArrayNew(name)
+                | W::ArrayNewFixed(name, _)
+                | W::ArrayGet(name)
+                | W::ArrayGetU(name)
+                | W::ArraySet(name)
+                | W::ArrayFill(name)
+                | W::RefFunc(name)
+                | W::Type(name)
+                | W::BrIf(name)
+                | W::Br(name)
+                | W::Throw(name) => add(name, out),
+                W::Ref(name) => add(&format!("${name}"), out),
+                W::CallIndirect { table, signature } => {
+                    add(table, out);
+                    add(signature, out);
+                }
+                W::StructGet(a, b) | W::StructSet(a, b) | W::ArrayCopy(a, b) => {
+                    add(a, out);
+                    add(b, out);
+                }
+                W::I32Store(label)
+                | W::I64Store(label)
+                | W::F32Store(label)
+                | W::F64Store(label)
+                | W::I32Store8(label)
+                | W::I32Store16(label)
+                | W::I64Store8(label)
+                | W::I64Store16(label)
+                | W::I64Store32(label)
+                | W::I32Load(label)
+                | W::I64Load(label)
+                | W::F32Load(label)
+                | W::F64Load(label)
+                | W::I32Load8S(label)
+                | W::I32Load8U(label)
+                | W::I32Load16S(label)
+                | W::I32Load16U(label)
+                | W::I64Load8S(label)
+                | W::I64Load8U(label)
+                | W::I64Load16S(label)
+                | W::I64Load16U(label)
+                | W::I64Load32S(label)
+                | W::I64Load32U(label) => {
+                    if let Some(label) = label {
+                        add(label, out);
+                    }
+                }
+                W::RefNull(reference) | W::RefCast(reference) | W::RefTest(reference) => names_in_type(reference, out),
+                W::Log => add("$log", out),
+                W::Identifier(text) => identifiers(text, out),
+                W::Block { label, instructions, .. } | W::Loop { label, instructions } => {
+                    add(label, out);
+                    names_in_list(&instructions.borrow(), out);
+                }
+                W::If { then, r#else } => {
+                    names_in_list(&then.borrow(), out);
+                    if let Some(other) = r#else {
+                        names_in_list(&other.borrow(), out);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    names_in_list(&try_block.borrow(), out);
+                    for (tag, handler) in catches {
+                        add(tag, out);
+                        names_in_list(&handler.borrow(), out);
+                    }
+                    if let Some(handler) = catch_all {
+                        names_in_list(&handler.borrow(), out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    add(&format!("${}", function.name), out);
+    for (name, param) in &function.params {
+        if let Some(name) = name {
+            add(name, out);
+        }
+        names_in_type(param, out);
+    }
+    for result in &function.results {
+        names_in_type(result, out);
+    }
+    for (name, local) in &function.locals {
+        add(name, out);
+        names_in_type(local, out);
+    }
+    names_in_list(&function.body.borrow(), out);
+}
+
+/// The unit's module text: its runtime imports, the runtime's types and its
+/// own, data, declarations, globals, functions and element segments.
+/// Without `text`, only the declarations (the module without functions and
+/// data, for `encode::encode`).
+fn print_unit<'m>(
+    module: &'m WatModule,
     manifest: &Manifest,
     baseline_globals: &HashSet<String>,
-    entry: Entry<'_>,
-) -> Result<String> {
+    entry: &Entry<'_>,
+    text: bool,
+) -> Result<UnitText<'m>> {
     let variant = match entry {
-        Entry::Program { variant, .. } => Some(variant),
+        Entry::Program { variant, .. } => Some(*variant),
         Entry::Dynamic => None,
     };
     let namespace = manifest.namespace();
@@ -1344,35 +1506,50 @@ fn print_unit(
         code.push('\n');
     }
     let mut defined_functions = HashSet::new();
-    // A program's module is dropped after printing: free each body once
-    // printed, so that the AST and the text are not both whole at once.
-    let release = matches!(entry, Entry::Program { .. });
+    let mut functions = Vec::new();
+    let mut function_code = String::new();
+    let mut referenced = BTreeSet::new();
+    let encoding = crate::encode::enabled();
+    let mut named = BTreeSet::new();
     for function in module.functions() {
         let name = format!("${}", function.name);
-        let text = function.to_string();
-        if release {
-            *function.body.borrow_mut() = Vec::new();
-        }
         // The unit's top-level code has the same name as the runtime's.
         if let Some(existing) = manifest.functions.get(&name).filter(|_| name != "$init") {
-            ensure!(existing.hash == hash(&text), "unit function {name} conflicts");
+            ensure!(existing.hash == hash(&function.to_string()), "unit function {name} conflicts");
             continue;
         }
         defined_functions.insert(name);
-        code.push_str(&text);
+        functions.push(function);
+        if text {
+            function_code.push_str(&function.to_string());
+        }
+        if encoding {
+            function_names(function, &mut named);
+        }
     }
+    let mut elements = String::new();
     for (name, table) in &module.function_tables {
         if table.functions.is_empty() {
             continue;
         }
-        let _ = write!(code, "(elem {} (ref {})", elements(name), table.signature);
+        let _ = write!(elements, "(elem {} (ref {})", self::elements(name), table.signature);
         for function in &table.functions {
-            let _ = write!(code, " (ref.func {function})");
+            let _ = write!(elements, " (ref.func {function})");
         }
-        code.push_str(")\n");
+        elements.push_str(")\n");
     }
-    let mut referenced = BTreeSet::new();
     identifiers(&code, &mut referenced);
+    identifiers(&elements, &mut referenced);
+    if encoding {
+        if crate::encode::check() && text {
+            let mut scanned = BTreeSet::new();
+            identifiers(&function_code, &mut scanned);
+            ensure!(scanned == named, "unit function names differ from their text's");
+        }
+        referenced.append(&mut named);
+    } else {
+        identifiers(&function_code, &mut referenced);
+    }
     if variant == Some(Variant::Test262) {
         // Re-exported for the executor.
         referenced.insert("$fs_test_phase".into());
@@ -1426,35 +1603,26 @@ fn print_unit(
             );
         }
     }
-    let mut wat = String::from("(module\n");
-    wat.push_str(&imports);
+    let mut head = String::from("(module\n");
+    head.push_str(&imports);
     for (_, text) in &manifest.types {
-        wat.push_str(text);
+        head.push_str(text);
     }
-    wat.push_str(&body);
-    if let Entry::Program { data, .. } = entry {
-        // Large data goes into the binary directly (`fill_unit_data`)
-        // rather than through three characters of text per byte.
-        let data = if data.len() >= BINARY_DATA_BYTES { &[][..] } else { data };
-        wat.push_str(&format!("(data {UNIT_DATA} \""));
-        for byte in data {
-            let _ = write!(wat, "\\{byte:02x}");
-        }
-        wat.push_str("\")\n");
-    }
+    head.push_str(&body);
+    let mut declare = String::new();
     if !declared.is_empty() {
-        wat.push_str("(elem declare func");
+        declare.push_str("(elem declare func");
         for name in &declared {
-            wat.push(' ');
-            wat.push_str(name);
+            declare.push(' ');
+            declare.push_str(name);
         }
-        wat.push_str(")\n");
+        declare.push_str(")\n");
     }
-    wat.push_str(&code);
+    let mut exports = String::new();
     match variant {
         Some(variant) => {
-            wat.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
-            wat.push_str("(export \"memory\" (memory $memory))\n");
+            exports.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
+            exports.push_str("(export \"memory\" (memory $memory))\n");
             if module.get_function("fs_page_start").is_some() {
                 for (export, item) in [
                     (PAGE_START, "func $fs_page_start"),
@@ -1465,23 +1633,110 @@ fn print_unit(
                     (PAGE_SCRIPTS, "global $fs_page_scripts"),
                     (PAGE_FAILURES, "global $fs_page_failures"),
                 ] {
-                    let _ = writeln!(wat, "(export \"{export}\" ({item}))");
+                    let _ = writeln!(exports, "(export \"{export}\" ({item}))");
                 }
             }
             if variant == Variant::Test262 {
                 for name in ["fs_test_phase", "fs_test_exception"] {
                     let _ =
-                        writeln!(wat, "(export \"ferroscript.test.{name}\" (global ${name}))");
+                        writeln!(exports, "(export \"ferroscript.test.{name}\" (global ${name}))");
                 }
             }
         }
         None => {
-            wat.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n");
-            wat.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
+            exports.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n");
+            exports.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
         }
     }
-    wat.push_str(")\n");
-    Ok(wat)
+    exports.push_str(")\n");
+    let wat = text.then(|| {
+        let mut wat = head.clone();
+        if let Entry::Program { data, .. } = entry {
+            // Large data goes into the binary directly (`fill_unit_data`)
+            // rather than through three characters of text per byte.
+            let data = if data.len() >= BINARY_DATA_BYTES { &[][..] } else { *data };
+            wat.push_str(&format!("(data {UNIT_DATA} \""));
+            for byte in data {
+                let _ = write!(wat, "\\{byte:02x}");
+            }
+            wat.push_str("\")\n");
+        }
+        wat.push_str(&declare);
+        wat.push_str(&code);
+        wat.push_str(&function_code);
+        wat.push_str(&elements);
+        wat.push_str(&exports);
+        wat
+    });
+    // The declarations keep the text's relative order of every index space
+    // (`encode::encode` appends the functions and data).
+    let mut declarations = head;
+    declarations.push_str(&declare);
+    declarations.push_str(&code);
+    declarations.push_str(&elements);
+    declarations.push_str(&exports);
+    Ok(UnitText { declarations, functions, wat })
+}
+
+/// Encode a unit: from its syntax trees, or through its text when that
+/// fails (or for `FERROSCRIPT_CHECK_ENCODE`, both). Returns the WAT when
+/// it was printed.
+fn emit_unit(
+    module: &WatModule,
+    manifest: &Manifest,
+    baseline_globals: &HashSet<String>,
+    entry: Entry<'_>,
+) -> Result<(String, Vec<u8>)> {
+    let encoding = crate::encode::enabled();
+    let text = !encoding || crate::encode::check() || std::env::var_os("FERROSCRIPT_UNITS_DUMP").is_some();
+    let printed = crate::timings::time("print", || print_unit(module, manifest, baseline_globals, &entry, text))?;
+    let mut wasm = None;
+    if encoding {
+        let segments: Vec<_> = match entry {
+            Entry::Program { data, .. } => {
+                vec![crate::encode::Segment::Passive { name: &UNIT_DATA[1..], bytes: data }]
+            }
+            Entry::Dynamic => Vec::new(),
+        };
+        match crate::timings::time("encode", || {
+            crate::encode::encode(&printed.declarations, &printed.functions, &segments)
+        }) {
+            Ok(bytes) => wasm = Some(bytes),
+            Err(error) => crate::encode::report(&error),
+        }
+    }
+    let wat = match printed.wat {
+        Some(wat) => Some(wat),
+        None if wasm.is_none() => print_unit(module, manifest, baseline_globals, &entry, true)?.wat,
+        None => None,
+    };
+    let wat = match wat {
+        Some(wat) => {
+            crate::timings::size("unit WAT", wat.len());
+            let wat = crate::timings::time("exception modernization", || crate::exceptions::modernize(&wat))?;
+            dump("unit", &wat);
+            wat
+        }
+        None => String::new(),
+    };
+    // The text leaves large data out (`print_unit`).
+    let parse = |wat: &str| -> Result<Vec<u8>> {
+        let wasm = wat::parse_str(wat)?;
+        match entry {
+            Entry::Program { data, .. } if data.len() >= BINARY_DATA_BYTES => fill_unit_data(wasm, data),
+            _ => Ok(wasm),
+        }
+    };
+    let wasm = match wasm {
+        Some(wasm) => {
+            if crate::encode::check() {
+                crate::encode::compare(&wasm, &parse(&wat)?)?;
+            }
+            wasm
+        }
+        None => crate::timings::time("WAT to Wasm", || parse(&wat))?,
+    };
+    Ok((wat, wasm))
 }
 
 /// Source compiled while a program runs: CreateDynamicFunction's kinds and
@@ -1923,10 +2178,8 @@ fn compile_dynamic_unit(
          local.get $result"
     ))));
     module.add_function(entry);
-    let wat = print_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
-    let wat = crate::exceptions::modernize(&wat)?;
-    dump("unit", &wat);
-    let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
+    let (_, wasm) = emit_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
+    let wasm = crate::wasm_names::prune(wasm)?;
     Ok(DynamicUnit { wasm, data, names })
 }
 
