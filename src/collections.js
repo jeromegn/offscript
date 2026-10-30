@@ -483,18 +483,22 @@ Set.prototype.isDisjointFrom = ({isDisjointFrom(other) {
   return true;
 }}).isDisjointFrom;
 
+// Standard method descriptors; state remains an internal GC slot. The
+// helpers are not globals: called by user code, they would read any
+// property they are given (docs/regexp-elision.md).
+(function () {
 // Each constructor gets its own @@species getter, named "get [Symbol.species]".
-function __fsCollectionSpecies() {
+function species() {
   return Object.getOwnPropertyDescriptor({get [Symbol.species]() { return this; }}, Symbol.species).get;
 }
-// Standard method descriptors; state remains an internal GC slot.
-function __fsCollectionMethods(constructor, names) {
+function methods(constructor, names) {
   for (var i=0;i<names.length;i++) { var name=names[i]; Object.defineProperty(constructor.prototype,name,{value:constructor.prototype[name],writable:true,configurable:true,enumerable:false}); }
   Object.defineProperty(constructor.prototype,Symbol.iterator,{value:constructor.prototype[Symbol.iterator],writable:true,configurable:true,enumerable:false});
-  Object.defineProperty(constructor,Symbol.species,{get:__fsCollectionSpecies(),configurable:true});
+  Object.defineProperty(constructor,Symbol.species,{get:species(),configurable:true});
 }
-__fsCollectionMethods(Map,['set','get','has','delete','clear','keys','values','entries','forEach','getOrInsert','getOrInsertComputed']);
-__fsCollectionMethods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);
+methods(Map,['set','get','has','delete','clear','keys','values','entries','forEach','getOrInsert','getOrInsertComputed']);
+methods(Set,['add','has','delete','clear','keys','values','entries','forEach','union','difference','intersection','symmetricDifference','isSubsetOf','isSupersetOf','isDisjointFrom']);
+})();
 Object.defineProperty(Map,'name',{value:'Map',configurable:true});
 Object.defineProperty(Set,'name',{value:'Set',configurable:true});
 Object.defineProperty(Map,'prototype',{writable:false});

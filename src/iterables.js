@@ -1,9 +1,13 @@
 // Shared iterator consumption. Abrupt callbacks close the source iterator.
 function __fsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
 var __fsIteratorPrototype;
+// The intrinsic @@iterator. A script-level const, unlike globalThis.Symbol,
+// cannot be replaced by user code, so a program cannot choose the key the
+// runtime reads (docs/regexp-elision.md).
+const __fsIteratorSymbol = Symbol.iterator;
 function __fsEach(iterable, callback, method) {
   if (iterable === null || iterable === undefined) throw new TypeError('Expected an iterable');
-  if (arguments.length < 3) method = iterable[Symbol.iterator];
+  if (arguments.length < 3) method = iterable[__fsIteratorSymbol];
   if (typeof method !== 'function') throw new TypeError('Expected an iterable');
   var iterator = __es.call0(method, iterable);
   if (!__fsObject(iterator)) throw new TypeError('Invalid iterator');
@@ -25,7 +29,7 @@ function __fsEach(iterable, callback, method) {
 }
 function __fsIterator(next) {
   var iterator = { next: next };
-  iterator[Symbol.iterator] = function () { return this; };
+  iterator[__fsIteratorSymbol] = function () { return this; };
   return iterator;
 }
 
@@ -322,7 +326,7 @@ function __fsIterator(next) {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {
       throw new TypeErrorConstructor('Iterator.prototype.flatMap mapper must return an object');
     }
-    var method = value[Symbol.iterator];
+    var method = value[__fsIteratorSymbol];
     if (method === undefined || method === null) return value;
     if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator method is not callable');
     var iterator = call0(method, value);

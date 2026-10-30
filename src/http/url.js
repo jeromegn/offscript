@@ -96,7 +96,7 @@ function URLSearchParams(init) {
   if (init === undefined || init === null) return;
   var self = this;
   if (__fsObject(init)) {
-    var method = init[Symbol.iterator];
+    var method = init[__fsIteratorSymbol];
     if (method !== undefined && method !== null) {
       __fsEach(init, function (entry) {
         var pair = []; __fsEach(entry, function (value) { pair.push(__fsUSV(value)); });
