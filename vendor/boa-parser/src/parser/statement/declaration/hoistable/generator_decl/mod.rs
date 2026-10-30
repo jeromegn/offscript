@@ -79,14 +79,17 @@ where
     type Output = GeneratorDeclarationNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect(
-            (Keyword::Function, false),
-            "generator declaration",
-            interner,
-        )?;
+        let start = cursor
+            .expect(
+                (Keyword::Function, false),
+                "generator declaration",
+                interner,
+            )?
+            .span()
+            .start();
         cursor.expect(Punctuator::Mul, "generator declaration", interner)?;
 
-        let result = parse_callable_declaration(&self, cursor, interner)?;
+        let result = parse_callable_declaration(&self, cursor, interner, start)?;
 
         Ok(GeneratorDeclarationNode::new(result.0, result.1, result.2))
     }

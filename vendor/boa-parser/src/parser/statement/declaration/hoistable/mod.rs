@@ -32,7 +32,7 @@ use boa_ast::{
     expression::Identifier,
     function::FormalParameterList,
     operations::{bound_names, contains, lexically_declared_names, ContainsSymbol},
-    Declaration, Keyword, Punctuator,
+    Declaration, Keyword, Position, Punctuator,
 };
 use boa_interner::{Interner, Sym};
 use boa_profiler::Profiler;
@@ -149,6 +149,7 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
     c: &C,
     cursor: &mut Cursor<R>,
     interner: &mut Interner,
+    start: Position,
 ) -> ParseResult<(Identifier, FormalParameterList, ast::function::FunctionBody)> {
     let token = cursor.peek(0, interner).or_abrupt()?;
     let name_span = token.span();
@@ -182,6 +183,9 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
         FunctionBody::new(c.body_allow_yield(), c.body_allow_await()).parse(cursor, interner)?;
 
     cursor.expect(Punctuator::CloseBlock, c.error_context(), interner)?;
+    // The text `Function.prototype.toString` reports: from the first token of
+    // the declaration to the closing brace.
+    let body = body.with_source_span(cursor.span_since(start));
 
     // If the source text matched by FormalParameters is strict mode code,
     // the Early Error rules for UniqueFormalParameters : FormalParameters are applied.

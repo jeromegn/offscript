@@ -54,6 +54,8 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("FunctionExpression", "Parsing");
+        // The caller consumed `function` (or `async`), which starts the node.
+        let source_start = cursor.last_start();
 
         let token = cursor.peek(0, interner).or_abrupt()?;
         let (name, name_span) = match token.kind() {
@@ -134,6 +136,7 @@ where
             interner,
         )?;
 
+        let body = body.with_source_span(cursor.span_since(source_start));
         let function = FunctionExpressionNode::new(name, params, body, name.is_some());
 
         if contains(&function, ContainsSymbol::Super) {

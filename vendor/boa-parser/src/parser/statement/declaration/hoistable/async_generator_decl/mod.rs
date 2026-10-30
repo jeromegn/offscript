@@ -94,11 +94,14 @@ where
     type Output = AsyncGeneratorDeclarationNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect(
-            (Keyword::Async, false),
-            "async generator declaration",
-            interner,
-        )?;
+        let start = cursor
+            .expect(
+                (Keyword::Async, false),
+                "async generator declaration",
+                interner,
+            )?
+            .span()
+            .start();
         cursor.peek_expect_no_lineterminator(0, "async generator declaration", interner)?;
         cursor.expect(
             (Keyword::Function, false),
@@ -107,7 +110,7 @@ where
         )?;
         cursor.expect(Punctuator::Mul, "async generator declaration", interner)?;
 
-        let result = parse_callable_declaration(&self, cursor, interner)?;
+        let result = parse_callable_declaration(&self, cursor, interner, start)?;
 
         Ok(AsyncGeneratorDeclarationNode::new(
             result.0, result.1, result.2,

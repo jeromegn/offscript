@@ -402,6 +402,7 @@ where
                             .parse_after_parameters(
                                 parameters,
                                 params_span.start(),
+                                async_position,
                                 cursor,
                                 interner,
                             )?;
@@ -513,6 +514,7 @@ where
                 interner,
             )?;
 
+            let body = body.with_source_span(cursor.span_since(position));
             return Ok(boa_ast::function::ArrowFunction::new(None, parameters, body).into());
         }
 

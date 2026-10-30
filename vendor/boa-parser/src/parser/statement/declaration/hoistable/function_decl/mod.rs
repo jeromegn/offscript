@@ -77,9 +77,12 @@ where
     type Output = FunctionDeclarationNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect((Keyword::Function, false), "function declaration", interner)?;
+        let start = cursor
+            .expect((Keyword::Function, false), "function declaration", interner)?
+            .span()
+            .start();
 
-        let result = parse_callable_declaration(&self, cursor, interner)?;
+        let result = parse_callable_declaration(&self, cursor, interner, start)?;
 
         Ok(FunctionDeclarationNode::new(result.0, result.1, result.2))
     }

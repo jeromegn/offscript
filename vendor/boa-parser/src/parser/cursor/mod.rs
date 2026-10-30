@@ -7,7 +7,7 @@ use crate::{
     source::ReadChar,
     Error,
 };
-use boa_ast::{Position, Punctuator};
+use boa_ast::{Position, Punctuator, Span};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
 
@@ -98,6 +98,25 @@ where
     pub(super) fn advance(&mut self, interner: &mut Interner) {
         self.next(interner)
             .expect("tried to advance cursor, but the buffer was empty");
+    }
+
+    /// The source range from `start` to the end of the most recently consumed
+    /// token, which function and class nodes record for
+    /// `Function.prototype.toString`.
+    pub(super) fn span_since(&self, start: Position) -> Span {
+        let end = self
+            .buffered_lexer
+            .last_span()
+            .map_or(start, |span| span.end());
+        Span::new(start.min(end), end)
+    }
+
+    /// Where the most recently consumed token that is not a line terminator
+    /// starts.
+    pub(super) fn last_start(&self) -> Position {
+        self.buffered_lexer
+            .last_span()
+            .map_or_else(|| Position::new(1, 1), |span| span.start())
     }
 
     /// Peeks a future token, without consuming it or advancing the cursor.
