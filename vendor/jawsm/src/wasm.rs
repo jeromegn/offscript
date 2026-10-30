@@ -21517,8 +21517,10 @@ pub fn generate_module() -> WatModule {
                     }
                     // Hoisting emits an undefined-valued var declaration;
                     // any initializer is assigned at its source position.
-                    // Re-declaring a binding must not erase its value.
-                    if scope == (global_scope as Scope) && var_flag == VARIABLE_VAR && ref_test!(value, null) { return; }
+                    // Re-declaring a binding must not erase its value, whether it
+                    // is a var, a parameter (`eval("var f")` in a function with a
+                    // parameter f) or a global.
+                    if var_flag & VARIABLE_VAR != 0 && ref_test!(value, null) { return; }
                     fs_scope_write(scope, existing, value);
                 } else if flags & VARIABLE_CONST != 0 {
                     // const declaration, throw error
