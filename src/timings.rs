@@ -103,3 +103,38 @@ pub fn size(name: &str, bytes: usize) {
         eprintln!("[timings] size {name}: {bytes} bytes");
     }
 }
+
+/// Report the store's collector counters (enabled with the report, before the
+/// program ran) and its GC heap capacity, which never shrinks, so it is the
+/// peak capacity.
+pub fn gc_report<T>(store: &wasmtime::Store<T>) {
+    if !enabled() {
+        return;
+    }
+    let mut line = format!("[timings] gc capacity={}", store.gc_heap_capacity());
+    if let Some(bytes) = resident_bytes(store.gc_heap_base_address()) {
+        line.push_str(&format!(" resident_bytes={bytes}"));
+    }
+    for (name, value) in store.gc_heap_diagnostics() {
+        line.push_str(&format!(" {name}={value}"));
+    }
+    eprintln!("{line}");
+}
+
+/// Resident bytes of the mapping that contains `address` (Linux smaps). The
+/// GC heap never returns pages on its own, so at exit this is its peak.
+fn resident_bytes(address: usize) -> Option<u64> {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let mut inside = false;
+    for line in smaps.lines() {
+        if let Some((range, _)) = line.split_once(' ')
+            && let Some((start, end)) = range.split_once('-')
+            && let (Ok(start), Ok(end)) = (usize::from_str_radix(start, 16), usize::from_str_radix(end, 16))
+        {
+            inside = (start..end).contains(&address);
+        } else if inside && let Some(rest) = line.strip_prefix("Rss:") {
+            return rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok().map(|kib| kib * 1024);
+        }
+    }
+    None
+}

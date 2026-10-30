@@ -10932,7 +10932,7 @@ pub fn generate_module() -> WatModule {
         fn fs_setup_binary_globals() {
             let arraybuffer: Function = fs_named_builtin(new_function(global_scope as Scope, ArrayBuffer_constructor, null), data!("ArrayBuffer"), 1);
             fs_arraybuffer_constructor = arraybuffer;
-            arraybuffer.builtin = 1;
+            arraybuffer.builtin = arraybuffer.builtin & -3;
             let arraybuffer_prototype: Object = create_object();
             global_arraybuffer_prototype = arraybuffer_prototype;
             set_property(arraybuffer, data!("prototype"), create_bare_property(arraybuffer_prototype));
@@ -10950,7 +10950,7 @@ pub fn generate_module() -> WatModule {
 
             let dataview: Function = fs_named_builtin(new_function(global_scope as Scope, DataView_constructor, null), data!("DataView"), 1);
             fs_dataview_constructor = dataview;
-            dataview.builtin = 1;
+            dataview.builtin = dataview.builtin & -3;
             let dataview_prototype: Object = create_object();
             global_dataview_prototype = dataview_prototype;
             set_property(dataview, data!("prototype"), create_bare_property(dataview_prototype));
@@ -10985,7 +10985,7 @@ pub fn generate_module() -> WatModule {
 
             let typedarray: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_constructor, null), data!("TypedArray"), 0);
             fs_typedarray_constructor = typedarray;
-            typedarray.builtin = 1;
+            typedarray.builtin = typedarray.builtin & -3;
             set_property_sym(typedarray, symbol_species as Symbol, Property { value: AccessorMethod { get: fs_named_builtin(new_function(global_scope as Scope, TypedArray_species, null), data!("get [Symbol.species]"), 0), set: null }, flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray, data!("from"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_from, null), data!("from"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(typedarray, data!("of"), Property { value: fs_named_builtin(new_function(global_scope as Scope, TypedArray_of, null), data!("of"), 0), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
@@ -11045,7 +11045,7 @@ pub fn generate_module() -> WatModule {
 
             let uint8array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8Array_constructor, null), data!("Uint8Array"), 3);
             fs_uint8array_constructor = uint8array;
-            uint8array.builtin = 1;
+            uint8array.builtin = uint8array.builtin & -3;
             uint8array.own_prototype = typedarray;
             let uint8array_prototype: Object = create_object();
             uint8array_prototype.own_prototype = typedarray_prototype;
@@ -11064,7 +11064,7 @@ pub fn generate_module() -> WatModule {
 
             let int8array: Function = fs_named_builtin(new_function(global_scope as Scope, Int8Array_constructor, null), data!("Int8Array"), 3);
             fs_int8array_constructor = int8array;
-            int8array.builtin = 1;
+            int8array.builtin = int8array.builtin & -3;
             int8array.own_prototype = typedarray;
             let int8array_prototype: Object = create_object();
             int8array_prototype.own_prototype = typedarray_prototype;
@@ -11077,7 +11077,7 @@ pub fn generate_module() -> WatModule {
 
             let uint16array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint16Array_constructor, null), data!("Uint16Array"), 3);
             fs_uint16array_constructor = uint16array;
-            uint16array.builtin = 1;
+            uint16array.builtin = uint16array.builtin & -3;
             uint16array.own_prototype = typedarray;
             let uint16array_prototype: Object = create_object();
             uint16array_prototype.own_prototype = typedarray_prototype;
@@ -11090,7 +11090,7 @@ pub fn generate_module() -> WatModule {
 
             let int16array: Function = fs_named_builtin(new_function(global_scope as Scope, Int16Array_constructor, null), data!("Int16Array"), 3);
             fs_int16array_constructor = int16array;
-            int16array.builtin = 1;
+            int16array.builtin = int16array.builtin & -3;
             int16array.own_prototype = typedarray;
             let int16array_prototype: Object = create_object();
             int16array_prototype.own_prototype = typedarray_prototype;
@@ -11103,7 +11103,7 @@ pub fn generate_module() -> WatModule {
 
             let uint32array: Function = fs_named_builtin(new_function(global_scope as Scope, Uint32Array_constructor, null), data!("Uint32Array"), 3);
             fs_uint32array_constructor = uint32array;
-            uint32array.builtin = 1;
+            uint32array.builtin = uint32array.builtin & -3;
             uint32array.own_prototype = typedarray;
             let uint32array_prototype: Object = create_object();
             uint32array_prototype.own_prototype = typedarray_prototype;
@@ -11116,7 +11116,7 @@ pub fn generate_module() -> WatModule {
 
             let int32array: Function = fs_named_builtin(new_function(global_scope as Scope, Int32Array_constructor, null), data!("Int32Array"), 3);
             fs_int32array_constructor = int32array;
-            int32array.builtin = 1;
+            int32array.builtin = int32array.builtin & -3;
             int32array.own_prototype = typedarray;
             let int32array_prototype: Object = create_object();
             int32array_prototype.own_prototype = typedarray_prototype;
@@ -11129,7 +11129,7 @@ pub fn generate_module() -> WatModule {
 
             let float32array: Function = fs_named_builtin(new_function(global_scope as Scope, Float32Array_constructor, null), data!("Float32Array"), 3);
             fs_float32array_constructor = float32array;
-            float32array.builtin = 1;
+            float32array.builtin = float32array.builtin & -3;
             float32array.own_prototype = typedarray;
             let float32array_prototype: Object = create_object();
             float32array_prototype.own_prototype = typedarray_prototype;
@@ -11142,7 +11142,7 @@ pub fn generate_module() -> WatModule {
 
             let float64array: Function = fs_named_builtin(new_function(global_scope as Scope, Float64Array_constructor, null), data!("Float64Array"), 3);
             fs_float64array_constructor = float64array;
-            float64array.builtin = 1;
+            float64array.builtin = float64array.builtin & -3;
             float64array.own_prototype = typedarray;
             let float64array_prototype: Object = create_object();
             float64array_prototype.own_prototype = typedarray_prototype;
@@ -11158,7 +11158,7 @@ pub fn generate_module() -> WatModule {
             let float16_name: i32 = fs_shared_text(44);
             let float16array: Function = fs_named_builtin(new_function(global_scope as Scope, Float16Array_constructor, null), float16_name, 3);
             fs_float16array_constructor = float16array;
-            float16array.builtin = 1;
+            float16array.builtin = float16array.builtin & -3;
             float16array.own_prototype = typedarray;
             let float16array_prototype: Object = create_object();
             float16array_prototype.own_prototype = typedarray_prototype;
@@ -11171,7 +11171,7 @@ pub fn generate_module() -> WatModule {
 
             let bigint64array: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt64Array_constructor, null), data!("BigInt64Array"), 3);
             fs_bigint64array_constructor = bigint64array;
-            bigint64array.builtin = 1;
+            bigint64array.builtin = bigint64array.builtin & -3;
             bigint64array.own_prototype = typedarray;
             let bigint64array_prototype: Object = create_object();
             bigint64array_prototype.own_prototype = typedarray_prototype;
@@ -11184,7 +11184,7 @@ pub fn generate_module() -> WatModule {
 
             let biguint64array: Function = fs_named_builtin(new_function(global_scope as Scope, BigUint64Array_constructor, null), data!("BigUint64Array"), 3);
             fs_biguint64array_constructor = biguint64array;
-            biguint64array.builtin = 1;
+            biguint64array.builtin = biguint64array.builtin & -3;
             biguint64array.own_prototype = typedarray;
             let biguint64array_prototype: Object = create_object();
             biguint64array_prototype.own_prototype = typedarray_prototype;
@@ -11197,7 +11197,7 @@ pub fn generate_module() -> WatModule {
 
             let uint8clampedarray: Function = fs_named_builtin(new_function(global_scope as Scope, Uint8ClampedArray_constructor, null), data!("Uint8ClampedArray"), 3);
             fs_uint8clampedarray_constructor = uint8clampedarray;
-            uint8clampedarray.builtin = 1;
+            uint8clampedarray.builtin = uint8clampedarray.builtin & -3;
             uint8clampedarray.own_prototype = typedarray;
             let uint8clampedarray_prototype: Object = create_object();
             uint8clampedarray_prototype.own_prototype = typedarray_prototype;
@@ -20224,16 +20224,40 @@ pub fn generate_module() -> WatModule {
             };
         }
 
+        // A non-constructible builtin whose length and name materialize, in
+        // that order, on first reflection or mutation (fs_function_properties),
+        // as for fs_lazy_builtin: until then the function carries no property
+        // map, two properties and a boxed length (about 200 bytes, which every
+        // collection used to copy for each of the runtime's builtins). Bit 3
+        // keeps it from acquiring a lazy prototype; constructors clear bit 1
+        // only, and define their prototype explicitly.
         fn fs_named_builtin(callable: Function, name: i32, arity: i32) -> Function {
-            callable.builtin = 3;
-            // Non-constructible builtins must not lazily acquire a .prototype.
-            callable.properties = create_propertymap();
-            set_property(callable, data!("length"), Property { value: new_number(arity as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
-            // Function own-key order places the non-enumerable length before
-            // name. Property-map insertion order is observable through
-            // Object.getOwnPropertyNames, so materialize them in spec order.
-            set_property(callable, data!("name"), Property { value: ToString(offset_to_string(name)), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            callable.builtin = 11 | 32 | (arity << 6);
+            callable.properties = fs_data_name(name);
             return callable;
+        }
+
+        // The data string at `target_offset` as a StaticString, which reads
+        // the UTF-16 text in place: a builtin's name costs one 32-byte struct
+        // rather than a String and a copy of its text.
+        fn fs_data_name(target_offset: i32) -> anyref {
+            let mut offset: i32 = data_offsets_offset;
+            if fs_unit_names != 0 {
+                if target_offset >= fs_unit_data_start {
+                    offset = fs_unit_names;
+                }
+            }
+            let length: i32 = memory[offset];
+            let mut i: i32 = 0;
+            offset += 4;
+            while i < length {
+                if memory[offset] == target_offset {
+                    return new_static_string(target_offset, memory[offset + 4]);
+                }
+                offset += 8;
+                i += 1;
+            }
+            return ToString(offset_to_string(target_offset));
         }
 
         // Bit 0 distinguishes builtin receiver handling; bit 1 records that
@@ -29409,7 +29433,7 @@ pub fn generate_module() -> WatModule {
             // BigInt is a constructor object; BigInt_constructor rejects `new`.
             bigint_constructor.builtin = bigint_constructor.builtin & -3;
             let boolean_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Boolean_constructor, null), data!("Boolean"), 1);
-            boolean_constructor.builtin = 1;
+            boolean_constructor.builtin = boolean_constructor.builtin & -3;
             let error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Error_constructor, null), data!("Error"), 1);
             error_constructor.builtin = error_constructor.builtin & -3;
             let reference_error_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, ReferenceError_constructor, null), data!("ReferenceError"), 1);
@@ -30004,7 +30028,7 @@ pub fn generate_module() -> WatModule {
             fs_shared_detached_growable = ArrayBufferRecord { storage: fs_empty_binary_bytes, max_byte_length: 0, resizable: 1, detached: 2 };
             let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_constructor, null), fs_shared_text(7), 1);
             fs_sharedarraybuffer_constructor = constructor;
-            constructor.builtin = 1;
+            constructor.builtin = constructor.builtin & -3;
             let prototype: Object = create_object();
             global_sharedarraybuffer_prototype = prototype;
             set_property(constructor, data!("prototype"), create_bare_property(prototype));

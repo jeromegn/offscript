@@ -276,7 +276,10 @@
     "Inline VMGcHeader::matches_kind and the copying heap's vmmemory; check the GC heap is unshared when attached, not on every access (the threads feature made that a match)",
     "Bound inlining compile memory: release pooled Cranelift contexts after each step and finish functions that cannot take part in inlining as soon as they are translated, keeping the call graph and every decision unchanged",
     "Opt-in Config::ferroscript_host_entries_for_exports_only: compile array-to-wasm trampolines (host entries) only for exported functions; other function references get an aborting host-entry stub",
-    "Inlining: drop the IR of Wasm functions over the callee ceiling after translation and translate them again when their layer is processed (same IR, same decisions)"
+    "Inlining: drop the IR of Wasm functions over the callee ceiling after translation and translate them again when their layer is processed (same IR, same decisions)",
+    "Copying collector: scan grey objects and copy their referents through a raw view of the heap read once per increment, bounds-checking each access and validating sizes, offsets and references read from the heap, instead of re-deriving a checked slice per field (3.3x fewer instructions per collected byte)",
+    "Diagnostic surviving_bytes counter: the sum of post-collection occupancy (bytes a copying collection copied)",
+    "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -294,11 +297,11 @@
     "src/runtime/instantiate.rs",
     "src/runtime/vm/instance.rs"
   ],
-  "patch_sha256": "6b4edd0e2c06de7216dc57f74576fd0156579514c7bb45a0e454e2b831c88a34",
+  "patch_sha256": "1db124ba1b5f22c01336af181978af32fa6b447ab4262079027bddd310da67ac",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
-    "src/runtime/store/gc.rs": "219c9a350fb5f5ad40300e57700670d94a5ff159db1209c5fc4206e9cc5d07c3",
-    "src/runtime/vm/gc/enabled/copying.rs": "a66976444c04e70deec27c53bfc7b6d7c294537bcd798128bdd04e839b2450a8",
+    "src/runtime/store/gc.rs": "bbd786c450341801d853c0dc1618d0e93ed00cc42c48fd4b0c01451c3154d865",
+    "src/runtime/vm/gc/enabled/copying.rs": "7eee8f897212f3968c21dbdfbc0e776075dc31998252acb5d0aa8b7abaaf4966",
     "src/runtime/vm/gc/gc_ref.rs": "1912396dbd6b2d7986711d3e2a63ad486907ec56b720ac2f96114b26555c4751",
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
     "src/runtime/vm/gc.rs": "ca9ad7ba4bc8aef927b3ad5e668c72666b170bab0cb7d1f7e91360601db4642e",

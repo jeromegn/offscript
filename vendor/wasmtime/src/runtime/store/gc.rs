@@ -30,6 +30,7 @@ pub(crate) struct StoreGcData {
     diagnostics: Option<GcDiagnostics>,
     target_utilization_percent: Option<u8>,
     target_utilization_min_capacity: usize,
+    growth_target_percent: Option<u8>,
     #[cfg(feature = "std")]
     trace_context: Option<(usize, usize)>,
     gc_roots: RootSet,
@@ -80,6 +81,9 @@ struct GcDiagnostics {
     reclaimed_bytes: u64,
     last_before_bytes: u64,
     peak_after_bytes: u64,
+    /// Sum of post-collection occupancy: for a copying collector, the bytes
+    /// each collection copied (the live set it traced).
+    surviving_bytes: u64,
     growths: u64,
     grown_bytes: u64,
     #[cfg(feature = "std")]
@@ -115,6 +119,7 @@ impl<T> Store<T> {
                 ("reclaimed_occupancy_bytes", d.reclaimed_bytes),
                 ("last_pre_gc_occupied_bytes", d.last_before_bytes),
                 ("peak_post_gc_occupied_bytes", d.peak_after_bytes),
+                ("surviving_bytes", d.surviving_bytes),
                 ("growths", d.growths),
                 ("grown_bytes", d.grown_bytes),
             ]);
@@ -220,6 +225,20 @@ impl<T> Store<T> {
         );
         self.inner.gc_data.target_utilization_percent = Some(percent);
         self.inner.gc_data.target_utilization_min_capacity = minimum_capacity;
+        Ok(())
+    }
+
+    /// Size each growth of the GC heap from the live set instead of doubling:
+    /// grow to the capacity at which the last collection's live set (with
+    /// collector reserves, as for the target utilization) uses `percent` of
+    /// it, and by at least a quarter of the current capacity and the
+    /// allocation that failed. Accepts 1 through 99; `None` restores doubling.
+    pub fn set_gc_heap_growth_target(&mut self, percent: Option<u8>) -> Result<()> {
+        ensure!(
+            percent.is_none_or(|percent| (1..=99).contains(&percent)),
+            "GC growth target must be 1..=99 percent"
+        );
+        self.inner.gc_data.growth_target_percent = percent;
         Ok(())
     }
 
@@ -493,6 +512,18 @@ impl StoreOpaque {
         self.ensure_gc_store(limiter.as_deref_mut()).await?;
 
         let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
+        // Ferroscript: the capacity at which the last live set (with collector
+        // reserves) would use the configured growth target, if any.
+        let growth_target_bytes = match self.gc_data.growth_target_percent {
+            Some(percent) => {
+                let required = self
+                    .gc_store
+                    .as_ref()
+                    .map_or(0, |gc| gc.last_post_gc_capacity_required());
+                Some(u64::try_from(required)?.saturating_mul(100) / u64::from(percent))
+            }
+            None => None,
+        };
         #[cfg(feature = "std")]
         let diagnostic_start = self
             .gc_data
@@ -510,7 +541,16 @@ impl StoreOpaque {
         // Aim to double the heap size, amortizing the cost of growth.
         let doubled_size_in_pages = current_size_in_pages.saturating_mul(2);
         assert!(doubled_size_in_pages >= current_size_in_pages);
-        let delta_pages_for_doubling = doubled_size_in_pages - current_size_in_pages;
+        let mut delta_pages_for_doubling = doubled_size_in_pages - current_size_in_pages;
+        // Ferroscript: or toward a capacity proportional to the live set, by
+        // at least a quarter of the current size so growth stays amortized.
+        if let Some(target) = growth_target_bytes {
+            delta_pages_for_doubling = target
+                .div_ceil(page_size)
+                .saturating_sub(current_size_in_pages)
+                .max(current_size_in_pages / 4)
+                .max(1);
+        }
 
         // When doubling our size, saturate at the maximum memory size in pages.
         //
@@ -950,6 +990,7 @@ impl StoreOpaque {
             d.last_before_bytes = diagnostic_before.unwrap();
             d.reclaimed_bytes += d.last_before_bytes.saturating_sub(after);
             d.peak_after_bytes = d.peak_after_bytes.max(after);
+            d.surviving_bytes += after;
             #[cfg(feature = "std")]
             {
                 let ns = diagnostic_start.unwrap().elapsed().as_nanos() as u64;

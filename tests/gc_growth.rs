@@ -9,6 +9,15 @@ fn retained_data_survives_churn(
     target: u8,
     minimum: usize,
 ) -> wasmtime::Result<usize> {
+    retained_data_survives_churn_growing(limit_growth, target, minimum, None)
+}
+
+fn retained_data_survives_churn_growing(
+    limit_growth: bool,
+    target: u8,
+    minimum: usize,
+    growth: Option<u8>,
+) -> wasmtime::Result<usize> {
     const INITIAL: usize = 512 * 1024;
     let mut config = Config::new();
     config
@@ -57,6 +66,7 @@ fn retained_data_survives_churn(
     );
     store.limiter(|limit| limit);
     store.set_gc_heap_target_utilization_above(target, minimum)?;
+    store.set_gc_heap_growth_target(growth)?;
     let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
     let run = instance.get_typed_func::<(), i32>(&mut store, "run")?;
     assert_eq!(run.call(&mut store, ())?, 100072);
@@ -189,5 +199,24 @@ fn utilization_threshold_preserves_small_heap_headroom() -> wasmtime::Result<()>
         retained_data_survives_churn(false, 75, 1024 * 1024)?,
         1024 * 1024
     );
+    Ok(())
+}
+
+// The retained array is about a quarter of the 512 KiB heap, so the copying
+// collector's reserve makes it half: the heap grows. Doubling makes it 1 MiB;
+// growing toward the live set makes it just large enough that the live set
+// with its reserve uses a third of it.
+#[test]
+fn proportional_growth_sizes_the_heap_from_the_live_set() -> wasmtime::Result<()> {
+    assert_eq!(retained_data_survives_churn_growing(false, 50, 0, None)?, 1024 * 1024);
+    let capacity = retained_data_survives_churn_growing(false, 50, 0, Some(33))?;
+    assert!(
+        capacity > 3 * 2 * 131_072 && capacity < 1024 * 1024,
+        "capacity {capacity}"
+    );
+    let mut store = Store::new(&Engine::default(), ());
+    assert!(store.set_gc_heap_growth_target(Some(0)).is_err());
+    assert!(store.set_gc_heap_growth_target(Some(100)).is_err());
+    store.set_gc_heap_growth_target(None)?;
     Ok(())
 }
