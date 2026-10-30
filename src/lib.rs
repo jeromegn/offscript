@@ -20,6 +20,7 @@ mod deno;
 mod ecmascript;
 mod empty_arguments;
 mod exceptions;
+mod feature_use;
 mod frontend;
 mod function_tables;
 mod host;
@@ -99,6 +100,32 @@ pub struct JavascriptOptions {
     pub optimize_call_arguments: bool,
     /// Share bounded immutable layouts for ordinary named properties.
     pub optimize_properties: bool,
+    /// Whether to link the regex engine (docs/regexp-elision.md).
+    pub regexp_engine: RegExpEngine,
+}
+
+/// Whether a compiled program carries the embedded regex engine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RegExpEngine {
+    /// Link it unless the program provably cannot create or run a RegExp.
+    #[default]
+    Auto,
+    Always,
+    /// Leave it out; creating a RegExp throws an internal error.
+    Never,
+}
+
+impl std::str::FromStr for RegExpEngine {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            _ => anyhow::bail!("expected auto, always or never"),
+        }
+    }
 }
 
 impl JavascriptOptions {
@@ -115,6 +142,7 @@ impl JavascriptOptions {
         optimize_function_tables: false,
         optimize_call_arguments: false,
         optimize_properties: false,
+        regexp_engine: RegExpEngine::Auto,
     };
 }
 
@@ -132,6 +160,7 @@ impl Default for JavascriptOptions {
             optimize_function_tables: true,
             optimize_call_arguments: true,
             optimize_properties: true,
+            regexp_engine: RegExpEngine::Auto,
         }
     }
 }

@@ -113,12 +113,14 @@ function __fsRunReaction(r) {
   if (resolve === null) __fsAdopt(child, value);
   else __es.call1(resolve, undefined, value);
 }
+// The intrinsic @@species; see __fsIteratorSymbol in iterables.js.
+const __fsSpeciesSymbol = Symbol.species;
 function __fsSpeciesConstructor(promise) {
   var C = promise.constructor;
   if (C === undefined) return __fsIntrinsicPromise;
   if (C === null || (typeof C !== 'object' && typeof C !== 'function'))
     throw new TypeError('Promise constructor must be an object');
-  var S = C[Symbol.species];
+  var S = C[__fsSpeciesSymbol];
   if (S === null || S === undefined) return __fsIntrinsicPromise;
   if (!__es.is_constructor(S)) throw new TypeError('Promise species must be a constructor');
   return S;

@@ -31,6 +31,8 @@ fn options() -> crate::JavascriptOptions {
         optimize_function_tables: false,
         optimize_call_arguments: false,
         optimize_properties: false,
+        // Later cells share the first cell's engine and are not known yet.
+        regexp_engine: crate::RegExpEngine::Always,
     }
 }
 

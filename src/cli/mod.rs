@@ -11,8 +11,9 @@ use std::{
 const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
-  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N]
+  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--regexp-engine auto|always|never]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
+                      [--regexp-engine auto|always|never]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
@@ -26,6 +27,9 @@ Compile emits portable Wasm without executing the program. --link runtime instea
 emits a small module linked against this executable's separately compiled runtime
 (JavaScript scripts only); run links it, but other Ferroscript builds cannot.
 Run accepts source directly or a previously compiled Ferroscript core Wasm file.
+--regexp-engine auto (the default) links the RegExp engine unless the program
+provably cannot create or run a regular expression; never omits it, and
+creating a RegExp then throws an error (JavaScript-mode scripts only).
 
 HTTP: serve and --runtime http require a build with --features http.
 TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
@@ -70,6 +74,7 @@ struct Options {
     runtime: Runtime,
     /// Emit a unit linked against the separately compiled runtime.
     link_runtime: bool,
+    regexp_engine: Option<ferroscript::RegExpEngine>,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -95,6 +100,7 @@ impl Options {
                 Runtime::Script
             },
             link_runtime: false,
+            regexp_engine: None,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -141,6 +147,13 @@ impl Options {
                         "runtime" => true,
                         _ => bail!("--link must be whole or runtime"),
                     }
+                }
+                "--regexp-engine" if command == "compile" || command == "run" => {
+                    result.regexp_engine = Some(
+                        value()?
+                            .parse()
+                            .context("--regexp-engine must be auto, always or never")?,
+                    );
                 }
                 "--gc-heap-mib" if command != "compile" => {
                     result.heap = value()?
@@ -203,8 +216,8 @@ impl Options {
                 "input is already Wasm; use run or serve"
             );
             ensure!(
-                result.mode.is_none() && result.language.is_none(),
-                "--mode and --lang apply only to source files"
+                result.mode.is_none() && result.language.is_none() && result.regexp_engine.is_none(),
+                "--mode, --lang and --regexp-engine apply only to source files"
             );
         }
         Ok(result)
@@ -250,6 +263,11 @@ impl Options {
             !self.link_runtime || (mode == Mode::Js && self.runtime == Runtime::Script),
             "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
         );
+        ensure!(
+            self.regexp_engine.is_none()
+                || (mode == Mode::Js && self.runtime == Runtime::Script && !self.link_runtime),
+            "--regexp-engine applies to JavaScript-mode scripts linked whole"
+        );
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -286,7 +304,13 @@ impl Options {
         if self.link_runtime {
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
-        ferroscript::compile_javascript(&javascript)
+        ferroscript::compile_javascript_with_options(
+            &javascript,
+            ferroscript::JavascriptOptions {
+                regexp_engine: self.regexp_engine.unwrap_or_default(),
+                ..Default::default()
+            },
+        )
     }
     fn wasm(&self) -> Result<Vec<u8>> {
         if self.is_wasm() {
