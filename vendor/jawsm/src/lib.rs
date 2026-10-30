@@ -6909,36 +6909,65 @@ impl WasmTranslator {
                         let key = self.current_function().add_local("$key", WasmType::Anyref);
                         prefix.extend(self.translate_expression(expression, true));
                         prefix.push(W::local_set(&key));
-                        if will_read {
-                            // A primitive key needs no ToPropertyKey, so test for the
-                            // common primitives inline (i31, Number, String, StaticString,
-                            // Symbol) and call the helper only for the remaining values.
+                        // The key local is written only by the key expression, so it
+                        // stays an unboxed number where the expression is numeric. A
+                        // compound assignment or update converts an object key once,
+                        // into a separate local, and reads and writes through that
+                        // local only on the non-numeric path.
+                        // A key expression that cannot produce an object (a literal, a unary,
+                        // update or non-logical binary expression) needs no conversion, so the
+                        // compound path stays the plain one for it.
+                        if will_read && !Self::yields_primitive_key(expression) {
+                            let numeric = self.current_function().add_local("$key_numeric", WasmType::I32);
+                            let converted = self.current_function().add_local("$key_converted", WasmType::Anyref);
+                            let read_value = self.current_function().add_local("$key_read_value", WasmType::Anyref);
                             prefix.extend([
                                 W::local_get(&key),
-                                W::ref_test(WasmType::I31Ref),
-                                W::local_get(&key),
                                 W::ref_test(WasmType::r#ref("$Number")),
-                                W::I32Or,
-                                W::local_get(&key),
-                                W::ref_test(WasmType::r#ref("$String")),
-                                W::I32Or,
-                                W::local_get(&key),
-                                W::ref_test(WasmType::r#ref("$StaticString")),
-                                W::I32Or,
-                                W::local_get(&key),
-                                W::ref_test(WasmType::r#ref("$Symbol")),
-                                W::I32Or,
-                                W::I32Eqz,
+                                W::local_set(&numeric),
+                            ]);
+                            // The first access of the compound converts a non-numeric key,
+                            // once; the write then uses the converted key.
+                            let read = vec![
+                                W::local_get(&numeric),
                                 W::r#if(
                                     vec![
                                         W::local_get(&receiver),
                                         W::local_get(&key),
-                                        W::call("$fs_reference_key"),
-                                        W::local_set(&key),
+                                        W::call("$get_property_or_array_value"),
+                                        W::local_set(&read_value),
                                     ],
-                                    None,
+                                    Some(vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::call("$fs_reference_key"),
+                                        W::local_set(&converted),
+                                        W::local_get(&receiver),
+                                        W::local_get(&converted),
+                                        W::call("$get_property_or_array_value"),
+                                        W::local_set(&read_value),
+                                    ]),
                                 ),
-                            ]);
+                                W::local_get(&read_value),
+                            ];
+                            let write = vec![
+                                W::local_get(&numeric),
+                                W::r#if(
+                                    vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::local_get(value),
+                                        W::call("$set_property_or_array_value"),
+                                    ],
+                                    Some(vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&converted),
+                                        W::local_get(value),
+                                        W::call("$set_property_or_array_value"),
+                                    ]),
+                                ),
+                            ];
+                            return (prefix, read, write);
                         }
                         (prefix,
                          vec![W::local_get(&receiver), W::local_get(&key), W::call("$get_property_or_array_value")],
@@ -7298,6 +7327,19 @@ impl WasmTranslator {
                 Self::is_class_expression(parenthesized.expression())
             }
             Expression::ClassExpression(_) => true,
+            _ => false,
+        }
+    }
+
+    // Whether an expression's value is always a primitive, so that ToPropertyKey
+    // on it has no observable effect.
+    fn yields_primitive_key(expression: &Expression) -> bool {
+        match expression {
+            Expression::Literal(_) | Expression::Unary(_) | Expression::Update(_) => true,
+            Expression::Binary(binary) => !matches!(binary.op(), BinaryOp::Logical(_)),
+            Expression::Parenthesized(parenthesized) => {
+                Self::yields_primitive_key(parenthesized.expression())
+            }
             _ => false,
         }
     }
