@@ -789,3 +789,185 @@
          let vmmemory = self.vmmemory.as_ref().unwrap();
          VMMemoryDefinition {
              base: vmmemory.base,
+--- a/src/compile.rs
++++ b/src/compile.rs
+@@ -673,10 +673,54 @@
+         compiler: &dyn Compiler,
+         inlining_compiler: &dyn InliningCompiler,
+     ) -> Result<Vec<CompileOutput<'a>>, Error> {
++        // Ferroscript: every function's IR waits here for the call graph, so
++        // compiling a large module took far more memory than compiling its
++        // functions one at a time (a 12 MB code section peaked at 10.7 GiB
++        // instead of 1.3 GiB). Two things kept memory alive:
++        //
++        // * Finished functions return their Cranelift context, with the
++        //   capacity of everything compiled in it, to the compiler's pool, and
++        //   the next translation took it and kept it to the end. Every output
++        //   here owns its context, so the pool only accumulates them: release
++        //   it after each step.
++        // * A function that can neither be inlined (larger than the callee
++        //   ceiling) nor take a callee (larger than the sum threshold, which
++        //   `should_inline` checks first) cannot take part, so it is finished
++        //   as soon as it is translated. Its calls stay in the call graph, so
++        //   the strata, and with them every inlining decision, are unchanged.
++        //
++        // `early` holds the calls of the functions finished at translation
++        // (the call graph's closure takes and drops it); `finished` marks
++        // every output whose IR is gone.
++        let tunables = engine.tunables();
++        let (outputs, early): (Vec<_>, Vec<_>) = engine
++            .run_maybe_parallel(self.inputs, |f| {
++                let mut output = f(compiler)?;
++                let finish = is_inlining_function(output.key) && {
++                    let size = inlining_compiler.size(&output.function);
++                    size > INLINING_CALLEE_CEILING && size > tunables.inlining_sum_size_threshold
++                };
++                let mut calls = None;
++                if finish {
++                    let mut keys = IndexSet::default();
++                    inlining_compiler.calls(&output.function, &mut keys)?;
++                    inlining_compiler.finish_compiling(
++                        &mut output.function,
++                        output.func_body.take(),
++                        &output.symbol,
++                    )?;
++                    calls = Some(keys);
++                }
++                compiler.release_caches();
++                crate::error::Ok((Some(output), calls))
++            })?
++            .into_iter()
++            .unzip();
+         // Our list of unlinked outputs.
+-        let mut outputs = PrimaryMap::<OutputIndex, Option<CompileOutput<'_>>>::from(
+-            engine.run_maybe_parallel(self.inputs, |f| f(compiler).map(Some))?,
+-        );
++        let mut outputs = PrimaryMap::<OutputIndex, Option<CompileOutput<'_>>>::from(outputs);
++        let early = PrimaryMap::<OutputIndex, Option<IndexSet<FuncKey>>>::from(early);
++        let mut finished: PrimaryMap<OutputIndex, bool> =
++            early.values().map(Option::is_some).collect();
+ 
+         // A map from a `FuncKey` to its index in our unlinked outputs.
+         //
+@@ -707,7 +751,10 @@
+ 
+                 // Get this function's call graph edges as `FuncKey`s.
+                 func_keys.clear();
+-                inlining_compiler.calls(&output.function, &mut func_keys)?;
++                match &early[output_index] {
++                    Some(calls) => func_keys.extend(calls.iter().copied()),
++                    None => inlining_compiler.calls(&output.function, &mut func_keys)?,
++                }
+ 
+                 // Translate each of those to keys to output indices, which is
+                 // what we actually need.
+@@ -738,6 +785,7 @@
+             is_inlining_function(key)
+         }));
+         let mut layer_outputs = vec![];
++        let mut taken = vec![];
+         for layer in strata.layers() {
+             // Temporarily take this layer's outputs out of our unlinked outputs
+             // list so that we can mutate these outputs (by inlining callee
+@@ -745,12 +793,14 @@
+             // unlinked outputs list (finding the callee functions we will
+             // inline).
+             debug_assert!(layer_outputs.is_empty());
+-            layer_outputs.extend(layer.iter().map(|f| outputs[*f].take().unwrap()));
++            debug_assert!(taken.is_empty());
++            taken.extend(layer.iter().copied().filter(|f| !finished[*f]));
++            layer_outputs.extend(taken.iter().map(|f| (outputs[*f].take().unwrap(), false)));
+ 
+             // Process this layer's members in parallel.
+             engine.run_maybe_parallel_mut(
+                 &mut layer_outputs,
+-                |output: &mut CompileOutput<'_>| {
++                |(output, done): &mut (CompileOutput<'_>, bool)| {
+                     log::trace!("processing inlining for {:?}", output.key);
+                     debug_assert!(is_inlining_function(output.key));
+ 
+@@ -764,6 +814,11 @@
+                     inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
+                         log::trace!("  --> considering call to {callee_key:?}");
+                         let callee_output_index: OutputIndex = key_to_output[&callee_key];
++                        // Ferroscript: a finished function was too large to
++                        // inline, which `should_inline` would also decide.
++                        if finished[callee_output_index] {
++                            return None;
++                        }
+ 
+                         // NB: If the callee is not inside `outputs`, then it is
+                         // in the same `Strata` layer as the caller (and
+@@ -796,24 +851,44 @@
+                         } else {
+                             None
+                         }
+-                    })
++                    })?;
++
++                    // Ferroscript: no later caller can inline a function
++                    // larger than the callee ceiling, so finish it now
++                    // rather than keeping its IR to the end.
++                    if inlining_compiler.size(&output.function) > INLINING_CALLEE_CEILING {
++                        inlining_compiler.finish_compiling(
++                            &mut output.function,
++                            output.func_body.take(),
++                            &output.symbol,
++                        )?;
++                        compiler.release_caches();
++                        *done = true;
++                    }
++                    crate::error::Ok(())
+                 },
+             )?;
+ 
+-            for (f, func) in layer.iter().zip(layer_outputs.drain(..)) {
+-                debug_assert!(outputs[*f].is_none());
+-                outputs[*f] = Some(func);
++            for (f, (func, done)) in taken.drain(..).zip(layer_outputs.drain(..)) {
++                debug_assert!(outputs[f].is_none());
++                outputs[f] = Some(func);
++                finished[f] = done;
+             }
+         }
+ 
+         // Fan out in parallel again and finish compiling each function.
+-        engine.run_maybe_parallel(outputs.into(), |output| {
++        let outputs: Vec<_> = outputs.into();
++        let finished: Vec<_> = finished.into();
++        engine.run_maybe_parallel(outputs.into_iter().zip(finished).collect(), |(output, done)| {
+             let mut output = output.unwrap();
+-            inlining_compiler.finish_compiling(
+-                &mut output.function,
+-                output.func_body.take(),
+-                &output.symbol,
+-            )?;
++            if !done {
++                inlining_compiler.finish_compiling(
++                    &mut output.function,
++                    output.func_body.take(),
++                    &output.symbol,
++                )?;
++                compiler.release_caches();
++            }
+             Ok(output)
+         })
+     }
+@@ -942,12 +1017,15 @@
+         // large helpers into many small callers. Keep those helpers shared,
+         // while preserving small-callee inlining and the existing total budget.
+         // This also bounds expansion through nested helper calls.
+-        let inline = callee_size <= 250;
+-        log::trace!("  --> inlining = {inline}: callee-size ceiling of 250");
++        let inline = callee_size <= INLINING_CALLEE_CEILING;
++        log::trace!("  --> inlining = {inline}: callee-size ceiling of {INLINING_CALLEE_CEILING}");
+         inline
+     }
+ }
+ 
++/// Ferroscript: the largest callee `should_inline` accepts.
++const INLINING_CALLEE_CEILING: u32 = 250;
++
+ /// The index of a function (of any kind: Wasm function, trampoline, or
+ /// etc...) in our list of unlinked outputs.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
