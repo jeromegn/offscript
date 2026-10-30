@@ -512,6 +512,14 @@ const READ_BODIES: &[&str] = &[
     "sub",
     "mul",
     "div",
+    "fs_bitwise",
+    "fs_bit_and",
+    "fs_bit_or",
+    "fs_bit_xor",
+    "fs_bit_shl",
+    "fs_bit_shr",
+    "fs_bit_ushr",
+    "fs_bit_not",
 ];
 
 fn compile_unit(
