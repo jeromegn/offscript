@@ -359,7 +359,14 @@ trunk: checked for the six perf-gate Zoo workloads.
 
 - `number[]` element types, class field and object shapes, `boolean`,
   `string` (see "Other facts").
-- Typed-array facts in separate typed functions and on properties.
+- Typed-array facts in separate typed functions (tried and measured: a
+  typed call whose dispatch also tests typed-array slots, and a typed
+  function that reads their element records, made the `vec3` add and
+  scale-and-add 2% slower and grew `navier` by 19 KB: the extra slot tests
+  and record reads cost what skipping the protocol saves for such short
+  bodies), and typed arrays read through a property at each use
+  (`this.data[i]` in a loop: that needs loop versioning with a proof that
+  nothing in the loop changes the property).
 - Locals whose writes include untrusted values (call results, property and
   element reads) stay boxed: an accumulator updated from a typed call's
   result still allocates one box per update.
@@ -390,8 +397,11 @@ and a typed-array store converts `undefined` to NaN itself.
   512) flags. The typed copy reads the record once into a non-nullable
   local: a typed array's internal slots never change. The parameter must
   never be reassigned in the body, or it keeps no fact. The guard runs on
-  every call, so a typed-array fact is used only in a body with a loop
-  whose typed copy rewrites at least one element access; such a function
+  every call, so a typed-array fact is used only where the typed copy
+  rewrites at least one element access in a body with a loop, or at least
+  four in one without (`vec3.add(out, a, b)` style: 8.53 G to 4.57 G for a
+  million calls each of a three-component add and scale-and-add); such a
+  function
   gets the inline entry (the typed-call ABI tests only Number slots), and
   any other keeps its Number facts and, where it qualifies, its typed
   function. A small helper such as `(a: Float64Array, i: number) => a[i]
@@ -483,8 +493,43 @@ and `src/type_hints.rs` (no allocation per iteration in a recurrence).
   return s`) stays generic: it may hold `undefined`, which an `f64` cannot
   tell from NaN.
 - Indices that are not proven Numbers (a top-level `const` term, a string)
-  and typed arrays reached through properties (`this.data[i]`) keep the
-  generic path.
+  and typed arrays read through a property at each use (`this.data[i]` in a
+  loop) keep the generic path; a `const` snapshot does not (below).
+
+## `const` snapshots
+
+Class methods usually reach their arrays through fields. A body's top-level
+`const` declarations whose type is a fact (`const data = this.data`,
+`const k = this.scale`, `const n = data.length`) are hinted like
+parameters: collection records them with the function (`FunctionHint::
+locals`), and `specialize` finds their locals (`$fs_lexical_<key>`, whose low
+21 bits are the name's data offset) among the top-level instructions after
+the prologue and before the first top-level loop (their initializers may
+branch, as `new` does). The inline entry's split then moves to just after
+the last of them: everything before it, the
+snapshots' own property reads included, runs once as generic code, and the
+guard tests the parameters and the snapshots there. A `const` is never
+reassigned, so a typed-array snapshot keeps its element record for the rest
+of the body. A snapshot declared after a loop, in a nested block, or captured
+by a closure (a cell, not a local) has no fact; a function that
+already has a separate typed function keeps it and ignores its snapshots.
+
+Per element of `a[i] = (b[i - 1] + b[i + 1]) * k + a[i]` in a method, on
+`agent/typedarray-perf` `4cd0e5a2`:
+
+| Form | without hints | with hints |
+| --- | ---: | ---: |
+| `this.a[i]` in the loop | 2,285 | 2,295 |
+| `const a = this.a` before the loop | 1,713 | 581 |
+| a function with `a`, `b` parameters | 1,588 | 566 |
+
+Locals created in the function count too: a loop over three `const p =
+new Float64Array(3)` vectors (an add and a scale-and-add per iteration,
+a million iterations) goes from 7.82 G to 2.90 G.
+
+Test: `tests/modules.rs` (`const_snapshot_hints_hold_or_fall_back`, QuickJS's
+output): fields that are Arrays, strings, Proxies, getters or BigInt64Arrays,
+and the forms that keep no fact.
 
 ## Other facts: what they would buy
 
