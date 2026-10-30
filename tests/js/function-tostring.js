@@ -59,7 +59,7 @@ var object = {
   async asyncMethod() {},
   async *asyncGenerator() {},
   [ key + 'Name' ]( ) { },
-  'quoted'() {},
+  'quoted name'() {},
   42() {},
   property: function () {},
 };
@@ -71,7 +71,7 @@ eq(object.generator.toString(), '*generator() {}', 'object generator method');
 eq(object.asyncMethod.toString(), 'async asyncMethod() {}', 'object async method');
 eq(object.asyncGenerator.toString(), 'async *asyncGenerator() {}', 'object async generator method');
 eq(object.computedName.toString(), "[ key + 'Name' ]( ) { }", 'computed method name');
-eq(object['quoted'].toString(), "'quoted'() {}", 'string-named method');
+eq(object['quoted name'].toString(), "'quoted name'() {}", 'string-named method');
 eq(object[42].toString(), '42() {}', 'number-named method');
 eq(object.property.toString(), 'function () {}', 'function-valued property');
 

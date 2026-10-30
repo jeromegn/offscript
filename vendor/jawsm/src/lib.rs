@@ -1414,6 +1414,26 @@ pub struct WasmTranslator {
     pub referenced_scripts: Vec<(u64, u32)>,
 }
 
+/// A JavaScript name as part of a generated WAT identifier. WAT identifiers
+/// hold only ASCII alphanumerics and `! # $ % & ' * + - . / : < = > ? @ \ ^ _
+/// ` | ~`, but function names come from source: `'a b'() {}`, `'x;y'() {}`,
+/// `é() {}`. Every other byte, and `%` itself, becomes `%XX` of its UTF-8
+/// encoding. Two names can still map to the same text (`a%20b` and `a b`), which
+/// is harmless: generated names are made unique by a counter keyed on this text.
+fn wat_name_fragment(name: &str) -> String {
+    let mut fragment = String::with_capacity(name.len());
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || (byte != b'%' && b"!#$&'*+-./:<=>?@\\^_`|~".contains(&byte))
+        {
+            fragment.push(char::from(byte));
+        } else {
+            fragment.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    fragment
+}
+
 impl WasmTranslator {
     pub fn new(interner: Interner, module: WatModule) -> Self {
         let function = WatFunction::new("init".to_string());
@@ -1777,7 +1797,7 @@ impl WasmTranslator {
                 .or_else(|| s.strip_prefix("set "))
                 .or_else(|| s.strip_prefix("$"))
                 .unwrap_or(&s);
-            s.to_string()
+            wat_name_fragment(s)
         } else {
             format!("function")
         };
@@ -1802,7 +1822,7 @@ impl WasmTranslator {
                 .or_else(|| s.strip_prefix("set "))
                 .or_else(|| s.strip_prefix("$"))
                 .unwrap_or(&s);
-            s.to_string()
+            wat_name_fragment(s)
         } else {
             format!("function")
         };

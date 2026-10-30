@@ -161,5 +161,3 @@ stratified sample (559 variants) matches trunk exactly.
   hundreds of kilobytes are unusual; a rope or a sized allocation would remove
   it.
 * The registry keeps compiled text for the life of the process, up to its cap.
-* `'string with spaces'() {}` method names do not compile (an existing bug
-  unrelated to this change).
