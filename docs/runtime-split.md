@@ -552,11 +552,14 @@ Startup goes the other way: `compile --link runtime` takes 0.02 s instead of
 native code is cached. A linked module is not self-contained, though: it
 runs only with the executable (and runtime cache) that produced it.
 
-Recommendation: have `run file.js`, which compiles and runs in one process,
-link by default, which also gives it `eval` and `Function`; keep `compile`
-emitting whole modules, which are what gets deployed and run elsewhere,
-until a static linker can merge a unit into R's Wasm. That linker would also
-remove the import costs above, since calls into R become internal again.
+Decision (implemented): `run file.js`, which compiles and runs in one
+process, links JavaScript-mode programs by default, which also gives them
+`eval` and `Function`; `run --link whole` opts back into whole-module
+execution, and native TypeScript, HTTP and `--regexp-engine`/`--normalizer`
+programs always run whole. `compile` keeps emitting whole modules, which
+are what gets deployed and run elsewhere, until a static linker can merge a
+unit into R's Wasm. That linker would also remove the import costs above,
+since calls into R become internal again.
 
 ## Eval and Function in whole-module output
 

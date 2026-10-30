@@ -40,7 +40,17 @@ target/release/ferroscript repl --lang ts --mode js
 ```
 
 `run` and `serve` accept source directly; compilation beforehand is optional.
-`compile` writes validated core Wasm without executing the application. Loading
+`run` of a JavaScript-mode program (`.js`, `.mjs`, `.ts --mode js`) links it
+against a separately compiled runtime that this executable builds once and
+caches, natively compiled, under `$FERROSCRIPT_CACHE_DIR`,
+`$XDG_CACHE_HOME/ferroscript` or `~/.cache/ferroscript` (a private 0700
+directory; entries are keyed by the executable and its options, so another
+build never reuses them, and an unusable directory only costs the cache).
+`print(1)` then starts in about 0.1 s instead of several seconds and 1 GB.
+`run --link whole` compiles the whole program instead, as native TypeScript
+and HTTP programs always are. `compile` writes validated core Wasm without
+executing the application, whole by default; `compile --link runtime` emits a
+small unit that only this executable can run. Loading
 `.wasm` still involves Wasmtime machine-code compilation. These files use
 Ferroscript host imports and Wasm GC; they are not standalone WASI components.
 No untrusted native `.cwasm` deserialization is exposed by this CLI.

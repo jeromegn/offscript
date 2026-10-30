@@ -335,3 +335,41 @@ fn compile_bundles_es_module_graphs_into_one_whole_module() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("broken.mjs"));
 }
+
+#[test]
+fn run_links_scripts_by_default_and_whole_on_request() {
+    let dir = Directory::new();
+    fs::write(
+        dir.0.join("app.js"),
+        "var t = 0; for (var i = 0; i < 10; i++) t += i; console.log(t, typeof eval, eval('t * 2'));\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("plain.js"), "console.log([1, 2, 3].map(x => x * 2).join());\n").unwrap();
+    let run = |args: &[&str], cache: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let cache = dir.0.join("cache");
+    fs::create_dir(&cache).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Linked by default: eval works, and the runtime lands in the cache.
+    assert_eq!(success(run(&["run", "app.js"], &cache)), "45 function 90\n");
+    assert!(fs::read_dir(cache.join("runtimes")).unwrap().count() > 0);
+    assert_eq!(success(run(&["run", "app.js"], &cache)), "45 function 90\n");
+    // Whole on request prints the same where whole modules can run it.
+    assert_eq!(success(run(&["run", "plain.js", "--link", "whole"], &cache)), "2,4,6\n");
+    assert_eq!(success(run(&["run", "plain.js"], &cache)), "2,4,6\n");
+    // An unusable cache directory only costs the cache.
+    assert_eq!(success(run(&["run", "plain.js"], &dir.0.join("missing/deeper"))), "2,4,6\n");
+    // compile stays whole by default.
+    success(run(&["compile", "plain.js", "-o", "plain.wasm"], &cache));
+    assert_eq!(success(run(&["run", "plain.wasm"], &cache)), "2,4,6\n");
+}
