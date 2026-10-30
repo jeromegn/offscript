@@ -784,6 +784,11 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
     let split_stats = time("function splitting", || crate::function_splitting::split(&mut module))?;
+    if let Partition::Runtime(_) = partition {
+        // Units drop calls to the markers without seeing their bodies.
+        crate::late_cleanup::check_markers(&module)?;
+    }
+    let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     finish(&mut module)?;
     drop(late);
     let regexp_engine = link_engine(
@@ -885,6 +890,7 @@ pub(crate) fn finish_with_partition(
     if let Some(stats) = call_argument_stats {
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
     }
+    wat.insert_str(0, &format!(";; Late cleanup: {cleanup_stats:?}\n"));
     if split_stats.chunks + split_stats.kept_inline != 0 {
         wat.insert_str(0, &format!(";; Function splitting: {split_stats:?}\n"));
     }

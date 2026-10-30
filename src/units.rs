@@ -794,8 +794,9 @@ fn finish_unit(
     lower_tables(&mut module, manifest, options, runtime_length)?;
     drop(tables);
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
+    let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
     if crate::timings::enabled() {
-        eprintln!("[timings] function splitting: {split:?}");
+        eprintln!("[timings] function splitting: {split:?}; late cleanup: {cleanup:?}");
     }
     let entry = entry(&module)?;
     module.add_function(entry);
