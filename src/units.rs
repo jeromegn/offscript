@@ -1126,6 +1126,8 @@ pub struct DynamicRequest {
     pub has_new_target: bool,
     pub in_method: bool,
     pub in_class: bool,
+    /// The call is inside `with`: names resolve through object environments.
+    pub in_with: bool,
     pub parameters: String,
     pub body: String,
     /// Names the program has already made canonical: its units' and earlier
@@ -1350,6 +1352,9 @@ fn compile_dynamic_unit(
     translator.completion = Some(COMPLETION.into());
     translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval);
     translator.direct_eval = true;
+    // Direct eval code called inside `with` resolves names through its
+    // caller's object environments, like the code around the call.
+    translator.with_depth = usize::from(request.in_with && request.kind == DynamicKind::DirectEval);
     let direct = request.kind == DynamicKind::DirectEval;
     if direct {
         for name in EVAL_ENVIRONMENT {
@@ -1756,6 +1761,41 @@ mod tests {
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             check_units(options);
+        }
+    }
+
+    /// Direct eval inside `with` resolves through the caller's object
+    /// environments, including var initializers and functions it creates;
+    /// eval code may contain `with` itself; an `eval` property that is not
+    /// %eval% is called with the object as this (docs/with-statement.md).
+    #[test]
+    fn eval_and_with_resolve_through_object_environments() {
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[
+                r#"var o = { x: 1, y: 2 };
+                   var x = "gx";
+                   function f() {
+                     var local = "L";
+                     with (o) {
+                       eval("x = 10");
+                       eval("var y = 20; var z = 30");
+                       var read = eval("x + ':' + y + ':' + local");
+                       var made = eval("(function () { return x * 2; })");
+                     }
+                     o.x = 4;
+                     return [read, o.x, o.y, typeof z, z, made()].join();
+                   }
+                   print(f());
+                   print(x);
+                   eval("with (o) { x = 'from eval'; }");
+                   print(o.x);
+                   with (o) { print(eval("eval('x')")); }
+                   var base = { eval: function () { return this === base; } };
+                   with (base) { print(eval()); }
+                   with ({ eval: eval, q: "q" }) { print(eval("q")); }"#,
+                "print(1);",
+            ]);
+            assert_eq!(outputs[0], "10:20:L,4,20,number,30,8\ngx\nfrom eval\nfrom eval\ntrue\nq\n");
         }
     }
 

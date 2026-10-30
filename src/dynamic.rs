@@ -420,6 +420,39 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          end
          local.get $callee ref.null any local.get $arguments ref.null any call $call_function",
     );
+    // `eval(...)` inside `with`: a reference that resolved to an object
+    // environment calls a function other than %eval% with that object as
+    // this (docs/with-statement.md).
+    crate::ecmascript::raw(
+        module,
+        "fs_direct_eval_with_base",
+        &[
+            ("$callee", T::Anyref),
+            ("$receiver", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$scope", T::r#ref("$Scope")),
+            ("$var_scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$new_target", T::Anyref),
+            ("$flags", T::I32),
+        ],
+        Some(T::Anyref),
+        &[],
+        "local.get $receiver ref.is_null i32.eqz
+         if
+           local.get $callee ref.test (ref eq) global.get $fs_intrinsic_eval ref.test (ref eq) i32.and
+           if
+             local.get $callee ref.cast (ref eq) global.get $fs_intrinsic_eval ref.cast (ref eq) ref.eq
+             i32.eqz if
+               local.get $callee local.get $receiver local.get $arguments ref.null any call $call_function return
+             end
+           else
+             local.get $callee local.get $receiver local.get $arguments ref.null any call $call_function return
+           end
+         end
+         local.get $callee local.get $arguments local.get $scope local.get $var_scope
+         local.get $this local.get $new_target local.get $flags call $fs_direct_eval",
+    );
     // EvalDeclarationInstantiation: a sloppy direct eval's var may not hoist
     // over a let, const or class declared between the call and the variable
     // environment. Catch parameters may be shadowed (Annex B.3.4).
@@ -1046,6 +1079,7 @@ fn compile(
             has_new_target: flags & 32 != 0,
             in_method: flags & 64 != 0,
             in_class: flags & 128 != 0,
+            in_with: flags & 256 != 0,
             parameters: parameters.clone(),
             body: body.clone(),
             names: names.clone(),

@@ -2132,7 +2132,19 @@ impl WasmTranslator {
         let arguments = self
             .current_function()
             .add_local("$eval_arguments", WasmType::Ref("$JSArgs".into(), Nullable::True));
-        let mut instructions = self.translate_expression(call.function(), true);
+        let mut name = call.function();
+        while let Expression::Parenthesized(parenthesized) = name {
+            name = parenthesized.expression();
+        }
+        // Inside `with`, `eval` may resolve to an object's property, which is
+        // called with the object as this unless it is %eval%.
+        let (mut instructions, receiver) = match name {
+            Expression::Identifier(identifier) if self.with_depth > 0 => {
+                let (callee, receiver) = self.with_identifier_callee(identifier);
+                (callee, Some(receiver))
+            }
+            _ => (self.translate_expression(call.function(), true), None),
+        };
         instructions.push(W::local_set(&callee));
         if call.args().iter().any(|argument| matches!(argument, Expression::Spread(_))) {
             instructions.extend(self.translate_spread_arguments(call.args(), &arguments));
@@ -2186,9 +2198,11 @@ impl WasmTranslator {
             | (i32::from(derived_constructor) << 3)
             | (i32::from(self.in_field_initializer) << 4)
             | (i32::from(new_target.is_some()) << 5)
-            | (i32::from(in_class) << 7);
+            | (i32::from(in_class) << 7)
+            | (i32::from(self.with_depth > 0) << 8);
+        instructions.push(W::local_get(&callee));
+        instructions.extend(receiver.clone());
         instructions.extend([
-            W::local_get(&callee),
             W::local_get(&arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::local_get("$scope"),
@@ -2196,7 +2210,10 @@ impl WasmTranslator {
         instructions.extend(var_scope);
         instructions.extend(this);
         instructions.extend(new_target.unwrap_or_else(|| vec![W::ref_null_any()]));
-        instructions.extend([W::i32_const(flags), W::call("$fs_direct_eval")]);
+        instructions.extend([
+            W::i32_const(flags),
+            W::call(if receiver.is_some() { "$fs_direct_eval_with_base" } else { "$fs_direct_eval" }),
+        ]);
         instructions
     }
 
