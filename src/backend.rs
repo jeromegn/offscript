@@ -582,6 +582,7 @@ pub(crate) fn finish_with_partition(
     ]);
     let mut module = translator.module.clone();
     crate::allocator::install(&mut module);
+    crate::shared_memory::install(&mut module)?;
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
     HoistingTransformer::new(&mut module).transform();
     let binding_stats = options.optimize_bindings.then(|| {

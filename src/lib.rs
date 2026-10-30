@@ -47,6 +47,8 @@ mod scalar;
 pub mod script_sources;
 mod scope_storage;
 mod shapes;
+mod shared_memory;
+mod test262_agents;
 mod stateful;
 mod string_lengths;
 mod syntax_support;

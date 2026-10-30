@@ -293,6 +293,10 @@ def bounded_results(pool, tasks, run, window):
                 yield future.result()
 
 
+# The structured executor's main agent can block unless a test needs it not to.
+CANNOT_BLOCK = '__fs_test262_agent(9, 0);\n'
+
+
 def harness_source(suite, entry):
     if 'raw' in entry['flags']:
         return ''
@@ -315,7 +319,7 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
     flags = set(entry['flags'])
     if 'module' in flags and not (structured and engine == 'ferro'):
         return 'module realm/loader adapter not implemented (not a claim that all modules are unsupported)'
-    if flags & {'CanBlockIsFalse', 'CanBlockIsTrue'}:
+    if flags & {'CanBlockIsFalse', 'CanBlockIsTrue'} and not (structured and engine == 'ferro'):
         return 'agent CanBlock capability not implemented'
     negative = entry.get('negative') or {}
     if (negative.get('phase') == 'resolution' and 'module' not in flags) or (negative.get('phase') == 'runtime' and not structured):
@@ -355,6 +359,8 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
         hooks.discard('IsHTMLDDA')
         hooks.discard('createRealm')
         hooks.discard('evalScript')
+        # ...and agents, with [[CanBlock]] as the test's flags ask.
+        hooks.discard('agent')
     if hooks:
         return 'missing $262 host hooks: ' + ', '.join(sorted(hooks))
     if re.search(r'\$262\s*\[', source + '\n' + harness):
@@ -593,6 +599,8 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
     blocker = adapter_blocker(entry, source, harness, engine, structured)
     if blocker:
         return dict(result, status='harness-blocked', reason=blocker)
+    if structured and 'CanBlockIsFalse' in entry['flags']:
+        harness = CANNOT_BLOCK + harness
     ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
     prepared = assemble(source, harness, mode, ready)
     prepared_bytes = prepared.encode('utf-8')
@@ -660,6 +668,8 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
                 adapter_blocker(entry, source, harness, engine, True)):
             rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
             continue
+        if engine == 'ferro' and 'CanBlockIsFalse' in entry['flags']:
+            harness = CANNOT_BLOCK + harness
         ready = '__FERROSCRIPT_TEST262_READY_' + digest((entry['path'] + ':' + mode).encode())[:20]
         request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
         row = {'path': entry['path'], 'mode': mode, 'engine': engine,
