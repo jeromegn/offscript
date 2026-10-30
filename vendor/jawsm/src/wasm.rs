@@ -11949,6 +11949,17 @@ pub fn generate_module() -> WatModule {
             return promise;
         }
 
+        // PerformPromiseThen(PromiseResolve(%Promise%, value), reaction). For
+        // a value that is not an object, PromiseResolve's new promise is
+        // fulfilled at once and unreachable: queue the reaction job directly.
+        fn fs_promise_then_resolved(value: anyref, reaction: PromiseReaction) {
+            if !fs_promise_is_object(value) {
+                fs_job_enqueue(1, reaction, value, null, reaction.owner);
+                return;
+            }
+            fs_promise_perform_then(fs_promise_resolve_intrinsic(value), reaction);
+        }
+
         // FulfillPromise and RejectPromise: TriggerPromiseReactions in order.
         fn fs_promise_settle(promise: Object, state: i32, value: anyref) {
             let record: PromiseRecord = promise.value as PromiseRecord;
@@ -12061,8 +12072,7 @@ pub fn generate_module() -> WatModule {
         // Await for guest drivers: PromiseResolve(%Promise%, value) and a
         // reaction with no result capability.
         fn fs_promise_await_callbacks(value: anyref, on_fulfilled: anyref, on_rejected: anyref) {
-            let promise: Object = fs_promise_resolve_intrinsic(value);
-            fs_promise_perform_then(promise, PromiseReaction {
+            fs_promise_then_resolved(value, PromiseReaction {
                 kind: 1, on_fulfilled: on_fulfilled, on_rejected: on_rejected, target: null,
                 resolve: null, reject: null, owner: fs_job_owner_get()
             });
@@ -12121,6 +12131,14 @@ pub fn generate_module() -> WatModule {
                 resolve: null, reject: null, owner: owner
             });
             return null;
+        }
+
+        // An await continuation always runs with its frame as the receiver.
+        // The arrow bit passes the captured receiver unchanged, without the
+        // sloppy-mode receiver coercion of ordinary calls.
+        fn fs_async_continuation(function: Function) -> Function {
+            function.builtin = function.builtin | (1 << 31);
+            return function;
         }
 
         fn fs_async_start(constructing: i32) -> anyref {
@@ -12389,20 +12407,19 @@ pub fn generate_module() -> WatModule {
                 fs_promise_settle(promise, 2, error);
                 return promise;
             }
-            let wrapper: Nullable<Object> = null;
-            try {
-                wrapper = fs_promise_resolve_intrinsic(value);
-            } catch(JSException, error: anyref) {
-                if !done && close_on_rejection { fs_afs_close_quietly(iterator); }
-                fs_promise_settle(promise, 2, error);
-                return promise;
-            }
             let close: anyref = null;
             if !done && close_on_rejection { close = iterator; }
-            fs_promise_perform_then(wrapper as Object, PromiseReaction {
+            let reaction: PromiseReaction = PromiseReaction {
                 kind: 6, on_fulfilled: done as i31ref, on_rejected: close, target: promise,
                 resolve: null, reject: null, owner: fs_job_owner_get()
-            });
+            };
+            try {
+                fs_promise_then_resolved(value, reaction);
+            } catch(JSException, error: anyref) {
+                // Only PromiseResolve can throw here, before any reaction.
+                if !done && close_on_rejection { fs_afs_close_quietly(iterator); }
+                fs_promise_settle(promise, 2, error);
+            }
             return promise;
         }
 

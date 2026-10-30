@@ -64,6 +64,16 @@ the site's first await in an activation and kept in the frame; it resumes the
 fulfilled or rejected edge according to two globals set by the drain
 (`fs_async_resume_ok`, `fs_async_resume_value`). `fs_async_await` performs
 PromiseResolve(%Promise%, value) and PerformPromiseThen without a capability.
+Continuations carry the arrow bit, so a call passes the frame as the receiver
+without the sloppy-mode `this` coercion of ordinary functions (which boxed
+nothing but cost an `is_object`/`ToObject` pair on every resume); they keep
+the source function's [[HomeObject]] and strictness.
+
+Wherever the runtime performs PerformPromiseThen(PromiseResolve(%Promise%, v))
+for a `v` that is not an object (an await, an async generator's `yield` or
+AsyncFromSyncIteratorContinuation's value wrapper), the new promise would be
+fulfilled at once and never be reachable, so the reaction job is queued
+directly instead of allocating it.
 
 ## Promise constructor
 

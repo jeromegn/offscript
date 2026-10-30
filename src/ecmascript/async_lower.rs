@@ -592,6 +592,8 @@ impl<'a> Compiler<'a> {
         // Their existing settlement/resumption ownership remains unchanged.
         code
     }
+    /// A continuation Function: its receiver is the frame, and it keeps the
+    /// source function's [[HomeObject]] and strictness for the resumed code.
     fn closure(&self, name: &str) -> Vec<W> {
         vec![
             W::global_get("$global_scope"),
@@ -601,6 +603,7 @@ impl<'a> Compiler<'a> {
             W::call("$new_function"),
             W::global_get("$current_home_object"),
             W::call("$fs_set_function_execution_context"),
+            W::call("$fs_async_continuation"),
         ]
     }
     fn callback(&self, name: &str) -> WatFunction {
