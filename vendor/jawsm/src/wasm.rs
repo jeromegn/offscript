@@ -887,10 +887,6 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_species_index: i32 = 0;
         // The guest slow path of `then` through a species constructor.
         static mut fs_promise_then_slow: Nullable<Function> = null;
-        // JSON.parse as json.js installed it (per realm, like every reference
-        // global): large literals of JSON values call it on their text
-        // (docs/large-scripts.md), whatever the global JSON.parse is now.
-        static mut fs_json_parse_intrinsic: Nullable<Function> = null;
         // An await continuation reads its outcome from these on entry.
         static mut fs_async_resume_ok: i32 = 0;
         static mut fs_async_resume_value: anyref = null;
@@ -11686,60 +11682,49 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            // 16-bit limbs, least significant first: a has 4, b has 8 (from 128 bits of T).
-            let a: I32Array = [0; 4];
-            a[0] = (low & (65535 as i64)) as i32;
-            a[1] = ((low >> (16 as i64)) & (65535 as i64)) as i32;
-            a[2] = (high & (65535 as i64)) as i32;
-            a[3] = ((high >> (16 as i64)) & (65535 as i64)) as i32;
-
+            // The product of w (32-bit halves high:low) with the 128-bit T
+            // (32-bit words t3..t0) in 32-bit columns c5..c0. Each partial
+            // product is below 2^64, so its i64 bit pattern is exact; its
+            // halves are taken with masks, and column sums stay below 2^35.
             let table: i32 = fs_decimal_pow10_base();
             let record: i32 = table + (q + 342) * 16;
-            let b: I32Array = [0; 8];
-            let mut word: i32 = 0;
-            while word < 4 {
-                let value: i64 = (memory::<i32>[record + word * 4] as i64) & mask32;
-                b[word * 2] = (value & (65535 as i64)) as i32;
-                b[word * 2 + 1] = ((value >> (16 as i64)) & (65535 as i64)) as i32;
-                word += 1;
-            }
-
-            // Schoolbook product into 12 limbs; the columns fit an i64 easily.
-            let r: I32Array = [0; 12];
-            let mut carry: i64 = 0 as i64;
-            let mut k: i32 = 0;
-            while k < 12 {
-                let total: i64 = carry;
-                let mut i: i32 = 0;
-                while i < 4 {
-                    let j: i32 = k - i;
-                    if j >= 0 && j < 8 {
-                        total += (a[i] as i64) * (b[j] as i64);
-                    }
-                    i += 1;
-                }
-                r[k] = (total & (65535 as i64)) as i32;
-                carry = total >> (16 as i64);
-                k += 1;
-            }
+            let t0: i64 = (memory::<i32>[record] as i64) & mask32;
+            let t1: i64 = (memory::<i32>[record + 4] as i64) & mask32;
+            let t2: i64 = (memory::<i32>[record + 8] as i64) & mask32;
+            let t3: i64 = (memory::<i32>[record + 12] as i64) & mask32;
+            let thirty_two: i64 = 32 as i64;
+            let p00: i64 = low * t0;
+            let p01: i64 = low * t1;
+            let p02: i64 = low * t2;
+            let p03: i64 = low * t3;
+            let p10: i64 = high * t0;
+            let p11: i64 = high * t1;
+            let p12: i64 = high * t2;
+            let p13: i64 = high * t3;
+            let c0: i64 = p00 & mask32;
+            let column: i64 = ((p00 >> thirty_two) & mask32) + (p01 & mask32) + (p10 & mask32);
+            let c1: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p01 >> thirty_two) & mask32) + ((p10 >> thirty_two) & mask32) + (p02 & mask32) + (p11 & mask32);
+            let c2: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p02 >> thirty_two) & mask32) + ((p11 >> thirty_two) & mask32) + (p03 & mask32) + (p12 & mask32);
+            let c3: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p03 >> thirty_two) & mask32) + ((p12 >> thirty_two) & mask32) + (p13 & mask32);
+            let c4: i64 = column & mask32;
+            let c5: i64 = (column >> thirty_two) + ((p13 >> thirty_two) & mask32);
 
             // The product is word2 * 2^128 + word1 * 2^64 + word0 with word2 in
-            // [2^62, 2^64). word1 near 0 or 2^64 leaves the top bits undecided.
-            // word1_bits is the OR of word1's limbs: zero means word1 == 0.
-            let word1_bits: i32 = r[4] | r[5] | r[6] | r[7];
-            let word1_ones: i32 = r[4] & r[5] & r[6] & r[7];
-            let word1_one: i32 = 0;
-            if r[4] == 1 && (r[5] | r[6] | r[7]) == 0 && (r[0] | r[1] | r[2] | r[3]) == 0 {
-                word1_one = 1;
-            }
-            if word1_bits == 0 || word1_ones == 65535 || word1_one == 1 {
+            // [2^62, 2^64). word1 near 0 or 2^64 leaves the top bits undecided:
+            // word1 == 0, word1 == 2^64 - 1, or word1 == 1 with word0 == 0.
+            let zero: i64 = 0 as i64;
+            if (c2 == zero && c3 == zero) || (c2 == mask32 && c3 == mask32) || (c2 == (1 as i64) && c3 == zero && c1 == zero && c0 == zero) {
                 return f64::NAN;
             }
 
-            let hi32: i64 = ((r[11] as i64) << (16 as i64)) | (r[10] as i64);
-            let lo32: i64 = ((r[9] as i64) << (16 as i64)) | (r[8] as i64);
+            let hi32: i64 = c5;
+            let lo32: i64 = c4;
+            let top_bit: i64 = 2147483648;
             let mut shift: i64 = 10 as i64;
-            if r[11] >= 32768 { shift = 11 as i64; }
+            if c5 >= top_bit { shift = 11 as i64; }
             // The 53 bits of word2 above the rounding bit, then round half to even.
             // word1 is not zero, so the sticky bit below is set.
             let mut m: i64 = (hi32 << ((32 as i64) - shift)) + (lo32 >> shift);
@@ -13391,130 +13376,6 @@ pub fn generate_module() -> WatModule {
                 return fs_afs_reject(promise, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
             }
             return fs_afs_continuation(result, promise, iterator, close_on_rejection);
-        }
-
-        fn fs_json_capture_parse(parse: anyref) {
-            if !ref_test!(parse, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("JSON.parse must be a function")));
-            }
-            fs_json_parse_intrinsic = parse as Function;
-        }
-
-        // The value of an object or array literal whose contents are JSON
-        // values, from its JSON text: what evaluating it would create, which
-        // is what JSON.parse of the text creates. The compiler writes the
-        // text without whitespace and escapes only quotes, backslashes and
-        // control characters, so it is built here directly: ordinary objects
-        // and arrays, data properties defined in text order, strings without
-        // escapes as slices of the text. A string with an escape is parsed by
-        // the captured JSON.parse alone, and any text this does not expect by
-        // the captured JSON.parse whole.
-        static mut fs_json_at: i32 = 0;
-        static mut fs_json_end: i32 = 0;
-        static mut fs_json_failed: i32 = 0;
-
-        fn fs_json_literal(text: anyref) -> anyref {
-            if ref_test!(text, StaticString) {
-                let source: StaticString = text as StaticString;
-                fs_json_at = source.offset;
-                fs_json_end = source.offset + source.length * 2;
-                fs_json_failed = 0;
-                let value: anyref = fs_json_value();
-                if fs_json_failed == 0 && fs_json_at == fs_json_end { return value; }
-            }
-            return call_function(fs_json_parse_intrinsic, null, create_arguments_1(text), null);
-        }
-
-        fn fs_json_unit() -> i32 {
-            if fs_json_at >= fs_json_end { fs_json_failed = 1; return 0; }
-            return memory::<u16>[fs_json_at];
-        }
-
-        // A string token at the cursor: a slice of the text, or JSON.parse of
-        // the token when it has an escape.
-        fn fs_json_string() -> anyref {
-            if fs_json_unit() != 34 { fs_json_failed = 1; return null; }
-            let start: i32 = fs_json_at + 2;
-            let at: i32 = start;
-            let escaped: i32 = 0;
-            while at < fs_json_end {
-                let unit: i32 = memory::<u16>[at];
-                if unit == 34 { break; }
-                if unit == 92 { escaped = 1; at = at + 4; } else { at = at + 2; }
-            }
-            if at >= fs_json_end { fs_json_failed = 1; return null; }
-            fs_json_at = at + 2;
-            let length: i32 = (at - start) >> 1;
-            if escaped != 0 {
-                return call_function(fs_json_parse_intrinsic, null, create_arguments_1(new_static_string(start - 2, length + 2)), null);
-            }
-            if length == 0 { return new_static_string(-1, 0); }
-            return new_static_string(start, length);
-        }
-
-        // Keys take JSON.parse's path: a String key, CreateDataProperty.
-        fn fs_json_define(target: Object, key: anyref, value: anyref) {
-            if ref_test!(key, StaticString) {
-                if (key as StaticString).length == 0 { key = create_empty_string(); }
-                else { key = convert_static_string_to_string(key as StaticString); }
-            }
-            fs_define_literal_property(target, key, value);
-        }
-
-        fn fs_json_value() -> anyref {
-            let unit: i32 = fs_json_unit();
-            if unit == 123 {
-                fs_json_at = fs_json_at + 2;
-                let object: Object = create_object_literal(0);
-                if fs_json_unit() == 125 { fs_json_at = fs_json_at + 2; return object; }
-                while fs_json_failed == 0 {
-                    let key: anyref = fs_json_string();
-                    if fs_json_unit() != 58 { fs_json_failed = 1; return null; }
-                    fs_json_at = fs_json_at + 2;
-                    let value: anyref = fs_json_value();
-                    if fs_json_failed != 0 { return null; }
-                    fs_json_define(object, key, value);
-                    let next: i32 = fs_json_unit();
-                    fs_json_at = fs_json_at + 2;
-                    if next == 125 { return object; }
-                    if next != 44 { fs_json_failed = 1; }
-                }
-                return null;
-            }
-            if unit == 91 {
-                fs_json_at = fs_json_at + 2;
-                let array: Array = create_array(0);
-                if fs_json_unit() == 93 { fs_json_at = fs_json_at + 2; return array; }
-                let index: i32 = 0;
-                while fs_json_failed == 0 {
-                    let value: anyref = fs_json_value();
-                    if fs_json_failed != 0 { return null; }
-                    fs_create_array_data_property(array, index, value);
-                    index = index + 1;
-                    let next: i32 = fs_json_unit();
-                    fs_json_at = fs_json_at + 2;
-                    if next == 93 { return array; }
-                    if next != 44 { fs_json_failed = 1; }
-                }
-                return null;
-            }
-            if unit == 34 { return fs_json_string(); }
-            if unit == 116 { fs_json_at = fs_json_at + 8; return new_boolean(1); }
-            if unit == 102 { fs_json_at = fs_json_at + 10; return new_boolean(0); }
-            if unit == 110 { fs_json_at = fs_json_at + 8; let null_value: i31ref = 2 as i31ref; return null_value; }
-            // A number: StringToNumber of its token, exact for the decimal
-            // spellings the compiler writes (including -0).
-            let start: i32 = fs_json_at;
-            while fs_json_at < fs_json_end {
-                let digit: i32 = memory::<u16>[fs_json_at];
-                if (digit >= 48 && digit <= 57) || digit == 45 || digit == 43 || digit == 46 || digit == 101 || digit == 69 {
-                    fs_json_at = fs_json_at + 2;
-                } else {
-                    break;
-                }
-            }
-            if fs_json_at == start { fs_json_failed = 1; return null; }
-            return ToNumber(new_static_string(start, (fs_json_at - start) >> 1));
         }
 
         // Pins the protector's cells once promises.js has installed the
@@ -19792,6 +19653,1595 @@ pub fn generate_module() -> WatModule {
             return fs_string_wrap(output, length + 2, kind == 0);
         }
 
+        // JSON.parse in the runtime (docs/json.md). One pass over the source
+        // string's own units (StringBytes or StringChars, never copied) or,
+        // for large literals, the compiler's UTF-16 text in linear memory,
+        // with the cursor and the source in these globals: parsing runs no
+        // user code, so it is never reentered. Values of an open array or
+        // object wait on one shared stack and are moved into exactly sized
+        // storage when it closes. Every exit clears the references the
+        // globals hold.
+        static mut fs_json_bytes: StringBytes = [];
+        static mut fs_json_chars: StringChars = [];
+        // The source: 0 fs_json_bytes, 1 fs_json_chars, 2 memory at
+        // fs_json_memory (unit i at fs_json_memory + 2 * i).
+        static mut fs_json_wide: i32 = 0;
+        static mut fs_json_memory: i32 = 0;
+        static mut fs_json_pos: i32 = 0;
+        static mut fs_json_end: i32 = 0;
+        static mut fs_json_base: i32 = 0;
+        static mut fs_json_text: Nullable<String> = null;
+        // Reviver parses build {value, source, children} nodes as well.
+        static mut fs_json_track: i32 = 0;
+        static mut fs_json_node: anyref = null;
+        // The member stack: values, their key strings (null when only the
+        // offset is needed), key offsets, and reviver nodes. `fs_json_high`
+        // is the highest slot used, cleared when the parse ends.
+        static mut fs_json_values: AnyrefArray = [];
+        static mut fs_json_names: AnyrefArray = [];
+        static mut fs_json_offsets: I32Array = [];
+        static mut fs_json_nodes: AnyrefArray = [];
+        static mut fs_json_top: i32 = 0;
+        static mut fs_json_high: i32 = 0;
+        // Member names by FNV-1a hash of their units: 128 entries of at most
+        // 32 units with their data offsets. A repeated key (arrays of
+        // records, the same small document parsed again) then needs no
+        // string and no name lookup. Offsets of indexed names never change;
+        // a 0 (a name outside the index) is trusted only in the parse
+        // (epoch) that looked it up. At most 128 short strings stay
+        // referenced between parses.
+        static mut fs_json_key_names: AnyrefArray = [];
+        static mut fs_json_key_offsets: I32Array = [];
+        static mut fs_json_key_epochs: I32Array = [];
+        static mut fs_json_epoch: i32 = 0;
+        static mut fs_json_key: Nullable<String> = null;
+
+        fn fs_json_unit(pos: i32) -> i32 {
+            if pos >= fs_json_end { return -1; }
+            if fs_json_wide == 1 { return fs_json_chars[pos]; }
+            if fs_json_wide == 2 { return memory::<u16>[fs_json_memory + pos * 2]; }
+            return fs_json_bytes[pos];
+        }
+
+        // Release the source and every parsed value the globals refer to.
+        fn fs_json_release() {
+            fs_json_bytes = fs_empty_string_bytes;
+            fs_json_chars = [];
+            fs_json_text = null;
+            fs_json_node = null;
+            fs_json_key = null;
+            // The stack keeps at most 4,096 slots per column between parses;
+            // a larger one is dropped once its parse ends.
+            let high: i32 = fs_json_high;
+            if high > 0 {
+                if len!(fs_json_values) > 4096 { fs_json_values = []; }
+                else { array_fill(AnyrefArray, fs_json_values, 0, null, high); }
+                if len!(fs_json_names) > 4096 {
+                    fs_json_names = [];
+                    fs_json_offsets = [];
+                } else if len!(fs_json_names) != 0 {
+                    let named: i32 = high;
+                    if named > len!(fs_json_names) { named = len!(fs_json_names); }
+                    array_fill(AnyrefArray, fs_json_names, 0, null, named);
+                }
+                if len!(fs_json_nodes) > 4096 { fs_json_nodes = []; }
+                else if len!(fs_json_nodes) != 0 {
+                    let tracked: i32 = high;
+                    if tracked > len!(fs_json_nodes) { tracked = len!(fs_json_nodes); }
+                    array_fill(AnyrefArray, fs_json_nodes, 0, null, tracked);
+                }
+            }
+            fs_json_top = 0;
+            fs_json_high = 0;
+        }
+
+        fn fs_json_hex(c: i32) -> i32 {
+            if c >= 48 && c <= 57 { return c - 48; }
+            let lower: i32 = c | 32;
+            if lower >= 97 && lower <= 102 { return lower - 87; }
+            return -1;
+        }
+
+        // SyntaxError at a unit (or at the end of the text).
+        fn fs_json_fail(pos: i32) {
+            let message: String = create_string_from_array("Unexpected end of JSON input");
+            if pos < fs_json_end {
+                let unit: i32 = fs_json_unit(pos);
+                message = fs_string_concat(create_string_from_array("Unexpected token "), fs_char_string(unit));
+                message = fs_string_concat(message, create_string_from_array(" in JSON at position "));
+                message = fs_string_concat(message, ToString(new_number((pos - fs_json_base) as f64)));
+            }
+            fs_json_release();
+            throw!(JSException, create_error(data!("SyntaxError"), message));
+        }
+
+        // The next unit that is not JSON whitespace, at fs_json_pos (-1 at the end).
+        fn fs_json_skip() -> i32 {
+            let pos: i32 = fs_json_pos;
+            let end: i32 = fs_json_end;
+            let c: i32 = -1;
+            if fs_json_wide == 1 {
+                let chars: StringChars = fs_json_chars;
+                while pos < end {
+                    c = chars[pos];
+                    if c > 32 || (c != 32 && c != 10 && c != 13 && c != 9) { fs_json_pos = pos; return c; }
+                    pos += 1;
+                }
+            } else if fs_json_wide == 2 {
+                if pos < end { fs_json_pos = pos; return memory::<u16>[fs_json_memory + pos * 2]; }
+            } else {
+                let bytes: StringBytes = fs_json_bytes;
+                while pos < end {
+                    c = bytes[pos];
+                    if c > 32 || (c != 32 && c != 10 && c != 13 && c != 9) { fs_json_pos = pos; return c; }
+                    pos += 1;
+                }
+            }
+            fs_json_pos = end;
+            return -1;
+        }
+
+        // Push an array element (and its node when tracking).
+        fn fs_json_push(value: anyref, node: anyref) {
+            let top: i32 = fs_json_top;
+            if top >= len!(fs_json_values) { fs_json_grow(top); }
+            let values: AnyrefArray = fs_json_values;
+            values[top] = value;
+            if fs_json_track {
+                if len!(fs_json_nodes) <= top { fs_json_grow_nodes(top); }
+                let nodes: AnyrefArray = fs_json_nodes;
+                nodes[top] = node;
+            }
+            top += 1;
+            fs_json_top = top;
+            if top > fs_json_high { fs_json_high = top; }
+        }
+
+        // Push an object member: its value, and its key as a data offset or,
+        // for 0, the name itself.
+        fn fs_json_push_member(value: anyref, name: anyref, offset: i32, node: anyref) {
+            let top: i32 = fs_json_top;
+            if top >= len!(fs_json_offsets) { fs_json_grow_members(top); }
+            let names: AnyrefArray = fs_json_names;
+            names[top] = name;
+            let offsets: I32Array = fs_json_offsets;
+            offsets[top] = offset;
+            fs_json_push(value, node);
+        }
+
+        fn fs_json_grow(top: i32) {
+            let capacity: i32 = len!(fs_json_values) * 2;
+            if capacity < 64 { capacity = 64; }
+            if capacity <= top { fs_generated_string_limit(); }
+            let values: AnyrefArray = [null; capacity];
+            array_copy(AnyrefArray, AnyrefArray, values, 0, fs_json_values, 0, top);
+            fs_json_values = values;
+        }
+
+        fn fs_json_grow_members(top: i32) {
+            let capacity: i32 = len!(fs_json_values);
+            if capacity <= top { capacity = top * 2; }
+            if capacity < 64 { capacity = 64; }
+            let names: AnyrefArray = [null; capacity];
+            let offsets: I32Array = [0; capacity];
+            array_copy(AnyrefArray, AnyrefArray, names, 0, fs_json_names, 0, len!(fs_json_names));
+            array_copy(I32Array, I32Array, offsets, 0, fs_json_offsets, 0, len!(fs_json_offsets));
+            fs_json_names = names;
+            fs_json_offsets = offsets;
+        }
+
+        fn fs_json_grow_nodes(top: i32) {
+            let capacity: i32 = len!(fs_json_values);
+            let nodes: AnyrefArray = [null; capacity];
+            array_copy(AnyrefArray, AnyrefArray, nodes, 0, fs_json_nodes, 0, len!(fs_json_nodes));
+            fs_json_nodes = nodes;
+        }
+
+        // Units [start, end) of the source as a string. `bits` is the OR of
+        // the units. Long slices share the source's array under the rule
+        // fs_string_substring follows; `exact` (keys) always copies.
+        fn fs_json_slice(start: i32, end: i32, bits: i32, exact: i32) -> String {
+            let count: i32 = end - start;
+            if count == 0 { return create_empty_string(); }
+            if count == 1 { return fs_char_string(fs_json_unit(start)); }
+            if fs_json_wide == 2 { return fs_memory_utf16_string(fs_json_memory + start * 2, count); }
+            if !fs_json_wide {
+                let source: StringBytes = fs_json_bytes;
+                if !exact && count >= 32 && start <= FS_STRING_START && count >= (len!(source) >> 2) {
+                    let view_info: i32 = start;
+                    if bits < 128 { view_info = view_info | FS_STRING_ASCII; }
+                    return String { data: source, info: view_info, length: count };
+                }
+                let bytes: StringBytes = [0; count];
+                if count <= 16 {
+                    let k: i32 = 0;
+                    while k < count { bytes[k] = source[start + k]; k += 1; }
+                } else {
+                    array_copy(StringBytes, StringBytes, bytes, 0, source, start, count);
+                }
+                return fs_string_wrap(bytes, count, bits < 128);
+            }
+            let chars: StringChars = fs_json_chars;
+            if bits < 256 {
+                let narrow: StringBytes = [0; count];
+                let i: i32 = 0;
+                while i < count { narrow[i] = chars[start + i]; i += 1; }
+                return fs_string_wrap(narrow, count, bits < 128);
+            }
+            if !exact && count >= 32 && start <= FS_STRING_START && count >= (len!(chars) >> 2) {
+                return String { data: chars, info: start, length: count };
+            }
+            let wide: StringChars = [0; count];
+            array_copy(StringChars, StringChars, wide, 0, chars, start, count);
+            return String { data: wide, info: 0, length: count };
+        }
+
+        // The end of a run of units from `pos` that need no decoding: the
+        // first quote, backslash or control unit (or the end of the text).
+        // The OR of the run's units is left in fs_json_run_bits.
+        static mut fs_json_run_bits: i32 = 0;
+
+        fn fs_json_run_end(pos: i32) -> i32 {
+            let end: i32 = fs_json_end;
+            let bits: i32 = 0;
+            let c: i32 = 0;
+            if fs_json_wide == 0 {
+                let bytes: StringBytes = fs_json_bytes;
+                while pos < end {
+                    c = bytes[pos];
+                    if c == 34 || c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    pos += 1;
+                }
+            } else if fs_json_wide == 1 {
+                let chars: StringChars = fs_json_chars;
+                while pos < end {
+                    c = chars[pos];
+                    if c == 34 || c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    pos += 1;
+                }
+            } else {
+                let address: i32 = fs_json_memory;
+                while pos < end {
+                    c = memory::<u16>[address + pos * 2];
+                    if c == 34 || c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    pos += 1;
+                }
+            }
+            fs_json_run_bits = bits;
+            return pos;
+        }
+
+        // The unit an escape at `pos` (a backslash) stands for, with
+        // fs_json_pos set after it; a malformed escape fails.
+        fn fs_json_escape(pos: i32) -> i32 {
+            let c: i32 = fs_json_unit(pos + 1);
+            if c == 117 {
+                let code: i32 = 0;
+                let j: i32 = 2;
+                while j < 6 {
+                    let h: i32 = fs_json_hex(fs_json_unit(pos + j));
+                    if h < 0 { fs_json_fail(pos + j); }
+                    code = (code << 4) | h;
+                    j += 1;
+                }
+                fs_json_pos = pos + 6;
+                return code;
+            }
+            fs_json_pos = pos + 2;
+            if c == 34 || c == 92 || c == 47 { return c; }
+            if c == 110 { return 10; }
+            if c == 116 { return 9; }
+            if c == 114 { return 13; }
+            if c == 98 { return 8; }
+            if c == 102 { return 12; }
+            fs_json_fail(pos + 1);
+            return 0;
+        }
+
+        // A string token whose first escape is at `escape` (the units from
+        // `start` before it are plain, with OR `bits`). Two passes over the
+        // rest: validate and measure, then decode into exact storage, with
+        // runs between escapes copied in bulk.
+        fn fs_json_escaped(start: i32, escape: i32, bits: i32) -> String {
+            let pos: i32 = escape;
+            let count: i32 = escape - start;
+            let c: i32 = 0;
+            while 1 {
+                c = fs_json_unit(pos);
+                if c == 34 { break; }
+                if c == 92 {
+                    bits = bits | fs_json_escape(pos);
+                    pos = fs_json_pos;
+                    count += 1;
+                } else {
+                    if c < 32 { fs_json_fail(pos); }
+                    let run: i32 = fs_json_run_end(pos);
+                    bits = bits | fs_json_run_bits;
+                    count += run - pos;
+                    pos = run;
+                }
+            }
+            let close: i32 = pos;
+            let output: anyref = fs_string_alloc(count, bits >= 256);
+            let out: i32 = 0;
+            pos = start;
+            while out < count {
+                if fs_json_unit(pos) == 92 {
+                    fs_units_set(output, out, fs_json_escape(pos));
+                    pos = fs_json_pos;
+                    out += 1;
+                } else {
+                    let stop: i32 = fs_json_run_end(pos);
+                    if fs_json_wide == 2 { fs_string_write_memory(output, out, fs_json_memory + pos * 2, stop - pos); }
+                    else { fs_string_write(output, out, fs_json_text, pos - fs_json_base, stop - pos); }
+                    out += stop - pos;
+                    pos = stop;
+                }
+            }
+            fs_json_pos = close + 1;
+            if count == 1 && bits < 128 {
+                let units: StringBytes = output as StringBytes;
+                return fs_char_string(units[0]);
+            }
+            return fs_string_wrap(output, count, bits < 128);
+        }
+
+        // The string token at the cursor (an opening quote). From memory
+        // (large literals), a string without escapes is a StaticString view.
+        fn fs_json_string() -> anyref {
+            let start: i32 = fs_json_pos + 1;
+            let pos: i32 = start;
+            let end: i32 = fs_json_end;
+            let bits: i32 = 0;
+            let c: i32 = 0;
+            if fs_json_wide == 0 {
+                let bytes: StringBytes = fs_json_bytes;
+                while pos < end {
+                    c = bytes[pos];
+                    if c == 34 { fs_json_pos = pos + 1; return fs_json_slice(start, pos, bits, 0); }
+                    if c == 92 { return fs_json_escaped(start, pos, bits); }
+                    if c < 32 { fs_json_fail(pos); }
+                    bits = bits | c;
+                    pos += 1;
+                }
+            } else if fs_json_wide == 1 {
+                let chars: StringChars = fs_json_chars;
+                while pos < end {
+                    c = chars[pos];
+                    if c == 34 { fs_json_pos = pos + 1; return fs_json_slice(start, pos, bits, 0); }
+                    if c == 92 { return fs_json_escaped(start, pos, bits); }
+                    if c < 32 { fs_json_fail(pos); }
+                    bits = bits | c;
+                    pos += 1;
+                }
+            } else {
+                let address: i32 = fs_json_memory;
+                while pos < end {
+                    c = memory::<u16>[address + pos * 2];
+                    if c == 34 {
+                        fs_json_pos = pos + 1;
+                        if pos == start { return create_empty_string(); }
+                        return new_static_string(address + start * 2, pos - start);
+                    }
+                    if c == 92 { return fs_json_escaped(start, pos, bits); }
+                    if c < 32 { fs_json_fail(pos); }
+                    pos += 1;
+                }
+            }
+            fs_json_fail(end);
+            return create_empty_string();
+        }
+
+        // A member name at the cursor: its data offset (0 for a name outside
+        // the module's name index), with the name itself in fs_json_key.
+        fn fs_json_member_key() -> i32 {
+            let start: i32 = fs_json_pos + 1;
+            let pos: i32 = start;
+            let end: i32 = fs_json_end;
+            let bits: i32 = 0;
+            let hash: i32 = -2128831035;
+            let c: i32 = 0;
+            let found: i32 = 0;
+            if fs_json_wide == 2 {
+                let address: i32 = fs_json_memory;
+                while pos < end {
+                    c = memory::<u16>[address + pos * 2];
+                    if c == 34 { found = 1; break; }
+                    if c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    hash = (hash ^ c) * 16777619;
+                    pos += 1;
+                }
+            } else if fs_json_wide == 1 {
+                let chars: StringChars = fs_json_chars;
+                while pos < end {
+                    c = chars[pos];
+                    if c == 34 { found = 1; break; }
+                    if c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    hash = (hash ^ c) * 16777619;
+                    pos += 1;
+                }
+            } else {
+                let bytes: StringBytes = fs_json_bytes;
+                while pos < end {
+                    c = bytes[pos];
+                    if c == 34 { found = 1; break; }
+                    if c == 92 || c < 32 { break; }
+                    bits = bits | c;
+                    hash = (hash ^ c) * 16777619;
+                    pos += 1;
+                }
+            }
+            if !found {
+                // Escapes and errors take the value path.
+                let named: String = fs_json_string() as String;
+                fs_json_key = named;
+                return get_data_offset_str(named);
+            }
+            fs_json_pos = pos + 1;
+            let count: i32 = pos - start;
+            let slot: i32 = (hash ^ (hash >> 15)) & 127;
+            if count <= 32 {
+                if len!(fs_json_key_names) == 0 {
+                    fs_json_key_names = [null; 128];
+                    fs_json_key_offsets = [0; 128];
+                    fs_json_key_epochs = [0; 128];
+                }
+                let names: AnyrefArray = fs_json_key_names;
+                let entry: anyref = names[slot];
+                if ref_test!(entry, String) {
+                    let cached: String = entry as String;
+                    if cached.length == count && fs_json_matches(cached, start) {
+                        fs_json_key = cached;
+                        let offsets: I32Array = fs_json_key_offsets;
+                        let epochs: I32Array = fs_json_key_epochs;
+                        let known: i32 = offsets[slot];
+                        // A name in the index keeps its offset; one outside
+                        // it may have been registered by a unit since.
+                        if known == 0 && epochs[slot] != fs_json_epoch {
+                            known = get_data_offset_str(cached);
+                            offsets[slot] = known;
+                            epochs[slot] = fs_json_epoch;
+                        }
+                        return known;
+                    }
+                }
+            }
+            let key: String = fs_json_slice(start, pos, bits, 1);
+            let offset: i32 = get_data_offset_str(key);
+            fs_json_key = key;
+            if count <= 32 {
+                let names_out: AnyrefArray = fs_json_key_names;
+                names_out[slot] = key;
+                let offsets_out: I32Array = fs_json_key_offsets;
+                offsets_out[slot] = offset;
+                let epochs_out: I32Array = fs_json_key_epochs;
+                epochs_out[slot] = fs_json_epoch;
+            }
+            return offset;
+        }
+
+        // Whether the source units from `start` equal the flat units of `key`.
+        fn fs_json_matches(key: String, start: i32) -> i32 {
+            let data: anyref = key.data;
+            let from: i32 = key.info & FS_STRING_START;
+            let count: i32 = key.length;
+            let i: i32 = 0;
+            if fs_json_wide == 2 {
+                let address: i32 = fs_json_memory + start * 2;
+                while i < count { if memory::<u16>[address + i * 2] != fs_string_code(key, i) { return 0; } i += 1; }
+                return 1;
+            }
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                if fs_json_wide {
+                    let chars: StringChars = fs_json_chars;
+                    while i < count { if chars[start + i] != bytes[from + i] { return 0; } i += 1; }
+                    return 1;
+                }
+                let source: StringBytes = fs_json_bytes;
+                while i < count { if source[start + i] != bytes[from + i] { return 0; } i += 1; }
+                return 1;
+            }
+            if !fs_json_wide { return 0; }
+            let wide: StringChars = data as StringChars;
+            let source_chars: StringChars = fs_json_chars;
+            while i < count { if source_chars[start + i] != wide[from + i] { return 0; } i += 1; }
+            return 1;
+        }
+
+        // 10^e for 0 <= e <= 22, exactly: every factor and partial product
+        // is a power of ten that binary64 represents.
+        fn fs_json_pow10(e: i32) -> f64 {
+            let result: f64 = 1.0;
+            let base: f64 = 10.0;
+            while e > 0 {
+                if (e & 1) != 0 { result = result * base; }
+                e = e >> 1;
+                if e > 0 { base = base * base; }
+            }
+            return result;
+        }
+
+        // The number token at the cursor. Up to 19 significant digits are
+        // accumulated exactly (zeros before the first are skipped and, after
+        // the point, counted as fraction digits); integers and Clinger's
+        // exact cases convert here, others with Eisel-Lemire, and the rest
+        // (more digits, or an undecided Eisel-Lemire case) through
+        // StringToNumber of the token, which rounds correctly.
+        fn fs_json_number() -> Number {
+            let start: i32 = fs_json_pos;
+            let pos: i32 = start;
+            let c: i32 = fs_json_unit(pos);
+            let negative: i32 = 0;
+            if c == 45 { negative = 1; pos += 1; c = fs_json_unit(pos); }
+            let mantissa: i64 = 0 as i64;
+            let digits: i32 = 0;
+            let extra: i32 = 0;
+            let fraction: i32 = 0;
+            if c == 48 {
+                pos += 1;
+                c = fs_json_unit(pos);
+            } else if c >= 49 && c <= 57 {
+                while c >= 48 && c <= 57 {
+                    if digits < 19 { mantissa = mantissa * (10 as i64) + ((c - 48) as i64); digits += 1; }
+                    else { extra += 1; }
+                    pos += 1;
+                    c = fs_json_unit(pos);
+                }
+            } else {
+                fs_json_fail(pos);
+            }
+            if c == 46 {
+                pos += 1;
+                c = fs_json_unit(pos);
+                if c < 48 || c > 57 { fs_json_fail(pos); }
+                while c >= 48 && c <= 57 {
+                    if digits < 19 {
+                        if digits != 0 || c != 48 { mantissa = mantissa * (10 as i64) + ((c - 48) as i64); digits += 1; }
+                        fraction += 1;
+                    } else { extra += 1; }
+                    pos += 1;
+                    c = fs_json_unit(pos);
+                }
+            }
+            let exponent: i32 = 0;
+            let exponent_digits: i32 = 0;
+            if c == 101 || c == 69 {
+                pos += 1;
+                c = fs_json_unit(pos);
+                let exponent_negative: i32 = 0;
+                if c == 43 || c == 45 {
+                    if c == 45 { exponent_negative = 1; }
+                    pos += 1;
+                    c = fs_json_unit(pos);
+                }
+                if c < 48 || c > 57 { fs_json_fail(pos); }
+                while c >= 48 && c <= 57 {
+                    if exponent < 100000000 { exponent = exponent * 10 + (c - 48); }
+                    exponent_digits += 1;
+                    pos += 1;
+                    c = fs_json_unit(pos);
+                }
+                if exponent_negative { exponent = 0 - exponent; }
+            }
+            fs_json_pos = pos;
+            // Digits beyond the 19th (integer or fraction) need the exact path.
+            let two_53: i64 = 9007199254740992;
+            if extra == 0 {
+                let decimal_exponent: i32 = exponent - fraction;
+                if mantissa <= two_53 && mantissa >= (0 as i64) && decimal_exponent >= -22 && decimal_exponent <= 22 {
+                    let value: f64 = mantissa as f64;
+                    if decimal_exponent < 0 { value = value / fs_json_pow10(0 - decimal_exponent); }
+                    else if decimal_exponent > 0 { value = value * fs_json_pow10(decimal_exponent); }
+                    if negative { value = -value; }
+                    return new_number(value);
+                }
+            }
+            if extra == 0 {
+                if mantissa == (0 as i64) {
+                    let zero: f64 = 0.0;
+                    if negative { zero = -zero; }
+                    return new_number(zero);
+                }
+                let q: i32 = exponent - fraction;
+                if q >= -342 && q <= 308 {
+                    let mask32: i64 = 4294967295;
+                    let converted: f64 = fs_decimal_eisel_lemire((mantissa >> (32 as i64)) & mask32, mantissa & mask32, q);
+                    if converted == converted {
+                        if negative { converted = -converted; }
+                        return new_number(converted);
+                    }
+                }
+            }
+            return StringToNumber(fs_json_token(start, pos));
+        }
+
+        // Units [start, end) of the source as a new string.
+        fn fs_json_token(start: i32, end: i32) -> String {
+            if fs_json_wide == 2 { return fs_memory_utf16_string(fs_json_memory + start * 2, end - start); }
+            return fs_string_substring(fs_json_text as String, start - fs_json_base, end - fs_json_base);
+        }
+
+        // The rest of true, false or null after its first unit at the
+        // cursor: `count` letters packed into `letters`, the first lowest.
+        fn fs_json_word(letters: i32, count: i32) {
+            let pos: i32 = fs_json_pos + 1;
+            let i: i32 = 0;
+            while i < count {
+                if fs_json_unit(pos + i) != ((letters >> (i * 8)) & 255) { fs_json_fail(pos + i); }
+                i += 1;
+            }
+            fs_json_pos = pos + count;
+        }
+
+        fn fs_json_tracked(value: anyref, start: i32, children: anyref) -> Object {
+            let node: Object = create_object_literal(3);
+            fs_define_literal_named(node, data!("value"), value);
+            let source: anyref = null;
+            if ref_test!(children, null) { source = fs_json_token(start, fs_json_pos); }
+            fs_define_literal_named(node, data!("source"), source);
+            fs_define_literal_named(node, data!("children"), children);
+            return node;
+        }
+
+        // One value at the cursor, nested `depth` values deep (128 at most,
+        // as before).
+        fn fs_json_value(depth: i32) -> anyref {
+            let c: i32 = fs_json_skip();
+            if depth >= 128 {
+                fs_json_release();
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("JSON nesting limit")));
+            }
+            let start: i32 = fs_json_pos;
+            let result: anyref = null;
+            if c == 34 {
+                result = fs_json_string();
+            } else if c == 123 {
+                return fs_json_object(depth + 1, start);
+            } else if c == 91 {
+                return fs_json_array(depth + 1, start);
+            } else if c == 116 {
+                fs_json_word(6649202, 3);
+                result = new_boolean(1);
+            } else if c == 102 {
+                fs_json_word(1702063201, 4);
+                result = new_boolean(0);
+            } else if c == 110 {
+                fs_json_word(7105653, 3);
+                let null_value: i31ref = 2 as i31ref;
+                result = null_value;
+            } else if c == 45 || (c >= 48 && c <= 57) {
+                result = fs_json_number();
+            } else {
+                fs_json_fail(start);
+            }
+            if fs_json_track { fs_json_node = fs_json_tracked(result, start, null); }
+            return result;
+        }
+
+        fn fs_json_array(depth: i32, start: i32) -> Array {
+            fs_json_pos = fs_json_pos + 1;
+            let base: i32 = fs_json_top;
+            let c: i32 = fs_json_skip();
+            if c == 93 {
+                fs_json_pos = fs_json_pos + 1;
+            } else {
+                while 1 {
+                    let item: anyref = fs_json_value(depth);
+                    fs_json_push(item, fs_json_node);
+                    c = fs_json_skip();
+                    if c == 93 { fs_json_pos = fs_json_pos + 1; break; }
+                    if c != 44 { fs_json_fail(fs_json_pos); }
+                    fs_json_pos = fs_json_pos + 1;
+                }
+            }
+            let count: i32 = fs_json_top - base;
+            let elements: AnyrefArray = fs_empty_array_elements;
+            if count != 0 {
+                let empty: i31ref = 3 as i31ref;
+                elements = [empty; count | 3];
+                array_copy(AnyrefArray, AnyrefArray, elements, 0, fs_json_values, base, count);
+            }
+            let array: Array = Array {
+                array: elements,
+                length: count,
+                length_writable: 1,
+                properties: null,
+                own_prototype: global_array_prototype
+            };
+            if fs_json_track {
+                let children: AnyrefArray = fs_empty_array_elements;
+                if count != 0 {
+                    let hole: i31ref = 3 as i31ref;
+                    children = [hole; count | 3];
+                    array_copy(AnyrefArray, AnyrefArray, children, 0, fs_json_nodes, base, count);
+                }
+                let child_nodes: Array = Array {
+                    array: children,
+                    length: count,
+                    length_writable: 1,
+                    properties: null,
+                    own_prototype: global_array_prototype
+                };
+                fs_json_node = fs_json_tracked(array, start, child_nodes);
+            }
+            fs_json_top = base;
+            return array;
+        }
+
+        // Define the members on the stack from `base`, in text order, on a
+        // new object; a duplicate key keeps its first position and last value.
+        fn fs_json_define_members(target: Object, base: i32, count: i32, nodes: i32) {
+            let values: AnyrefArray = fs_json_values;
+            if nodes { values = fs_json_nodes; }
+            let names: AnyrefArray = fs_json_names;
+            let offsets: I32Array = fs_json_offsets;
+            let i: i32 = 0;
+            while i < count {
+                let offset: i32 = offsets[base + i];
+                let value: anyref = values[base + i];
+                if offset != 0 {
+                    fs_define_literal_named(target, offset, value);
+                } else {
+                    current_string_lookup = names[base + i] as String;
+                    set_property(target, 0, create_property(value));
+                }
+                i += 1;
+            }
+        }
+
+        // The members of a new object with more than 16 of them (its map
+        // has entries): appended directly, each key checked once against a
+        // temporary set, rather than by propertymap_set's scan of the
+        // entries for every member. A duplicate keeps its first position
+        // and takes the last value, as CreateDataProperty in order does.
+        fn fs_json_define_large(target: Object, base: i32, count: i32, nodes: i32) {
+            let map: PropertyMap = target.properties;
+            let values: AnyrefArray = fs_json_values;
+            if nodes { values = fs_json_nodes; }
+            let names: AnyrefArray = fs_json_names;
+            let offsets: I32Array = fs_json_offsets;
+            let entries: PropertyEntriesArray = map.entries;
+            let capacity: i32 = 64;
+            while capacity < count * 2 { capacity = capacity * 2; }
+            let seen: I32Array = [0; capacity];
+            let mask: i32 = capacity - 1;
+            let size: i32 = map.size;
+            let filter: i64 = map.key_filter;
+            let i: i32 = 0;
+            while i < count {
+                let key: i32 = offsets[base + i];
+                let value: anyref = values[base + i];
+                if key == 0 {
+                    if ref_test!(map.interner, null) { map.interner = create_interner(); }
+                    key = get_or_create_interned_string(map.interner as Interner, names[base + i] as String);
+                }
+                let slot: i32 = ((key * -1640531527) >> 11) & mask;
+                let duplicate: i32 = 0;
+                while seen[slot] != 0 {
+                    if seen[slot] == key { duplicate = 1; break; }
+                    slot = (slot + 1) & mask;
+                }
+                if duplicate {
+                    let j: i32 = 0;
+                    while j < size {
+                        let existing: Property = entries[j] as Property;
+                        if existing.key == key { existing.value = value; break; }
+                        j += 1;
+                    }
+                } else {
+                    seen[slot] = key;
+                    entries[size] = Property { value: value, flags: 7, key: key };
+                    size += 1;
+                    filter = filter | fs_property_key_bit(key);
+                }
+                i += 1;
+            }
+            map.size = size;
+            map.key_filter = filter;
+        }
+
+        fn fs_json_object(depth: i32, start: i32) -> Object {
+            fs_json_pos = fs_json_pos + 1;
+            let base: i32 = fs_json_top;
+            let c: i32 = fs_json_skip();
+            if c == 125 {
+                fs_json_pos = fs_json_pos + 1;
+            } else {
+                while 1 {
+                    if c != 34 { fs_json_fail(fs_json_pos); }
+                    let offset: i32 = fs_json_member_key();
+                    let name: anyref = fs_json_key;
+                    c = fs_json_skip();
+                    if c != 58 { fs_json_fail(fs_json_pos); }
+                    fs_json_pos = fs_json_pos + 1;
+                    let item: anyref = fs_json_value(depth);
+                    if offset != 0 { name = null; }
+                    fs_json_push_member(item, name, offset, fs_json_node);
+                    c = fs_json_skip();
+                    if c == 125 { fs_json_pos = fs_json_pos + 1; break; }
+                    if c != 44 { fs_json_fail(fs_json_pos); }
+                    fs_json_pos = fs_json_pos + 1;
+                    c = fs_json_skip();
+                }
+            }
+            let count: i32 = fs_json_top - base;
+            let object: Object = create_object_literal(count);
+            if count > 16 { fs_json_define_large(object, base, count, 0); }
+            else { fs_json_define_members(object, base, count, 0); }
+            if fs_json_track {
+                let children: Object = create_object_literal(count);
+                children.own_prototype = null;
+                if count > 16 { fs_json_define_large(children, base, count, 1); }
+                else { fs_json_define_members(children, base, count, 1); }
+                fs_json_node = fs_json_tracked(object, start, children);
+            }
+            fs_json_top = base;
+            return object;
+        }
+
+        // JSON.parse of a string: the value, or with `track` the root node
+        // {value, source, children} for the reviver walk in json.js.
+        fn fs_json_parse(text: String, track: i32) -> anyref {
+            let data: anyref = fs_string_flat(text);
+            let base: i32 = text.info & FS_STRING_START;
+            if ref_test!(data, StringBytes) {
+                fs_json_bytes = data as StringBytes;
+                fs_json_wide = 0;
+            } else {
+                fs_json_chars = data as StringChars;
+                fs_json_wide = 1;
+            }
+            fs_json_text = text;
+            fs_json_base = base;
+            fs_json_pos = base;
+            fs_json_end = base + text.length;
+            return fs_json_run(track);
+        }
+
+        // The value of a large object or array literal of JSON values
+        // (docs/large-scripts.md): what JSON.parse of the compiler's text, a
+        // StaticString without whitespace, creates. Its strings without
+        // escapes stay views of the text, as literals are.
+        fn fs_json_literal(text: anyref) -> anyref {
+            let source: StaticString = text as StaticString;
+            fs_json_wide = 2;
+            fs_json_memory = source.offset;
+            fs_json_text = null;
+            fs_json_base = 0;
+            fs_json_pos = 0;
+            fs_json_end = source.length;
+            return fs_json_run(0);
+        }
+
+        fn fs_json_run(track: i32) -> anyref {
+            fs_json_track = track;
+            fs_json_top = 0;
+            fs_json_high = 0;
+            fs_json_epoch = fs_json_epoch + 1;
+            if fs_json_epoch == 0 {
+                fs_json_epoch = 1;
+                if len!(fs_json_key_epochs) != 0 { array_fill(I32Array, fs_json_key_epochs, 0, 0, 128); }
+            }
+            let value: anyref = fs_json_value(0);
+            if fs_json_skip() != -1 { fs_json_fail(fs_json_pos); }
+            if track { value = fs_json_node; }
+            fs_json_release();
+            return value;
+        }
+
+        // JSON.stringify's plain-data path (docs/json.md): ordinary objects
+        // with own enumerable data properties, dense arrays, strings,
+        // numbers, booleans and null are written into one growable buffer,
+        // one-byte until a unit of 0x100 or more arrives. Anything whose
+        // serialization could run user code or throw (toJSON anywhere on the
+        // chain, accessors, proxies, wrappers and other exotic objects,
+        // BigInt, cycles, the nesting limit) abandons the attempt before any
+        // such step, and json.js runs the general algorithm instead.
+        static mut fs_json_out_bytes: StringBytes = [];
+        static mut fs_json_out_chars: StringChars = [];
+        static mut fs_json_out_wide: i32 = 0;
+        static mut fs_json_out_length: i32 = 0;
+        static mut fs_json_out_capacity: i32 = 0;
+        static mut fs_json_out_ascii: i32 = 1;
+        static mut fs_json_gap: anyref = null;
+        static mut fs_json_gap_length: i32 = 0;
+        // Objects being serialized, for the cycle check.
+        static mut fs_json_stack: AnyrefArray = [];
+        // Bit 0: Object.prototype has no toJSON; bit 1: Array.prototype and
+        // its chain have none; bit 2: Function.prototype and its chain.
+        static mut fs_json_protos: i32 = 0;
+        // Compact shapes known to have no array-index key, by shape id.
+        static mut fs_json_plain_shapes: AnyrefArray = [];
+
+        fn fs_json_reserve(count: i32, wide: i32) {
+            let length: i32 = fs_json_out_length;
+            if length > 2147483647 - count { fs_generated_string_limit(); }
+            let capacity: i32 = fs_json_out_capacity;
+            let to_wide: i32 = wide && !fs_json_out_wide;
+            if length + count <= capacity && !to_wide { return; }
+            if length + count > capacity {
+                if capacity > 1073741823 { capacity = 2147483647; } else { capacity = capacity * 2; }
+                if capacity < length + count { capacity = length + count; }
+                if capacity < 128 { capacity = 128; }
+            }
+            if fs_json_out_wide || to_wide {
+                let chars: StringChars = [0; capacity];
+                let i: i32 = 0;
+                if fs_json_out_wide {
+                    array_copy(StringChars, StringChars, chars, 0, fs_json_out_chars, 0, length);
+                } else {
+                    let bytes: StringBytes = fs_json_out_bytes;
+                    while i < length { chars[i] = bytes[i]; i += 1; }
+                    fs_json_out_bytes = fs_empty_string_bytes;
+                }
+                fs_json_out_chars = chars;
+                fs_json_out_wide = 1;
+            } else {
+                let grown: StringBytes = [0; capacity];
+                array_copy(StringBytes, StringBytes, grown, 0, fs_json_out_bytes, 0, length);
+                fs_json_out_bytes = grown;
+            }
+            fs_json_out_capacity = capacity;
+        }
+
+        // One ASCII unit.
+        fn fs_json_put(code: i32) {
+            let length: i32 = fs_json_out_length;
+            if length >= fs_json_out_capacity { fs_json_reserve(1, 0); }
+            if fs_json_out_wide {
+                let chars: StringChars = fs_json_out_chars;
+                chars[length] = code;
+            } else {
+                let bytes: StringBytes = fs_json_out_bytes;
+                bytes[length] = code;
+            }
+            fs_json_out_length = length + 1;
+        }
+
+        // An escaped unit: \b \t \n \f \r \" \\ or \u00XX / \uDXXX.
+        fn fs_json_put_escape(code: i32) {
+            fs_json_put(92);
+            if code == 34 || code == 92 { fs_json_put(code); return; }
+            if code == 8 { fs_json_put(98); return; }
+            if code == 9 { fs_json_put(116); return; }
+            if code == 10 { fs_json_put(110); return; }
+            if code == 12 { fs_json_put(102); return; }
+            if code == 13 { fs_json_put(114); return; }
+            fs_json_put(117);
+            fs_json_put(fs_json_hex_digit((code >> 12) & 15));
+            fs_json_put(fs_json_hex_digit((code >> 8) & 15));
+            fs_json_put(fs_json_hex_digit((code >> 4) & 15));
+            fs_json_put(fs_json_hex_digit(code & 15));
+        }
+
+        fn fs_json_hex_digit(n: i32) -> i32 {
+            if n < 10 { return n + 48; }
+            return n + 87;
+        }
+
+        // Any unit that needs no escape.
+        fn fs_json_put_unit(code: i32) {
+            if code >= 128 {
+                fs_json_out_ascii = 0;
+                if code >= 256 && !fs_json_out_wide { fs_json_reserve(1, 1); }
+            }
+            let length: i32 = fs_json_out_length;
+            if length >= fs_json_out_capacity { fs_json_reserve(1, 0); }
+            if fs_json_out_wide {
+                let chars: StringChars = fs_json_out_chars;
+                chars[length] = code;
+            } else {
+                let bytes: StringBytes = fs_json_out_bytes;
+                bytes[length] = code;
+            }
+            fs_json_out_length = length + 1;
+        }
+
+        // QuoteJSONString of a String or StaticString.
+        fn fs_json_put_string(value: anyref) {
+            if ref_test!(value, StaticString) {
+                let literal: StaticString = value as StaticString;
+                let address: i32 = literal.offset;
+                let stop: i32 = address + literal.length * 2;
+                fs_json_put(34);
+                while address < stop {
+                    let unit: i32 = memory::<u16>[address];
+                    if unit < 32 || unit == 34 || unit == 92 {
+                        fs_json_put_escape(unit);
+                    } else if unit >= 55296 && unit <= 57343 {
+                        let following: i32 = 0;
+                        if address + 2 < stop { following = memory::<u16>[address + 2]; }
+                        fs_json_put_surrogate(unit, address + 2 < stop, following);
+                        if fs_json_paired { address += 2; }
+                    } else {
+                        fs_json_put_unit(unit);
+                    }
+                    address += 2;
+                }
+                fs_json_put(34);
+                return;
+            }
+            let text: String = value as String;
+            let data: anyref = fs_string_flat(text);
+            let from: i32 = text.info & FS_STRING_START;
+            let count: i32 = text.length;
+            let end: i32 = from + count;
+            let i: i32 = from;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                while i < end {
+                    let code: i32 = bytes[i];
+                    if code < 32 || code == 34 || code == 92 { break; }
+                    i += 1;
+                }
+                fs_json_reserve(count + 2, 0);
+                if (text.info & FS_STRING_ASCII) == 0 { fs_json_out_ascii = 0; }
+                let length: i32 = fs_json_out_length;
+                let plain: i32 = i - from;
+                if fs_json_out_wide {
+                    let out_chars: StringChars = fs_json_out_chars;
+                    out_chars[length] = 34;
+                    let k: i32 = 0;
+                    while k < plain { out_chars[length + 1 + k] = bytes[from + k]; k += 1; }
+                } else {
+                    let out_bytes: StringBytes = fs_json_out_bytes;
+                    out_bytes[length] = 34;
+                    if plain <= 16 {
+                        let m: i32 = 0;
+                        while m < plain { out_bytes[length + 1 + m] = bytes[from + m]; m += 1; }
+                    } else {
+                        array_copy(StringBytes, StringBytes, out_bytes, length + 1, bytes, from, plain);
+                    }
+                }
+                fs_json_out_length = length + 1 + plain;
+                while i < end {
+                    let unit: i32 = bytes[i];
+                    if unit < 32 || unit == 34 || unit == 92 { fs_json_put_escape(unit); }
+                    else { fs_json_put_unit(unit); }
+                    i += 1;
+                }
+                fs_json_put(34);
+                return;
+            }
+            let chars: StringChars = data as StringChars;
+            let bits: i32 = 0;
+            while i < end {
+                let code: i32 = chars[i];
+                if code < 32 || code == 34 || code == 92 || (code >= 55296 && code <= 57343) { break; }
+                bits = bits | code;
+                i += 1;
+            }
+            fs_json_reserve(count + 2, bits >= 256);
+            if bits >= 128 { fs_json_out_ascii = 0; }
+            let at: i32 = fs_json_out_length;
+            let run: i32 = i - from;
+            if fs_json_out_wide {
+                let wide_out: StringChars = fs_json_out_chars;
+                wide_out[at] = 34;
+                array_copy(StringChars, StringChars, wide_out, at + 1, chars, from, run);
+            } else {
+                let narrow_out: StringBytes = fs_json_out_bytes;
+                narrow_out[at] = 34;
+                let n: i32 = 0;
+                while n < run { narrow_out[at + 1 + n] = chars[from + n]; n += 1; }
+            }
+            fs_json_out_length = at + 1 + run;
+            while i < end {
+                let unit: i32 = chars[i];
+                if unit < 32 || unit == 34 || unit == 92 {
+                    fs_json_put_escape(unit);
+                } else if unit >= 55296 && unit <= 57343 {
+                    let next: i32 = 0;
+                    if i + 1 < end { next = chars[i + 1]; }
+                    fs_json_put_surrogate(unit, i + 1 < end, next);
+                    if fs_json_paired { i += 1; }
+                } else {
+                    fs_json_put_unit(unit);
+                }
+                i += 1;
+            }
+            fs_json_put(34);
+        }
+
+        static mut fs_json_paired: i32 = 0;
+
+        // A surrogate: with its pair as both units, alone as \uDXXX.
+        fn fs_json_put_surrogate(unit: i32, has_next: i32, next: i32) {
+            fs_json_paired = 0;
+            if unit <= 56319 && has_next {
+                if next >= 56320 && next <= 57343 {
+                    fs_json_put_unit(unit);
+                    fs_json_put_unit(next);
+                    fs_json_paired = 1;
+                    return;
+                }
+            }
+            fs_json_put_escape(unit);
+        }
+
+        // A finite number as ToString writes it, -0 as 0; others as null.
+        fn fs_json_put_number(number: Number) {
+            let value: f64 = number.value;
+            if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY {
+                fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108);
+                return;
+            }
+            if value == trunc!(value) && value < 9007199254740992.0 && value > -9007199254740992.0 {
+                let integer: i64 = value as i64;
+                if integer < (0 as i64) { fs_json_put(45); integer = (0 as i64) - integer; }
+                let digits: i32 = 1;
+                let scale: i64 = 10 as i64;
+                while integer >= scale && digits < 16 { scale = scale * (10 as i64); digits += 1; }
+                fs_json_reserve(digits, 0);
+                let at: i32 = fs_json_out_length + digits;
+                fs_json_out_length = at;
+                while digits > 0 {
+                    at -= 1;
+                    let digit: i32 = ((integer % (10 as i64)) as i32) + 48;
+                    if fs_json_out_wide {
+                        let chars: StringChars = fs_json_out_chars;
+                        chars[at] = digit;
+                    } else {
+                        let bytes: StringBytes = fs_json_out_bytes;
+                        bytes[at] = digit;
+                    }
+                    integer = integer / (10 as i64);
+                    digits -= 1;
+                }
+                return;
+            }
+            let length: i32 = fs_number_format_scratch(value);
+            fs_json_reserve(length, 0);
+            let at: i32 = fs_json_out_length;
+            let scratch: i32 = free_memory_offset;
+            let i: i32 = 0;
+            if fs_json_out_wide {
+                let wide_digits: StringChars = fs_json_out_chars;
+                while i < length { wide_digits[at + i] = memory::<i8>[scratch + i]; i += 1; }
+            } else {
+                let narrow_digits: StringBytes = fs_json_out_bytes;
+                while i < length { narrow_digits[at + i] = memory::<i8>[scratch + i]; i += 1; }
+            }
+            fs_json_out_length = at + length;
+        }
+
+        // ToString of a finite number that is not a safe integer, in ASCII at
+        // free_memory_offset; returns its length. ecmascript::numbers
+        // replaces this with the host's shortest round-trip formatter, as it
+        // replaces NumberToString's.
+        fn fs_number_format_scratch(value: f64) -> i32 {
+            return writeF64AsAscii(value, free_memory_offset);
+        }
+
+        // A line break and the indentation of `depth` levels.
+        fn fs_json_put_indent(depth: i32) {
+            fs_json_put(10);
+            let gap: anyref = fs_json_gap;
+            let level: i32 = 0;
+            while level < depth {
+                let i: i32 = 0;
+                while i < fs_json_gap_length {
+                    let unit: i32 = fs_regex_string_code(gap, i);
+                    if unit < 128 { fs_json_put(unit); } else { fs_json_put_unit(unit); }
+                    i += 1;
+                }
+                level += 1;
+            }
+        }
+
+        // Whether `map` has an own property under the data name `key`.
+        fn fs_json_map_has(map: PropertyMap, key: i32) -> i32 {
+            if !ref_test!(map.shape, null) { return fs_compact_slot(map, key) >= 0; }
+            return !ref_test!(propertymap_get(map, key), null);
+        }
+
+        // Whether [[Get]](object, "toJSON") could find anything, or could be
+        // observed: 1 when the chain might have toJSON or is not ordinary.
+        fn fs_json_chain_has_tojson(start: anyref) -> i32 {
+            let current: anyref = start;
+            let steps: i32 = 0;
+            while !ref_test!(current, null) {
+                if !ref_test!(global_object_prototype, null) {
+                    if ref_test!(current, Object) {
+                        if (current as Object) == (global_object_prototype as Object) && (fs_json_protos & 1) != 0 { return 0; }
+                    }
+                }
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    if !ref_test!(object.value, null) && !fs_plain_object_value(object.value) { return 1; }
+                    if ref_test!(object.value, String) || ref_test!(object.value, StaticString) { return 1; }
+                    if fs_json_map_has(object.properties, data!("toJSON")) { return 1; }
+                    current = object.own_prototype;
+                } else if ref_test!(current, Function) {
+                    let function: Function = current as Function;
+                    if !ref_test!(fs_proxy_record(function), null) { return 1; }
+                    if ref_test!(function.properties, PropertyMap) {
+                        if fs_json_map_has(function.properties as PropertyMap, data!("toJSON")) { return 1; }
+                    }
+                    current = function.own_prototype;
+                } else if ref_test!(current, Array) {
+                    let array: Array = current as Array;
+                    if !ref_test!(array.properties, null) {
+                        if fs_json_map_has(array.properties as PropertyMap, data!("toJSON")) { return 1; }
+                    }
+                    current = array.own_prototype;
+                } else {
+                    return 1;
+                }
+                steps += 1;
+                if steps > 64 { return 1; }
+            }
+            return 0;
+        }
+
+        // Whether an object's [[Prototype]] chain has no toJSON.
+        fn fs_json_proto_clean(proto: anyref) -> i32 {
+            if ref_test!(proto, null) { return 1; }
+            if ref_test!(proto, Object) {
+                if !ref_test!(global_object_prototype, null) {
+                    if (proto as Object) == (global_object_prototype as Object) { return (fs_json_protos & 1) != 0; }
+                }
+                if !ref_test!(global_array_prototype, null) {
+                    if (proto as Object) == (global_array_prototype as Object) { return (fs_json_protos & 2) != 0; }
+                }
+            }
+            return !fs_json_chain_has_tojson(proto);
+        }
+
+        // 0: nothing (undefined, functions, symbols), 1: written, 2: the
+        // general algorithm must run.
+        fn fs_json_write(value: anyref, depth: i32) -> i32 {
+            if ref_test!(value, null) { return 0; }
+            if ref_test!(value, i31ref) {
+                let immediate: i32 = (value as i31ref) as i32;
+                if immediate == 1 { fs_json_put(116); fs_json_put(114); fs_json_put(117); fs_json_put(101); return 1; }
+                if immediate == 0 { fs_json_put(102); fs_json_put(97); fs_json_put(108); fs_json_put(115); fs_json_put(101); return 1; }
+                if immediate == 2 { fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108); return 1; }
+                return 2;
+            }
+            if ref_test!(value, Number) { fs_json_put_number(value as Number); return 1; }
+            if ref_test!(value, String) || ref_test!(value, StaticString) { fs_json_put_string(value); return 1; }
+            if ref_test!(value, Object) {
+                let object: Object = value as Object;
+                if !ref_test!(object.value, null) { return 2; }
+                return fs_json_write_object(object, depth);
+            }
+            if ref_test!(value, Array) { return fs_json_write_array(value as Array, depth); }
+            if ref_test!(value, Symbol) { return 0; }
+            if ref_test!(value, Function) {
+                // A function serializes as nothing once toJSON is ruled out.
+                let function: Function = value as Function;
+                if !ref_test!(fs_proxy_record(function), null) { return 2; }
+                if ref_test!(function.properties, PropertyMap) {
+                    if fs_json_map_has(function.properties as PropertyMap, data!("toJSON")) { return 2; }
+                }
+                if !ref_test!(global_function_prototype, null) {
+                    if ref_test!(function.own_prototype, Function) {
+                        if (function.own_prototype as Function) == (global_function_prototype as Function) {
+                            if (fs_json_protos & 4) != 0 { return 0; }
+                            return 2;
+                        }
+                    }
+                }
+                if fs_json_chain_has_tojson(function.own_prototype) { return 2; }
+                return 0;
+            }
+            return 2;
+        }
+
+        // Whether a value serializes as something; values that do are
+        // written by fs_json_write, which then never returns 0.
+        fn fs_json_emits(value: anyref) -> i32 {
+            if ref_test!(value, null) || ref_test!(value, Symbol) || ref_test!(value, Function) { return 0; }
+            return 1;
+        }
+
+        fn fs_json_enter(object: anyref, depth: i32) -> i32 {
+            if depth >= 128 { return 0; }
+            if len!(fs_json_stack) <= depth {
+                let grown: AnyrefArray = [null; 128];
+                array_copy(AnyrefArray, AnyrefArray, grown, 0, fs_json_stack, 0, len!(fs_json_stack));
+                fs_json_stack = grown;
+            }
+            let stack: AnyrefArray = fs_json_stack;
+            let is_array: i32 = ref_test!(object, Array);
+            let i: i32 = 0;
+            while i < depth {
+                let entry: anyref = stack[i];
+                if is_array {
+                    if ref_test!(entry, Array) { if (entry as Array) == (object as Array) { return 0; } }
+                } else if ref_test!(entry, Object) {
+                    if (entry as Object) == (object as Object) { return 0; }
+                }
+                i += 1;
+            }
+            stack[depth] = object;
+            return 1;
+        }
+
+        fn fs_json_write_array(array: Array, depth: i32) -> i32 {
+            if !ref_test!(array.properties, null) {
+                if fs_json_map_has(array.properties as PropertyMap, data!("toJSON")) { return 2; }
+            }
+            if !fs_json_proto_clean(array.own_prototype) { return 2; }
+            if !fs_json_enter(array, depth) { return 2; }
+            let length: i32 = array.length;
+            fs_json_put(91);
+            let i: i32 = 0;
+            while i < length {
+                if i != 0 { fs_json_put(44); }
+                if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
+                let elements: AnyrefArray = array.array;
+                let item: anyref = elements[i];
+                if is_empty(item) {
+                    if !fs_array_plain_hole_safe(array) { return 2; }
+                    item = null;
+                }
+                let status: i32 = fs_json_write(item, depth + 1);
+                if status == 2 { return 2; }
+                if status == 0 { fs_json_put(110); fs_json_put(117); fs_json_put(108); fs_json_put(108); }
+                i += 1;
+            }
+            if length != 0 && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
+            fs_json_put(93);
+            let stack: AnyrefArray = fs_json_stack;
+            stack[depth] = null;
+            return 1;
+        }
+
+        // A member `name` (String or StaticString): its key, colon and value.
+        fn fs_json_write_member(name: anyref, value: anyref, depth: i32, first: i32) -> i32 {
+            if !first { fs_json_put(44); }
+            if fs_json_gap_length != 0 { fs_json_put_indent(depth + 1); }
+            fs_json_put_string(name);
+            fs_json_put(58);
+            if fs_json_gap_length != 0 { fs_json_put(32); }
+            return fs_json_write(value, depth + 1);
+        }
+
+        // Whether a compact shape's keys include an array index.
+        fn fs_json_shape_has_index(shape: PropertyShape, size: i32) -> i32 {
+            if len!(fs_json_plain_shapes) == 0 { fs_json_plain_shapes = [null; 64]; }
+            let cache: AnyrefArray = fs_json_plain_shapes;
+            let slot: i32 = shape.id & 63;
+            let cached: anyref = cache[slot];
+            if ref_test!(cached, PropertyShape) {
+                if (cached as PropertyShape) == shape { return 0; }
+            }
+            let keys: I32Array = shape.keys;
+            let i: i32 = 0;
+            while i < size {
+                let name: Nullable<String> = offset_to_string(keys[i]);
+                if ref_test!(name, null) { return 1; }
+                if fs_array_index_key(name as String) >= (0 as i64) { return 1; }
+                i += 1;
+            }
+            cache[slot] = shape;
+            return 0;
+        }
+
+        fn fs_json_write_object(object: Object, depth: i32) -> i32 {
+            let map: PropertyMap = object.properties;
+            if fs_json_map_has(map, data!("toJSON")) { return 2; }
+            if !fs_json_proto_clean(object.own_prototype) { return 2; }
+            if !fs_json_enter(object, depth) { return 2; }
+            fs_json_put(123);
+            let first: i32 = 1;
+            if !ref_test!(map.shape, null) && !fs_json_shape_has_index(map.shape as PropertyShape, map.size) {
+                let keys: I32Array = (map.shape as PropertyShape).keys;
+                let size: i32 = map.size;
+                let i: i32 = 0;
+                while i < size {
+                    let values: PropertyValuesArray = map.values;
+                    let item: anyref = values[i];
+                    if fs_json_emits(item) {
+                        let key: Nullable<String> = offset_to_string(keys[i]);
+                        if fs_json_write_member(key, item, depth, first) == 2 { return 2; }
+                        first = 0;
+                    } else if ref_test!(item, Function) {
+                        if fs_json_write(item, depth + 1) == 2 { return 2; }
+                    }
+                    i += 1;
+                }
+            } else {
+                if fs_json_collect(object, map) == 0 { return 2; }
+                first = fs_json_write_collected(depth);
+                if first == 2 { return 2; }
+            }
+            if !first && fs_json_gap_length != 0 { fs_json_put_indent(depth); }
+            fs_json_put(125);
+            let stack: AnyrefArray = fs_json_stack;
+            stack[depth] = null;
+            return 1;
+        }
+
+        // Push the own enumerable string-keyed members of an ordinary
+        // object onto the member stack in OrdinaryOwnPropertyKeys order
+        // (array indices ascending, then insertion order). 0 if a member
+        // is an accessor.
+        fn fs_json_collect(object: Object, map: PropertyMap) -> i32 {
+            let base: i32 = fs_json_top;
+            let indices: i32 = 0;
+            if !ref_test!(map.shape, null) {
+                let keys: I32Array = (map.shape as PropertyShape).keys;
+                let values: PropertyValuesArray = map.values;
+                let i: i32 = 0;
+                while i < map.size {
+                    let name: Nullable<String> = offset_to_string(keys[i]);
+                    if ref_test!(name, null) { return 0; }
+                    if fs_array_index_key(name as String) >= (0 as i64) { indices += 1; }
+                    fs_json_push_member(values[i], name, 0, null);
+                    i += 1;
+                }
+            } else {
+                let entries: PropertyEntriesArray = map.entries;
+                let interner: Nullable<Interner> = map.interner;
+                let j: i32 = 0;
+                while j < len!(entries) {
+                    let entry: Nullable<Property> = entries[j];
+                    if !ref_test!(entry, null) {
+                        let property: Property = entry as Property;
+                        if (property.flags & PROPERTY_ENUMERABLE) != 0 {
+                            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+                            if ref_test!(property.value, AccessorMethod) { return 0; }
+                            let key_name: Nullable<String> = null;
+                            if property.key < 0 { key_name = fs_json_interned_name(interner, property.key); }
+                            else { key_name = offset_to_string(property.key); }
+                            if ref_test!(key_name, null) { return 0; }
+                            if fs_array_index_key(key_name as String) >= (0 as i64) { indices += 1; }
+                            fs_json_push_member(property.value, key_name, 0, null);
+                        }
+                    }
+                    j += 1;
+                }
+            }
+            let offsets: I32Array = fs_json_offsets;
+            if indices != 0 {
+                // Order: indices ascending, then the rest as inserted. The
+                // offsets column records each member's final position.
+                let count: i32 = fs_json_top - base;
+                let order: I64Array = [0; indices];
+                let names: AnyrefArray = fs_json_names;
+                let at: i32 = 0;
+                let k: i32 = 0;
+                while k < count {
+                    let index: i64 = fs_array_index_key(names[base + k] as String);
+                    if index >= (0 as i64) { order[at] = (index << (31 as i64)) | (k as i64); at += 1; }
+                    k += 1;
+                }
+                fs_sort_array_indices(order, indices);
+                let position: i32 = 0;
+                while position < indices { offsets[base + position] = ((order[position] & (2147483647 as i64)) as i32) + 1; position += 1; }
+                k = 0;
+                while k < count {
+                    if fs_array_index_key(names[base + k] as String) < (0 as i64) { offsets[base + position] = k + 1; position += 1; }
+                    k += 1;
+                }
+            } else {
+                let n: i32 = base;
+                while n < fs_json_top { offsets[n] = 0; n += 1; }
+            }
+            fs_json_frame = base;
+            return 1;
+        }
+
+        static mut fs_json_frame: i32 = 0;
+
+        // Write the members fs_json_collect pushed, then pop them. Returns
+        // whether none was written (1), or 2 to abandon.
+        fn fs_json_write_collected(depth: i32) -> i32 {
+            let base: i32 = fs_json_frame;
+            let count: i32 = fs_json_top - base;
+            let first: i32 = 1;
+            let k: i32 = 0;
+            while k < count {
+                let offsets: I32Array = fs_json_offsets;
+                let at: i32 = k;
+                if offsets[base + k] != 0 { at = offsets[base + k] - 1; }
+                let names: AnyrefArray = fs_json_names;
+                let values: AnyrefArray = fs_json_values;
+                let item: anyref = values[base + at];
+                if fs_json_emits(item) {
+                    if fs_json_write_member(names[base + at], item, depth, first) == 2 { return 2; }
+                    first = 0;
+                } else if ref_test!(item, Function) {
+                    if fs_json_write(item, depth + 1) == 2 { return 2; }
+                }
+                k += 1;
+            }
+            fs_json_top = base;
+            return first;
+        }
+
+        // An interned key's name: entries are appended with offsets -2, -3,
+        // ..., so the position is usually -2 - key; otherwise search.
+        fn fs_json_interned_name(maybe_interner: Nullable<Interner>, key: i32) -> Nullable<String> {
+            if ref_test!(maybe_interner, null) { return null; }
+            let interner: Interner = maybe_interner as Interner;
+            let position: i32 = -2 - key;
+            if position < interner.length {
+                let entries: InternedStringArray = interner.entries;
+                let entry: Nullable<InternedString> = entries[position];
+                if !ref_test!(entry, null) {
+                    if (entry as InternedString).offset == key { return (entry as InternedString).value; }
+                }
+            }
+            return get_interned_string_by_key(interner, key);
+        }
+
+        fn fs_json_stringify_release() {
+            fs_json_out_bytes = fs_empty_string_bytes;
+            fs_json_out_chars = [];
+            fs_json_gap = null;
+            if len!(fs_json_stack) != 0 { array_fill(AnyrefArray, fs_json_stack, 0, null, len!(fs_json_stack)); }
+            fs_json_release();
+        }
+
+        // JSON.stringify(value) with a String gap and no replacer: the
+        // result (a String, or undefined), or null when json.js must run
+        // the general algorithm.
+        fn fs_json_stringify(value: anyref, gap: anyref) -> anyref {
+            let protos: i32 = 0;
+            if !ref_test!(global_object_prototype, null) {
+                let object_prototype: Object = global_object_prototype as Object;
+                if ref_test!(object_prototype.own_prototype, null) && ref_test!(object_prototype.value, null) {
+                    if !fs_json_map_has(object_prototype.properties, data!("toJSON")) { protos = 1; }
+                }
+            }
+            fs_json_protos = protos;
+            if !ref_test!(global_array_prototype, null) {
+                if !fs_json_chain_has_tojson(global_array_prototype) { protos = protos | 2; }
+            }
+            if !ref_test!(global_function_prototype, null) {
+                if !fs_json_chain_has_tojson(global_function_prototype) { protos = protos | 4; }
+            }
+            fs_json_protos = protos;
+            fs_json_gap = gap;
+            fs_json_gap_length = fs_regex_string_length(gap);
+            fs_json_out_bytes = [0; 128];
+            fs_json_out_wide = 0;
+            fs_json_out_length = 0;
+            fs_json_out_capacity = 128;
+            fs_json_out_ascii = 1;
+            fs_json_track = 0;
+            fs_json_top = 0;
+            fs_json_high = 0;
+            let status: i32 = fs_json_write(value, 0);
+            if status != 1 {
+                fs_json_stringify_release();
+                if status == 0 { return null; }
+                let bail: i31ref = 2 as i31ref;
+                return bail;
+            }
+            let length: i32 = fs_json_out_length;
+            let result: String = create_empty_string();
+            if fs_json_out_wide {
+                let chars: StringChars = fs_json_out_chars;
+                if length < fs_json_out_capacity - (fs_json_out_capacity >> 2) {
+                    let exact_chars: StringChars = [0; length];
+                    array_copy(StringChars, StringChars, exact_chars, 0, chars, 0, length);
+                    chars = exact_chars;
+                }
+                result = String { data: chars, info: 0, length: length };
+            } else {
+                let bytes: StringBytes = fs_json_out_bytes;
+                if length < fs_json_out_capacity - (fs_json_out_capacity >> 2) {
+                    let exact: StringBytes = [0; length];
+                    array_copy(StringBytes, StringBytes, exact, 0, bytes, 0, length);
+                    bytes = exact;
+                }
+                result = fs_string_wrap(bytes, length, fs_json_out_ascii);
+            }
+            fs_json_stringify_release();
+            return result;
+        }
+
         // Concatenate two strings or literals (each String or StaticString).
         fn fs_string_concat(left: anyref, right: anyref) -> String {
             let left_length: i32 = fs_regex_string_length(left);
@@ -24946,7 +26396,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
             if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_get(target, offset_to_string(name), target);
+                return fs_proxy_get(target, fs_name_text(name), target);
             }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
                 let object: Object = target as Object;
@@ -24967,11 +26417,16 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_value_ordinary(target, name);
         }
 
+        // The key text of a property name: 0 is a name outside the module's
+        // index, which its caller left in current_string_lookup.
+        fn fs_name_text(name: i32) -> Nullable<String> {
+            if name == 0 { return current_string_lookup; }
+            return offset_to_string(name);
+        }
+
         fn get_property_value(target: anyref, offset: i32) -> anyref {
             if !ref_test!(fs_proxy_record(target), null) {
-                let proxy_text: Nullable<String> = current_string_lookup;
-                if offset != 0 { proxy_text = offset_to_string(offset); }
-                return fs_proxy_get(target, proxy_text as String, target);
+                return fs_proxy_get(target, fs_name_text(offset), target);
             }
             return fs_get_property_value_ordinary(target, offset);
         }
@@ -25171,9 +26626,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
             }
             if !ref_test!(fs_proxy_record(target), null) {
-                let proxy_text: Nullable<String> = current_string_lookup;
-                if offset != 0 { proxy_text = offset_to_string(offset); }
-                return fs_proxy_get(target, proxy_text as String, receiver);
+                return fs_proxy_get(target, fs_name_text(offset), receiver);
             }
             let property: Nullable<Property> = get_property(target, offset);
             if !ref_test!(property, null) {
@@ -25202,9 +26655,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_reflect_set_named(target: anyref, name: i32, value: anyref, receiver: anyref) -> i32 {
             if !ref_test!(fs_proxy_record(target), null) {
-                let set_text: Nullable<String> = current_string_lookup;
-                if name != 0 { set_text = offset_to_string(name); }
-                return fs_proxy_set(target, set_text as String, value, receiver);
+                return fs_proxy_set(target, fs_name_text(name), value, receiver);
             }
             let mut current: anyref = target;
             let mut descriptor: Nullable<Property> = null;
@@ -25229,7 +26680,7 @@ pub fn generate_module() -> WatModule {
             // GetOwnProperty and DefineOwnProperty of OrdinarySet through its
             // traps, which the generic path performs.
             if !ref_test!(fs_proxy_record(receiver), null) {
-                return fs_reflect_set(target, offset_to_string(name), value, receiver);
+                return fs_reflect_set(target, fs_name_text(name), value, receiver);
             }
             let own: Nullable<Property> = get_own_property(receiver, name);
             if !ref_test!(own, null) {

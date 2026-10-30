@@ -66,6 +66,13 @@ pub(crate) fn install(module: &mut WatModule) {
       local.get $text
     "#,
     );
+    // JSON.stringify writes the same digits without a String.
+    module
+        .get_function_mut("fs_number_format_scratch")
+        .unwrap()
+        .set_body(vec![W::Identifier(crate::allocator::flat_body(
+            "local.get $value global.get $free_memory_offset call $fs_http_host_format_decimal",
+        ))]);
     let mut original = module.get_function("NumberToString").unwrap().clone();
     original.name = "fs_http_integer_to_string".into();
     module.add_function(original);

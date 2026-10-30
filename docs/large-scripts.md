@@ -333,10 +333,9 @@ prototypes, data properties (writable, enumerable, configurable) created in
 source order with CreateDataPropertyOrThrow, so a duplicate key keeps its
 first position and its last value in both; integer-like keys are then
 ordered by OrdinaryOwnPropertyKeys in both; each evaluation creates new
-objects. `$fs_json_literal` uses JSON.parse as `src/ecmascript/json.js`
-installed it, captured into a runtime global at startup, so replacing the
-global `JSON.parse` changes nothing; the global is per realm, like every
-reference global. `tests/js/json-literals.js` compares each such literal
+objects. `$fs_json_literal` runs the runtime's JSON parser
+(docs/json.md), never the global `JSON.parse`, so replacing it changes
+nothing. `tests/js/json-literals.js` compares each such literal
 with a twin holding the same contents plus one computed key (which stays
 compiled): keys and their order, attributes, prototypes, `-0`, lone
 surrogates, control characters, duplicates, integer-like keys, fresh
@@ -344,17 +343,12 @@ objects, a replaced `JSON.parse`, and `__proto__` and holes staying
 compiled.
 
 The JavaScript JSON.parse took 28 ms for inline0's 614 KB literal
-(compiled construction: 1 ms), so `$fs_json_literal` builds the value
-itself from the compiler's text, which has no whitespace and escapes only
-quotes, backslashes and control characters: strings without an escape are
-slices of the text (static strings, no copy), keys are converted to
-strings and defined as JSON.parse defines them
-(`fs_define_literal_property`), numbers are StringToNumber of their token
-(exact for the spellings written, `-0` included). A string with an escape
-is parsed by the captured JSON.parse alone, and any text the builder does
-not expect by the captured JSON.parse whole. (Static-string keys could not
-use `get_data_offset_static_str`: it compares only the first half of each
-candidate name's code units and scans every name.)
+(compiled construction: 1 ms), so `$fs_json_literal` first had a builder of
+its own for the compiler's text, falling back to the captured JavaScript
+JSON.parse for escapes. Both are replaced by the native JSON parser
+(docs/json.md) reading the text in linear memory: strings without an escape
+stay slices of the text (static strings, no copy), keys go through its name
+cache, numbers through its exact conversion, escapes through its decoder.
 
 A unit's data was printed into the WAT as three characters per byte and
 lexed back, most of what was left of the compile; data of at least 4 KB
