@@ -779,7 +779,16 @@ pub(crate) fn finish_with_partition(
         wat.insert_str(0, &format!(";; JS typed calls: {stats:?}\n"));
     }
     let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
-    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
+    // A separately compiled runtime is shared by every process of the
+    // executable and rebuilt by whichever one misses the cache, so its bytes
+    // (and id) must not depend on per-process settings: `test262 compile`
+    // embeds source text and `test262 run` does not. Its prelude functions
+    // are built-ins and report native code, so it carries no source section.
+    let wasm = if matches!(partition, Partition::Runtime(_)) {
+        wasm
+    } else {
+        crate::script_sources::embed(wasm, translator.source_table.scripts())
+    };
     Ok(crate::Artifact {
         legacy_wat,
         wat,

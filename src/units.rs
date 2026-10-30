@@ -1753,6 +1753,26 @@ mod tests {
     }
 
     #[test]
+    fn runtimes_do_not_depend_on_source_embedding() {
+        // `test262 compile` embeds source text and `test262 run` does not;
+        // when the run process rebuilds the runtime after a cache miss, the
+        // unit's runtime id must still match.
+        let build = || {
+            Runtime::build(Variant::Test262, Default::default())
+                .map(|runtime| (runtime.manifest.id.clone(), runtime.wasm.clone()))
+        };
+        let (embedded, plain) = on_compiler_thread(|| {
+            crate::script_sources::set_embedding(true);
+            let embedded = build();
+            crate::script_sources::set_embedding(false);
+            Ok((embedded?, build()?))
+        })
+        .unwrap();
+        assert_eq!(embedded.0, plain.0);
+        assert!(embedded.1 == plain.1);
+    }
+
+    #[test]
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             check_units(options);
