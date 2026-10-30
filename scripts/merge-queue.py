@@ -83,7 +83,10 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
                 and Path(name).stem not in NATIVE_TESTS):
             tests += ['--test', Path(name).stem]
     if run(TRUNK / 'scripts/agent-cargo.sh', 'test', *tests,
-           env={'FERROSCRIPT_JS_VARIANTS': 'default,unoptimized'}, check=False).returncode:
+           env={'FERROSCRIPT_JS_VARIANTS': 'default,unoptimized',
+                # Library tests build several runtimes in parallel; 8 GiB is too tight.
+                'FERROSCRIPT_AGENT_TEST_MEMORY_MAX': os.environ.get('FERROSCRIPT_MERGE_TEST_MEMORY_MAX', '14G')},
+           check=False).returncode:
         raise Rejected('Rust or JavaScript regression tests failed')
     recorded = json.loads(STATUSES.read_text())['statuses']
     statuses = test262(['--sample-per-group', '1'], work / 'sample')
