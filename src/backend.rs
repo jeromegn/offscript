@@ -817,6 +817,8 @@ pub(crate) fn finish_with_partition(
         }
     }
     if let Partition::Runtime(state) = &mut partition {
+        // Units link against this runtime; its engines load on first use.
+        crate::engines::defer(&mut module)?;
         state.counters = translator.function_name_counters.clone();
         state.template_source = translator.tagged_template_source;
         state.template_sites = translator.tagged_template_site_count;
