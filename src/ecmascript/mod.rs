@@ -11,6 +11,8 @@ use jawsm::WasmTranslator;
 use tarnik_ast::{StructField, WasmType as T, WatFunction, WatInstruction as W};
 
 pub(crate) const SOURCE: &str = concat!(
+    // Built-in functions are strict: they keep no own arguments or caller.
+    "'use strict';\n",
     include_str!("strings.js"),
     "\n",
     include_str!("case_mapping.js"),

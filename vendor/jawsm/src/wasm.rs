@@ -2335,11 +2335,27 @@ pub fn generate_module() -> WatModule {
             return list;
         }
 
+        // BoundFunction [[Construct]] replaces newTarget with the bound target
+        // when newTarget is the bound function itself, at each level of a chain
+        // of bound functions, outermost first.
+        fn fs_resolve_bound_new_target(target: Function, new_target: Function) -> Function {
+            let mut resolved: Function = new_target;
+            let mut current: Function = target;
+            while current.builtin & 16 != 0 {
+                let entries: EntriesArray = current.scope.entries;
+                let bound: BoundFunctionRecord = entries[0] as BoundFunctionRecord;
+                if current == resolved { resolved = bound.target; }
+                current = bound.target;
+            }
+            return resolved;
+        }
+
         fn Reflect_construct(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let target: Function = fs_require_constructor(first_argument_or_null(arguments));
             let new_target: Function = target;
             if len!(arguments) > 2 { new_target = fs_require_constructor(arguments[2]); }
+            new_target = fs_resolve_bound_new_target(target, new_target);
 
             // Reflect.construct validates both constructors before observing
             // argumentsList. The newTarget prototype is read only after list
@@ -2385,6 +2401,10 @@ pub fn generate_module() -> WatModule {
             // constructors use this same preinitialized receiver.
             let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
             if !is_object(prototype) { prototype = fs_intrinsic_default_for(intrinsic_target, new_target); }
+            // Reading newTarget.prototype may revoke a proxy newTarget. The
+            // base constructor then throws before its body runs, as engines do.
+            let new_target_record: Nullable<ProxyRecord> = fs_proxy_record(new_target);
+            if !ref_test!(new_target_record, null) { fs_proxy_require_active(new_target_record as ProxyRecord); }
             initialize_instance_prototype(instance, prototype);
                let result: anyref = call_function(target, instance, list, fs_create_function_metadata(new_target, target));
             return constructor_result(result, instance);
@@ -5027,8 +5047,13 @@ pub fn generate_module() -> WatModule {
             let property: Nullable<Property>;
             if ref_test!(key, Symbol) { property = get_own_property_sym(target, key as Symbol); }
             else { property = get_own_property_str(target, key); }
-            if ref_test!(property, null) { return new_boolean(0); }
-            return new_boolean(((property as Property).flags & PROPERTY_ENUMERABLE) != 0);
+            if !ref_test!(property, null) { return new_boolean(((property as Property).flags & PROPERTY_ENUMERABLE) != 0); }
+            // Exotic own properties (dense array elements, String indices, typed
+            // array elements, the array length) are not in the property map, so
+            // read their enumerable attribute through the descriptor path.
+            let descriptor: anyref = fs_get_own_property_descriptor(target, key);
+            if is_null_or_undefined(descriptor) { return new_boolean(0); }
+            return new_boolean(is_true(ToBoolean(get_property_value(descriptor, data!("enumerable")))));
         }
 
         fn fs_has_ordinary_object_key(object: Object, text: String) -> i32 {
@@ -9805,7 +9830,7 @@ pub fn generate_module() -> WatModule {
             }
             let target: i32 = fs_typedarray_clamp_relative_index(target_value, length);
             let start: i32 = fs_typedarray_clamp_relative_index(start_value, length);
-            let count: i32 = end - start;
+            let mut count: i32 = end - start;
             if count > length - target { count = length - target; }
             if count <= 0 { return this; }
             // Copy bytes in memmove order so overlapping ranges need no
@@ -9813,12 +9838,20 @@ pub fn generate_module() -> WatModule {
             let size: i32 = fs_uint8array_element_size(view);
             let source: i32 = view.byte_offset + start * size;
             let destination: i32 = view.byte_offset + target * size;
-            let byte_count: i32 = count * size;
+            let mut byte_count: i32 = count * size;
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             if fs_uint8array_length_for(view, current_buffer) < 0 {
                 if current_buffer.detached == 2 { fs_shared_op(44, fs_shared_address(view, 0) + destination - view.byte_offset, (fs_shared_address(view, 0) + source - view.byte_offset) as i64, byte_count as i64); return this; }
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
             }
+            // The coercions may have shrunk the view. The specification then
+            // recomputes count against the current length before choosing the
+            // copy direction, so only the elements that remain are moved.
+            let view_end: i32 = fs_uint8array_length_for(view, current_buffer);
+            if count > view_end - target { count = view_end - target; }
+            if count > view_end - start { count = view_end - start; }
+            if count <= 0 { return this; }
+            byte_count = count * size;
             let storage: anyref = fs_view_storage(view, current_buffer);
             if !ref_test!(storage, ArrayBufferBytes) {
                 // Wide storage has a fixed length that holds both ranges.
@@ -25308,7 +25341,12 @@ pub fn generate_module() -> WatModule {
                 proxy = fs_proxy_record(target);
             }
             if !ref_test!(proxy, null) {
-                if !fs_proxy_set(target, offset_to_string(name), value, target) { fs_assignment_rejected(); }
+                // A dynamic key arrives as offset 0 with its text in
+                // current_string_lookup (see set_property_value_str).
+                let key_text: Nullable<String> = null;
+                if name == 0 { key_text = current_string_lookup; }
+                else { key_text = offset_to_string(name); }
+                if !fs_proxy_set(target, key_text, value, target) { fs_assignment_rejected(); }
                 return;
             }
             if object_target {
@@ -29048,12 +29086,18 @@ pub fn generate_module() -> WatModule {
             proxy_constructor.builtin = proxy_constructor.builtin & -3;
             proxy_constructor.builtin = proxy_constructor.builtin | 8;
             fs_proxy_constructor = proxy_constructor;
-            let array_constructor: Function = new_function(global_scope as Scope, Array_constructor, null);
+            let array_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Array_constructor, null), data!("Array"), 1);
+            array_constructor.builtin = array_constructor.builtin & -3;
             // Symbol has [[Construct]] (so isConstructor is true); Symbol_constructor throws for `new`.
             let symbol_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Symbol_constructor, null), data!("Symbol"), 0);
             symbol_constructor.builtin = symbol_constructor.builtin & -3;
-            let number_constructor: Function = fs_function_with_length(new_function(global_scope as Scope, Number_constructor, null), 1);
-            let string_constructor: Function = fs_function_with_length(new_function(global_scope as Scope, String_constructor, null), 1);
+            // Named, non-sloppy built-ins: name and length are own properties,
+            // and no own arguments or caller (the built-in marking in
+            // fs_add_sloppy_function_caller_properties).
+            let number_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, Number_constructor, null), data!("Number"), 1);
+            number_constructor.builtin = number_constructor.builtin & -3;
+            let string_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, String_constructor, null), data!("String"), 1);
+            string_constructor.builtin = string_constructor.builtin & -3;
             let bigint_constructor: Function = fs_named_builtin(new_function(global_scope as Scope, BigInt_constructor, null), data!("BigInt"), 1);
             // BigInt is a constructor object; BigInt_constructor rejects `new`.
             bigint_constructor.builtin = bigint_constructor.builtin & -3;
