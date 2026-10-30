@@ -50,7 +50,8 @@ impl Repl {
             config.gc_heap_initial_size(bytes);
         }
         let engine = Engine::new(&config).map_err(wasm_error)?;
-        let store = Store::new(&engine, crate::host::Host::default());
+        let mut store = Store::new(&engine, crate::host::Host::default());
+        crate::host::configure_gc_heap(&mut store);
         let mut repl = Self {
             engine,
             store,

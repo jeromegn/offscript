@@ -264,6 +264,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         if let Some(fuel) = options.fuel {
             store.set_fuel(fuel)?;
         }
+        configure_gc_heap(&mut store);
         let linker = linker(&engine)?;
         let (runtime, page) = crate::units::instantiate(&mut store, &linker, &runtime_module, &bootstrap)?;
         crate::shared_memory::enable(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -382,6 +383,7 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             if let Some(fuel) = options.fuel {
                 store.set_fuel(fuel)?;
             }
+            configure_gc_heap(&mut store);
             if page == 0 && crate::timings::enabled() {
                 store.enable_gc_diagnostics();
             }
@@ -566,6 +568,25 @@ pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
     })
 }
 
+/// The share of the GC heap that the last collection's live set, with the
+/// copying collector's reserve (twice the live bytes), uses right after the
+/// heap grows: 33% makes each semi-space three times the live set. Wasmtime's
+/// default doubles the heap instead, which leaves it four to eight times the
+/// live set (docs/gc-heap.md).
+pub const GC_HEAP_GROWTH_TARGET_PERCENT: u8 = 33;
+
+/// Ferroscript's GC heap policy for a store: grow in proportion to the live
+/// set rather than doubling. The heap still grows only when a collection
+/// leaves less than half of it free (Wasmtime's grow-or-collect heuristic).
+/// The stores this crate creates for scripts call it; an embedder creating
+/// its own store should too, and can override it afterwards with
+/// `Store::set_gc_heap_growth_target`.
+pub fn configure_gc_heap<T>(store: &mut Store<T>) {
+    store
+        .set_gc_heap_growth_target(Some(GC_HEAP_GROWTH_TARGET_PERCENT))
+        .expect("the growth target is in range");
+}
+
 /// Ferroscript's default Wasmtime configuration, without fuel metering.
 ///
 /// The 8 MiB initial GC heap capacity amortizes collection for allocation-heavy
@@ -624,6 +645,7 @@ pub(crate) fn initialize_with_deadline(
 ) -> Result<(Store<Host>, Instance)> {
     let linker = linker(engine)?;
     let mut store = Store::new(engine, Host::default());
+    configure_gc_heap(&mut store);
     // Profiling advances epochs only after startup. Other engines ignore this.
     store.set_epoch_deadline(epoch_deadline);
     if metered {
@@ -1040,6 +1062,9 @@ mod gc_census_probe {
             .unwrap_or_default();
         let artifact = crate::compile_javascript(&source).unwrap();
         let mut wat = artifact.wat;
+        if let Some(path) = std::env::var_os("FERROSCRIPT_CENSUS_WAT") {
+            std::fs::write(path, &wat).unwrap();
+        }
         // One exported global per named struct or array type; its type gives
         // the engine's id for the census.
         let mut names = Vec::new();
@@ -1057,9 +1082,58 @@ mod gc_census_probe {
             .map(|name| format!("(global (export \"census|{name}\") (ref null ${name}) (ref.null ${name}))\n"))
             .collect();
         wat.insert_str(wat.rfind(')').unwrap(), &globals);
+        // With FERROSCRIPT_CENSUS_SITES, count allocations per function and
+        // allocated type as well (the whole run, not only what survives).
+        let mut sites = Vec::new();
+        if std::env::var_os("FERROSCRIPT_CENSUS_SITES").is_some() {
+            let mut out = String::with_capacity(wat.len() * 2);
+            let mut function = String::new();
+            for line in wat.lines() {
+                let trimmed = line.trim_start();
+                if let Some(rest) = trimmed.strip_prefix("(func $") {
+                    function = rest.chars().take_while(|c| !c.is_whitespace() && *c != ')').collect();
+                }
+                let mut words = trimmed.split_whitespace();
+                let op = words.next().unwrap_or("");
+                if !function.is_empty()
+                    && (op.starts_with("struct.new") || op.starts_with("array.new"))
+                {
+                    let ty = words.next().unwrap_or("?").to_string();
+                    let index = sites.len();
+                    sites.push(format!("{function} {op} {ty}"));
+                    out.push_str(&format!(
+                        "global.get $census_site_{index}\ni64.const 1\ni64.add\nglobal.set $census_site_{index}\n"
+                    ));
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            let declarations: String = (0..sites.len())
+                .map(|index| format!("(global $census_site_{index} (export \"census_site|{index}\") (mut i64) (i64.const 0))\n"))
+                .collect();
+            out.insert_str(out.rfind(')').unwrap(), &declarations);
+            wat = out;
+        }
         let engine = engine(false).unwrap();
         let module = Module::new(&engine, wat).unwrap();
         let (mut store, instance) = initialize(&engine, &module, false).unwrap();
+        let mut counts: Vec<(i64, &String)> = sites
+            .iter()
+            .enumerate()
+            .map(|(index, site)| {
+                let global = instance.get_global(&mut store, &format!("census_site|{index}")).unwrap();
+                (global.get(&mut store).i64().unwrap(), site)
+            })
+            .filter(|(count, _)| *count > 0)
+            .collect();
+        counts.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        let allocations: i64 = counts.iter().map(|(count, _)| count).sum();
+        if !sites.is_empty() {
+            println!("allocation sites: {allocations} allocations");
+            for (count, site) in counts.iter().take(60) {
+                println!("{count:>12} {site}");
+            }
+        }
         store.gc(None).unwrap();
         let mut by_id = std::collections::HashMap::<u32, Vec<String>>::new();
         for name in &names {
