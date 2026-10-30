@@ -80,7 +80,9 @@ pub(crate) enum Feature {
     /// not already a RegExp.
     RegExp,
     /// The Unicode normalizer: `normalize` and `localeCompare` are the only
-    /// callers of it.
+    /// callers of it. A program that names `localeCompare` also gets Intl,
+    /// whose collator replaces the runtime's version (docs/intl.md), but a
+    /// computed key can still reach that version where Intl is not linked.
     Normalizer,
     /// Temporal: the global `Temporal` and `Date.prototype.toTemporalInstant`.
     /// Unlike the engines above, its values live on the global object (and
@@ -89,6 +91,13 @@ pub(crate) enum Feature {
     /// program assembled at run time; those are not triggers for it
     /// (docs/temporal.md, "Linking only where reachable").
     Temporal,
+    /// Intl (docs/intl.md): the global `Intl` and the locale-sensitive
+    /// methods it replaces. Like Temporal's, its analysis does not treat
+    /// computed keys or key-reading reflection as triggers: without Intl
+    /// those methods keep their locale-independent versions, so a program
+    /// that reaches them only through a key it assembles at run time still
+    /// works, and programs that never name Intl stay byte-identical.
+    Intl,
 }
 
 impl Feature {
@@ -99,6 +108,7 @@ impl Feature {
             Self::RegExp => &["RegExp", "match", "matchAll", "search"],
             Self::Normalizer => &["normalize", "localeCompare"],
             Self::Temporal => &["Temporal", "toTemporalInstant"],
+            Self::Intl => &["Intl", "toLocaleString", "toLocaleDateString", "toLocaleTimeString", "localeCompare"],
         }
     }
 
@@ -361,7 +371,7 @@ impl<'i> Analyzer<'i> {
     }
 
     fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
-        if self.feature == Feature::Temporal
+        if matches!(self.feature, Feature::Temporal | Feature::Intl)
             && matches!(reason, Reason::ComputedRead | Reason::ComputedWrite | Reason::Reflection(_))
         {
             return ControlFlow::Continue(());
@@ -1815,20 +1825,20 @@ mod tests {
     }
 
     /// The preludes are trusted: they never name an engine entry point.
+    /// Intl's layer has the string "search" only as a Collator usage value,
+    /// which it compares and never uses as a key.
     #[test]
     fn runtime_preludes_never_name_the_regexp_entry_points() {
         for source in crate::backend::RUNTIME_SOURCES {
             let (scripts, interner) = parse(&[source]);
             let scripts: Vec<&Script> = scripts.iter().collect();
+            let intl = *source == crate::intl::SOURCE;
             let found: Vec<_> = analyze(&scripts, &interner, Feature::RegExp)
                 .reasons
                 .into_iter()
                 .filter(|reason| {
-                    matches!(
-                        reason,
-                        Reason::Literal
-                            | Reason::Name("RegExp" | "match" | "matchAll" | "search")
-                    )
+                    matches!(reason, Reason::Literal | Reason::Name("RegExp" | "match" | "matchAll"))
+                        || (!intl && *reason == Reason::Name("search"))
                 })
                 .collect();
             assert!(found.is_empty(), "{found:?} in {}", &source[..source.len().min(80)]);
@@ -1839,6 +1849,32 @@ mod tests {
     fn normalizer_omitted(source: &str) {
         let found = feature_reasons(source, Feature::Normalizer);
         assert!(found.is_empty(), "expected no normalizer use in {source:?}, found {found:?}");
+    }
+
+    /// Intl's entry points are triggers, and so are the shared ones that
+    /// enumerate names or run unknown code; computed keys and key-reading
+    /// reflection are not (docs/intl.md).
+    #[test]
+    fn intl_entry_points_are_triggers() {
+        for (source, reason) in [
+            ("new Intl.NumberFormat('en');", Reason::Name("Intl")),
+            ("(1).toLocaleString('de');", Reason::Name("toLocaleString")),
+            ("var { toLocaleString } = Number.prototype;", Reason::Name("toLocaleString")),
+            ("['b', 'a'].sort((x, y) => x.localeCompare(y));", Reason::Name("localeCompare")),
+            ("Object.getOwnPropertyNames(globalThis);", Reason::Name("getOwnPropertyNames")),
+            ("eval('1');", Reason::Name("eval")),
+        ] {
+            let found = feature_reasons(source, Feature::Intl);
+            assert!(found.contains(&reason), "expected {reason:?} in {source:?}, found {found:?}");
+        }
+        for source in [
+            "print(1);",
+            "function f(o, k) { return o[k]; } f({}, 'x');",
+            "Reflect.get(globalThis, String.fromCharCode(73));",
+            "'a'.normalize(); /x/.test('x');",
+        ] {
+            assert!(feature_reasons(source, Feature::Intl).is_empty(), "{source:?} should not reach Intl");
+        }
     }
 
     #[track_caller]
@@ -1968,15 +2004,20 @@ mod tests {
 
     /// The preludes and the runtime's globals never call the normalizer's
     /// entry points, so only the program's own scripts need analysis.
+    /// Intl's layer names `localeCompare` only to replace it with its
+    /// collator, which does not use the normalizer.
     #[test]
     fn runtime_preludes_never_name_the_normalizer_entry_points() {
         for source in crate::backend::RUNTIME_SOURCES {
             let (scripts, interner) = parse(&[source]);
             let scripts: Vec<&Script> = scripts.iter().collect();
+            let intl = *source == crate::intl::SOURCE;
             let found: Vec<_> = analyze(&scripts, &interner, Feature::Normalizer)
                 .reasons
                 .into_iter()
-                .filter(|reason| matches!(reason, Reason::Name("normalize" | "localeCompare")))
+                .filter(|reason| {
+                    *reason == Reason::Name("normalize") || (!intl && *reason == Reason::Name("localeCompare"))
+                })
                 .collect();
             assert!(found.is_empty(), "{found:?} in {}", &source[..source.len().min(80)]);
         }

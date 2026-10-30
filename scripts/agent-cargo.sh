@@ -39,11 +39,13 @@ mkdir -p "$root/slots"
 
 # Hold one slot of a host-wide pool on descriptor slot_fd. The descriptor stays
 # open across exec and in children, which hold the slot until they exit.
+# FERROSCRIPT_AGENT_SLOT_POOL names a separate set of pools; the merge queue
+# uses its own so its gates never wait behind agent runs.
 acquire_slot() {
     local pool=$1 count=$2 waiting= slot
     while :; do
         for ((slot = 0; slot < count; slot++)); do
-            exec {slot_fd}>"$root/slots/$pool.$slot"
+            exec {slot_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}$pool.$slot"
             if flock -n "$slot_fd"; then
                 return
             fi
@@ -115,6 +117,9 @@ for line in open(sys.argv[1]):
 # use their own pool so they do not wait behind long Test262 runs.
 acquire_slot unit "${FERROSCRIPT_AGENT_UNIT_SLOTS:-3}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+# Test threads run guest code; give them room above the 2 MiB guest stack
+# (docs/stack-overflow.md).
+export RUST_MIN_STACK="${RUST_MIN_STACK:-8388608}"
 failed=0
 for executable in "${executables[@]}"; do
     printf '     Running %s\n' "${executable#"$toplevel"/}" >&2

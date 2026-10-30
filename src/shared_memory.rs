@@ -741,6 +741,9 @@ const TEXTS: &[&str] = &[
     "waitAsync",
     "xor",
     "Atomics",
+    // Not shared-memory text: Float16Array's name, for the same reason
+    // (vendor/jawsm/src/wasm.rs, docs/typedarray-storage.md).
+    "Float16Array",
 ];
 
 fn utf16(text: &str) -> Vec<u8> {

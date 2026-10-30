@@ -11,6 +11,8 @@ use jawsm::WasmTranslator;
 use tarnik_ast::{StructField, WasmType as T, WatFunction, WatInstruction as W};
 
 pub(crate) const SOURCE: &str = concat!(
+    // Built-in functions are strict: they keep no own arguments or caller.
+    "'use strict';\n",
     include_str!("strings.js"),
     "\n",
     include_str!("case_mapping.js"),
@@ -36,28 +38,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     let async_iteration =
         !translator.async_generator_functions.is_empty() || translator.has_async_iteration;
     let m = &mut translator.module;
-    // Keep this shape distinct from Number and source-lowerable records. The
-    // nullable Function reference is a GC type no guest closed record can name.
-    m.add_type(
-        "$DateRecord",
-        T::Struct(vec![
-            StructField {
-                name: Some("$time_value".into()),
-                ty: T::r#ref("$Number"),
-                mutable: true,
-            },
-            StructField {
-                name: Some("$brand_tag".into()),
-                ty: T::I32,
-                mutable: false,
-            },
-            StructField {
-                name: Some("$brand_guard".into()),
-                ty: T::ref_null("$Function"),
-                mutable: false,
-            },
-        ]),
-    );
     // Brand for JSON.rawJSON objects, stored in the object's value slot.
     m.add_type(
         "$RawJSONRecord",
@@ -652,6 +632,9 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     // Temporal's natives join __es, so they are installed after it; only
     // programs that can reach Temporal get them (docs/temporal.md).
     crate::temporal::install(translator)?;
+    // Intl's natives join __es, so they are installed after it; only
+    // programs that can reach Intl get them (docs/intl.md).
+    crate::intl::install(translator)?;
     Ok(())
 }
 

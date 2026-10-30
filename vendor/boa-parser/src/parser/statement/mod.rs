@@ -425,11 +425,14 @@ where
             && matches!(tok.kind(), TokenKind::Keyword((Keyword::Await, _)))
         {
             let using = cursor.peek(1, interner)?.cloned();
-            let binding = cursor.peek(2, interner)?.cloned();
-            using.is_some_and(|using| {
+            let is_using = using.is_some_and(|using| {
                 matches!(using.kind(), TokenKind::IdentifierName((sym, escaped)) if *sym == using_sym && !escaped.0)
                     && tok.span().end().line_number() == using.span().start().line_number()
-            }) && binding.is_some_and(|binding| {
+            });
+            // Look further only after `await using`: a token after `await`
+            // may be a `/` that the expression parser lexes again as a
+            // RegularExpressionLiteral, which needs nothing buffered past it.
+            is_using && cursor.peek(2, interner)?.is_some_and(|binding| {
                 matches!(binding.kind(), TokenKind::IdentifierName(_) | TokenKind::Keyword(_))
                     && tok.span().end().line_number() == binding.span().start().line_number()
             })

@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Write crates/intl-host/markers.rs from the ICU4X 2.3 compiled data crates.
+
+For each marker of each `icu_*_data` crate the host serves, the output
+invokes the crate's data macro (with `ITER`) on `AllBaked`, and lists the
+marker for `served_markers!`. crates/intl-host/build.rs uses both to export
+the payloads of the chosen locales into the data blob the host carries. Run after changing the data crate
+versions in crates/intl-host/Cargo.toml (docs/intl.md):
+
+    python3 -I scripts/generate-intl-markers.py
+"""
+import glob
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOP = os.path.dirname(HERE)
+CRATES = [
+    ("icu_decimal_data", "2.3.0"), ("icu_plurals_data", "2.3.0"), ("icu_datetime_data", "2.3.0"),
+    ("icu_calendar_data", "2.3.0"), ("icu_time_data", "2.3.0"), ("icu_collator_data", "2.3.0"),
+    ("icu_list_data", "2.3.0"), ("icu_experimental_data", "0.6.0"), ("icu_segmenter_data", "2.3.0"),
+    ("icu_casemap_data", "2.3.0"), ("icu_normalizer_data", "2.3.0"), ("icu_locale_data", "2.3.0"),
+]
+# Markers no ECMA-402 operation needs.
+EXCLUDED = re.compile(
+    r"^(locale_exemplar_|locale_names_|person_names_|transliterator_|segmenter_break_line_|segmenter_unihan_|normalizer_uts46)"
+)
+
+
+def registry():
+    home = os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))
+    found = sorted(glob.glob(os.path.join(home, "registry", "src", "index.crates.io-*")))
+    if not found:
+        sys.exit("no crates.io registry sources")
+    return found[0]
+
+
+COMPONENTS = {
+    "decimal": "icu_decimal-2.3.0", "plurals": "icu_plurals-2.3.0", "datetime": "icu_datetime-2.3.0",
+    "calendar": "icu_calendar-2.3.0", "time": "icu_time-2.3.0", "collator": "icu_collator-2.3.1",
+    "list": "icu_list-2.3.0", "experimental": "icu_experimental-0.6.0", "segmenter": "icu_segmenter-2.3.0",
+    "casemap": "icu_casemap-2.3.0", "normalizer": "icu_normalizer-2.3.0", "locale": "icu_locale-2.3.1",
+}
+
+
+UNSTABLE = {"decimal", "plurals", "datetime"}
+_BAKED = {}
+
+
+def baked_markers(reg, component):
+    """The markers a component's `Baked` provider implements, each with
+    whether it needs the `unstable` feature."""
+    if component not in _BAKED:
+        found = {}
+        pattern = re.compile(r'(#\[cfg\(feature = "unstable"\)\]\s*)?impl_(\w+)!\(Baked\)')
+        for path in glob.glob(os.path.join(reg, COMPONENTS[component], "src", "**", "*.rs"), recursive=True):
+            for match in pattern.finditer(open(path, encoding="utf-8").read()):
+                found[match.group(2)] = bool(match.group(1))
+        _BAKED[component] = found
+    return _BAKED[component]
+
+
+def defined(reg, component, name):
+    """Whether the component crate's source names marker `name`."""
+    pattern = re.compile(r"\b" + re.escape(name) + r"\b")
+    for path in glob.glob(os.path.join(reg, COMPONENTS[component], "src", "**", "*.rs"), recursive=True):
+        if pattern.search(open(path, encoding="utf-8").read()):
+            return True
+    return False
+
+
+def main():
+    reg = registry()
+    invocations, arms, singletons = [], [], []
+    for crate, version in CRATES:
+        data = os.path.join(reg, f"{crate}-{version}", "data")
+        for path in sorted(glob.glob(os.path.join(data, "*.rs.data"))):
+            stem = os.path.basename(path)[: -len(".rs.data")]
+            if EXCLUDED.match(stem):
+                continue
+            text = re.sub(r"\s+", "", open(path, encoding="utf-8").read())
+            marker = re.search(r"implicu_provider::DataProvider<(icu::[A-Za-z0-9_:]+)>for\$provider", text)
+            if not marker:
+                sys.exit(f"no marker in {path}")
+            # Serve what the component's own compiled data provides: some data
+            # crates already carry markers that the component defines only
+            # with its `unstable` feature, which the engine enables only for
+            # decimal, plurals and datetime (crates/intl/Cargo.toml).
+            component = marker.group(1).split("::")[1]
+            provided = baked_markers(reg, component)
+            if stem in provided:
+                if provided[stem] and component not in UNSTABLE:
+                    continue
+            elif not defined(reg, component, marker.group(1).rsplit("::", 1)[1]):
+                continue
+            # Every marker is iterable: crates/intl-host/build.rs exports the
+            # identifiers of the chosen locales. A singleton has one (`und`),
+            # and ICU4X 2.3's generated ITER arm for singletons does not
+            # compile (`BtreeSet`), so those are listed apart.
+            if "constSINGLETON" in text:
+                invocations.append(f"    impl_{stem}!(AllBaked);")
+                singletons.append(f"        {marker.group(1)},")
+            else:
+                invocations.append(f"    impl_{stem}!(AllBaked, ITER);")
+                arms.append(f"        {marker.group(1)},")
+    out = [
+        "// @generated by scripts/generate-intl-markers.py; do not edit.",
+        "",
+        "use super::AllBaked;",
+        "",
+        "/// The component crates under the paths the data macros use.",
+        "pub(crate) mod icu {",
+        "    pub use icu_calendar as calendar;",
+        "    pub use icu_casemap as casemap;",
+        "    pub use icu_collections as collections;",
+        "    pub use icu_collator as collator;",
+        "    pub use icu_datetime as datetime;",
+        "    pub use icu_decimal as decimal;",
+        "    pub use icu_experimental as experimental;",
+        "    pub use icu_list as list;",
+        "    pub use icu_locale as locale;",
+        "    pub use icu_normalizer as normalizer;",
+        "    pub use icu_plurals as plurals;",
+        "    pub use icu_properties as properties;",
+        "    pub use icu_segmenter as segmenter;",
+        "    pub use icu_time as time;",
+        "}",
+        "",
+        "#[allow(unused_imports, clippy::all)]",
+        "const _: () = {",
+        *[f"    use {crate}::*;" for crate, _ in CRATES],
+        "    icu_decimal_data::make_provider!(AllBaked);",
+        *invocations,
+        "};",
+        "",
+        "/// Every served marker, for `serve!` in lib.rs.",
+        "macro_rules! served_markers {",
+        "    ($m:ident) => {",
+        "        $m! {",
+        *arms,
+        "        }",
+        "    };",
+        "}",
+        "pub(crate) use served_markers;",
+        "",
+        "/// Every served singleton marker.",
+        "macro_rules! singleton_markers {",
+        "    ($m:ident) => {",
+        "        $m! {",
+        *singletons,
+        "        }",
+        "    };",
+        "}",
+        "pub(crate) use singleton_markers;",
+        "",
+    ]
+    target = os.path.join(TOP, "crates", "intl-host", "markers.rs")
+    with open(target, "w") as f:
+        f.write("\n".join(out))
+    print(f"wrote {target}: {len(arms)} markers and {len(singletons)} singletons")
+
+
+if __name__ == "__main__":
+    main()

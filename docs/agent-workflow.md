@@ -14,7 +14,9 @@ which must be on a reflink-capable filesystem (XFS or Btrfs):
   Its `target/tools` links to the main checkout's verified Test262 archive.
 - `agents/NAME` is an agent worktree on branch `agent/NAME`, with a
   copy-on-write clone of the golden target in its own `target/`.
-- `slots/` holds the lock files for the host-wide build and test pools.
+- `slots/` holds the lock files for the host-wide build and test pools. The merge
+  queue holds one slot of its own pools (`merge-*`, chosen by
+  `FERROSCRIPT_AGENT_SLOT_POOL`), so gates never wait behind agent runs.
 
 ```sh
 # Integrator: build or refresh the golden target after main moves.

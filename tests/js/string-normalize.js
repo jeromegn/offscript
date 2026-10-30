@@ -151,7 +151,9 @@ check('é'.localeCompare('e') === 1, 'accented after unaccented');
 check('résumé'.localeCompare('resume') !== 0, 'accents differ');
 check('\ud800'.localeCompare('\ud800') === 0 && '\ud800'.localeCompare('a') === 1, 'lone surrogate');
 check('aé'.localeCompare('aè') === 'aé'.normalize('NFD').localeCompare('aè'.normalize('NFD')), 'NFD invariance');
-same(['z', '\u00e9', 'e', 'a', 'f', 'e\u0301', 'E'].sort(function (x, y) { return x.localeCompare(y); }).join(), ['E', 'a', 'e', '\u00e9', 'e\u0301', 'f', 'z'].join(), 'sorting');
+// Intl's collator (docs/intl.md) orders case after the base letter; the
+// equivalent pair keeps its order in a stable sort.
+same(['z', '\u00e9', 'e', 'a', 'f', 'e\u0301', 'E'].sort(function (x, y) { return x.localeCompare(y); }).join(), ['a', 'e', 'E', '\u00e9', 'e\u0301', 'f', 'z'].join(), 'sorting');
 check('b'.localeCompare() === -1 && 'undefined'.localeCompare() === 0, 'missing argument is "undefined"');
 check('1'.localeCompare(1) === 0, 'argument converted');
 check(String.prototype.localeCompare.length === 1, 'localeCompare length');

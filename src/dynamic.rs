@@ -525,6 +525,22 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              end end"
         ),
     );
+    // In the parameter expressions of a function or arrow, the variable
+    // environment is the parameter scope: a var or function name that it
+    // already binds is a parameter (or arguments) and is an early error.
+    let parameter_conflict = throw(module, "SyntaxError", "Variable declaration conflicts with a parameter");
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_check_parameter",
+        &[("$scope", T::r#ref("$Scope")), ("$var_scope", T::r#ref("$Scope")), ("$name", T::I32)],
+        None,
+        &[],
+        &format!(
+            "local.get $var_scope local.get $name call $variablemap_get
+             i32.const 0 i32.ge_s
+             if {parameter_conflict} end"
+        ),
+    );
     let (eval_name, _) = module.add_data(utf16("eval"));
     let _ = scope;
     let mut setup = WatFunction::new("fs_dynamic_install");
@@ -1137,6 +1153,7 @@ fn compile(
             in_method: flags & 64 != 0,
             in_class: flags & 128 != 0,
             in_with: flags & 256 != 0,
+            in_parameter_expressions: flags & 512 != 0,
             parameters: parameters.clone(),
             body: body.clone(),
             names: names.clone(),

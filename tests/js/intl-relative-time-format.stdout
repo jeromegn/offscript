@@ -1,0 +1,27 @@
+en long 1 second ago / in 2 seconds | 1 minute ago / in 2 minutes | 1 hour ago / in 2 hours | 1 day ago / in 2 days | 1 week ago / in 2 weeks | 1 month ago / in 2 months | 1 quarter ago / in 2 quarters | 1 year ago / in 2 years
+en short 1 sec. ago / in 2 sec. | 1 min. ago / in 2 min. | 1 hr. ago / in 2 hr. | 1 day ago / in 2 days | 1 wk. ago / in 2 wk. | 1 mo. ago / in 2 mo. | 1 qtr. ago / in 2 qtrs. | 1 yr. ago / in 2 yr.
+en narrow 1s ago / in 2s | 1m ago / in 2m | 1h ago / in 2h | 1d ago / in 2d | 1w ago / in 2w | 1mo ago / in 2mo | 1q ago / in 2q | 1y ago / in 2y
+de long vor 1 Sekunde / in 2 Sekunden | vor 1 Minute / in 2 Minuten | vor 1 Stunde / in 2 Stunden | vor 1 Tag / in 2 Tagen | vor 1 Woche / in 2 Wochen | vor 1 Monat / in 2 Monaten | vor 1 Quartal / in 2 Quartalen | vor 1 Jahr / in 2 Jahren
+de short vor 1 Sek. / in 2 Sek. | vor 1 Min. / in 2 Min. | vor 1 Std. / in 2 Std. | vor 1 Tag / in 2 Tagen | vor 1 Woche / in 2 Wochen | vor 1 Monat / in 2 Monaten | vor 1 Quart. / in 2 Quart. | vor 1 Jahr / in 2 Jahren
+de narrow vor 1 s / in 2 s | vor 1 m / in 2 m | vor 1 Std. / in 2 Std. | vor 1 Tag / in 2 Tagen | vor 1 Wo. / in 2 Wo. | vor 1 Monat / in 2 Monaten | vor 1 Q / in 2 Q | vor 1 Jahr / in 2 Jahren
+ja long 1 秒前 / 2 秒後 | 1 分前 / 2 分後 | 1 時間前 / 2 時間後 | 1 日前 / 2 日後 | 1 週間前 / 2 週間後 | 1 か月前 / 2 か月後 | 1 四半期前 / 2 四半期後 | 1 年前 / 2 年後
+ja short 1 秒前 / 2 秒後 | 1 分前 / 2 分後 | 1 時間前 / 2 時間後 | 1 日前 / 2 日後 | 1 週間前 / 2 週間後 | 1 か月前 / 2 か月後 | 1 四半期前 / 2 四半期後 | 1 年前 / 2 年後
+ja narrow 1秒前 / 2秒後 | 1分前 / 2分後 | 1時間前 / 2時間後 | 1日前 / 2日後 | 1週間前 / 2週間後 | 1か月前 / 2か月後 | 1四半期前 / 2四半期後 | 1年前 / 2年後
+ar long قبل ثانية واحدة / خلال ثانيتين | قبل دقيقة واحدة / خلال دقيقتين | قبل ساعة واحدة / خلال ساعتين | قبل يوم واحد / خلال يومين | قبل أسبوع واحد / خلال أسبوعين | قبل شهر واحد / خلال شهرين | قبل ربع سنة واحد / خلال ربعي سنة | قبل سنة واحدة / خلال سنتين
+ar short قبل ثانية واحدة / خلال ثانيتين | قبل دقيقة واحدة / خلال دقيقتين | قبل ساعة واحدة / خلال ساعتين | قبل يوم واحد / خلال يومين | قبل أسبوع واحد / خلال 2 أسبوعين | قبل شهر واحد / خلال شهرين | قبل ربع سنة واحد / خلال ربعي سنة | قبل سنة واحدة / خلال سنتين
+ar narrow قبل ثانية واحدة / خلال ثانيتين | قبل دقيقة واحدة / خلال دقيقتين | قبل ساعة واحدة / خلال ساعتين | قبل يوم واحد / خلال يومين | قبل أسبوع واحد / خلال أسبوعين | قبل شهر واحد / خلال شهرين | قبل ربع سنة واحد / خلال ربعي سنة | قبل سنة واحدة / خلال سنتين
+2 days ago | yesterday | today | today | tomorrow | in 2 days | in 1.5 days
+last year | this year | next year | now
+in 1,234,567.891 seconds | 0 minutes ago | in 0 hours | in 1,000,000,000,000,000,000,000 days
+za 5 dni | za 2 dni | za 1,5 dnia
+١٢ months ago
+[{"type":"integer","value":"1","unit":"day"},{"type":"group","value":",","unit":"day"},{"type":"integer","value":"234","unit":"day"},{"type":"decimal","value":".","unit":"day"},{"type":"fraction","value":"5","unit":"day"},{"type":"literal","value":" days ago"}]
+[{"type":"literal","value":"yesterday"}] [{"type":"integer","value":"1","unit":"day"},{"type":"decimal","value":".","unit":"day"},{"type":"fraction","value":"1","unit":"day"},{"type":"literal","value":" days ago"}]
+{"locale":"ar-EG","style":"long","numeric":"always","numberingSystem":"arab"}
+RangeError
+RangeError
+RangeError
+RangeError
+TypeError
+RangeError
+[object Intl.RelativeTimeFormat] de

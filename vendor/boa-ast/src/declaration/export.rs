@@ -262,7 +262,7 @@ pub enum ExportEntry {
     /// A star reexport entry.
     StarReExport {
         /// The module from where this reexport will import.
-        module_request: Sym,
+        module_request: ModuleSpecifier,
     },
     /// A reexport entry with an export name.
     ReExport(IndirectExportEntry),
@@ -313,7 +313,7 @@ impl LocalExportEntry {
 /// A reexported export entry.
 #[derive(Debug, Clone, Copy)]
 pub struct IndirectExportEntry {
-    module_request: Sym,
+    module_request: ModuleSpecifier,
     import_name: ReExportImportName,
     export_name: Sym,
 }
@@ -322,7 +322,7 @@ impl IndirectExportEntry {
     /// Creates a new `IndirectExportEntry`.
     #[must_use]
     pub const fn new(
-        module_request: Sym,
+        module_request: ModuleSpecifier,
         import_name: ReExportImportName,
         export_name: Sym,
     ) -> Self {
@@ -335,7 +335,7 @@ impl IndirectExportEntry {
 
     /// Gets the module from where this entry reexports.
     #[must_use]
-    pub const fn module_request(&self) -> Sym {
+    pub const fn module_request(&self) -> ModuleSpecifier {
         self.module_request
     }
 

@@ -20,9 +20,11 @@ check(invalid.toLocaleTimeString() === 'Invalid Date', 'toLocaleTimeString inval
 var date = new Date(0);
 check(date.toDateString() === 'Thu Jan 01 1970', 'toDateString format');
 check(date.toTimeString() === '00:00:00 GMT+0000 (UTC)', 'toTimeString format');
-check(date.toLocaleDateString() === 'Thu Jan 01 1970', 'toLocaleDateString format');
-check(date.toLocaleTimeString() === '00:00:00', 'toLocaleTimeString format');
-check(date.toLocaleString() === date.toString(), 'toLocaleString matches toString');
+// ECMA-402 formatting in the default locale and time zone (en-US and UTC
+// outside the CLI's `run`, docs/intl.md).
+check(date.toLocaleDateString() === '1/1/1970', 'toLocaleDateString format');
+check(date.toLocaleTimeString() === '12:00:00\u202fAM', 'toLocaleTimeString format');
+check(date.toLocaleString() === '1/1/1970, 12:00:00\u202fAM', 'toLocaleString format');
 
 // Negative years keep the sign and pad the magnitude to four digits.
 check(new Date(Date.UTC(-1, 6, 1)).toDateString().split(' ')[3] === '-0001', 'year -1 padded');

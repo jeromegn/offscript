@@ -7,6 +7,8 @@ rust-version = "1.99"
 
 [dependencies]
 anyhow = "1"
+# Intl: payloads and locale services for the engine (docs/intl.md).
+ferroscript-intl-host = { path = "crates/intl-host" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -55,6 +57,10 @@ http = ["wasmtime/call-hook", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:h
 http-quickjs = ["http", "dep:rquickjs"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
+# Carry every locale's Intl data instead of the default set (docs/intl.md).
+intl-all-locales = ["ferroscript-intl-host/all-locales"]
+# Carry Intl.Segmenter's word dictionaries and LSTM models (4 MB).
+intl-segmenter-dictionaries = ["ferroscript-intl-host/segmenter-dictionaries"]
 
 [[bin]]
 name = "ferroscript-http"

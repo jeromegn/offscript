@@ -1,3 +1,4 @@
+'use strict';
 // Hash buckets give expected constant-time lookup. Ordered slots have monotonic
 // sequence numbers; iterators survive compaction without retaining deleted keys.
 var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;

@@ -54,7 +54,10 @@ fn requests(module: &boa_ast::Module, interner: &Interner) -> Vec<(String, u8)> 
         .items()
         .requests()
         .into_iter()
-        .map(|sym| (interner.resolve_expect(sym).to_string(), 0))
+        .map(|request| {
+            let kind = crate::module_units::attribute_flags(request.attributes(), interner);
+            (interner.resolve_expect(request.sym()).to_string(), if kind > 2 { 0 } else { kind })
+        })
         .collect();
     struct Imports<'a>(&'a Interner, Vec<(String, u8)>);
     impl<'ast> Visitor<'ast> for Imports<'_> {
@@ -132,6 +135,7 @@ struct Needs {
     regexp: bool,
     normalizer: bool,
     temporal: bool,
+    intl: bool,
 }
 
 /// Parse and check one module, and record what it needs.
@@ -162,6 +166,7 @@ fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(
     needs.regexp |= may_use_in_module(&module, &interner, Feature::RegExp);
     needs.normalizer |= may_use_in_module(&module, &interner, Feature::Normalizer);
     needs.temporal |= may_use_in_module(&module, &interner, Feature::Temporal);
+    needs.intl |= may_use_in_module(&module, &interner, Feature::Intl);
     Ok((module, interner))
 }
 
@@ -187,7 +192,7 @@ fn graph(entry: &Path, units: bool) -> Result<(Vec<Module>, BTreeMap<String, Str
                 let Some(target) = resolve(&path, &specifier) else {
                     // A static import must resolve; a literal import() that
                     // does not is left to reject at run time.
-                    if module.items().requests().iter().any(|sym| interner.resolve_expect(*sym).to_string() == specifier) {
+                    if module.items().requests().iter().any(|r| interner.resolve_expect(r.sym()).to_string() == specifier) {
                         bail!("{}: cannot resolve {specifier:?}", path.display());
                     }
                     continue;
@@ -394,6 +399,7 @@ fn compile_whole(
                     true,
                     asynchronous,
                     Some(needs.temporal),
+                    Some(needs.intl),
                     |translator, index| {
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {
@@ -425,6 +431,7 @@ fn compile_whole(
                 // own support code; the modules decide.
                 translator.may_use_regexp = needs.regexp;
                 translator.may_use_normalizer = needs.normalizer;
+                translator.may_use_intl = needs.intl;
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;
