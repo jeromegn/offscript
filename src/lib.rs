@@ -22,6 +22,7 @@ mod dynamic;
 mod module_units;
 pub mod module_bundle;
 mod ecmascript;
+mod element_reads;
 mod empty_arguments;
 mod exceptions;
 mod feature_use;

@@ -8589,6 +8589,31 @@ pub fn generate_module() -> WatModule {
                 }
             }
         }
+        // Element reads that feed arithmetic (src/element_reads.rs): the
+        // Number a non-BigInt typed array holds at `index`, or NaN when
+        // `target` is not such a typed array, the index is invalid, or the
+        // element is NaN; the general read then decides.
+        fn fs_typedarray_index_number(target: anyref, index: f64) -> f64 {
+            if ref_test!(target, Object) {
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) {
+                    let view: Uint8ArrayRecord = typed as Uint8ArrayRecord;
+                    if view.length_tracking & 776 == 0 { return fs_typedarray_get_f64(view, index); }
+                }
+            }
+            return f64::NAN;
+        }
+        // The other half of a split element read, (0, value), for a value
+        // that is not a Number: null there means a Number, so undefined
+        // travels as a private marker that fs_element_value restores.
+        fn fs_element_other(value: anyref) -> anyref {
+            if ref_test!(value, null) { let marker: i31ref = 7300731 as i31ref; return marker; }
+            return value;
+        }
+        fn fs_element_value(other: anyref) -> anyref {
+            if ref_test!(other, i31ref) { if (other as i31ref) as i32 == 7300731 { return null; } }
+            return other;
+        }
         fn fs_typedarray_byte_length(element_count: i32, element_size: i32) -> i32 {
             if element_count < 0 || element_count > 2147483647 / element_size {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("TypedArray too large")));

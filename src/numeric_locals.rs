@@ -30,6 +30,8 @@ pub(crate) struct Stats {
     pub integer_conversions: usize,
     pub removed_boxes: usize,
     pub unboxed_sums: usize,
+    /// Element reads feeding arithmetic as split pairs (element_reads.rs).
+    pub unboxed_elements: usize,
     /// Operations whose operands are all proven Numbers (no guard).
     pub direct: usize,
     /// Functions given a typed entry from TypeScript parameter hints.
@@ -53,6 +55,8 @@ struct Value {
     /// A typed call's result, whose producer can leave the tagged pair
     /// instead (`representation`).
     tagged: bool,
+    /// An element read, whose producer can return a split pair instead.
+    element: bool,
 }
 
 struct Pass<'a> {
@@ -65,6 +69,7 @@ struct Pass<'a> {
     needed: BTreeSet<(String, u8)>,
     needed_bitwise: BTreeSet<(String, u8)>,
     needed_pairs: BTreeSet<PairHelper>,
+    needed_elements: BTreeSet<&'static str>,
     additions: bool,
     stats: Stats,
     returns: usize,
@@ -280,7 +285,10 @@ impl Pass<'_> {
         }
     }
 
-    fn representation(&mut self, value: Value, groups: &mut [InstructionsList]) -> Repr {
+    /// The representation in which `value` reaches its consumer. Element
+    /// reads become split pairs only where `elements` allows (operators,
+    /// whose pair helpers materialize them).
+    fn representation(&mut self, value: Value, groups: &mut [InstructionsList], elements: bool) -> Repr {
         if value.number {
             self.unbox(value, groups);
             Repr::Number
@@ -307,6 +315,16 @@ impl Pass<'_> {
             };
             groups[value.producer] = vec![W::call(typed_call_name(true, mask))];
             Repr::Tagged
+        } else if let [W::Call(read)] = groups[value.producer].as_slice()
+            && let Some(split) = crate::element_reads::split_name(read)
+            && value.element
+            && elements
+        {
+            // The read runs where it did; only its Number box is dropped.
+            groups[value.producer] = vec![W::call(split)];
+            self.needed_elements.insert(split);
+            self.stats.unboxed_elements += 1;
+            Repr::Element
         } else {
             Repr::Boxed
         }
@@ -403,6 +421,7 @@ impl Pass<'_> {
             let mut addition = None;
             let mut tagged = false;
             let mut alias_producer = None;
+            let element = matches!(w, W::Call(name) if name == "$get_property_or_array_value");
             match w {
                 W::LocalGet(name) => {
                     number = self.numbers.contains(name);
@@ -503,11 +522,14 @@ impl Pass<'_> {
                             || args.iter().any(|v| v.number))
                     {
                         let representations = [
-                            self.representation(args[0], &mut groups),
-                            self.representation(args[1], &mut groups),
+                            self.representation(args[0], &mut groups, true),
+                            self.representation(args[1], &mut groups, true),
                         ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
-                        if representations.iter().any(|r| matches!(r, Repr::Sum | Repr::Tagged)) {
+                        if representations
+                            .iter()
+                            .any(|r| matches!(r, Repr::Sum | Repr::Tagged | Repr::Element))
+                        {
                             let helper = PairHelper {
                                 operation: name.clone(),
                                 inputs: representations,
@@ -590,7 +612,7 @@ impl Pass<'_> {
                             args[2..2 + crate::type_hints::TYPED_SLOTS].iter().enumerate()
                         {
                             if value.tagged {
-                                self.representation(*value, &mut groups);
+                                self.representation(*value, &mut groups, false);
                             } else if value.number {
                                 self.unbox(*value, &mut groups);
                                 groups[value.producer].push(W::global_get(NUMBER_TAG));
@@ -624,11 +646,12 @@ impl Pass<'_> {
                 W::Return if self.rewrite && self.tagged_return => {
                     // A typed entry returns Numbers unboxed, through the
                     // typed result global and the tag object.
-                    match self.representation(args[0], &mut groups) {
+                    match self.representation(args[0], &mut groups, false) {
                         Repr::Number => groups[args[0].producer].push(W::call(RETURN_NUMBER)),
                         Repr::Sum => groups[args[0].producer].push(W::call(RETURN_SUM)),
                         Repr::Tagged => groups[args[0].producer].push(W::call(RETURN_TAGGED)),
-                        Repr::Boxed => {}
+                        // Element pairs are not offered here (`false` above).
+                        Repr::Boxed | Repr::Element => {}
                     }
                 }
                 W::RefCast(ty) if self.boxed.is_some() && *ty == T::r#ref("$Number") => {
@@ -668,6 +691,7 @@ impl Pass<'_> {
                     addition,
                     callee,
                     tagged,
+                    element,
                 });
             }
             // Do not derive initialization facts from unreachable instructions.
@@ -941,6 +965,7 @@ struct Outcome {
     needed: BTreeSet<(String, u8)>,
     needed_bitwise: BTreeSet<(String, u8)>,
     needed_pairs: BTreeSet<PairHelper>,
+    needed_elements: BTreeSet<&'static str>,
     needed_calls: BTreeSet<u8>,
 }
 
@@ -980,6 +1005,7 @@ impl Context<'_> {
             needed: BTreeSet::new(),
             needed_bitwise: BTreeSet::new(),
             needed_pairs: BTreeSet::new(),
+            needed_elements: BTreeSet::new(),
             additions: self.additions,
             stats: Stats::default(),
             returns,
@@ -1034,7 +1060,7 @@ impl Context<'_> {
             .filter(|name| !shared.contains(*name) && !boxed.is_some_and(|b| b.contains(*name)))
             .cloned()
             .collect();
-        let (output, stats, needed, needed_bitwise, needed_pairs, needed_calls) = {
+        let (output, stats, needed, needed_bitwise, needed_pairs, needed_elements, needed_calls) = {
             let mut rewrite = self.pass(&numbers, &unboxed, true, returns, boxed, typed_calls, tagged_return);
             let output = rewrite
                 .list(input, BTreeSet::new())
@@ -1045,6 +1071,7 @@ impl Context<'_> {
                 rewrite.needed,
                 rewrite.needed_bitwise,
                 rewrite.needed_pairs,
+                rewrite.needed_elements,
                 rewrite.needed_calls,
             )
         };
@@ -1056,6 +1083,7 @@ impl Context<'_> {
             needed,
             needed_bitwise,
             needed_pairs,
+            needed_elements,
             needed_calls,
         })
     }
@@ -1136,6 +1164,7 @@ pub(crate) fn optimize(
     let mut needed = BTreeSet::new();
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
+    let mut needed_elements = BTreeSet::new();
     // Decide first which functions get a separate typed entry, so that only
     // calls through their names try the typed-call ABI: a call to any other
     // function would pay for the test and gain nothing.
@@ -1273,6 +1302,7 @@ pub(crate) fn optimize(
                     needed.extend(specialized.needed);
                     needed_bitwise.extend(specialized.needed_bitwise);
                     needed_pairs.extend(specialized.needed_pairs);
+                    needed_elements.extend(specialized.needed_elements);
                     needed_calls.extend(specialized.needed_calls);
                     separate = Some(typed_function);
                 }
@@ -1308,6 +1338,7 @@ pub(crate) fn optimize(
         needed.extend(outcome.needed);
         needed_bitwise.extend(outcome.needed_bitwise);
         needed_pairs.extend(outcome.needed_pairs);
+        needed_elements.extend(outcome.needed_elements);
         needed_calls.extend(outcome.needed_calls);
     }
     for function in typed_functions {
@@ -1322,6 +1353,9 @@ pub(crate) fn optimize(
     }
     for helper in needed_pairs {
         module.add_function(helper.function());
+    }
+    for name in needed_elements {
+        module.add_function(crate::element_reads::function(name));
     }
     for (name, mask) in needed_bitwise {
         module.add_function(bitwise_helper(&name, mask));
@@ -1352,6 +1386,7 @@ fn add_stats(stats: &mut Stats, outcome: &Outcome) {
     stats.integer_conversions += outcome.stats.integer_conversions;
     stats.removed_boxes += outcome.stats.removed_boxes;
     stats.unboxed_sums += outcome.stats.unboxed_sums;
+    stats.unboxed_elements += outcome.stats.unboxed_elements;
     stats.direct += outcome.stats.direct;
     stats.typed_calls += outcome.stats.typed_calls;
 }

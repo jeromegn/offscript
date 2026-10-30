@@ -120,6 +120,36 @@ one. No view or buffer record grew.
   or changing prototypes, is observed at once. When a read does reach the
   getter through the general path, the getter call is skipped too.
 
+## Element reads in arithmetic
+
+The numeric-locals pass (src/numeric_locals.rs) already passes proven
+Numbers unboxed and represents dynamic sums as a `(number, other)` pair
+(src/addition_pairs.rs). An element read whose single consumer is an
+arithmetic or comparison operator now uses that pair too
+(`Repr::Element`, src/element_reads.rs). The read's call becomes a split
+producer returning `(number, null)` for a Number and `(0, other)` otherwise.
+The pair helper then runs the operator on f64 values, or materializes both
+operands and calls the generic operator.
+
+- `$fs_element_split_index` (a proven Number key) and `$fs_element_split_key`
+  (any key) read a dense Array element holding a Number inline, and a
+  non-BigInt typed array through `fs_typedarray_index_number`, without a box.
+  Every other case (holes, accessors, Proxies, NaN elements, BigInt arrays,
+  non-Number keys, nullish receivers) runs the original runtime read, once,
+  at the read's position. A Number result only loses its box.
+- In the pair, null means a Number, so undefined is carried as a private i31
+  marker that `$fs_element_value` maps back when the helper materializes it.
+- Evaluation order is unchanged. Both reads run before the operator, and
+  `valueOf`/`toString` conversions happen in the generic operator, in order.
+
+Stores were not changed. Passing a proven Number to element stores unboxed
+saves a box per typed-array store: i32 -14%, stencil -12%, image -8% on the
+benchmarks below. But plain Arrays then box at every store, so literal
+stores lose the pooled constant box (`u[i] = v[i] = 0`) and chained
+assignments box once per store. That cost Zoo navier-stokes 19%. Doing it
+safely needs a use analysis of JAWSM's assignment temporaries: unbox only a
+temporary that is not a literal and has no use that needs a box.
+
 ## Bulk operations
 
 On wide storage, same-type `set`, `slice`, `subarray` (no data access),
