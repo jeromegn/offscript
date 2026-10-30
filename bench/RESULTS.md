@@ -1,780 +1,887 @@
-# Benchmark baseline: where Ferroscript loses
+# Benchmark results: Ferroscript at trunk 93595ce1
 
-Measured with `scripts/bench.py` (see `bench/README.md` for the method and how to rerun) on
-`test262/trunk` 3662c9d plus the `agent/perf-bench` branch, on an AMD Ryzen 9 7950X (64 GiB, Linux 7.3).
-The raw scoreboard is `bench/results/baseline.json`; `scripts/bench.py compare OLD NEW` diffs two of them.
+Ferroscript (release build of `test262/trunk` 93595ce1: batches 41 and 42, the GC fast path, native Map/Set, global
+read caches, native JSON, compiler throughput, cached page units) against the three engines the scoreboard compares with:
+QuickJS-NG built like Bowser's page engine (native), V8 jitless (Node.js v26.13.0 `--jitless`) and Hermes v0.13.0 with
+ahead-of-time bytecode. The baseline this is compared with is `bench/results/baseline.json`, measured at 3662c9d and
+written up in `bench/results/RESULTS-3662c9d.md`. The raw scoreboard of this run is `bench/results/trunk-93595ce1.json`.
 
-| Engine | What it is |
-| --- | --- |
-| **Ferro** | Ferroscript, `cargo build --release` (thin LTO, jemalloc), `compile --link runtime` unit run by `ferroscript run`, default 2 MiB GC heap |
-| QJS | QuickJS-NG 0.16.2 built like Bowser's page engine (its patched `quickjs.c`, `-DEMSCRIPTEN=1`, musl libm), **native** `cc -O2` |
-| QJS-Wasm | the same engine compiled to Wasm the way Bowser does and run in Wasmtime (Ferroscript's own `runtime_config()`, native code cached, no fuel): what Bowser pays today |
-| V8 jitless | Node.js v26.13.0 (V8 14.6) `--jitless`: Ignition interpreter only |
-| Hermes | Hermes v0.13.0, bytecode precompiled with `hermesc -O -emit-binary`, run with `hermes x.hbc`, no other flags; no `shermes` in any prebuilt release |
-| V8 JIT | Deno 2.9.8, reference only |
-| Ferro t262 | the `test262`-profile Ferroscript build, on a subset of workloads, to show what the release build changes |
+How it was run (and why it is cheap to repeat):
 
-54 workloads: the six Zoo programs and nine more Octane programs, eleven npm tooling workloads (acorn, esprima,
-@babel/parser, terser, prettier, marked, uglify-js, csso, postcss, source-map, the TypeScript compiler), fourteen
-application-style workloads written for this suite, ten micro workloads, two YouTube watch-page scripts run with the
-inert DOM shim (`/data/ferro-agents/bench/youtube`), and an empty script (`bench/sources.md` lists every input).
-
-## How to read the numbers
-
-* **The host was loaded** (load average 38-41 on 32 CPUs during the final run: other lanes' Rust builds and a game),
-  so **wall-clock numbers are indicative only**. The scoreboard is **user-space instructions** (`perf stat -e
-  instructions:u`) and, second, **user-space cycles** (`cycles:u`), both per iteration, net of a zero-iteration run of
-  the same script. Across the five runs of every workload, instruction counts of Ferroscript, QuickJS and Hermes
-  repeated to within 0.01% (median; V8 jitless within 3%, its helper threads), and to within 0.002% of an earlier
-  complete run; cycles had a median range of 8% across runs and up to 57% under the heaviest load. A repeat of eight
-  workloads taken while a release build was also running gave identical instruction counts and wall times 40-140%
-  higher. The wall-clock columns carry median, minimum and spread, and are marked "loaded host"; a quiet-window pass
-  of the wall-clock columns is still to do.
-* Cycles are not load-proof either: a spot check at load average 18 gave `zoo-richards` 0.024 G cycles per iteration for
-  Ferroscript and 0.019 G for QuickJS (1.26x), against 0.037 G and 0.023 G (1.6x) in the loaded baseline, with
-  identical instruction counts. Treat the cycle ratios of the baseline as an upper bound for Ferroscript until the quiet
-  pass; the instruction ratios are exact.
-* Each workload ran on one pinned core (never CPUs 2, 3, 18, 19, which the merge gate uses) with the engines
-  interleaved in a rotating order in every repetition. At least five repetitions per engine (three for a Ferroscript
-  unit whose Wasmtime compile takes over 20 s, because every run of a unit repeats that compile).
-* Ferroscript executes more instructions per cycle (IPC about 3) than the interpreters (about 2.5), so its instruction
-  ratios overstate its cycle ratios: cycles say how large the loss is, instructions say whether a change helped.
-* Memory is peak RSS of the whole process from `wait4` (unaffected by load). For Ferroscript it includes the loaded
-  runtime and Wasmtime's compile of the unit in the same process (the CLI has no native-code cache for units).
-* Hermes v0.13 has no ES6 classes, private fields, `for await`, async generators or some async functions: those
-  workloads are marked unsupported, not patched.
+* Only Ferroscript was measured. The reference engines' numbers are those of `baseline.json`, reused after
+  `bench.py run` checked, per workload and engine, the SHA-256 of the assembled script and of the engine's binaries
+  against hashes recorded with the results (`bench.py backfill-hashes` added them to the baseline from this checkout,
+  whose workloads and engine binaries are the ones that were measured). A mismatch refuses the merge. QuickJS-in-Wasm
+  and V8 with JIT were dropped from the rerun and from the rankings.
+* Ferroscript was built in a separate worktree and target directory at trunk 93595ce1 (`cargo build --release`),
+  and measured with the same harness as the baseline: user-space instructions first, then cycles, at least five runs per
+  workload (three for slow units) pinned to one core, two workloads at a time (`--jobs 2`, `nice`), host load average 28-35.
+  **Wall-clock numbers were taken on a loaded host** and are indicative only; the instruction and cycle columns are the
+  scoreboard (instruction counts repeat to within 0.01%).
+* Trunk's CLI keeps each unit's native code in its cache and maps it on later runs. Counted runs therefore map cached
+  native code (a cached visit); the **cold** Wasmtime compile of each unit is measured separately, with the unit's cache
+  entry removed, three times (once for units over 15 s). Peak RSS is consequently a cached visit's, where the baseline's
+  was measured in a process that also compiled the unit (and, with `FERROSCRIPT_TIMINGS` resetting the kernel's peak
+  counter at every phase, after the compile): the memory columns do not compare directly. The cold run's peak RSS is
+  reported next to them.
 
 
-## Summary
+## What changed since the baseline
 
-Ferroscript over each engine, geometric mean over the workloads both ran (higher is worse for Ferroscript). Wall time is
-from the loaded host.
+Ferroscript's change per workload is in the last table of this file (`bench.py compare`). Geometric means over the
+workloads both runs measured:
+
+| | instructions per iteration | cycles per iteration | wall per iteration (loaded host) | peak RSS (cached visit against compile-in-process, see above) | compile instructions | Wasmtime cold compile | native code | cached start |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| trunk 93595ce1 against 3662c9d | -23.3% | -25.8% | -29.0% | -45.8% | -10.7% | -33.2% | -19.4% | -52.4% |
+
+The gap to each engine, on the 46 iterating workloads both runs measured (geometric mean of Ferroscript over the
+reference; the references did not change):
+
+| reference | instructions: baseline | trunk | cycles: baseline | trunk |
+| --- | ---: | ---: | ---: | ---: |
+| QuickJS-NG | 4.26x | **3.27x** | 3.25x | **2.30x** |
+| V8 jitless | 11.12x | **8.54x** | 9.12x | **6.44x** |
+| Hermes (37 workloads it can run) | 5.68x | **4.27x** | 4.84x | **3.34x** |
+
+* **Large wins**: `micro-json-parse` -98% instructions and `micro-json-stringify` -90% (native JSON; Ferroscript is now
+  ahead of QuickJS and Hermes on both: 0.6x and 0.3x of QuickJS's cycles), `app-json` -72%, `app-mapset` -58% (native
+  Map/Set), `micro-global-vars` -44% (global read caches), `app-number` -28%, `app-generators` -25%, `micro-int-math` -21%,
+  `zoo-splay` -20%, `app-eventloop` -18%.
+* **Compile**: `octane-pdfjs` compiles with 70% fewer instructions (13.3 s to 1.3 s CPU, Wasmtime 12 s to 1.7 s, native code
+  20 MB to 7 MB), the YouTube scripts with 25% fewer (compiler peak 1.1 GB to 0.83 GB, native code 93 MB to 63-66 MB,
+  Wasmtime 29-32 s to 19-22 s), the TypeScript compiler with 16% fewer (Wasmtime 99 s and 5.1 GB to 64 s and 3.5 GB).
+  `octane-mandreel` did not improve (compile instructions -3%).
+* **Regressions** (instructions): `micro-array-callbacks` +18% (cycles +22%), `app-proxy` +15% (+17%), `micro-arrays` +8%;
+  cycles `zoo-richards` +20% (instructions -1%, so a change in IPC or load, not in work), `octane-gbemu` +8%. The first
+  three are the workloads dominated by `variablemap_get` (43%, 36% and 30% of their profiles).
+* **Still failing**: `octane-earley-boyer` does not compile (legacy octal escapes), and `octane-code-load` runs 80 iterations
+  (400 MiB) but fails before 200 with "Dynamic compilation of this source is not supported". Everything else the baseline
+  could not run (`app-proxy` digest, terser, prettier, the TypeScript compiler) now runs with the digest QuickJS gives.
+
+
+## Where Ferroscript stands
+
+Ferroscript over each engine, geometric mean over the workloads both ran (higher is worse for Ferroscript; wall time is from
+the loaded host; peak RSS is a cached visit's):
 
 | reference | workloads | instructions per iteration | cycles per iteration | peak RSS | wall time per iteration (loaded host) | workloads where Ferroscript is faster (wall) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| QJS | 49 | 4.26x | 3.25x | 9.90x | 3.20x | 2 of 46 |
-| QJS-Wasm | 49 | 3.14x | 2.55x | 5.88x | 2.51x | 4 of 46 |
-| V8 jitless | 49 | 11.12x | 9.12x | 1.41x | 8.72x | 1 of 46 |
-| Hermes | 38 | 5.68x | 4.84x | 6.90x | 4.74x | 0 of 37 |
-| V8 JIT | 49 | 47.53x | 31.83x | 1.52x | 29.21x | 0 of 46 |
+| QJS | 52 | 3.44x | 2.35x | 5.16x | 2.33x | 5 of 49 |
+| V8 jitless | 52 | 8.90x | 6.50x | 0.78x | 6.26x | 1 of 49 |
+| Hermes | 38 | 4.27x | 3.34x | 4.12x | 3.30x | 3 of 37 |
 
-* Ferroscript is **slower than every engine in the comparison set on almost every workload**. By cycles per iteration
-  it is more than 10% behind QuickJS-NG native on 44 of 46 workloads that iterate (ahead on `zoo-navier-stokes`, level
-  on `zoo-crypto`), behind QuickJS-Wasm (what Bowser runs today) on 41 (ahead on `zoo-navier-stokes`, `zoo-raytrace`
-  and `tooling-marked`, level on `octane-regexp` and `zoo-crypto`), behind Hermes on 36 of 37 and behind V8 jitless on
-  45 of 46 (level on `zoo-navier-stokes` in both).
-* By group, the geometric mean of the cycle ratio against QuickJS-Wasm is 1.0x on the six Zoo programs, 2.0x on the
-  npm tooling workloads, 2.1x on the Octane programs, 2.8x on the application-style workloads and 5.3x on the micro
-  workloads. Classic numeric and object-model code (Zoo) is close; **built-ins, closures and the standard library are
-  where the large factors are** (10 to 50x on JSON, array methods, `Proxy`).
-* The release build executes 1 to 26% fewer instructions than the `test262`-profile build (geometric mean 12%, 9% fewer
-  cycles), compiles with 29% fewer instructions and spends 28% less time in Wasmtime's compile of the unit (14 workloads
-  measured on both).
-* Memory: an empty script costs 40 MiB (QuickJS 3, Hermes 4, QuickJS-Wasm 8.5, V8 jitless 42); typical workloads
-  42 to 85 MiB against 4 to 15 for QuickJS (geometric mean 9.9x QuickJS, 5.9x QuickJS-Wasm, 1.4x V8 jitless).
-* First visit: Ferroscript's compile plus Wasmtime's compile of the unit takes 0.1 s for a 2 KB script, 1.3 s for acorn
-  (524 KB), 25 s for pdf.js (1.4 MB) and 55 s for the YouTube watch page (3.6 MB; 1.1 GB peak in the compiler, 1.9 GB in
-  Wasmtime, 93 MB of native code). `hermesc` takes 2 ms, 0.09 s and 2.8 s (pdf.js) for the first three, QuickJS needs no
-  compile, and neither can cache more than bytecode. With the native code cached, running the top level of YouTube's
-  `base.js` takes 0.67 G cycles against QuickJS's 1.25 G (which includes parsing it).
+By cycles, Ferroscript is ahead of QuickJS on four workloads (`micro-json-parse`, `micro-json-stringify`,
+`zoo-navier-stokes`, `zoo-crypto`), level on `tooling-marked`, and behind it by 1.2x to 36x on the rest; it is ahead of
+Hermes on `micro-json-parse`/`stringify`, level on `zoo-navier-stokes`, and behind V8 jitless everywhere except
+`zoo-navier-stokes` (0.8x of its cycles); the two JSON micro workloads are 1.7x and 2.2x behind it.
 
+## Ranked losses against QuickJS-NG, V8 jitless and Hermes
 
-## Ranked losses
+Ordered by **estimated effect on real page code** = (share of Ferroscript's cycles that a family of runtime functions takes
+in real code) x (the part of those cycles that matching the best reference would save, 1 - 1/ratio). Real code is the
+tooling workloads (acorn, esprima, @babel/parser, terser, prettier, marked, uglify-js, csso, postcss, source-map, the
+TypeScript compiler) and Octane's TypeScript compiler and pdf.js, weighted 2/3, and the Wasm part of a cached YouTube
+visit, weighted 1/3. Shares come from `perf record` of the execution of each workload on this build
+(`bench/results/profiles-93595ce1/`, `bench.py profile`; the page's from `bench.py page --profile`); a function belongs to
+a family by its name (`bench.py effects` has the patterns). The ratio is Ferroscript's cycles over the best reference's,
+as a geometric mean over the workloads that exercise the family (listed in `FAMILY_EVIDENCE`). Micro workloads only
+explain causes. Profiles have no call graphs (`perf_event_paranoid` is 2), so which JavaScript construct calls a shared
+function is inferred from the source and from micro workloads. Both factors are estimates; the ordering is more robust
+than the percentages.
 
-Ranked by how far behind Ferroscript is and how many workloads share the cause. "x" is Ferroscript's instructions /
-cycles over QuickJS-NG native (the first two numbers), then cycles over QuickJS-Wasm, Hermes and V8 jitless. The mechanism
-is read from the profile and the source; the profile is a `perf record` of the execution of the unit (sampling starts
-after the runtime is loaded; `scripts/bench.py profile WORKLOAD`, Wasm functions named through a perf map written by
-`FERROSCRIPT_PERF_MAP=1`, release build, 2 kHz). "variablemap_get" and friends are Ferroscript runtime functions
-(`vendor/jawsm/src/wasm.rs`). Callers are not available: `perf record -g` is refused on this host
-(`kernel.perf_event_paranoid` is 2), so the attribution of shared functions such as `variablemap_get` and
-`fs_call_scalar_explicit` to the code that calls them is inferred from the source and from micro workloads.
+| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio (cycles, vs best reference) | estimated effect: share of Ferroscript's cycles recoverable |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | name-keyed variable and global lookup | 18.6% | 32.0% | 23.1% | 13.48x | 21.4% |
+| 2 | property access: hash lookups, prototype walk, stores | 38.1% | 2.0% | 26.1% | 4.27x | 20.0% |
+| 3 | RegExp: engine and subject copy | 12.7% | 0.0% | 8.4% | 16.99x | 8.0% |
+| 4 | call dispatch | 13.4% | 0.2% | 9.0% | 3.64x | 6.5% |
+| 5 | GC: Wasmtime copying collector | 5.6% | 0.0% | 3.7% | 3.33x | 2.6% |
+| 6 | numbers: boxing, conversion, operators | 5.1% | 0.2% | 3.5% | 3.75x | 2.5% |
+| 7 | strings | 1.8% | 3.0% | 2.2% | 7.39x | 1.9% |
+| 8 | JSON, collections, array and generator built-ins | 0.7% | 0.3% | 0.5% | 7.23x | 0.5% |
+| 9 | other runtime Wasm | 3.0% | 1.8% | 2.6% | - | 0.0% |
+| 10 | host (Wasmtime runtime, libc, allocator) | 0.5% | 0.0% | 0.4% | - | 0.0% |
+| 11 | compiled JavaScript (the program) | 0.6% | 0.2% | 0.4% | - | 0.0% |
 
-### Execution
+The per-workload shares behind the first two columns are in the appendix.
 
-| # | Loss | Evidence (instr / cycles vs QJS; cycles vs QJS-Wasm, Hermes, V8 jitless) | First-pass profile | Mechanism and where to look |
-| ---: | --- | --- | --- | --- |
-| 1 | **`JSON.parse`** (and `stringify`) | `micro-json-parse` 53x / 38x; 24x, 41x, 109x. `app-json` 17x / 13x. `micro-json-stringify` 6.4x / 5.9x; 3.5x, 8.7x, 47x | parse: `fs_string_code` 15%, `writeF64AsAscii` 10%, `NumberToString` 8%, `get_property_or_array_value` 7%, `fs_array_index_key` 5%, copying GC 10%. stringify: `strict_equal` 10%, `fs_string_write` 9%, `fs_call_scalar(_explicit)` 12%, `variablemap_get` 4% | `src/ecmascript/json.js` is a recursive-descent parser written in JavaScript: `text[at]` per character (a one-character string each), `ws()` per token, arrays filled through `defineArrayDataProperty(list, list.length, value)`. The profile's `NumberToString`, `writeF64AsAscii` and `fs_array_index_key` (22%) suggest each index is turned into a string key (inferred, not verified). A native (Wasm or host) parser and serializer is the fix |
-| 2 | **Array methods with callbacks**: `map`, `filter`, `forEach`, `reduce`, `some`, `find`, `sort` with a comparator | `micro-array-callbacks` 40x / 29x; 23x, 16x, 68x. `app-functional` 6.2x / 4.6x | `variablemap_get` **43.6%**, `get_variable_slow` 4.5%, `fs_global_own_property_index` 2.3%, `fs_call_scalar_explicit` 6.5%: half the time is name-keyed variable lookup | These are prelude JavaScript (`vendor/jawsm/prepend.js`, `createIterationMethod`); the likely cause is that their helper bindings (`toObject`, `lengthOfArrayLike`, ...) and the callback's globals are resolved by name through the scope chain's hash map on every element (inferred from the profile and the source). Keep prelude bindings in slots/locals (or the intrinsics registry), or write the loops natively |
-| 3 | **Array `push`/`pop`/`shift`/`unshift`/`splice`/`slice`/`indexOf`** | `micro-arrays` 17x / 11x; 10x, 9.5x, 26x. `micro-array-push` 14x / 15x; 11x, 8.9x, 30x. `micro-array-queue` 9.9x / 9.0x; 6.2x, 2.8x, 327x (a 20,000-element queue drained with `shift` took 8.2 s against 42 ms in QuickJS) | push: `fs_call_scalar_explicit` 14%, copying GC 15% (an `arguments` array and a boxed number per call), `get_variable_slow` 3%. queue: `operator_in` 11.5%, `fs_get_numeric_index` 10.8%, `set_property_or_array_value` 10.2%, `fs_set_numeric_index` 7.2% | `Array.prototype.push` is the spec algorithm in JS (`prepend.js:525`: `toObject`, `lengthOfArrayLike`, `arguments`, `setArrayLength`); `shift`/`unshift`/`splice` move elements one at a time with an `in` test, a get and a set. A dense-array fast path (guarded, with the generic fallback) and bulk element moves |
-| 4 | **Regular expressions** | `tooling-postcss` 12x / 6.1x; 5.0x, - , 16x. `octane-regexp` 1.7x / 1.6x; 1.1x, 2.5x, 11x. `tooling-marked` 1.2x / 1.3x but 0.73x of QuickJS-Wasm's cycles and **38x** V8 jitless's | postcss: `fs_regex_write_units` **48%**. marked: the regex engine (`wasm[0]::function[182]`) 85%. octane-regexp: engine 32%, `fs_text_kind` 9%, `fs_regex_write_units` 4% | `fs_regex_write_units` copies the subject into the engine's memory one UTF-16 unit per store whenever the subject is not the previous one (one-entry cache in `fs_regex_load_subject`): a tokenizer that slices or builds a new string per call pays O(length) per `exec`. The engine itself (`crates/regex-engine`) is as slow as QuickJS's on backtracking-heavy patterns and 40-70x behind V8's |
-| 5 | **`Proxy` / `Reflect`** | `app-proxy` 14x / 10.5x; 6.9x, 8.1x, 28x. Also wrong results (below) | `variablemap_get` **31%**, `get_variable_slow` 4%, `fs_call_scalar_explicit` 7.5% | Same cause as 2: the Proxy and Reflect machinery is prelude JavaScript with name-keyed lookups |
-| 6 | **`Map` / `Set` / `WeakMap`** | `app-mapset` 6.4x / 4.7x; 3.4x, -, 21x. String-keyed operations 8-14x on a micro test | `fs_call_scalar_explicit` 8.6%, `variablemap_get` 6.3%, copying GC 8%, `propertymap_get` 3.7%, `fs_scalar_body___fsCollectionNext` 3.3% | `src/collections.js` implements the collections and their iteration protocol in JavaScript |
-| 7 | **Generators, iterators, spread, destructuring, tagged templates** | `app-generators` 6.9x / 6.4x; 4.0x, -, 10x. `app-functional` (tagged templates about 14x, multi-key comparator sorts about 10x) 6.2x / 4.6x; 3.2x, 6.7x, 13x | generators: copying GC **16%** (`forward`, `scan_field`, `collect_increment`), `variablemap_get` 6%, `get_variable_slow` 2.7%, `Generator_resume`, `fs_compact_store` | Each `next()` allocates a frame and a `{value, done}` object and resumes through the generator state machine; iteration helpers are prelude JavaScript |
-| 8 | **Objects used as dictionaries; class-heavy code** | `app-objects` 6.9x / 5.5x; 3.8x, 7.9x, 13x. `app-classes` 6.2x / 5.6x; 4.3x, -, 11x (Hermes cannot run classes) | objects: `fs_interner_reindex` 6.8%, `propertymap_get` 5.4%, `propertymap_set` 4.1%, `propertymap_delete` 4.0%. classes: `variablemap_get` **16%**, `get_variable_slow` 4%, `fs_get_property_value_walk` 4.7%, copying GC 11% | Property keys live in per-object hash maps with an interner that is re-indexed when names are added or removed; class code pays the name-keyed variable lookup of loss 2 as well |
-| 9 | **Property access and calls on ordinary objects** (no shapes, no inline caches) | `tooling-babel-parser` 5.2x / 2.9x; 2.4x, -, 7.4x. `octane-typescript` 4.4x / 2.7x; 2.4x, 4.4x, 5.7x. `tooling-acorn` 3.8x / 2.1x. `zoo-deltablue` 2.5x / 1.7x. `zoo-richards` 2.1x / 1.3x | babel: `propertymap_get` **31%**, `fs_get_property_value_walk` 9%, `fs_call_scalar(_explicit)` 8%. typescript: `propertymap_get` 23%, walk 14%, `get_value_of_property` 6%. deltablue: walk 20%, `fs_call_scalar_explicit` 14%, `fs_call_scalar` 14% | Every named access is a hash lookup (`propertymap_get`) plus a prototype-chain walk, and every call goes through `fs_call_scalar` (about 170 instructions per call, `docs/typescript-hints.md`). This is the general object model cost behind real-world code |
-| 10 | **Top-level (global) variable access** | `micro-global-vars` 4.4x / 3.4x; 3.5x, 5.3x, 7.4x | `get_variable` 12.8%, `fs_global_own_property_index` 11.9%, `fs_global_own_property` 6.3%, `variablemap_get` 5.2%, `mod_op` 4.6% | Inline scripts and Octane-style files keep state in global `var`s and call global functions: each reference is a name lookup (about 240 instructions per global function read, per the cost model) |
-| 11 | **Numbers: boxing, `%`, and the copying GC** | `micro-int-math` 2.3x / 2.0x; 2.2x, 3.4x, 4.9x. `app-number` 4.3x / 2.9x. `zoo-crypto` 1.3x / 0.9x (Hermes 3.0x, V8 jitless 2.6x) | int-math: `mod_op` **31%**, `fs_box_number` 8%, `fs_number_to_int32` 6%, copying GC 14%. crypto: `fs_box_number` 12%, copying GC 14% (`forward`, `scan_field`) and `get_property_or_array_value` 7% | `%` is binary long division on boxed values with no integer or double fast path (`mod_op` in `wasm.rs`); a non-provably-numeric Number result allocates a box (about 360 instructions with collection). Wasmtime's copying collector shows in every allocation-heavy profile (10-25% of samples). Raising the initial GC heap from 2 to 8 MiB cut `zoo-crypto` by 32% of its instructions (24.8 to 16.9 G, 15.7 G at 32 MiB) and changed `zoo-richards` and `zoo-splay` by 0% |
-| 12 | **String built-ins** | `micro-strings` 5.4x / 5.2x; 3.8x, 8.5x, 14x | `fs_call_scalar_explicit` 10%, `fs_call_scalar` 8%, `get_own_property` 5%, `fs_string_write` 4%, `fs_get_property_value_walk` 4%, copying GC 7% | `charCodeAt`, `slice`, `indexOf`, `split`, `toUpperCase` are reached through the generic call and property-lookup path |
+The estimate leaves out one cost that only a page has: **compiling the inline scripts** (below). It is 43% of a
+cached YouTube visit's cycles (0.69 of 1.62 G), about 6x what QuickJS spends parsing and running the same scripts (0.12 G cycles), so
+recovering it would be worth about 36% of a visit and ranks third in the weighted list (1/3 x 43% x (1 - 1/6) = 12%, between property access and RegExp).
 
-Where Ferroscript is **ahead or level**: `zoo-navier-stokes` (float array kernels: 1.0x instructions, 0.72x cycles of QuickJS,
-0.55x of QuickJS-Wasm), `zoo-crypto` (level with QuickJS), `zoo-raytrace` and `tooling-marked` (ahead of QuickJS-Wasm in cycles),
-and the top level of YouTube's `base.js` on cached code (0.67 G cycles against QuickJS's 1.25 G).
+| # | Loss | Evidence on this build (cycles; instructions in the tables below) | Mechanism and first-pass profile |
+| ---: | --- | --- | --- |
+| 1 | **Name-keyed variable lookup** (scope chains and globals) | the largest family in `tooling-typescript-transpile` (77% of its samples), `app-classes` and `app-functional` (44%), `tooling-prettier` (40%), `octane-pdfjs` (32%), and **78% of the Wasm execution of a cached YouTube visit (32% of all its cycles)**. `micro-array-callbacks` 36x QuickJS (19x Hermes, 83x V8 jitless), `app-proxy` 12x, `micro-arrays` 12x, `app-classes` 4.9x, `app-functional` 4.0x | `variablemap_get` 30-44% of those profiles, with `get_variable_slow`, `fs_global_own_property_index`, `fs_scope_read`. `variablemap_get` (`vendor/jawsm/src/wasm.rs:28790`) scans a non-global scope's entries linearly behind a 512-entry direct-mapped slot cache; globals go through `fs_global_slot`. The array callbacks (`map`, `filter`, `forEach`, `reduce`, `sort`), `Proxy` and `Reflect` are prelude JavaScript, which reaches its helpers this way, and so does code that calls globals by name. Callers are not visible; a micro test of 64 distinct reads from a 4,000-variable scope is fast, so the slow paths are scopes the binding optimizer leaves name-keyed (a micro test that declares 16,000 globals takes 351 ms against 2 ms for 1,000) |
+| 2 | **Property access: hash lookups and prototype walks** (no shapes, no inline caches) | 59-73% of `tooling-acorn`, `tooling-babel-parser` and `octane-typescript`; 36-48% of terser, esprima, source-map, csso. `tooling-babel-parser` 2.9x QuickJS (5.1x instructions), `octane-typescript` 2.4x (4.2x), `tooling-acorn` 1.2x (3.4x), `zoo-deltablue` 1.8x | babel: `propertymap_get` **35%**, `fs_get_property_value_walk` 10.5%, `get_value_of_property` 2.7%; acorn: `propertymap_get` 15.5%, walk 10.3%. Every named access is a hash lookup plus a prototype-chain walk |
+| 3 | **Compiling inline scripts** (page visits) | the three inline scripts add 0.87 G of a cached YouTube visit's 1.62 G cycles and 74 of its 150 MiB; compiling them is 0.69 G of that, against 0.12 G for QuickJS to parse and run the same scripts | see the page breakdown: our parse and lowering, hashing, allocation and copies, then Wasmtime's compile |
+| 4 | **RegExp**: engine and subject copy | `tooling-postcss` 5.7x QuickJS (14x V8 jitless), `octane-regexp` 1.7x (11.5x V8 jitless), `tooling-marked` level with QuickJS but **29x V8 jitless** | postcss: the RegExp family is 60% of its samples, led by `fs_regex_write_units`, 52% of its samples (the subject string is copied one UTF-16 unit at a time whenever it differs from the previous one); marked: 99% in the engine (`wasm[0]::function[182]`) |
+| 5 | **Call dispatch** | 13% of real-code cycles; `zoo-richards` 1.6x, `zoo-deltablue` 1.8x, `micro-calls` | `fs_call_scalar_explicit` 8-22% of profiles (about 170 instructions per generic call, `docs/typescript-hints.md`) |
+| 6 | **GC, number boxing, strings** | GC 5.6% of real-code cycles, numbers 5.1%, strings 1.8%. `micro-strings` 4.1x, `app-number` 2.2x, `micro-int-math` 1.6x, `zoo-splay` 1.5x | `collect_increment`, `forward`, `scan_field`; `fs_box_number`, `mod_op` (31% of `micro-int-math` on the baseline: `%` is binary long division on boxed values) |
+| 7 | **Array built-ins** (`push`, `pop`, `shift`, `unshift`, `splice`) | `micro-array-push` 12x, `micro-array-queue` 7.3x (a 20,000-element queue drained with `shift` took 8.2 s against 42 ms on the baseline), `micro-arrays` 11.5x; almost absent from the real-code profiles (0.5% in the JSON, collections and built-ins family) | prelude spec algorithms in JavaScript: `fs_call_scalar_explicit` 22%, `operator_in` 12.6%, `fs_get_numeric_index` 11%, `fs_set_numeric_index` 9.7% |
 
-### Memory
-
-| Loss | Evidence | Where it comes from |
-| --- | --- | --- |
-| **Fixed cost per process** | empty script: 40 MiB against 3.3 (QuickJS), 4.3 (Hermes), 8.5 (QuickJS-Wasm), 42 (V8 jitless) | `/proc/PID/smaps` of a running trivial script: 42 MiB RSS, of which about 14 MiB is the CLI binary's own text and data (file-backed and shared with other processes: the compiler and Wasmtime), 26 MiB anonymous (6.8 MiB of it the runtime's native code, about 10 MiB the runtime heap, 3 MiB read-only data) |
-| **Small and medium scripts** | 42 to 85 MiB for most workloads against 4 to 15 MiB for QuickJS (geometric mean 9.9x QuickJS, 5.9x QuickJS-Wasm, 1.4x V8 jitless) | the fixed cost above plus the unit's native code and a GC heap that grows by copying |
-| **Allocation-heavy scripts** | `zoo-splay` 552 MiB against 153 (QuickJS) and 100 (QuickJS-Wasm); `octane-pdfjs` 267 against 25; `octane-typescript` 466 against 98 and 72; `tooling-acorn` 265 against 111 and 89 | live data held as GC objects with per-object property maps and boxed numbers, plus copying-collector headroom |
-| **`octane-zlib`** | 607 MiB against 6 (QuickJS native) and 140 (QuickJS-Wasm) | the Emscripten code runs through run-time `eval`; each dynamic unit stays resident (about 50 KiB each, `docs/runtime-split.md`) |
-| **Large page scripts** | YouTube watch page: 1.3 GB in the `run` process (QuickJS 34-37 MiB, V8 jitless 77-84) | the compile of a 15 MB unit happens in the same process; with the native code cached the resident cost would be the 90 MB native image plus data, not measured (the CLI cannot load cached native code for units) |
-
-### Start-up, first visit and compile
-
-| Loss | Evidence | Profile |
-| --- | --- | --- |
-| **`constant numbers` pass is quadratic in function size** | `octane-pdfjs`: 6.3 s of the 8.7 s compile (72%); 71% of the compiler's samples are `memmove` | `src/constant_numbers.rs` rewrites each `struct.new $Number` site with `cursor.replace_range` on a `Vec` of instructions, so every site shifts the rest of the function body. One pass over each function (build a new list) removes it |
-| **WAT round trip** | `page-youtube-base`: print WAT 3.5 s + exception modernization 1.0 s + WAT-to-Wasm 2.1 s = 6.6 s of 17.0 s (39%), 172 MB of WAT text for a 15 MB module; `octane-mandreel` 5.2 of 16.4 s | emitting binary Wasm directly (noted in `docs/runtime-split.md`) |
-| **Other passes on asm.js-style and bundled code** | `octane-mandreel`: `numeric locals` 3.4 s of 7.6 s of passes; `page-youtube-base` `lexical locals and bindings` 1.5 s; `tooling-uglify` 0.19 s of 0.66 s | per-function analyses that scale with the largest functions |
-| **Wasmtime's compile of the unit** | YouTube 29-32 s and 1.9 GB peak; `octane-pdfjs` 12 s; the TypeScript compiler (9 MB script) **99 s and 5.1 GB**; native code is 5x the script for acorn, 14x for pdf.js, 12x for the TypeScript compiler, 35x for YouTube (Hermes bytecode: 0.9-1.6x the script) | giant functions (function splitting only fired for 2 functions in pdf.js) make Cranelift's register allocation expensive; the CLI recompiles the unit on every `run` |
-| **Fixed compile floor** | any script: about 60 ms and 58-61 MiB to compile (Hermes: 2 ms and 4 MiB), 30-40x `hermesc` for scripts under 100 KB | the runtime view is forked and every pass runs for each unit |
-| **Dynamic code** | `tooling-uglify`: 2.8 s of start-up (193 `new Function` calls at load, about 23 ms each, `docs/runtime-split.md` "Cost of a dynamic unit"); `octane-zlib` as above | each `eval`/`Function` of a new source compiles a unit |
-
-### Correctness gaps the suite found (not performance)
-
-Minimal reproductions are in `bench/repros/` (`bench/repros/README.md` has the status table). At the baseline commit
-3662c9d:
-
-* **RegExp match results were not iterable**: `var [a, b] = 'ab'.match(/(a)(b)/)`, spread, `for-of` and `Array.from` on a
-  non-global `match`/`exec` result gave `undefined` elements (`m[1]` and `m.length` worked). It made `tooling-terser` fail
-  (`Cannot read property of null or undefined`), and probably `tooling-prettier` (`Invalid value used as weak collection
-  key`) and the TypeScript compiler (`ts.transpileModule` threw `TypeError`). Fixed on trunk 4c95a3f8.
-* **`Proxy` traps got corrupt keys** (`app-proxy` digest differed): a `set` trap calling `Reflect.set(t, k, v, receiver)`
-  for `p['i' + 0] = 1` left `Object.keys(target)` printing `undefined`; `get` traps saw `undefined` keys for `arr[-1]`.
-  Fixed on trunk 4c95a3f8.
-* **`octane-earley-boyer` does not compile**: legacy octal escapes in sloppy-script string literals (`"\034"`) are rejected
-  ("Octal escape sequences are not allowed"), though Annex B allows them. **Still failing on trunk 4c95a3f8.**
-* **`octane-code-load` failed at run time**: `dynamic compilation failed: name out of bounds` from `link_names` in
-  `src/dynamic.rs` when the jQuery source is evaluated after the Closure Library's. Fixed on trunk 4c95a3f8; evaluating
-  the two sources in the other order is still refused ("Dynamic compilation of this source is not supported").
-* `Array.prototype.shift` on a long array is O(n) with a large constant (loss 3), and `uglify-js` needs an `atob`/`btoa`
-  polyfill because Ferroscript has neither (nor `console`, `performance`, `setTimeout`, `TextEncoder`, `structuredClone`).
-
-On trunk 4c95a3f8 `app-proxy`, `tooling-terser`, `tooling-prettier`, `octane-code-load` and the TypeScript compiler run with
-digests identical to QuickJS's (checked with `bench.py try`); they were not rerun for the scoreboard.
-
-### Suggested order of work
-
-* **Runtime lane**: (1) native `JSON.parse`/`stringify` (loss 1: one component, 53x); (2) stop resolving prelude helper
-  bindings by name (losses 2, 5, 6, 8: `variablemap_get` is 16-44% of five different profiles), then native or
-  guarded fast-path array built-ins for dense arrays (2, 3); (3) cache or pre-resolve global and scope variable
-  lookups (10, and the remaining `variablemap_get`/`get_variable` share); (4) shapes or inline caches for named
-  property reads and calls (9: 2-5x on real code, `propertymap_get` + `fs_get_property_value_walk` +
-  `fs_call_scalar`); (5) integer/double fast paths for `%` and fewer boxes, and an 8 MiB initial GC heap (11); (6) the
-  RegExp subject copy and the engine (4); then collections, generators, string built-ins (6, 7, 12).
-* **Compile-time lane**: the quadratic `constant numbers` pass; emitting binary Wasm instead of WAT; Cranelift time and
-  memory for giant functions (more function splitting); native-code size (5x to 35x the script) and a native-code
-  cache for units; the 60 ms / 58 MiB fixed floor of every compile; dynamic-unit cost (`new Function` 23 ms each).
-* **Conformance**: the RegExp match-result iteration bug and the `Proxy` key corruption first (they fail real libraries),
-  then legacy octal escapes and the `fs_dynamic_compile` "name out of bounds" failure.
+Where Ferroscript is now **ahead or level** on cycles: `micro-json-parse` (0.6x QuickJS) and `micro-json-stringify` (0.3x), `zoo-navier-stokes`
+(0.6x), `zoo-crypto` (0.9x), `tooling-marked` and `tooling-acorn`/`tooling-esprima` within 1.2x of QuickJS. By group, the geometric mean of the cycle ratio
+against QuickJS is 1.18x on the Zoo programs, 1.91x on Octane, 2.23x on the tooling workloads, 3.01x on the application workloads and 3.02x on the micro
+workloads.
 
 
-## First-pass profiles
+## The YouTube watch page as Bowser would run it on a cached visit
 
-Top functions by share of samples during execution (release build; `scripts/bench.py profile WORKLOAD --iterations N`; the unit is compiled and instantiated first and sampling starts when the run phase begins). `copying` is Wasmtime's copying garbage collector, native code in the host; everything else is Wasm: runtime functions from `vendor/jawsm/src/wasm.rs` and the JavaScript prelude, and `wasm[0]::function[N]` for the regular expression engine. "Wasm" is the share of samples in Wasm code.
+`bench.py page` runs the page's scripts the way trunk's `ferroscript run a.js --inline b.js ...` does: the external scripts
+(the DOM shim, `base.js`, `network.js`, `scheduler.js`, `spf.js`, the intersection observer) are cached units, mapped from the
+CLI's cache and linked largest first; the three inline scripts (`inline0.js` with `ytcfg.set({...})`, `inline1.js`
+`ytInitialData`, `inline2.js`) are compiled at their turn, by our compiler and then by Wasmtime. One core, five warm runs after
+one that fills the cache, phases from `FERROSCRIPT_LOAD_TIMINGS`, instructions and cycles from `perf stat`, the split of
+samples from `perf record` (cycles and instructions, symbols classified by `classify_page_symbol`). The same page as one
+QuickJS script costs 1.95 G instructions and 1.31 G cycles (0.12 G of them for the inline scripts) in 276-300 ms and 37 MiB;
+V8 jitless 0.76 G instructions, 0.57 G cycles, 169 ms, 84 MiB.
 
-| workload | Wasm | top functions (% of samples) |
-| --- | ---: | --- |
-| micro-json-parse | 77.4% | `fs_string_code` 15.45%, `writeF64AsAscii` 9.60%, `NumberToString` 7.91%, `get_property_or_array_value` 6.61%, `copying::forward` 5.85%, `fs_array_index_key` 4.80%, `copying::scan_field` 4.26% |
-| micro-json-stringify | 85.1% | `strict_equal` 9.70%, `fs_string_write` 8.81%, `fs_call_scalar_explicit` 6.46%, `fs_call_scalar` 5.93%, `fs_scalar_body_encode-2` 4.18%, `variablemap_get` 4.04%, `fs_template_concat` 3.38% |
-| micro-array-callbacks | 86.7% | `variablemap_get` 43.56%, `fs_call_scalar_explicit` 6.49%, `get_variable_slow` 4.48%, `fs_global_own_property_index` 2.33%, `strict_equal` 2.30%, `copying::forward` 2.22%, `fs_global_binding_property` 2.12% |
-| micro-arrays | 86.0% | `variablemap_get` 26.17%, `fs_call_scalar_explicit` 7.33%, `get_variable_slow` 3.64%, `mod_op` 2.36%, `fs_call_scalar` 2.19%, `copying::scan_field` 1.86%, `copying::forward` 1.84% |
-| micro-array-push | 76.3% | `fs_call_scalar_explicit` 14.03%, `copying::forward` 6.81%, `copying::scan_field` 5.45%, `get_variable_slow` 3.29%, `fs_get_property_value_ordinary` 3.20%, `copying::collect_increment` 3.19%, `push-1` 3.18% |
-| micro-array-queue | 80.2% | `operator_in` 11.48%, `fs_get_numeric_index` 10.77%, `set_property_or_array_value` 10.20%, `fs_set_numeric_index` 7.21%, `copying::forward` 4.71%, `add` 4.31%, `copying::scan_field` 4.22% |
-| octane-regexp | 83.6% | `wasm[0]::function[182]` 32.17%, `fs_text_kind` 9.42%, `wasm[0]::function[277]` 5.43%, `fs_regex_write_units` 3.52%, `fs_get_property_value_walk` 3.34%, `wasm[0]::function[179]` 3.30%, `propertymap_get` 2.11% |
-| tooling-postcss | 80.3% | `fs_regex_write_units` 47.92%, `variablemap_get` 6.88%, `fs_call_scalar_explicit` 2.61%, `copying::forward` 2.41%, `get_variable_slow` 2.34%, `fs_get_property_value_walk` 2.15%, `propertymap_get` 1.81% |
-| tooling-marked | 92.7% | `wasm[0]::function[182]` 84.66%, `fs_regex_write_units` 4.24%, `wasm[0]::function[179]` 1.71%, `wasm[0]::function[277]` 0.67%, `variablemap_get` 0.55%, `fs_get_property_value_walk` 0.48%, `propertymap_get` 0.43% |
-| app-proxy | 86.2% | `variablemap_get` 31.40%, `fs_call_scalar_explicit` 7.49%, `get_variable_slow` 4.13%, `strict_equal` 2.37%, `fs_global_own_property_index` 2.12%, `fs_global_binding_property` 2.02%, `get_variable` 1.90% |
-| app-mapset | 78.3% | `fs_call_scalar_explicit` 8.64%, `variablemap_get` 6.28%, `copying::forward` 4.33%, `propertymap_get` 3.70%, `fs_get_property_value_ordinary` 3.54%, `fs_get_numeric_index` 3.51%, `copying::scan_field` 3.47% |
-| app-generators | 60.8% | `copying::forward` 6.68%, `copying::scan_field` 6.21%, `variablemap_get` 6.05%, `fs_get_property_value_walk` 3.91%, `copying::collect_increment` 2.76%, `get_variable_slow` 2.66%, `fs_compact_store` 2.44% |
-| app-functional | 73.2% | `variablemap_get` 15.83%, `fs_call_scalar_explicit` 5.88%, `copying::forward` 4.01%, `fs_call_scalar` 3.63%, `fs_get_property_value_walk` 3.36%, `copying::scan_field` 3.29%, `get_variable_slow` 3.21% |
-| app-objects | 74.4% | `fs_interner_reindex` 6.76%, `fs_call_scalar_explicit` 5.43%, `propertymap_get` 5.41%, `copying::forward` 5.03%, `propertymap_set` 4.05%, `propertymap_delete` 3.95%, `fs_ordinary_property_names` 2.98% |
-| app-classes | 74.3% | `variablemap_get` 16.06%, `copying::forward` 4.90%, `fs_get_property_value_walk` 4.68%, `get_variable_slow` 4.26%, `copying::scan_field` 4.13%, `fs_call_scalar_explicit` 3.63%, `fs_call_scalar` 2.93% |
-| tooling-babel-parser | 77.6% | `propertymap_get` 31.15%, `fs_get_property_value_walk` 9.41%, `copying::forward` 4.78%, `fs_call_scalar` 4.42%, `fs_call_scalar_explicit` 3.72%, `get_value_of_property` 2.99%, `copying::scan_field` 2.87% |
-| octane-typescript | 80.2% | `propertymap_get` 22.91%, `fs_get_property_value_walk` 14.09%, `get_value_of_property` 6.20%, `get_own_property` 4.82%, `fs_call_scalar` 3.78%, `copying::forward` 3.58%, `fs_read_named_property_slow` 3.58% |
-| zoo-deltablue | 86.5% | `fs_get_property_value_walk` 19.66%, `fs_call_scalar_explicit` 13.86%, `fs_call_scalar` 13.73%, `fs_read_named_property` 6.20%, `propertymap_get` 4.51%, `fs_get_call_property` 2.74%, `fs_read_named_property_slow` 2.46% |
-| micro-global-vars | 86.6% | `get_variable` 12.79%, `fs_global_own_property_index` 11.88%, `fs_global_own_property` 6.26%, `variablemap_get` 5.20%, `fs_call_scalar` 5.02%, `mod_op` 4.56%, `assign_variable` 4.02% |
-| micro-int-math | 79.4% | `mod_op` 31.20%, `fs_box_number` 8.33%, `fs_number_to_int32` 6.41%, `copying::forward` 5.74%, `copying::scan_field` 4.69%, `fs_call_scalar` 4.43%, `ToPrimitive` 4.42% |
-| zoo-crypto | 70.7% | `fs_box_number` 12.09%, `am3-1` 10.61%, `copying::scan_field` 7.33%, `get_property_or_array_value` 7.13%, `copying::forward` 6.73%, `fs_unboxed_fs_bit_shr_2` 5.66%, `fs_unboxed_fs_bit_and_2` 4.80% |
-| micro-strings | 80.0% | `fs_call_scalar_explicit` 10.34%, `fs_call_scalar` 7.70%, `get_own_property` 5.20%, `fs_string_write` 4.12%, `fs_get_property_value_walk` 3.86%, `copying::scan_field` 3.80%, `copying::forward` 3.70% |
+### Cached visit to the YouTube watch page, by variant (median of 5 warm runs after one cold run; one core)
+
+| variant | wall ms (min) | map runtime + instantiate ms | link scripts ms | scripts ms (compile inline + run) | instructions G | cycles G | peak RSS MiB | anon / file MiB after scripts | units mapped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| full page | 469 (427) | 9.7 | 35.0 | 369.5 | 3.51 | 1.62 | 150 | 78 / 73 | 6 |
+| external scripts only | 211 (185) | 8.2 | 31.5 | 136.3 | 2.25 | 0.75 | 76 | 26 / 50 | 6 |
+| shim + base.js | 238 (202) | 8.9 | 24.9 | 143.8 | 2.19 | 0.74 | 73 | 25 / 48 | 2 |
+| shim only | 153 (42) | 13.2 | 0.0 | 0.0 | 0.05 | 0.04 | 23 | 0 / 0 | 0 |
+
+First visit of the full page (runtime cached, none of the page's scripts): 51.2 s wall, 1,845 MiB peak RSS, 304 G instructions, 216 G cycles.
+
+### Resident memory after each phase of the full page (MiB anon + file, peak so far)
+
+| phase | ms | anon MiB | file-backed MiB | peak MiB |
+| --- | ---: | ---: | ---: | ---: |
+| engine | 3.1 | 5.1 | 7.2 | 12.3 |
+| bootstrap native | 0.9 | 5.2 | 9.8 | 15.0 |
+| runtime native | 3.0 | 6.5 | 10.8 | 17.2 |
+| instantiate | 2.7 | 7.1 | 19.1 | 26.3 |
+| link scripts | 35.0 | 21.5 | 26.7 | 48.2 |
+| scripts | 369.5 | 77.5 | 73.0 | 150.5 |
+
+### Samples by part of the visit (user space, `perf record`, one warm run)
+
+**cycles:u** (G, share, and the part not present when the three inline scripts are left out)
+
+| part | G | share | attributable to the inline scripts (G) |
+| --- | ---: | ---: | ---: |
+| Wasm: top-level execution | 0.610 | 37.7% | 0.000 |
+| native support (allocator, hashing, collections) | 0.491 | 30.3% | 0.354 |
+| our compile (inline scripts) | 0.319 | 19.7% | 0.291 |
+| map and link | 0.065 | 4.0% | 0.000 |
+| Wasmtime compile (inline scripts) | 0.063 | 3.9% | 0.050 |
+| other | 0.028 | 1.7% | 0.000 |
+| host crossings and Wasmtime runtime | 0.019 | 1.2% | 0.000 |
+| Wasm: regex engine | 0.017 | 1.0% | 0.000 |
+| GC | 0.007 | 0.4% | 0.000 |
+
+**instructions:u** (G, share, and the part not present when the three inline scripts are left out)
+
+| part | G | share | attributable to the inline scripts (G) |
+| --- | ---: | ---: | ---: |
+| Wasm: top-level execution | 1.452 | 41.4% | 0.000 |
+| native support (allocator, hashing, collections) | 1.050 | 29.9% | 0.807 |
+| our compile (inline scripts) | 0.642 | 18.3% | 0.577 |
+| Wasmtime compile (inline scripts) | 0.140 | 4.0% | 0.114 |
+| map and link | 0.104 | 3.0% | 0.000 |
+| other | 0.055 | 1.6% | 0.000 |
+| host crossings and Wasmtime runtime | 0.033 | 0.9% | 0.000 |
+| Wasm: regex engine | 0.031 | 0.9% | 0.000 |
+| GC | 0.003 | 0.1% | 0.000 |
+
+What it says, for a cached visit (469 ms wall, 427 ms at best, on a loaded host; 3.51 G instructions, 1.62 G cycles,
+150 MiB peak RSS):
+
+| part | time | cycles (share) | instructions (share) | memory |
+| --- | ---: | ---: | ---: | --- |
+| map and instantiate the runtime (engine, bootstrap and runtime native code, instantiate) | 10 ms | 0.065 G (4%) with linking | 0.10 G (3%) | 7 MiB anonymous, 19 MiB file-backed (mapped native code) after instantiate |
+| link the six cached external units (map each from the cache, link names and tables) | 35 ms | included above | included above | 21.5 anonymous, 27 file-backed after linking |
+| **top-level execution of the six external scripts** (Wasm) | about 136 ms (the visit with only the external scripts takes 211 ms, 136 of them in the scripts phase) | 0.61 G (38%), of which 78% `variablemap_get` | 1.45 G (41%) | 26 anonymous and 50 file-backed MiB after running them |
+| **compiling the three inline scripts, ours** (parse, lower, passes, print, WAT parse) plus the allocator, hashing and copies it drives | about 230 ms with Wasmtime's part | 0.29 G (18%) + 0.35 G (22%) native support | 0.58 G (18%) + 0.81 G | +74 MiB (anonymous 26 to 78) |
+| Wasmtime's compile of the three inline units | within the 230 ms | 0.05 G (3%) | 0.11 G (3%) | |
+| GC | | 0.007 G (0.4%) | 0.003 G | the heap is 2 MiB; the visit hardly allocates |
+| host crossings and the rest of Wasmtime's runtime | | 0.019 G (1.2%) | 0.033 G (0.9%) | |
+| regex engine (Wasm) | | 0.017 G (1.0%) | 0.031 G (0.9%) | |
+
+* A cached visit is **1.2x QuickJS's cycles and 1.8x its instructions, 1.5x its wall time, and 4x its memory** (150 MiB
+  against 37), and 2.8x V8 jitless's cycles. Without the inline scripts it would be 0.75 G cycles, **0.6x QuickJS's**
+  (the external scripts alone cost QuickJS 1.19 G cycles, parse included).
+* The two costs to remove are in the Wasm top level (`variablemap_get` is 78% of the Wasm cycles: 0.48 G of the visit)
+  and in compiling inline scripts (0.69 G). GC, host crossings, linking and the runtime's load are each 1-4%.
+* The first visit (runtime cached, none of the page's scripts): 51 s wall, **1,845 MiB peak RSS**, 304 G instructions,
+  216 G cycles; it is background work in Bowser's design (`docs/large-scripts.md`: about 15 s and 1.0 GiB for `base.js`
+  in the compiler on an idle host, 19-22 s and 0.8 GiB in Wasmtime here).
+
+
+## Memory, start-up and compile cost on this build
+
+* **Resident memory of a cached visit.** An empty script: 21 MiB (QuickJS 3.3, Hermes 4.3, V8 jitless 42), against 40 MiB
+  on the baseline. Typical workloads 23-47 MiB against 3-15 for QuickJS (geometric mean 5.2x QuickJS, 4.1x Hermes, 0.8x V8
+  jitless, over all workloads: Ferroscript is now below V8 jitless). Allocation-heavy or large programs still cost a lot:
+  `zoo-splay` 688 MiB (QuickJS 153), `octane-typescript` 442 MiB (98), `tooling-babel-parser` 288 MiB (101), `octane-zlib` 863 MiB
+  (6), whose Emscripten code goes through run-time `eval`. These are cached visits; the baseline's figures, taken in the
+  process that also compiled the unit, are not comparable.
+* **Cold start of a unit** (compile with the runtime cached, then Wasmtime's compile of the unit with no cached native code,
+  median of three; the table is `bench.py report` in the appendix). Selected rows, the baseline in brackets; `hermesc`
+  compiles the same scripts in the last column:
+
+| workload | script | Ferroscript compile | peak MiB | Wasmtime compile | peak MiB | native code | `hermesc` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `floor-empty` | 2 KB | 0.1 s (0.1) | 63 | 0.01 s | 19 | 0.1 MB | 0.002 s, 4 MiB |
+| `octane-pdfjs` | 1.4 MB | 1.3 s (13.3) | 197 | 1.7 s (12.0) | 91 | 6.9 MB (20.3) | 2.8 s, 91 MiB |
+| `tooling-babel-parser` | 790 KB | 1.1 s (1.3) | 161 | 1.1 s (1.7) | 86 | 4.9 MB (6.2) | n/a |
+| `octane-typescript` | 2.5 MB | 1.5 s (2.4) | 246 | 3.0 s (3.6) | 134 | 10.1 MB (12.3) | 0.6 s, 49 MiB |
+| `tooling-prettier` | 682 KB | 2.5 s (3.3) | 299 | 4.7 s (5.1) | 168 | 11.5 MB (14.8) | n/a |
+| `octane-mandreel` | 4.9 MB | 21.8 s (17.0) | 742 | 7.1 s (11.0) | 379 | 38.0 MB (44.3) | 4.2 s, 465 MiB |
+| `page-youtube-base` (`base.js`) | 2.6 MB | 17.0 s (22.4) | 824 | 22.2 s (28.5) | 790 | 62.9 MB (92.5) | n/a |
+| `page-youtube-all` | 3.6 MB | 17.2 s (23.4) | 834 | 19.3 s (31.9) | 808 | 65.9 MB (95.4) | n/a |
+| `tooling-typescript-transpile` (the 9 MB TypeScript compiler) | 8.9 MB | 24.2 s (34.9) | 926 | 64.5 s (99.2) | 3,505 | 87.4 MB (112.2) | n/a |
+
+  CPU seconds are noisy on this host (SMT neighbours); the compile instruction counts are exact: -70% for `octane-pdfjs`,
+  -25% for the YouTube scripts, -16% to -34% for the tooling workloads, -3% for `octane-mandreel`, +7% for the empty script.
+  Hermes bytecode is 0.9-1.6x the script's size; Ferroscript's native code is 3x (pdf.js) to 25x (the YouTube scripts) as
+  large, 87 MB for the TypeScript compiler.
+* **Compile floor.** Every script still costs about 60 ms and 58-63 MiB to compile (`hermesc`: 2 ms, 4 MiB), 30-40x
+  `hermesc` for scripts under 100 KB, because the runtime's view is forked and every pass runs for each unit.
+* **Dynamic code.** `octane-code-load` (200 indirect evals of two cache-busted sources, 2 each iteration) runs 1.2-1.5 s
+  per iteration against 8-14 ms for QuickJS (100-150x), retaining about 3 MiB per iteration, and fails before 200 iterations with
+  "Dynamic compilation of this source is not supported". `tooling-uglify` spends 2.5 s at start-up on its 193 `new Function`
+  calls (about 13 ms each).
+
+
+## Correctness gaps still open on this build
+
+`bench/repros/` has a script for each (`README.md` there lists the status at 3662c9d and at 4c95a3f8; nothing relevant has
+changed since):
+
+* **Legacy octal escapes** in sloppy-script string literals (`"\034"`) are rejected at compile time, so `octane-earley-boyer`
+  (80 of them) does not compile. `bench/repros/legacy-octal-escapes.js`.
+* **Repeated cache-busted `eval`s** (`octane-code-load`) fail after more than 80 iterations with "Dynamic compilation of this
+  source is not supported" (the guard for names that a map interned locally); evaluating jQuery before the Closure Library
+  is refused at once. `bench/repros/make-code-load-repro.py` writes the second.
+* Fixed since the baseline: RegExp match results are iterable, `Proxy` trap keys are right, jQuery after Closure evaluates;
+  `app-proxy`, terser, prettier and the TypeScript compiler now produce QuickJS's digests.
 
 
 ## Largest losses, by metric
 
-Generated by `scripts/bench.py rank bench/results/baseline.json`; the ratio is Ferroscript over the best of QuickJS, Hermes and V8 jitless (workloads one of them cannot run are ranked against the others).
+Generated by `scripts/bench.py rank`: Ferroscript over the best of QuickJS, Hermes and V8 jitless on each workload.
 
 ### Execution instructions per iteration (primary): Ferroscript over the best of QJS, Hermes, V8 jitless
 
 | ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
-| 434.80x | micro-array-queue | 0.85 G | V8 jitless | 9.85x | 3.12x | 434.80x |
-| 161.22x | micro-json-parse | 4.71 G | V8 jitless | 53.47x | 59.94x | 161.22x |
-| 80.02x | micro-array-callbacks | 1.75 G | V8 jitless | 39.76x | 19.18x | 80.02x |
-| 73.92x | tooling-marked | 32.85 G | V8 jitless | 1.22x | - | 73.92x |
-| 53.07x | micro-json-stringify | 0.92 G | V8 jitless | 6.44x | 9.24x | 53.07x |
-| 44.60x | app-proxy | 13.23 G | V8 jitless | 14.19x | 10.37x | 44.60x |
-| 36.80x | app-json | 24.08 G | V8 jitless | 17.27x | 27.10x | 36.80x |
-| 32.11x | micro-arrays | 1.17 G | V8 jitless | 16.66x | 12.37x | 32.11x |
-| 30.35x | app-mapset | 8.40 G | V8 jitless | 6.42x | - | 30.35x |
-| 27.89x | tooling-postcss | 26.89 G | V8 jitless | 12.43x | - | 27.89x |
-| 26.88x | micro-array-push | 0.35 G | V8 jitless | 13.76x | 7.86x | 26.88x |
-| 17.77x | app-functional | 4.44 G | V8 jitless | 6.25x | 8.49x | 17.77x |
+| 399.98x | micro-array-queue | 0.78 G | V8 jitless | 9.06x | 2.87x | 399.98x |
+| 94.69x | micro-array-callbacks | 2.07 G | V8 jitless | 47.05x | 22.70x | 94.69x |
+| 73.76x | tooling-marked | 32.78 G | V8 jitless | 1.22x | - | 73.76x |
+| 51.21x | app-proxy | 15.19 G | V8 jitless | 16.29x | 11.91x | 51.21x |
+| 34.65x | micro-arrays | 1.27 G | V8 jitless | 17.98x | 13.35x | 34.65x |
+| 27.54x | tooling-postcss | 26.55 G | V8 jitless | 12.27x | - | 27.54x |
+| 25.20x | micro-array-push | 0.33 G | V8 jitless | 12.90x | 7.37x | 25.20x |
+| 24.92x | tooling-typescript-transpile | 24.84 G | V8 jitless | 12.68x | - | 24.92x |
+| 16.73x | app-functional | 4.18 G | V8 jitless | 5.88x | 7.99x | 16.73x |
+| 15.31x | tooling-prettier | 45.96 G | V8 jitless | 6.41x | - | 15.31x |
+| 15.18x | app-objects | 2.88 G | V8 jitless | 6.39x | 8.39x | 15.18x |
+| 14.07x | octane-regexp | 5.74 G | V8 jitless | 1.70x | 3.02x | 14.07x |
 
 ### Execution cycles per iteration: Ferroscript over the best of QJS, Hermes, V8 jitless
 
 | ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
-| 327.13x | micro-array-queue | 0.29 G | V8 jitless | 8.95x | 2.85x | 327.13x |
-| 109.03x | micro-json-parse | 1.61 G | V8 jitless | 37.84x | 40.98x | 109.03x |
-| 67.77x | micro-array-callbacks | 0.54 G | V8 jitless | 29.29x | 15.52x | 67.77x |
-| 46.68x | micro-json-stringify | 0.39 G | V8 jitless | 5.92x | 8.66x | 46.68x |
-| 38.07x | tooling-marked | 11.22 G | V8 jitless | 1.29x | - | 38.07x |
-| 29.68x | micro-array-push | 0.15 G | V8 jitless | 14.72x | 8.88x | 29.68x |
-| 28.14x | app-proxy | 4.30 G | V8 jitless | 10.47x | 8.07x | 28.14x |
-| 26.18x | micro-arrays | 0.36 G | V8 jitless | 11.43x | 9.53x | 26.18x |
-| 23.43x | app-json | 8.80 G | V8 jitless | 12.84x | 20.66x | 23.43x |
-| 20.57x | app-mapset | 2.97 G | V8 jitless | 4.71x | - | 20.57x |
-| 15.57x | tooling-postcss | 8.34 G | V8 jitless | 6.15x | - | 15.57x |
-| 13.71x | micro-strings | 0.19 G | V8 jitless | 5.22x | 8.50x | 13.71x |
+| 265.44x | micro-array-queue | 0.24 G | V8 jitless | 7.27x | 2.31x | 265.44x |
+| 82.94x | micro-array-callbacks | 0.66 G | V8 jitless | 35.85x | 18.99x | 82.94x |
+| 32.82x | app-proxy | 5.01 G | V8 jitless | 12.22x | 9.41x | 32.82x |
+| 29.47x | tooling-marked | 8.68 G | V8 jitless | 1.00x | - | 29.47x |
+| 26.42x | micro-arrays | 0.37 G | V8 jitless | 11.53x | 9.62x | 26.42x |
+| 24.24x | micro-array-push | 0.12 G | V8 jitless | 12.02x | 7.26x | 24.24x |
+| 14.43x | tooling-postcss | 7.73 G | V8 jitless | 5.70x | - | 14.43x |
+| 12.47x | app-objects | 1.15 G | V8 jitless | 5.17x | 7.43x | 12.47x |
+| 11.52x | octane-regexp | 2.29 G | V8 jitless | 1.69x | 2.68x | 11.52x |
+| 11.47x | app-functional | 1.46 G | V8 jitless | 4.04x | 5.88x | 11.47x |
+| 10.82x | micro-strings | 0.15 G | V8 jitless | 4.12x | 6.71x | 10.82x |
+| 9.48x | app-classes | 0.57 G | V8 jitless | 4.88x | - | 9.48x |
 
 ### Execution wall time per iteration (loaded host): Ferroscript over the best of QJS, Hermes, V8 jitless
 
 | ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
-| 320.06x | micro-array-queue | 63.6 ms | V8 jitless | 8.81x | 2.86x | 320.06x |
-| 103.91x | micro-json-parse | 346.9 ms | V8 jitless | 33.33x | 41.30x | 103.91x |
-| 70.34x | micro-array-callbacks | 131.1 ms | V8 jitless | 33.98x | 15.35x | 70.34x |
-| 38.31x | micro-json-stringify | 83.6 ms | V8 jitless | 5.85x | 7.93x | 38.31x |
-| 37.58x | tooling-marked | 2,548.0 ms | V8 jitless | 1.37x | - | 37.58x |
-| 29.67x | micro-array-push | 33.5 ms | V8 jitless | 11.48x | 8.83x | 29.67x |
-| 29.28x | app-proxy | 1,095.8 ms | V8 jitless | 12.28x | 8.78x | 29.28x |
-| 24.54x | micro-arrays | 74.1 ms | V8 jitless | 10.40x | 8.92x | 24.54x |
-| 20.90x | app-json | 1,914.0 ms | V8 jitless | 12.46x | 19.32x | 20.90x |
-| 15.84x | app-mapset | 636.2 ms | V8 jitless | 4.30x | - | 15.84x |
-| 15.59x | tooling-postcss | 1,928.8 ms | V8 jitless | 6.60x | - | 15.59x |
-| 13.43x | micro-strings | 38.2 ms | V8 jitless | 5.28x | 8.48x | 13.43x |
+| 255.55x | micro-array-queue | 50.8 ms | V8 jitless | 7.03x | 2.28x | 255.55x |
+| 75.07x | micro-array-callbacks | 139.9 ms | V8 jitless | 36.27x | 16.39x | 75.07x |
+| 29.33x | app-proxy | 1,097.7 ms | V8 jitless | 12.30x | 8.79x | 29.33x |
+| 26.70x | tooling-marked | 1,810.0 ms | V8 jitless | 0.97x | - | 26.70x |
+| 25.80x | micro-arrays | 77.9 ms | V8 jitless | 10.94x | 9.38x | 25.80x |
+| 22.79x | micro-array-push | 25.7 ms | V8 jitless | 8.82x | 6.78x | 22.79x |
+| 13.64x | app-objects | 333.0 ms | V8 jitless | 6.62x | 8.82x | 13.64x |
+| 13.33x | tooling-postcss | 1,649.8 ms | V8 jitless | 5.64x | - | 13.33x |
+| 11.38x | octane-regexp | 472.6 ms | V8 jitless | 1.69x | 2.72x | 11.38x |
+| 11.11x | app-functional | 309.8 ms | V8 jitless | 3.90x | 5.85x | 11.11x |
+| 10.84x | micro-strings | 30.8 ms | V8 jitless | 4.26x | 6.84x | 10.84x |
+| 9.71x | app-classes | 121.1 ms | V8 jitless | 5.14x | - | 9.71x |
 
 ### Peak RSS while executing: Ferroscript over the best of QJS, Hermes, V8 jitless
 
 | ratio | workload | Ferroscript | best | vs QJS | vs Hermes | vs V8 jitless |
 | ---: | --- | ---: | --- | ---: | ---: | ---: |
-| 97.95x | octane-zlib | 607.2 MiB | QJS | 97.95x | 30.13x | 13.06x |
-| 37.47x | page-youtube-base | 1,289.2 MiB | QJS | 37.47x | - | 16.72x |
-| 35.23x | page-youtube-all | 1,304.7 MiB | QJS | 35.23x | - | 15.50x |
-| 17.38x | octane-box2d | 143.9 MiB | QJS | 17.38x | 11.79x | 2.17x |
-| 17.31x | zoo-crypto | 65.5 MiB | QJS | 17.31x | 12.89x | 1.51x |
-| 16.03x | zoo-raytrace | 56.7 MiB | QJS | 16.03x | 5.48x | 1.23x |
-| 15.38x | octane-gbemu | 181.0 MiB | QJS | 15.38x | 11.56x | 2.28x |
-| 15.29x | app-generators | 84.9 MiB | QJS | 15.29x | - | 1.05x |
-| 14.37x | octane-pdfjs | 267.0 MiB | Hermes | 10.61x | 14.37x | 2.56x |
-| 13.61x | zoo-richards | 48.3 MiB | QJS | 13.61x | 10.07x | 1.12x |
-| 13.58x | app-number | 51.4 MiB | QJS | 13.58x | 5.65x | 0.91x |
-| 13.15x | zoo-deltablue | 49.6 MiB | QJS | 13.15x | 5.03x | 1.08x |
+| 139.15x | octane-zlib | 862.6 MiB | QJS | 139.15x | 42.80x | 18.56x |
+| 14.53x | octane-gbemu | 171.0 MiB | QJS | 14.53x | 10.92x | 2.16x |
+| 9.80x | octane-typescript | 441.8 MiB | Hermes | 4.50x | 9.80x | 3.36x |
+| 9.68x | tooling-uglify | 159.8 MiB | Hermes | 6.20x | 9.68x | 2.23x |
+| 8.31x | app-json | 182.8 MiB | Hermes | 6.47x | 8.31x | 1.13x |
+| 7.15x | micro-strings | 23.6 MiB | QJS | 7.15x | 2.85x | 0.47x |
+| 7.15x | micro-int-math | 23.1 MiB | QJS | 7.15x | 5.39x | 0.52x |
+| 7.14x | micro-array-queue | 23.4 MiB | QJS | 7.14x | 2.91x | 0.53x |
+| 6.98x | micro-calls | 23.2 MiB | QJS | 6.98x | - | 0.52x |
+| 6.94x | micro-props | 22.8 MiB | QJS | 6.94x | 5.32x | 0.54x |
+| 6.88x | micro-global-vars | 22.8 MiB | QJS | 6.88x | 5.33x | 0.54x |
+| 6.85x | micro-arrays | 24.2 MiB | QJS | 6.85x | 2.92x | 0.48x |
 
 ### Ahead-of-time compile, largest first: Ferroscript (compile + Wasmtime compile of the unit) against hermesc
 
 | ratio (time) | workload | Ferro compile s | + Wasmtime s | hermesc s | Ferro peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 7x | octane-mandreel | 16.95 | 27.94 | 4.190 | 811 | 811 | 465 | 12.18 MB | 44.29 MB | 11.54 MB |
-| 9x | octane-pdfjs | 13.35 | 25.39 | 2.829 | 359 | 1,197 | 91 | 4.04 MB | 20.28 MB | 2.33 MB |
-| 10x | tooling-uglify | 2.31 | 6.93 | 0.716 | 274 | 274 | 46 | 1.79 MB | 11.80 MB | 0.73 MB |
-| 10x | octane-typescript | 2.42 | 5.99 | 0.621 | 301 | 301 | 49 | 4.08 MB | 12.25 MB | 2.05 MB |
-| 13x | octane-box2d | 1.15 | 2.58 | 0.196 | 137 | 137 | 24 | 0.69 MB | 4.68 MB | 0.45 MB |
-| 21x | octane-gbemu | 0.85 | 2.19 | 0.107 | 146 | 146 | 20 | 0.85 MB | 4.20 MB | 0.43 MB |
-| 15x | tooling-acorn | 0.56 | 1.31 | 0.086 | 112 | 112 | 15 | 0.99 MB | 2.63 MB | 0.47 MB |
-| 15x | tooling-esprima | 0.54 | 1.23 | 0.082 | 110 | 110 | 15 | 0.99 MB | 2.63 MB | 0.49 MB |
-| 23x | octane-regexp | 0.39 | 0.76 | 0.034 | 84 | 84 | 9 | 0.40 MB | 1.12 MB | 0.16 MB |
-| 25x | tooling-source-map | 0.25 | 0.62 | 0.025 | 76 | 76 | 8 | 0.47 MB | 1.25 MB | 0.19 MB |
-| 18x | zoo-crypto | 0.18 | 0.46 | 0.026 | 70 | 70 | 7 | 0.18 MB | 0.90 MB | 0.07 MB |
-| 30x | app-vdom | 0.14 | 0.43 | 0.014 | 63 | 63 | 5 | 0.10 MB | 0.48 MB | 0.03 MB |
+| 7x | octane-mandreel | 21.81 | 28.92 | 4.190 | 742 | 742 | 465 | 10.78 MB | 37.98 MB | 11.54 MB |
+| 8x | tooling-uglify | 1.51 | 6.07 | 0.716 | 265 | 265 | 46 | 1.66 MB | 9.74 MB | 0.73 MB |
+| 7x | octane-typescript | 1.53 | 4.54 | 0.621 | 246 | 246 | 49 | 3.95 MB | 10.08 MB | 2.05 MB |
+| 1x | octane-pdfjs | 1.33 | 3.01 | 2.829 | 197 | 197 | 91 | 2.59 MB | 6.86 MB | 2.33 MB |
+| 22x | octane-gbemu | 0.79 | 2.37 | 0.107 | 134 | 134 | 20 | 0.81 MB | 3.16 MB | 0.43 MB |
+| 10x | octane-box2d | 0.68 | 2.00 | 0.196 | 145 | 145 | 24 | 0.66 MB | 3.76 MB | 0.45 MB |
+| 12x | tooling-acorn | 0.38 | 1.02 | 0.086 | 100 | 100 | 15 | 0.95 MB | 2.24 MB | 0.47 MB |
+| 12x | tooling-esprima | 0.45 | 1.00 | 0.082 | 104 | 104 | 15 | 0.96 MB | 2.19 MB | 0.49 MB |
+| 22x | octane-regexp | 0.37 | 0.73 | 0.034 | 82 | 82 | 9 | 0.41 MB | 1.04 MB | 0.16 MB |
+| 20x | zoo-crypto | 0.24 | 0.52 | 0.026 | 73 | 73 | 7 | 0.17 MB | 0.73 MB | 0.07 MB |
+| 18x | tooling-source-map | 0.21 | 0.44 | 0.025 | 72 | 72 | 8 | 0.41 MB | 0.89 MB | 0.19 MB |
+| 24x | zoo-raytrace | 0.13 | 0.28 | 0.012 | 67 | 67 | 5 | 0.09 MB | 0.42 MB | 0.04 MB |
 
 
 
-## Compile time by phase
+## Appendix A: change since the baseline, per workload
 
-`scripts/bench.py compile-phases` (release build, `compile --link runtime`, one core, milliseconds):
+`scripts/bench.py compare bench/results/baseline.json bench/results/trunk-93595ce1.json` (negative is better; wall time is noisy; peak RSS: cached visit against compile in process; the cold peak RSS column compares the cold run, which includes the compile, with the baseline's figure):
 
-| workload | script KiB | unit ms | parse | lower | passes | slowest pass | print WAT | EH conversion | WAT to Wasm | peak MiB |
+| workload | instructions/iter | cycles/iter | wall/iter (noisy) | peak RSS | cold peak RSS vs old peak RSS | compile instructions | compiler peak | Wasmtime compile ms | native code bytes | cached start ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| zoo-richards | 34 | 51.7 | 2.7 | 2.3 | 17.8 | numeric locals 5.8 | 10.7 | 3.1 | 7.6 | 61 |
-| tooling-acorn | 524 | 467 | 39.6 | 29.3 | 150 | lexical locals and bindings 34.8 | 112 | 29.6 | 60.0 | 109 |
-| tooling-babel-parser | 790 | 981 | 82.2 | 76.8 | 407 | lexical locals and bindings 134 | 167 | 47.6 | 107 | 185 |
-| tooling-uglify | 1,077 | 1,759 | 113 | 105 | 662 | lexical locals and bindings 189 | 380 | 88.6 | 198 | 277 |
-| octane-typescript | 2,471 | 1,844 | 160 | 153 | 781 | numeric locals 258 | 314 | 83.1 | 183 | 305 |
-| octane-pdfjs | 1,447 | 8,707 | 197 | 303 | 7,064 | constant numbers 6,287 | 520 | 102 | 274 | 421 |
-| octane-mandreel | 4,899 | 16,432 | 774 | 776 | 7,647 | numeric locals 3,425 | 2,720 | 594 | 1,913 | 797 |
-| page-youtube-base | 2,608 | 17,012 | 1,507 | 953 | 6,469 | lexical locals and bindings 1,514 | 3,531 | 1,036 | 2,098 | 1,110 |
+| app-async | -5.1% | +15.9% | +21.1% | -60.2% | -40.4% | -37.3% | -2.7% | -41.7% | -25.6% | -68.8% |
+| app-classes | -2.7% | -13.6% | -16.1% | -56.6% | -26.4% | -11.7% | +5.6% | -43.3% | -21.7% | -40.2% |
+| app-eventloop | -18.4% | -14.9% | -14.6% | -52.2% | -48.8% | -6.3% | +7.5% | -10.0% | -21.3% | -70.2% |
+| app-functional | -5.9% | -12.9% | -17.1% | -43.7% | -44.2% | -10.0% | +6.1% | -26.6% | -24.3% | -55.7% |
+| app-generators | -25.4% | -31.3% | -28.4% | -57.3% | -43.3% | -19.7% | +0.9% | -40.5% | -32.3% | -51.6% |
+| app-json | -71.8% | -68.7% | -69.2% | +6.7% | -68.3% | -1.7% | +8.2% | -36.5% | -12.4% | -18.6% |
+| app-mapset | -58.3% | -59.7% | -59.4% | -40.8% | -43.9% | -7.1% | +5.7% | -14.6% | -17.5% | -21.7% |
+| app-number | -27.6% | -23.7% | -36.4% | -49.9% | -39.0% | +2.3% | +8.3% | -32.0% | -6.6% | -71.7% |
+| app-objects | -7.0% | -6.2% | +13.6% | -36.4% | -46.5% | -7.0% | +7.5% | -72.8% | -16.1% | -65.7% |
+| app-proxy | +14.8% | +16.6% | +0.2% | -46.2% | -41.5% | +6.6% | +8.7% | -62.9% | -18.4% | +60.6% |
+| app-templating | -7.7% | -5.0% | -6.2% | -43.8% | -35.5% | -7.4% | +7.8% | -34.2% | -15.8% | +13.3% |
+| app-text | -2.3% | +0.5% | +3.1% | -38.2% | -42.8% | -3.5% | +8.4% | -37.2% | -16.7% | -20.7% |
+| app-typedarray | -13.9% | -16.6% | -10.2% | -36.4% | -31.7% | +3.4% | +9.3% | -33.1% | -7.6% | -31.7% |
+| app-vdom | -5.9% | -7.0% | -24.2% | -48.4% | -47.1% | -8.1% | +6.6% | -60.0% | -18.0% | -79.3% |
+| floor-empty | - | - | - | -48.0% | -30.7% | +7.5% | +7.0% | -39.8% | -8.3% | -71.4% |
+| micro-array-callbacks | +18.3% | +22.4% | +6.7% | -44.6% | -29.1% | +4.6% | +9.1% | -52.3% | -12.5% | -80.1% |
+| micro-array-push | -6.2% | -18.3% | -23.2% | -44.4% | -32.8% | +6.9% | +8.5% | -71.0% | -19.0% | -77.1% |
+| micro-array-queue | -8.0% | -18.9% | -20.2% | -44.0% | -32.4% | +7.0% | +8.8% | -60.5% | -7.1% | -84.9% |
+| micro-arrays | +7.9% | +0.9% | +5.1% | -46.2% | -36.9% | +9.6% | +6.0% | -37.0% | -10.9% | -68.0% |
+| micro-calls | -15.2% | -9.9% | -11.0% | -46.8% | -33.9% | +4.3% | +6.0% | -32.8% | -17.3% | -78.2% |
+| micro-global-vars | -43.7% | -50.5% | -49.3% | -45.5% | -32.3% | +5.2% | +8.3% | -25.3% | -17.8% | -69.7% |
+| micro-int-math | -20.5% | -23.1% | -24.5% | -44.8% | -32.8% | +7.1% | +8.4% | -36.7% | -13.0% | -72.3% |
+| micro-json-parse | -98.3% | -98.4% | -98.4% | -37.1% | -50.7% | +5.1% | +6.8% | -11.1% | -12.1% | -81.1% |
+| micro-json-stringify | -90.3% | -95.3% | -95.3% | -46.7% | -43.2% | +5.5% | +9.3% | -27.0% | -7.1% | -63.2% |
+| micro-props | -17.7% | -8.0% | -10.0% | -46.4% | -32.6% | +4.9% | +8.3% | -28.6% | -15.3% | -78.8% |
+| micro-strings | -6.6% | -21.1% | -19.3% | -43.7% | -32.8% | +5.2% | +8.7% | -39.2% | -17.6% | -70.1% |
+| octane-box2d | -15.6% | -28.9% | -25.2% | -69.5% | -43.6% | -5.1% | +5.3% | -7.4% | -19.6% | -67.1% |
+| octane-gbemu | -0.1% | +8.0% | +2.1% | -5.5% | -50.6% | -15.4% | -8.1% | +18.0% | -24.8% | -20.9% |
+| octane-mandreel | -1.6% | -59.3% | -10.4% | -49.4% | -0.3% | -3.4% | -8.5% | -35.3% | -14.3% | -2.6% |
+| octane-pdfjs | -5.6% | -24.9% | -30.7% | -70.6% | -52.1% | -69.7% | -45.2% | -86.0% | -66.2% | -61.8% |
+| octane-regexp | -1.5% | +5.5% | -2.9% | -48.4% | -13.5% | -4.3% | -1.7% | -4.5% | -7.2% | -5.8% |
+| octane-typescript | -4.6% | -10.1% | -12.0% | -5.2% | -66.8% | -18.8% | -18.3% | -15.5% | -17.7% | -50.2% |
+| octane-zlib | -2.6% | -15.7% | -16.2% | +42.1% | -94.8% | -35.0% | -0.0% | -2.4% | -7.1% | -65.2% |
+| page-youtube-all | - | +613.9% | - | -93.9% | -38.1% | -24.6% | -26.9% | -39.4% | -31.0% | +1543.5% |
+| page-youtube-base | - | - | - | -95.0% | -37.7% | -24.5% | -24.7% | -21.9% | -32.1% | -21.8% |
+| tooling-acorn | -10.3% | -42.9% | -43.4% | -6.1% | -74.7% | -26.1% | -11.0% | -14.4% | -14.9% | -57.6% |
+| tooling-babel-parser | -2.2% | +2.3% | +10.6% | -4.5% | -67.5% | -21.1% | -15.0% | -33.3% | -20.9% | -51.8% |
+| tooling-csso | -14.9% | -48.0% | -48.7% | -4.5% | +11.8% | -21.4% | -4.3% | -32.4% | -23.9% | -50.1% |
+| tooling-esprima | -3.3% | -35.2% | -38.1% | -16.1% | -79.5% | -22.3% | -5.3% | -19.8% | -16.7% | -65.6% |
+| tooling-marked | -0.2% | -22.6% | -29.0% | -43.6% | -24.1% | -19.2% | +0.9% | -12.2% | -14.4% | -66.9% |
+| tooling-postcss | -1.3% | -7.3% | -14.5% | -16.2% | -48.7% | -21.1% | -5.2% | -27.1% | -18.5% | -62.8% |
+| tooling-source-map | -5.0% | -3.7% | -2.8% | -38.6% | -64.4% | -25.3% | -5.4% | -38.4% | -28.9% | -69.6% |
+| tooling-uglify | -2.8% | -13.9% | -22.1% | -5.3% | -20.6% | -16.5% | -3.3% | -1.1% | -17.4% | -15.4% |
+| zoo-crypto | -10.8% | -6.8% | +3.5% | -63.5% | -32.7% | -7.9% | +3.2% | -3.9% | -19.2% | -59.2% |
+| zoo-deltablue | -0.9% | +4.4% | +6.8% | -51.9% | -29.9% | -8.2% | +3.6% | -20.3% | -26.0% | -69.0% |
+| zoo-navier-stokes | -9.1% | -14.7% | -15.7% | -39.6% | -43.8% | -5.1% | +7.7% | -10.8% | -17.6% | -50.4% |
+| zoo-raytrace | -6.5% | +1.0% | +4.0% | -58.4% | -34.6% | -5.6% | +3.2% | -6.3% | -19.2% | -69.9% |
+| zoo-richards | -0.8% | +20.5% | +23.5% | -52.1% | -33.5% | -5.7% | +5.7% | -9.1% | -22.3% | +271.5% |
+| zoo-splay | -20.2% | -14.7% | -3.4% | +24.7% | -67.8% | -5.0% | +5.7% | -0.7% | -20.1% | +27.0% |
+| geomean | -23.3% | -25.8% | -29.0% | -45.8% | - | -10.7% | -0.0% | -33.2% | -19.4% | -52.4% |
 
 
-## Full tables
+## Appendix B: share of samples by family of runtime functions, per workload
 
-Generated by `scripts/bench.py report bench/results/baseline.json`. Cells of the wall-clock tables were taken on a loaded host.
+Percent of each profile (`bench/results/profiles-93595ce1/`); the families are patterns on function names in `scripts/bench.py` (`FAMILIES`).
 
-Recorded 2026-10-30T19:14:25.074393+00:00 at 2723df690f (agent/perf-bench), CPUs [11, 10, 1], load average at start ['28.59', '35.47', '38.17'] and end ['30.96', '35.80', '37.79'].
+| workload | GC | name-keyed variable and  | property access | call dispatch | numbers | strings | RegExp | JSON, collections, array | compiled JavaScript (the | other runtime Wasm | host (Wasmtime runtime,  |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-classes | 8 | 44 | 22 | 15 | 6 | 2 | 0 | 0 | 1 | 2 | 0 |
+| app-functional | 9 | 44 | 16 | 19 | 6 | 4 | 0 | 0 | 2 | 1 | 0 |
+| app-vdom | 7 | 18 | 36 | 19 | 9 | 7 | 0 | 2 | 0 | 2 | 0 |
+| octane-pdfjs | 7 | 32 | 24 | 11 | 16 | 6 | 0 | 2 | 0 | 3 | 0 |
+| octane-typescript | 7 | 3 | 73 | 14 | 3 | 0 | 0 | 0 | 1 | 1 | 0 |
+| tooling-acorn | 9 | 7 | 59 | 16 | 4 | 0 | 2 | 0 | 1 | 1 | 0 |
+| tooling-babel-parser | 6 | 5 | 72 | 11 | 4 | 1 | 0 | 0 | 1 | 0 | 0 |
+| tooling-csso | 6 | 19 | 44 | 18 | 4 | 4 | 0 | 1 | 1 | 3 | 0 |
+| tooling-esprima | 10 | 3 | 48 | 26 | 7 | 3 | 0 | 1 | 2 | 2 | 0 |
+| tooling-marked | 0 | 0 | 1 | 1 | 0 | 0 | 99 | 0 | 0 | 0 | 0 |
+| tooling-postcss | 4 | 13 | 12 | 6 | 4 | 1 | 60 | 0 | 0 | 0 | 0 |
+| tooling-prettier | 7 | 40 | 29 | 15 | 3 | 2 | 0 | 1 | 1 | 2 | 0 |
+| tooling-source-map | 7 | 10 | 47 | 23 | 4 | 5 | 4 | 1 | 0 | 0 | 0 |
+| tooling-terser | 4 | 29 | 36 | 13 | 6 | 2 | 0 | 1 | 1 | 9 | 0 |
+| tooling-typescript-transpile | 2 | 77 | 9 | 8 | 4 | 0 | 0 | 0 | 0 | 0 | 0 |
+| tooling-uglify | 4 | 4 | 41 | 15 | 9 | 1 | 0 | 1 | 1 | 17 | 7 |
+
+
+## Appendix C: full tables
+
+Generated by `scripts/bench.py report`. Wall-clock cells were taken on a loaded host; Ferroscript's RSS is a cached visit's; reference engines are the baseline's measurements.
+
+Recorded 2026-10-30T20:27:14.412979+00:00 at 0f949a2f0f (agent/perf-bench), CPUs [15, 14], load average at start ['28.00', '30.29', '28.99'] and end ['34.44', '30.60', '28.76'].
 
 #### Execution: user-space instructions per iteration (G; `perf stat -e instructions:u`, the primary metric)
 
 Median of the runs of the N-iteration script minus the zero-iteration script, all threads, divided by the iterations. Instruction counts of Ferroscript, QuickJS and Hermes repeat to within 0.01% on this host whatever its load (V8's to within 3%: its helper threads).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro t262 | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 0.81 | 0.43 | 0.54 | 0.085 | - | 0.039 | - | 1.88x | - | 9.46x |
-| app-classes | 1.76 | 0.28 | 0.38 | 0.16 | - | 0.042 | 2.05 | 6.21x | - | 11.02x |
-| app-eventloop | 2.09 | 0.89 | 1.34 | 0.26 | 0.39 | 0.060 | - | 2.33x | 5.30x | 8.00x |
-| app-functional | 4.44 | 0.71 | 0.97 | 0.25 | 0.52 | 0.088 | - | 6.25x | 8.49x | 17.77x |
-| app-generators | 4.58 | 0.67 | 0.93 | 0.45 | - | 0.15 | - | 6.86x | - | 10.12x |
-| app-json | 24.08 | 1.39 | 2.01 | 0.65 | 0.89 | 0.59 | - | 17.27x | 27.10x | 36.80x |
-| app-mapset | 8.40 | 1.31 | 2.06 | 0.28 | - | 0.17 | 9.37 | 6.42x | - | 30.35x |
-| app-number | 4.61 | 1.07 | 1.34 | 0.63 | 0.66 | 0.12 | - | 4.32x | 7.02x | 7.36x |
-| app-objects | 3.10 | 0.45 | 0.63 | 0.19 | 0.34 | 0.11 | - | 6.87x | 9.02x | 16.33x |
-| app-proxy | 13.23 | 0.93 | 1.32 | 0.30 | 1.28 | 0.21 | - | 14.19x | 10.37x | 44.60x |
-| app-templating | 2.14 | 0.55 | 0.78 | 0.20 | 0.43 | 0.096 | - | 3.90x | 4.94x | 10.67x |
-| app-text | 3.71 | 1.58 | 2.28 | 0.60 | 1.05 | 0.21 | - | 2.36x | 3.52x | 6.24x |
-| app-typedarray | 4.06 | 1.67 | 2.22 | 1.09 | 1.00 | 0.095 | - | 2.44x | 4.07x | 3.74x |
-| app-vdom | 4.00 | 1.39 | 1.94 | 0.44 | 0.87 | 0.12 | - | 2.87x | 4.63x | 9.13x |
-| floor-empty | - | - | - | - | - | - | - | - | - | - |
-| micro-array-callbacks | 1.75 | 0.044 | 0.061 | 0.022 | 0.091 | 0.015 | - | 39.76x | 19.18x | 80.02x |
-| micro-array-push | 0.35 | 0.025 | 0.035 | 0.013 | 0.045 | 0.001 | - | 13.76x | 7.86x | 26.88x |
-| micro-array-queue | 0.85 | 0.086 | 0.12 | 0.002 | 0.27 | 0.001 | - | 9.85x | 3.12x | 434.80x |
-| micro-arrays | 1.17 | 0.070 | 0.093 | 0.037 | 0.095 | 0.009 | 1.25 | 16.66x | 12.37x | 32.11x |
-| micro-calls | 0.16 | 0.076 | 0.096 | 0.037 | - | 0.001 | 0.21 | 2.16x | - | 4.41x |
-| micro-global-vars | 0.16 | 0.037 | 0.041 | 0.021 | 0.028 | 0.001 | - | 4.36x | 5.87x | 7.61x |
-| micro-int-math | 0.11 | 0.050 | 0.060 | 0.030 | 0.026 | 0.002 | - | 2.27x | 4.41x | 3.78x |
-| micro-json-parse | 4.71 | 0.088 | 0.13 | 0.029 | 0.079 | 0.030 | 5.55 | 53.47x | 59.94x | 161.22x |
-| micro-json-stringify | 0.92 | 0.14 | 0.20 | 0.017 | 0.100 | 0.019 | - | 6.44x | 9.24x | 53.07x |
-| micro-props | 0.18 | 0.063 | 0.074 | 0.038 | 0.049 | 0.004 | - | 2.82x | 3.65x | 4.63x |
-| micro-strings | 0.48 | 0.089 | 0.12 | 0.036 | 0.056 | 0.009 | - | 5.43x | 8.58x | 13.35x |
-| octane-box2d | 6.36 | 1.87 | 2.50 | 1.31 | 1.05 | 0.20 | 7.06 | 3.40x | 6.08x | 4.87x |
-| octane-code-load | - | 0.095 | 0.15 | 0.030 | 0.13 | 0.062 | - | - | - | - |
-| octane-earley-boyer | - | 1.65 | 2.24 | 0.60 | 1.10 | 0.10 | - | - | - | - |
-| octane-gbemu | 30.22 | 6.88 | 9.40 | 4.32 | 4.43 | 0.95 | - | 4.39x | 6.81x | 7.00x |
-| octane-mandreel | 94.23 | 38.11 | 50.26 | 19.25 | 16.32 | 1.37 | - | 2.47x | 5.78x | 4.89x |
-| octane-pdfjs | 17.55 | 3.83 | 5.23 | 1.39 | 2.57 | 0.45 | - | 4.58x | 6.84x | 12.62x |
-| octane-regexp | 5.83 | 3.37 | 5.24 | 0.41 | 1.90 | 0.13 | 6.08 | 1.73x | 3.07x | 14.28x |
-| octane-typescript | 93.57 | 21.10 | 27.37 | 11.66 | 15.86 | 4.51 | - | 4.44x | 5.90x | 8.02x |
-| octane-zlib | 375.95 | 168.40 | 194.73 | 92.31 | 114.95 | 5.50 | - | 2.23x | 3.27x | 4.07x |
-| page-youtube-all | - | - | - | - | - | - | - | - | - | - |
-| page-youtube-base | - | - | - | - | - | - | - | - | - | - |
-| tooling-acorn | 18.67 | 4.86 | 6.39 | 2.25 | 3.56 | 0.69 | 19.73 | 3.84x | 5.24x | 8.29x |
-| tooling-babel-parser | 32.55 | 6.27 | 8.06 | 2.73 | - | 0.96 | - | 5.19x | - | 11.92x |
-| tooling-csso | 30.47 | 7.24 | 10.02 | 3.57 | - | 1.61 | - | 4.21x | - | 8.54x |
-| tooling-esprima | 18.86 | 7.51 | 9.89 | 3.58 | 4.89 | 1.08 | - | 2.51x | 3.86x | 5.26x |
-| tooling-marked | 32.85 | 26.94 | 44.69 | 0.44 | - | 0.29 | - | 1.22x | - | 73.92x |
-| tooling-postcss | 26.89 | 2.16 | 3.00 | 0.96 | - | 0.39 | - | 12.43x | - | 27.89x |
-| tooling-prettier | - | 7.17 | 9.86 | 3.00 | - | 1.25 | - | - | - | - |
-| tooling-source-map | 20.46 | 7.12 | 9.79 | 2.96 | 4.24 | 0.72 | 21.88 | 2.87x | 4.82x | 6.92x |
-| tooling-terser | - | 5.23 | 7.19 | 2.35 | - | 1.22 | - | - | - | - |
-| tooling-typescript-transpile | - | 1.96 | 2.63 | 1.00 | - | 0.47 | - | - | - | - |
-| tooling-uglify | 35.78 | 8.67 | 12.04 | 3.93 | 6.32 | 2.41 | - | 4.13x | 5.66x | 9.09x |
-| zoo-crypto | 3.28 | 2.47 | 3.13 | 1.29 | 0.90 | 0.081 | 4.13 | 1.32x | 3.64x | 2.54x |
-| zoo-deltablue | 0.24 | 0.096 | 0.12 | 0.053 | 0.073 | 0.003 | 0.25 | 2.46x | 3.24x | 4.48x |
-| zoo-navier-stokes | 1.30 | 1.28 | 2.02 | 1.17 | 0.93 | 0.072 | - | 1.02x | 1.40x | 1.11x |
-| zoo-raytrace | 0.91 | 0.55 | 0.74 | 0.21 | 0.45 | 0.022 | 1.05 | 1.64x | 2.03x | 4.35x |
-| zoo-richards | 0.12 | 0.055 | 0.069 | 0.030 | 0.032 | 0.002 | 0.12 | 2.09x | 3.58x | 3.87x |
-| zoo-splay | 0.048 | 0.024 | 0.033 | 0.018 | 0.025 | 0.003 | 0.065 | 2.02x | 1.91x | 2.72x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 0.77 | 0.43 | 0.085 | - | 1.79x | - | 8.98x |
+| app-classes | 1.72 | 0.28 | 0.16 | - | 6.04x | - | 10.72x |
+| app-eventloop | 1.70 | 0.89 | 0.26 | 0.39 | 1.90x | 4.33x | 6.53x |
+| app-functional | 4.18 | 0.71 | 0.25 | 0.52 | 5.88x | 7.99x | 16.73x |
+| app-generators | 3.42 | 0.67 | 0.45 | - | 5.11x | - | 7.55x |
+| app-json | 6.79 | 1.39 | 0.65 | 0.89 | 4.87x | 7.64x | 10.37x |
+| app-mapset | 3.50 | 1.31 | 0.28 | - | 2.67x | - | 12.65x |
+| app-number | 3.34 | 1.07 | 0.63 | 0.66 | 3.12x | 5.08x | 5.33x |
+| app-objects | 2.88 | 0.45 | 0.19 | 0.34 | 6.39x | 8.39x | 15.18x |
+| app-proxy | 15.19 | 0.93 | 0.30 | 1.28 | 16.29x | 11.91x | 51.21x |
+| app-templating | 1.97 | 0.55 | 0.20 | 0.43 | 3.60x | 4.55x | 9.84x |
+| app-text | 3.63 | 1.58 | 0.60 | 1.05 | 2.30x | 3.44x | 6.10x |
+| app-typedarray | 3.50 | 1.67 | 1.09 | 1.00 | 2.10x | 3.50x | 3.22x |
+| app-vdom | 3.77 | 1.39 | 0.44 | 0.87 | 2.70x | 4.35x | 8.59x |
+| floor-empty | - | - | - | - | - | - | - |
+| micro-array-callbacks | 2.07 | 0.044 | 0.022 | 0.091 | 47.05x | 22.70x | 94.69x |
+| micro-array-push | 0.33 | 0.025 | 0.013 | 0.045 | 12.90x | 7.37x | 25.20x |
+| micro-array-queue | 0.78 | 0.086 | 0.002 | 0.27 | 9.06x | 2.87x | 399.98x |
+| micro-arrays | 1.27 | 0.070 | 0.037 | 0.095 | 17.98x | 13.35x | 34.65x |
+| micro-calls | 0.14 | 0.076 | 0.037 | - | 1.83x | - | 3.74x |
+| micro-global-vars | 0.091 | 0.037 | 0.021 | 0.028 | 2.45x | 3.30x | 4.29x |
+| micro-int-math | 0.091 | 0.050 | 0.030 | 0.026 | 1.80x | 3.51x | 3.00x |
+| micro-json-parse | 0.078 | 0.088 | 0.029 | 0.079 | 0.89x | 1.00x | 2.68x |
+| micro-json-stringify | 0.090 | 0.14 | 0.017 | 0.100 | 0.63x | 0.90x | 5.17x |
+| micro-props | 0.15 | 0.063 | 0.038 | 0.049 | 2.32x | 3.00x | 3.80x |
+| micro-strings | 0.45 | 0.089 | 0.036 | 0.056 | 5.06x | 8.01x | 12.47x |
+| octane-box2d | 5.37 | 1.87 | 1.31 | 1.05 | 2.87x | 5.13x | 4.11x |
+| octane-code-load | - | 0.095 | 0.030 | 0.13 | - | - | - |
+| octane-earley-boyer | - | 1.65 | 0.60 | 1.10 | - | - | - |
+| octane-gbemu | 30.19 | 6.88 | 4.32 | 4.43 | 4.39x | 6.81x | 6.99x |
+| octane-mandreel | 92.73 | 38.11 | 19.25 | 16.32 | 2.43x | 5.68x | 4.82x |
+| octane-pdfjs | 16.57 | 3.83 | 1.39 | 2.57 | 4.32x | 6.46x | 11.92x |
+| octane-regexp | 5.74 | 3.37 | 0.41 | 1.90 | 1.70x | 3.02x | 14.07x |
+| octane-typescript | 89.30 | 21.10 | 11.66 | 15.86 | 4.23x | 5.63x | 7.66x |
+| octane-zlib | 366.06 | 168.40 | 92.31 | 114.95 | 2.17x | 3.18x | 3.97x |
+| page-youtube-all | - | - | - | - | - | - | - |
+| page-youtube-base | - | - | - | - | - | - | - |
+| tooling-acorn | 16.76 | 4.86 | 2.25 | 3.56 | 3.44x | 4.70x | 7.44x |
+| tooling-babel-parser | 31.83 | 6.27 | 2.73 | - | 5.08x | - | 11.65x |
+| tooling-csso | 25.93 | 7.24 | 3.57 | - | 3.58x | - | 7.27x |
+| tooling-esprima | 18.23 | 7.51 | 3.58 | 4.89 | 2.43x | 3.73x | 5.09x |
+| tooling-marked | 32.78 | 26.94 | 0.44 | - | 1.22x | - | 73.76x |
+| tooling-postcss | 26.55 | 2.16 | 0.96 | - | 12.27x | - | 27.54x |
+| tooling-prettier | 45.96 | 7.17 | 3.00 | - | 6.41x | - | 15.31x |
+| tooling-source-map | 19.44 | 7.12 | 2.96 | 4.24 | 2.73x | 4.58x | 6.57x |
+| tooling-terser | 29.15 | 5.23 | 2.35 | - | 5.57x | - | 12.39x |
+| tooling-typescript-transpile | 24.84 | 1.96 | 1.00 | - | 12.68x | - | 24.92x |
+| tooling-uglify | 34.78 | 8.67 | 3.93 | 6.32 | 4.01x | 5.50x | 8.84x |
+| zoo-crypto | 2.92 | 2.47 | 1.29 | 0.90 | 1.18x | 3.25x | 2.27x |
+| zoo-deltablue | 0.23 | 0.096 | 0.053 | 0.073 | 2.44x | 3.21x | 4.44x |
+| zoo-navier-stokes | 1.18 | 1.28 | 1.17 | 0.93 | 0.93x | 1.27x | 1.01x |
+| zoo-raytrace | 0.85 | 0.55 | 0.21 | 0.45 | 1.53x | 1.90x | 4.06x |
+| zoo-richards | 0.11 | 0.055 | 0.030 | 0.032 | 2.08x | 3.55x | 3.84x |
+| zoo-splay | 0.038 | 0.024 | 0.018 | 0.025 | 1.61x | 1.52x | 2.17x |
 
 #### Execution: user-space cycles per iteration (G; `perf stat -e cycles:u`, the second metric)
 
 Counts the time a core spends on the process, not time spent waiting for a core, so it is less sensitive to load than wall time, but SMT siblings and memory contention still move it by 10-30%.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro t262 | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 0.25 | 0.16 | 0.23 | 0.033 | - | 0.016 | - | 1.58x | - | 7.73x |
-| app-classes | 0.66 | 0.12 | 0.15 | 0.060 | - | 0.019 | 0.74 | 5.65x | - | 10.97x |
-| app-eventloop | 0.75 | 0.44 | 0.63 | 0.14 | 0.14 | 0.033 | - | 1.71x | 5.30x | 5.34x |
-| app-functional | 1.67 | 0.36 | 0.53 | 0.13 | 0.25 | 0.049 | - | 4.63x | 6.75x | 13.17x |
-| app-generators | 1.87 | 0.29 | 0.46 | 0.18 | - | 0.069 | - | 6.43x | - | 10.15x |
-| app-json | 8.80 | 0.69 | 1.08 | 0.38 | 0.43 | 0.32 | - | 12.84x | 20.66x | 23.43x |
-| app-mapset | 2.97 | 0.63 | 0.88 | 0.14 | - | 0.11 | 3.52 | 4.71x | - | 20.57x |
-| app-number | 1.68 | 0.57 | 0.55 | 0.26 | 0.31 | 0.065 | - | 2.93x | 5.49x | 6.52x |
-| app-objects | 1.22 | 0.22 | 0.32 | 0.092 | 0.15 | 0.066 | - | 5.51x | 7.92x | 13.30x |
-| app-proxy | 4.30 | 0.41 | 0.62 | 0.15 | 0.53 | 0.096 | - | 10.47x | 8.07x | 28.14x |
-| app-templating | 0.93 | 0.28 | 0.43 | 0.12 | 0.25 | 0.070 | - | 3.34x | 3.77x | 7.46x |
-| app-text | 1.47 | 0.68 | 0.97 | 0.28 | 0.44 | 0.12 | - | 2.16x | 3.37x | 5.23x |
-| app-typedarray | 1.39 | 0.80 | 0.85 | 0.39 | 0.40 | 0.049 | - | 1.74x | 3.48x | 3.58x |
-| app-vdom | 1.83 | 0.84 | 1.09 | 0.23 | 0.43 | 0.092 | - | 2.17x | 4.29x | 7.92x |
-| floor-empty | - | - | - | - | - | - | - | - | - | - |
-| micro-array-callbacks | 0.54 | 0.018 | 0.023 | 0.008 | 0.035 | 0.005 | - | 29.29x | 15.52x | 67.77x |
-| micro-array-push | 0.15 | 0.010 | 0.014 | 0.005 | 0.017 | 0.001 | - | 14.72x | 8.88x | 29.68x |
-| micro-array-queue | 0.29 | 0.033 | 0.048 | 0.001 | 0.10 | 0.001 | - | 8.95x | 2.85x | 327.13x |
-| micro-arrays | 0.36 | 0.032 | 0.036 | 0.014 | 0.038 | 0.004 | 0.40 | 11.43x | 9.53x | 26.18x |
-| micro-calls | 0.057 | 0.032 | 0.043 | 0.014 | - | 0.001 | 0.077 | 1.78x | - | 4.04x |
-| micro-global-vars | 0.056 | 0.017 | 0.016 | 0.008 | 0.011 | 0.000 | - | 3.39x | 5.30x | 7.40x |
-| micro-int-math | 0.059 | 0.029 | 0.027 | 0.012 | 0.018 | 0.001 | - | 2.03x | 3.38x | 4.88x |
-| micro-json-parse | 1.61 | 0.043 | 0.067 | 0.015 | 0.039 | 0.014 | 1.83 | 37.84x | 40.98x | 109.03x |
-| micro-json-stringify | 0.39 | 0.065 | 0.11 | 0.008 | 0.045 | 0.009 | - | 5.92x | 8.66x | 46.68x |
-| micro-props | 0.056 | 0.028 | 0.031 | 0.014 | 0.019 | 0.002 | - | 2.04x | 3.00x | 3.97x |
-| micro-strings | 0.19 | 0.035 | 0.048 | 0.014 | 0.022 | 0.004 | - | 5.22x | 8.50x | 13.71x |
-| octane-box2d | 2.54 | 0.99 | 1.20 | 0.62 | 0.51 | 0.14 | 2.70 | 2.57x | 5.01x | 4.08x |
-| octane-code-load | - | 0.061 | 0.090 | 0.023 | 0.11 | 0.044 | - | - | - | - |
-| octane-earley-boyer | - | 0.87 | 1.09 | 0.25 | 0.48 | 0.074 | - | - | - | - |
-| octane-gbemu | 8.00 | 3.08 | 3.71 | 1.67 | 1.82 | 0.41 | - | 2.60x | 4.39x | 4.79x |
-| octane-mandreel | 71.61 | 20.44 | 22.36 | 7.63 | 7.10 | 0.96 | - | 3.50x | 10.09x | 9.39x |
-| octane-pdfjs | 5.91 | 1.77 | 2.26 | 0.59 | 1.06 | 0.28 | - | 3.35x | 5.58x | 10.10x |
-| octane-regexp | 2.17 | 1.35 | 2.05 | 0.20 | 0.85 | 0.069 | 2.32 | 1.60x | 2.54x | 10.93x |
-| octane-typescript | 36.70 | 13.66 | 15.04 | 6.44 | 8.29 | 4.09 | - | 2.69x | 4.43x | 5.70x |
-| octane-zlib | 148.04 | 99.49 | 74.17 | 33.74 | 50.23 | 2.12 | - | 1.49x | 2.95x | 4.39x |
-| page-youtube-all | - | - | - | - | - | - | - | - | - | - |
-| page-youtube-base | - | - | - | - | - | - | - | - | - | - |
-| tooling-acorn | 6.93 | 3.32 | 3.72 | 1.22 | 1.78 | 0.56 | 7.41 | 2.09x | 3.90x | 5.66x |
-| tooling-babel-parser | 10.09 | 3.53 | 4.19 | 1.35 | - | 0.63 | - | 2.86x | - | 7.45x |
-| tooling-csso | 13.13 | 4.74 | 5.75 | 1.99 | - | 1.32 | - | 2.77x | - | 6.60x |
-| tooling-esprima | 8.02 | 4.44 | 5.05 | 1.79 | 2.27 | 0.73 | - | 1.80x | 3.53x | 4.49x |
-| tooling-marked | 11.22 | 8.68 | 15.31 | 0.29 | - | 0.21 | - | 1.29x | - | 38.07x |
-| tooling-postcss | 8.34 | 1.36 | 1.66 | 0.54 | - | 0.32 | - | 6.15x | - | 15.57x |
-| tooling-prettier | - | 4.35 | 5.89 | 1.77 | - | 1.12 | - | - | - | - |
-| tooling-source-map | 7.89 | 3.37 | 4.55 | 1.35 | 1.93 | 0.43 | 7.63 | 2.34x | 4.09x | 5.85x |
-| tooling-terser | - | 3.09 | 4.05 | 1.33 | - | 0.91 | - | - | - | - |
-| tooling-typescript-transpile | - | 1.30 | 1.49 | 0.71 | - | 0.40 | - | - | - | - |
-| tooling-uglify | 15.49 | 5.94 | 7.76 | 2.58 | 3.46 | 2.39 | - | 2.61x | 4.47x | 6.00x |
-| zoo-crypto | 1.15 | 1.23 | 1.17 | 0.45 | 0.38 | 0.037 | 1.23 | 0.94x | 3.03x | 2.57x |
-| zoo-deltablue | 0.077 | 0.044 | 0.053 | 0.021 | 0.027 | 0.002 | 0.071 | 1.74x | 2.87x | 3.68x |
-| zoo-navier-stokes | 0.40 | 0.56 | 0.73 | 0.42 | 0.37 | 0.032 | - | 0.72x | 1.07x | 0.95x |
-| zoo-raytrace | 0.31 | 0.27 | 0.37 | 0.091 | 0.19 | 0.014 | 0.35 | 1.16x | 1.66x | 3.44x |
-| zoo-richards | 0.032 | 0.024 | 0.027 | 0.011 | 0.012 | 0.001 | 0.035 | 1.33x | 2.64x | 2.86x |
-| zoo-splay | 0.027 | 0.016 | 0.022 | 0.012 | 0.016 | 0.002 | 0.032 | 1.71x | 1.68x | 2.20x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 0.29 | 0.16 | 0.033 | - | 1.83x | - | 8.96x |
+| app-classes | 0.57 | 0.12 | 0.060 | - | 4.88x | - | 9.48x |
+| app-eventloop | 0.64 | 0.44 | 0.14 | 0.14 | 1.46x | 4.51x | 4.55x |
+| app-functional | 1.46 | 0.36 | 0.13 | 0.25 | 4.04x | 5.88x | 11.47x |
+| app-generators | 1.29 | 0.29 | 0.18 | - | 4.42x | - | 6.97x |
+| app-json | 2.75 | 0.69 | 0.38 | 0.43 | 4.01x | 6.46x | 7.32x |
+| app-mapset | 1.20 | 0.63 | 0.14 | - | 1.90x | - | 8.29x |
+| app-number | 1.28 | 0.57 | 0.26 | 0.31 | 2.23x | 4.18x | 4.97x |
+| app-objects | 1.15 | 0.22 | 0.092 | 0.15 | 5.17x | 7.43x | 12.47x |
+| app-proxy | 5.01 | 0.41 | 0.15 | 0.53 | 12.22x | 9.41x | 32.82x |
+| app-templating | 0.89 | 0.28 | 0.12 | 0.25 | 3.17x | 3.58x | 7.08x |
+| app-text | 1.47 | 0.68 | 0.28 | 0.44 | 2.17x | 3.38x | 5.26x |
+| app-typedarray | 1.16 | 0.80 | 0.39 | 0.40 | 1.45x | 2.90x | 2.99x |
+| app-vdom | 1.70 | 0.84 | 0.23 | 0.43 | 2.02x | 3.99x | 7.37x |
+| floor-empty | - | - | - | - | - | - | - |
+| micro-array-callbacks | 0.66 | 0.018 | 0.008 | 0.035 | 35.85x | 18.99x | 82.94x |
+| micro-array-push | 0.12 | 0.010 | 0.005 | 0.017 | 12.02x | 7.26x | 24.24x |
+| micro-array-queue | 0.24 | 0.033 | 0.001 | 0.10 | 7.27x | 2.31x | 265.44x |
+| micro-arrays | 0.37 | 0.032 | 0.014 | 0.038 | 11.53x | 9.62x | 26.42x |
+| micro-calls | 0.052 | 0.032 | 0.014 | - | 1.60x | - | 3.64x |
+| micro-global-vars | 0.028 | 0.017 | 0.008 | 0.011 | 1.68x | 2.62x | 3.66x |
+| micro-int-math | 0.045 | 0.029 | 0.012 | 0.018 | 1.56x | 2.60x | 3.75x |
+| micro-json-parse | 0.025 | 0.043 | 0.015 | 0.039 | 0.59x | 0.64x | 1.69x |
+| micro-json-stringify | 0.018 | 0.065 | 0.008 | 0.045 | 0.28x | 0.41x | 2.21x |
+| micro-props | 0.052 | 0.028 | 0.014 | 0.019 | 1.87x | 2.76x | 3.65x |
+| micro-strings | 0.15 | 0.035 | 0.014 | 0.022 | 4.12x | 6.71x | 10.82x |
+| octane-box2d | 1.81 | 0.99 | 0.62 | 0.51 | 1.83x | 3.56x | 2.90x |
+| octane-code-load | - | 0.061 | 0.023 | 0.11 | - | - | - |
+| octane-earley-boyer | - | 0.87 | 0.25 | 0.48 | - | - | - |
+| octane-gbemu | 8.64 | 3.08 | 1.67 | 1.82 | 2.81x | 4.75x | 5.17x |
+| octane-mandreel | 29.17 | 20.44 | 7.63 | 7.10 | 1.43x | 4.11x | 3.83x |
+| octane-pdfjs | 4.44 | 1.77 | 0.59 | 1.06 | 2.51x | 4.19x | 7.59x |
+| octane-regexp | 2.29 | 1.35 | 0.20 | 0.85 | 1.69x | 2.68x | 11.52x |
+| octane-typescript | 32.99 | 13.66 | 6.44 | 8.29 | 2.42x | 3.98x | 5.12x |
+| octane-zlib | 124.84 | 99.49 | 33.74 | 50.23 | 1.25x | 2.49x | 3.70x |
+| page-youtube-all | - | - | - | - | - | - | - |
+| page-youtube-base | - | - | - | - | - | - | - |
+| tooling-acorn | 3.96 | 3.32 | 1.22 | 1.78 | 1.19x | 2.23x | 3.23x |
+| tooling-babel-parser | 10.33 | 3.53 | 1.35 | - | 2.92x | - | 7.62x |
+| tooling-csso | 6.83 | 4.74 | 1.99 | - | 1.44x | - | 3.43x |
+| tooling-esprima | 5.19 | 4.44 | 1.79 | 2.27 | 1.17x | 2.28x | 2.91x |
+| tooling-marked | 8.68 | 8.68 | 0.29 | - | 1.00x | - | 29.47x |
+| tooling-postcss | 7.73 | 1.36 | 0.54 | - | 5.70x | - | 14.43x |
+| tooling-prettier | 16.54 | 4.35 | 1.77 | - | 3.80x | - | 9.35x |
+| tooling-source-map | 7.60 | 3.37 | 1.35 | 1.93 | 2.26x | 3.94x | 5.64x |
+| tooling-terser | 6.54 | 3.09 | 1.33 | - | 2.12x | - | 4.90x |
+| tooling-typescript-transpile | 6.38 | 1.30 | 0.71 | - | 4.90x | - | 9.04x |
+| tooling-uglify | 13.34 | 5.94 | 2.58 | 3.46 | 2.25x | 3.85x | 5.17x |
+| zoo-crypto | 1.07 | 1.23 | 0.45 | 0.38 | 0.87x | 2.83x | 2.39x |
+| zoo-deltablue | 0.080 | 0.044 | 0.021 | 0.027 | 1.82x | 2.99x | 3.85x |
+| zoo-navier-stokes | 0.34 | 0.56 | 0.42 | 0.37 | 0.61x | 0.92x | 0.81x |
+| zoo-raytrace | 0.32 | 0.27 | 0.091 | 0.19 | 1.17x | 1.68x | 3.48x |
+| zoo-richards | 0.038 | 0.024 | 0.011 | 0.012 | 1.60x | 3.18x | 3.45x |
+| zoo-splay | 0.023 | 0.016 | 0.012 | 0.016 | 1.46x | 1.44x | 1.88x |
 
 #### Execution: wall time per iteration (ms; median (minimum) ±half the relative range; LOADED HOST)
 
 **Taken on a loaded host** (load average 20-40 on 32 CPUs from other builds and a game): treat it as indicative; the instruction and cycle tables above are the scoreboard. Measured inside the script, five runs per engine interleaved on one pinned core (three for slow Ferroscript units).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 52.4 (45.5) ±19% | 32.5 (29.9) ±18% | 46.3 (41.8) ±13% | 7.1 (5.5) ±23% | - | 3.6 (3.3) ±10% | 1.61x | - | 7.42x |
-| app-classes | 144 (126) ±18% | 23.5 (21.4) ±14% | 31.1 (25.9) ±15% | 12.5 (10.7) ±16% | - | 4.1 (3.5) ±17% | 6.13x | - | 11.56x |
-| app-eventloop | 159 (133) ±22% | 92.7 (72.6) ±14% | 133 (104) ±11% | 29.9 (23.7) ±11% | 30.6 (27.3) ±28% | 7.7 (6.7) ±28% | 1.72x | 5.20x | 5.34x |
-| app-functional | 374 (311) ±9% | 79.4 (69.3) ±11% | 112 (97.3) ±8% | 27.9 (18.6) ±21% | 53.0 (35.9) ±19% | 11.0 (8.7) ±21% | 4.71x | 7.06x | 13.41x |
-| app-generators | 383 (351) ±7% | 59.6 (54.1) ±11% | 96.7 (72.4) ±13% | 37.9 (36.4) ±6% | - | 14.9 (14.1) ±4% | 6.43x | - | 10.12x |
-| app-json | 1,914 (1,633) ±25% | 154 (113) ±18% | 243 (162) ±17% | 91.6 (71.3) ±21% | 99.0 (65.5) ±26% | 81.7 (78.9) ±14% | 12.46x | 19.32x | 20.90x |
-| app-mapset | 636 (585) ±5% | 148 (128) ±25% | 217 (166) ±25% | 40.2 (29.8) ±31% | - | 25.0 (24.2) ±15% | 4.30x | - | 15.84x |
-| app-number | 427 (341) ±16% | 136 (109) ±17% | 154 (107) ±19% | 55.7 (54.6) ±33% | 73.9 (61.6) ±27% | 14.2 (13.6) ±5% | 3.14x | 5.78x | 7.68x |
-| app-objects | 293 (257) ±14% | 50.3 (46.0) ±14% | 76.1 (69.2) ±26% | 24.4 (19.9) ±29% | 37.8 (32.8) ±20% | 18.0 (15.8) ±15% | 5.83x | 7.76x | 12.00x |
-| app-proxy | 1,096 (988) ±6% | 89.3 (83.2) ±13% | 143 (134) ±15% | 37.4 (33.7) ±19% | 125 (116) ±11% | 22.3 (21.3) ±27% | 12.28x | 8.78x | 29.28x |
-| app-templating | 202 (187) ±15% | 66.1 (55.8) ±16% | 89.9 (81.2) ±15% | 27.9 (25.9) ±24% | 54.5 (52.4) ±5% | 17.6 (16.2) ±5% | 3.05x | 3.70x | 7.24x |
-| app-text | 313 (299) ±17% | 162 (137) ±10% | 218 (206) ±11% | 61.2 (58.0) ±12% | 92.8 (88.3) ±10% | 27.9 (23.9) ±16% | 1.93x | 3.37x | 5.11x |
-| app-typedarray | 291 (287) ±9% | 176 (166) ±7% | 187 (178) ±17% | 90.1 (79.1) ±17% | 84.5 (80.3) ±11% | 11.0 (8.7) ±19% | 1.65x | 3.45x | 3.23x |
-| app-vdom | 486 (388) ±11% | 224 (190) ±11% | 243 (235) ±17% | 59.8 (45.6) ±25% | 99.9 (89.6) ±12% | 23.5 (20.0) ±38% | 2.17x | 4.87x | 8.12x |
-| floor-empty | - | - | - | - | - | - | - | - | - |
-| micro-array-callbacks | 131 (121) ±17% | 3.9 (3.7) ±22% | 5.5 (4.8) ±12% | 1.9 (1.7) ±9% | 8.5 (7.2) ±26% | 1.2 (1.1) ±14% | 33.98x | 15.35x | 70.34x |
-| micro-array-push | 33.5 (32.0) ±12% | 2.9 (2.2) ±46% | 3.6 (3.0) ±37% | 1.1 (1.1) ±2% | 3.8 (3.6) ±14% | 0.2 (0.2) ±75% | 11.48x | 8.83x | 29.67x |
-| micro-array-queue | 63.6 (57.0) ±11% | 7.2 (7.1) ±33% | 10.4 (10.2) ±26% | 0.2 (0.2) ±6% | 22.2 (21.5) ±4% | 0.1 (0.1) ±8% | 8.81x | 2.86x | 320.06x |
-| micro-arrays | 74.1 (69.3) ±22% | 7.1 (7.0) ±2% | 7.8 (7.4) ±27% | 3.0 (3.0) ±7% | 8.3 (7.5) ±5% | 0.8 (0.8) ±5% | 10.40x | 8.92x | 24.54x |
-| micro-calls | 12.2 (11.2) ±10% | 6.7 (6.6) ±3% | 9.0 (7.8) ±7% | 3.0 (2.9) ±3% | - | 0.1 (0.1) ±22% | 1.83x | - | 4.11x |
-| micro-global-vars | 11.7 (11.6) ±3% | 3.5 (3.4) ±6% | 3.3 (3.3) ±9% | 1.6 (1.5) ±11% | 2.2 (2.2) ±4% | 0.1 (0.1) ±5% | 3.29x | 5.23x | 7.37x |
-| micro-int-math | 12.8 (12.6) ±2% | 6.3 (6.3) ±0% | 5.9 (5.6) ±3% | 2.6 (2.6) ±1% | 3.8 (3.7) ±4% | 0.2 (0.1) ±6% | 2.04x | 3.35x | 4.92x |
-| micro-json-parse | 347 (311) ±21% | 10.4 (10.1) ±4% | 13.9 (12.5) ±6% | 3.3 (3.2) ±7% | 8.4 (8.3) ±2% | 3.2 (3.2) ±4% | 33.33x | 41.30x | 103.91x |
-| micro-json-stringify | 83.6 (80.0) ±9% | 14.3 (12.9) ±9% | 24.1 (21.8) ±12% | 2.2 (2.0) ±9% | 10.5 (9.5) ±10% | 2.4 (2.1) ±9% | 5.85x | 7.93x | 38.31x |
-| micro-props | 12.1 (10.1) ±16% | 5.9 (5.9) ±1% | 6.5 (4.9) ±13% | 3.0 (2.8) ±4% | 4.0 (3.4) ±11% | 0.3 (0.3) ±3% | 2.05x | 3.00x | 3.98x |
-| micro-strings | 38.2 (36.8) ±3% | 7.2 (6.2) ±12% | 10.0 (6.8) ±18% | 2.8 (2.6) ±4% | 4.5 (3.6) ±11% | 0.8 (0.8) ±2% | 5.28x | 8.48x | 13.43x |
-| octane-box2d | 511 (476) ±7% | 222 (166) ±14% | 269 (210) ±17% | 143 (121) ±13% | 110 (99.9) ±17% | 32.6 (25.0) ±18% | 2.30x | 4.63x | 3.57x |
-| octane-code-load | - | 13.9 (12.9) ±8% | 19.8 (19.0) ±11% | 5.1 (5.0) ±3% | 23.6 (23.4) ±11% | 10.3 (9.4) ±18% | - | - | - |
-| octane-earley-boyer | - | 186 (184) ±11% | 245 (217) ±11% | 60.3 (54.6) ±12% | 112 (90.2) ±15% | 17.4 (16.8) ±9% | - | - | - |
-| octane-gbemu | 1,814 (1,550) ±15% | 653 (606) ±7% | 788 (574) ±14% | 360 (257) ±16% | 386 (296) ±12% | 93.5 (80.3) ±21% | 2.78x | 4.70x | 5.04x |
-| octane-mandreel | 7,061 (6,358) ±18% | 4,064 (3,922) ±8% | 4,351 (4,140) ±17% | 1,614 (1,456) ±19% | 1,381 (1,271) ±60% | 174 (135) ±55% | 1.74x | 5.11x | 4.38x |
-| octane-pdfjs | 1,313 (1,112) ±9% | 371 (334) ±7% | 474 (440) ±8% | 126 (116) ±7% | 223 (208) ±5% | 64.6 (60.2) ±8% | 3.54x | 5.89x | 10.43x |
-| octane-regexp | 486 (408) ±11% | 279 (237) ±18% | 418 (325) ±19% | 41.5 (37.0) ±6% | 174 (172) ±25% | 14.7 (14.0) ±8% | 1.74x | 2.80x | 11.71x |
-| octane-typescript | 8,087 (7,964) ±1% | 2,727 (2,541) ±5% | 3,187 (3,009) ±5% | 1,418 (1,311) ±5% | 1,772 (1,767) ±1% | 937 (901) ±4% | 2.97x | 4.56x | 5.70x |
-| octane-zlib | 32,456 (26,986) ±23% | 21,479 (20,479) ±4% | 16,015 (14,001) ±14% | 7,224 (6,834) ±9% | 10,794 (10,058) ±7% | 487 (409) ±30% | 1.51x | 3.01x | 4.49x |
-| page-youtube-all | - | - | - | - | - | - | - | - | - |
-| page-youtube-base | - | - | - | - | - | - | - | - | - |
-| tooling-acorn | 1,282 (1,194) ±18% | 622 (474) ±19% | 702 (532) ±16% | 252 (242) ±7% | 347 (242) ±17% | 126 (94.8) ±19% | 2.06x | 3.69x | 5.08x |
-| tooling-babel-parser | 1,712 (1,569) ±13% | 610 (564) ±12% | 692 (593) ±14% | 262 (254) ±3% | - | 123 (118) ±10% | 2.81x | - | 6.54x |
-| tooling-csso | 2,788 (2,581) ±7% | 989 (869) ±12% | 1,255 (1,159) ±8% | 444 (370) ±11% | - | 313 (276) ±8% | 2.82x | - | 6.27x |
-| tooling-esprima | 1,376 (1,227) ±8% | 842 (755) ±25% | 914 (891) ±4% | 351 (273) ±16% | 424 (380) ±12% | 162 (154) ±13% | 1.64x | 3.24x | 3.92x |
-| tooling-marked | 2,548 (2,282) ±7% | 1,866 (1,594) ±12% | 3,632 (2,446) ±18% | 67.8 (65.2) ±57% | - | 53.7 (41.4) ±22% | 1.37x | - | 37.58x |
-| tooling-postcss | 1,929 (1,669) ±11% | 292 (271) ±44% | 361 (352) ±4% | 124 (116) ±9% | - | 76.9 (75.4) ±3% | 6.60x | - | 15.59x |
-| tooling-prettier | - | 900 (881) ±3% | 1,215 (1,205) ±3% | 371 (366) ±3% | - | 243 (228) ±7% | - | - | - |
-| tooling-source-map | 1,708 (1,593) ±5% | 693 (673) ±33% | 1,025 (920) ±15% | 300 (293) ±14% | 416 (394) ±8% | 106 (93.8) ±10% | 2.46x | 4.11x | 5.69x |
-| tooling-terser | - | 622 (533) ±12% | 824 (731) ±10% | 278 (263) ±7% | - | 196 (173) ±19% | - | - | - |
-| tooling-typescript-transpile | - | 274 (271) ±6% | 323 (277) ±12% | 152 (135) ±8% | - | 87.5 (76.1) ±17% | - | - | - |
-| tooling-uglify | 3,354 (3,284) ±2% | 1,235 (1,218) ±3% | 1,633 (1,580) ±4% | 560 (493) ±6% | 735 (583) ±11% | 526 (499) ±4% | 2.72x | 4.56x | 5.99x |
-| zoo-crypto | 240 (171) ±18% | 272 (250) ±6% | 270 (224) ±12% | 104 (98.3) ±11% | 85.2 (78.0) ±23% | 9.3 (7.6) ±63% | 0.88x | 2.82x | 2.30x |
-| zoo-deltablue | 17.1 (11.4) ±24% | 9.6 (8.5) ±13% | 12.0 (9.5) ±16% | 4.5 (4.3) ±5% | 5.9 (5.0) ±11% | 0.4 (0.4) ±9% | 1.78x | 2.89x | 3.76x |
-| zoo-navier-stokes | 87.5 (69.9) ±28% | 122 (120) ±6% | 168 (140) ±11% | 97.1 (91.7) ±10% | 85.3 (82.0) ±10% | 7.3 (7.1) ±13% | 0.72x | 1.03x | 0.90x |
-| zoo-raytrace | 65.6 (55.7) ±18% | 60.1 (56.2) ±18% | 80.9 (74.7) ±10% | 19.8 (18.7) ±10% | 41.8 (36.1) ±8% | 3.2 (3.0) ±13% | 1.09x | 1.57x | 3.32x |
-| zoo-richards | 7.0 (6.6) ±10% | 5.3 (4.9) ±6% | 6.1 (5.7) ±7% | 2.4 (2.3) ±4% | 2.6 (2.5) ±7% | 0.2 (0.1) ±65% | 1.32x | 2.70x | 2.89x |
-| zoo-splay | 6.0 (5.2) ±8% | 3.6 (3.4) ±6% | 4.4 (3.8) ±11% | 2.8 (2.4) ±10% | 3.5 (3.4) ±3% | 0.8 (0.6) ±78% | 1.66x | 1.71x | 2.18x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 63.5 (60.6) ±6% | 32.5 (29.9) ±18% | 7.1 (5.5) ±23% | - | 1.95x | - | 8.99x |
+| app-classes | 121 (112) ±10% | 23.5 (21.4) ±14% | 12.5 (10.7) ±16% | - | 5.14x | - | 9.71x |
+| app-eventloop | 136 (120) ±13% | 92.7 (72.6) ±14% | 29.9 (23.7) ±11% | 30.6 (27.3) ±28% | 1.47x | 4.44x | 4.56x |
+| app-functional | 310 (241) ±14% | 79.4 (69.3) ±11% | 27.9 (18.6) ±21% | 53.0 (35.9) ±19% | 3.90x | 5.85x | 11.11x |
+| app-generators | 274 (244) ±13% | 59.6 (54.1) ±11% | 37.9 (36.4) ±6% | - | 4.60x | - | 7.24x |
+| app-json | 589 (553) ±5% | 154 (113) ±18% | 91.6 (71.3) ±21% | 99.0 (65.5) ±26% | 3.83x | 5.94x | 6.43x |
+| app-mapset | 258 (217) ±10% | 148 (128) ±25% | 40.2 (29.8) ±31% | - | 1.74x | - | 6.42x |
+| app-number | 272 (252) ±5% | 136 (109) ±17% | 55.7 (54.6) ±33% | 73.9 (61.6) ±27% | 2.00x | 3.68x | 4.89x |
+| app-objects | 333 (239) ±25% | 50.3 (46.0) ±14% | 24.4 (19.9) ±29% | 37.8 (32.8) ±20% | 6.62x | 8.82x | 13.64x |
+| app-proxy | 1,098 (1,058) ±12% | 89.3 (83.2) ±13% | 37.4 (33.7) ±19% | 125 (116) ±11% | 12.30x | 8.79x | 29.33x |
+| app-templating | 189 (170) ±19% | 66.1 (55.8) ±16% | 27.9 (25.9) ±24% | 54.5 (52.4) ±5% | 2.86x | 3.47x | 6.80x |
+| app-text | 322 (306) ±6% | 162 (137) ±10% | 61.2 (58.0) ±12% | 92.8 (88.3) ±10% | 1.99x | 3.48x | 5.26x |
+| app-typedarray | 262 (251) ±13% | 176 (166) ±7% | 90.1 (79.1) ±17% | 84.5 (80.3) ±11% | 1.48x | 3.10x | 2.90x |
+| app-vdom | 369 (368) ±2% | 224 (190) ±11% | 59.8 (45.6) ±25% | 99.9 (89.6) ±12% | 1.65x | 3.69x | 6.16x |
+| floor-empty | - | - | - | - | - | - | - |
+| micro-array-callbacks | 140 (123) ±8% | 3.9 (3.7) ±22% | 1.9 (1.7) ±9% | 8.5 (7.2) ±26% | 36.27x | 16.39x | 75.07x |
+| micro-array-push | 25.7 (22.5) ±14% | 2.9 (2.2) ±46% | 1.1 (1.1) ±2% | 3.8 (3.6) ±14% | 8.82x | 6.78x | 22.79x |
+| micro-array-queue | 50.8 (43.7) ±12% | 7.2 (7.1) ±33% | 0.2 (0.2) ±6% | 22.2 (21.5) ±4% | 7.03x | 2.28x | 255.55x |
+| micro-arrays | 77.9 (56.7) ±17% | 7.1 (7.0) ±2% | 3.0 (3.0) ±7% | 8.3 (7.5) ±5% | 10.94x | 9.38x | 25.80x |
+| micro-calls | 10.9 (9.8) ±11% | 6.7 (6.6) ±3% | 3.0 (2.9) ±3% | - | 1.63x | - | 3.65x |
+| micro-global-vars | 5.9 (4.5) ±23% | 3.5 (3.4) ±6% | 1.6 (1.5) ±11% | 2.2 (2.2) ±4% | 1.67x | 2.65x | 3.73x |
+| micro-int-math | 9.7 (8.7) ±8% | 6.3 (6.3) ±0% | 2.6 (2.6) ±1% | 3.8 (3.7) ±4% | 1.54x | 2.53x | 3.72x |
+| micro-json-parse | 5.7 (3.5) ±22% | 10.4 (10.1) ±4% | 3.3 (3.2) ±7% | 8.4 (8.3) ±2% | 0.54x | 0.67x | 1.69x |
+| micro-json-stringify | 4.0 (3.9) ±42% | 14.3 (12.9) ±9% | 2.2 (2.0) ±9% | 10.5 (9.5) ±10% | 0.28x | 0.38x | 1.81x |
+| micro-props | 10.9 (9.9) ±7% | 5.9 (5.9) ±1% | 3.0 (2.8) ±4% | 4.0 (3.4) ±11% | 1.85x | 2.70x | 3.58x |
+| micro-strings | 30.8 (20.2) ±24% | 7.2 (6.2) ±12% | 2.8 (2.6) ±4% | 4.5 (3.6) ±11% | 4.26x | 6.84x | 10.84x |
+| octane-box2d | 382 (286) ±17% | 222 (166) ±14% | 143 (121) ±13% | 110 (99.9) ±17% | 1.72x | 3.47x | 2.67x |
+| octane-code-load | - | 13.9 (12.9) ±8% | 5.1 (5.0) ±3% | 23.6 (23.4) ±11% | - | - | - |
+| octane-earley-boyer | - | 186 (184) ±11% | 60.3 (54.6) ±12% | 112 (90.2) ±15% | - | - | - |
+| octane-gbemu | 1,851 (1,585) ±8% | 653 (606) ±7% | 360 (257) ±16% | 386 (296) ±12% | 2.83x | 4.79x | 5.15x |
+| octane-mandreel | 6,330 (4,752) ±14% | 4,064 (3,922) ±8% | 1,614 (1,456) ±19% | 1,381 (1,271) ±60% | 1.56x | 4.58x | 3.92x |
+| octane-pdfjs | 910 (728) ±22% | 371 (334) ±7% | 126 (116) ±7% | 223 (208) ±5% | 2.45x | 4.08x | 7.23x |
+| octane-regexp | 473 (443) ±3% | 279 (237) ±18% | 41.5 (37.0) ±6% | 174 (172) ±25% | 1.69x | 2.72x | 11.38x |
+| octane-typescript | 7,116 (6,424) ±8% | 2,727 (2,541) ±5% | 1,418 (1,311) ±5% | 1,772 (1,767) ±1% | 2.61x | 4.02x | 5.02x |
+| octane-zlib | 27,188 (22,234) ±14% | 21,479 (20,479) ±4% | 7,224 (6,834) ±9% | 10,794 (10,058) ±7% | 1.27x | 2.52x | 3.76x |
+| page-youtube-all | - | - | - | - | - | - | - |
+| page-youtube-base | - | - | - | - | - | - | - |
+| tooling-acorn | 726 (708) ±8% | 622 (474) ±19% | 252 (242) ±7% | 347 (242) ±17% | 1.17x | 2.09x | 2.88x |
+| tooling-babel-parser | 1,893 (1,463) ±20% | 610 (564) ±12% | 262 (254) ±3% | - | 3.10x | - | 7.24x |
+| tooling-csso | 1,429 (1,411) ±25% | 989 (869) ±12% | 444 (370) ±11% | - | 1.45x | - | 3.21x |
+| tooling-esprima | 852 (789) ±33% | 842 (755) ±25% | 351 (273) ±16% | 424 (380) ±12% | 1.01x | 2.01x | 2.43x |
+| tooling-marked | 1,810 (1,620) ±28% | 1,866 (1,594) ±12% | 67.8 (65.2) ±57% | - | 0.97x | - | 26.70x |
+| tooling-postcss | 1,650 (1,479) ±13% | 292 (271) ±44% | 124 (116) ±9% | - | 5.64x | - | 13.33x |
+| tooling-prettier | 3,440 (2,488) ±16% | 900 (881) ±3% | 371 (366) ±3% | - | 3.82x | - | 9.27x |
+| tooling-source-map | 1,660 (1,565) ±18% | 693 (673) ±33% | 300 (293) ±14% | 416 (394) ±8% | 2.39x | 3.99x | 5.53x |
+| tooling-terser | 1,364 (1,350) ±1% | 622 (533) ±12% | 278 (263) ±7% | - | 2.19x | - | 4.90x |
+| tooling-typescript-transpile | 1,352 (1,249) ±16% | 274 (271) ±6% | 152 (135) ±8% | - | 4.93x | - | 8.89x |
+| tooling-uglify | 2,612 (2,391) ±16% | 1,235 (1,218) ±3% | 560 (493) ±6% | 735 (583) ±11% | 2.12x | 3.55x | 4.66x |
+| zoo-crypto | 248 (229) ±7% | 272 (250) ±6% | 104 (98.3) ±11% | 85.2 (78.0) ±23% | 0.91x | 2.92x | 2.38x |
+| zoo-deltablue | 18.2 (16.9) ±9% | 9.6 (8.5) ±13% | 4.5 (4.3) ±5% | 5.9 (5.0) ±11% | 1.90x | 3.09x | 4.02x |
+| zoo-navier-stokes | 73.7 (61.6) ±13% | 122 (120) ±6% | 97.1 (91.7) ±10% | 85.3 (82.0) ±10% | 0.60x | 0.86x | 0.76x |
+| zoo-raytrace | 68.2 (61.8) ±8% | 60.1 (56.2) ±18% | 19.8 (18.7) ±10% | 41.8 (36.1) ±8% | 1.13x | 1.63x | 3.45x |
+| zoo-richards | 8.7 (7.3) ±86% | 5.3 (4.9) ±6% | 2.4 (2.3) ±4% | 2.6 (2.5) ±7% | 1.63x | 3.33x | 3.56x |
+| zoo-splay | 5.8 (5.4) ±7% | 3.6 (3.4) ±6% | 2.8 (2.4) ±10% | 3.5 (3.4) ±3% | 1.61x | 1.65x | 2.11x |
 
 #### First iteration (ms, cold; median; LOADED HOST)
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 56.0 | 33.8 | 62.9 | 13.5 | - | 12.7 | 1.66x | - | 4.16x |
-| app-classes | 145 | 28.1 | 34.9 | 17.8 | - | 19.4 | 5.16x | - | 8.12x |
-| app-eventloop | 158 | 103 | 131 | 35.1 | 43.0 | 27.9 | 1.53x | 3.67x | 4.50x |
-| app-functional | 388 | 87.7 | 114 | 38.1 | 58.0 | 37.2 | 4.42x | 6.69x | 10.17x |
-| app-generators | 423 | 68.8 | 79.2 | 45.2 | - | 48.1 | 6.15x | - | 9.35x |
-| app-json | 2,032 | 171 | 267 | 117 | 99.0 | 169 | 11.86x | 20.53x | 17.34x |
-| app-mapset | 570 | 193 | 217 | 40.2 | - | 49.1 | 2.95x | - | 14.19x |
-| app-number | 402 | 118 | 119 | 59.7 | 66.0 | 44.1 | 3.41x | 6.09x | 6.74x |
-| app-objects | 291 | 57.8 | 76.1 | 32.4 | 58.0 | 33.0 | 5.04x | 5.02x | 8.97x |
-| app-proxy | 1,101 | 95.9 | 173 | 38.6 | 141 | 35.5 | 11.48x | 7.81x | 28.49x |
-| app-templating | 206 | 62.9 | 99.5 | 37.9 | 66.0 | 43.9 | 3.28x | 3.12x | 5.43x |
-| app-text | 313 | 147 | 272 | 66.8 | 97.0 | 47.7 | 2.13x | 3.23x | 4.68x |
-| app-typedarray | 315 | 170 | 178 | 83.3 | 84.0 | 44.7 | 1.86x | 3.75x | 3.78x |
-| app-vdom | 422 | 217 | 246 | 70.1 | 106 | 82.0 | 1.94x | 3.98x | 6.02x |
-| floor-empty | - | - | - | - | - | - | - | - | - |
-| micro-array-callbacks | 117 | 4.1 | 5.1 | 1.8 | 8.0 | 3.6 | 28.46x | 14.62x | 63.29x |
-| micro-array-push | 34.0 | 2.3 | 3.4 | 1.4 | 4.0 | 2.9 | 14.76x | 8.50x | 23.93x |
-| micro-array-queue | 65.0 | 7.5 | 10.5 | 0.3 | 22.0 | 0.5 | 8.62x | 2.95x | 256.92x |
-| micro-arrays | 89.0 | 7.5 | 8.2 | 4.5 | 8.0 | 5.2 | 11.91x | 11.12x | 19.89x |
-| micro-calls | 14.0 | 6.5 | 8.9 | 4.1 | - | 3.8 | 2.16x | - | 3.38x |
-| micro-global-vars | 12.0 | 3.5 | 3.2 | 1.6 | 2.0 | 1.8 | 3.44x | 6.00x | 7.40x |
-| micro-int-math | 14.0 | 6.4 | 6.1 | 4.2 | 4.0 | 1.7 | 2.20x | 3.50x | 3.35x |
-| micro-json-parse | 401 | 12.2 | 17.0 | 3.8 | 11.0 | 4.1 | 32.92x | 36.45x | 104.64x |
-| micro-json-stringify | 91.0 | 15.2 | 24.5 | 3.5 | 12.0 | 5.6 | 5.98x | 7.58x | 25.75x |
-| micro-props | 14.0 | 5.9 | 6.6 | 3.0 | 4.0 | 4.5 | 2.39x | 3.50x | 4.63x |
-| micro-strings | 40.0 | 7.7 | 10.1 | 3.7 | 5.0 | 5.2 | 5.18x | 8.00x | 10.67x |
-| octane-box2d | 569 | 218 | 267 | 161 | 115 | 106 | 2.61x | 4.95x | 3.54x |
-| octane-code-load | - | 13.3 | 19.8 | 6.7 | 23.0 | 12.5 | - | - | - |
-| octane-earley-boyer | - | 202 | 255 | 65.7 | 111 | 43.3 | - | - | - |
-| octane-gbemu | 2,344 | 827 | 957 | 442 | 446 | 182 | 2.83x | 5.26x | 5.30x |
-| octane-mandreel | 7,061 | 4,064 | 4,351 | 1,614 | 1,381 | 174 | 1.74x | 5.11x | 4.38x |
-| octane-pdfjs | 1,354 | 374 | 499 | 134 | 230 | 148 | 3.62x | 5.89x | 10.13x |
-| octane-regexp | 423 | 272 | 441 | 41.3 | 172 | 16.1 | 1.56x | 2.46x | 10.25x |
-| octane-typescript | 8,087 | 2,727 | 3,187 | 1,418 | 1,772 | 937 | 2.97x | 4.56x | 5.70x |
-| octane-zlib | 32,456 | 21,479 | 16,015 | 7,224 | 10,794 | 487 | 1.51x | 3.01x | 4.49x |
-| page-youtube-all | - | - | - | - | - | - | - | - | - |
-| page-youtube-base | - | - | - | - | - | - | - | - | - |
-| tooling-acorn | 1,435 | 660 | 720 | 253 | 346 | 154 | 2.17x | 4.15x | 5.66x |
-| tooling-babel-parser | 1,822 | 626 | 697 | 248 | - | 145 | 2.91x | - | 7.36x |
-| tooling-csso | 3,042 | 970 | 1,221 | 444 | - | 374 | 3.14x | - | 6.85x |
-| tooling-esprima | 1,409 | 807 | 950 | 362 | 454 | 193 | 1.75x | 3.10x | 3.89x |
-| tooling-marked | 2,514 | 1,966 | 3,637 | 97.5 | - | 78.3 | 1.28x | - | 25.78x |
-| tooling-postcss | 1,933 | 269 | 372 | 135 | - | 134 | 7.20x | - | 14.31x |
-| tooling-prettier | - | 874 | 1,207 | 403 | - | 307 | - | - | - |
-| tooling-source-map | 1,765 | 736 | 1,092 | 300 | 421 | 146 | 2.40x | 4.19x | 5.88x |
-| tooling-terser | - | 625 | 746 | 326 | - | 287 | - | - | - |
-| tooling-typescript-transpile | - | 267 | 293 | 195 | - | 208 | - | - | - |
-| tooling-uglify | 3,354 | 1,235 | 1,633 | 560 | 735 | 526 | 2.72x | 4.56x | 5.99x |
-| zoo-crypto | 238 | 266 | 274 | 103 | 90.0 | 17.0 | 0.89x | 2.64x | 2.31x |
-| zoo-deltablue | 15.0 | 9.9 | 12.7 | 5.6 | 6.0 | 5.5 | 1.51x | 2.50x | 2.69x |
-| zoo-navier-stokes | 108 | 126 | 166 | 101 | 88.0 | 37.7 | 0.86x | 1.23x | 1.07x |
-| zoo-raytrace | 57.0 | 58.9 | 86.0 | 23.1 | 47.0 | 16.4 | 0.97x | 1.21x | 2.46x |
-| zoo-richards | 7.0 | 5.2 | 6.2 | 2.8 | 3.0 | 5.0 | 1.34x | 2.33x | 2.46x |
-| zoo-splay | 2.0 | 3.9 | 4.2 | 1.6 | 5.0 | 0.6 | 0.51x | 0.40x | 1.24x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 74.0 | 33.8 | 13.5 | - | 2.19x | - | 5.50x |
+| app-classes | 138 | 28.1 | 17.8 | - | 4.91x | - | 7.73x |
+| app-eventloop | 160 | 103 | 35.1 | 43.0 | 1.55x | 3.72x | 4.56x |
+| app-functional | 334 | 87.7 | 38.1 | 58.0 | 3.81x | 5.76x | 8.76x |
+| app-generators | 291 | 68.8 | 45.2 | - | 4.23x | - | 6.43x |
+| app-json | 698 | 171 | 117 | 99.0 | 4.07x | 7.05x | 5.96x |
+| app-mapset | 275 | 193 | 40.2 | - | 1.43x | - | 6.84x |
+| app-number | 280 | 118 | 59.7 | 66.0 | 2.38x | 4.24x | 4.69x |
+| app-objects | 270 | 57.8 | 32.4 | 58.0 | 4.67x | 4.66x | 8.33x |
+| app-proxy | 1,133 | 95.9 | 38.6 | 141 | 11.82x | 8.04x | 29.32x |
+| app-templating | 183 | 62.9 | 37.9 | 66.0 | 2.91x | 2.77x | 4.83x |
+| app-text | 333 | 147 | 66.8 | 97.0 | 2.26x | 3.43x | 4.98x |
+| app-typedarray | 261 | 170 | 83.3 | 84.0 | 1.54x | 3.11x | 3.13x |
+| app-vdom | 378 | 217 | 70.1 | 106 | 1.74x | 3.57x | 5.39x |
+| floor-empty | - | - | - | - | - | - | - |
+| micro-array-callbacks | 146 | 4.1 | 1.8 | 8.0 | 35.51x | 18.25x | 78.98x |
+| micro-array-push | 31.0 | 2.3 | 1.4 | 4.0 | 13.45x | 7.75x | 21.82x |
+| micro-array-queue | 56.0 | 7.5 | 0.3 | 22.0 | 7.43x | 2.55x | 221.35x |
+| micro-arrays | 101 | 7.5 | 4.5 | 8.0 | 13.51x | 12.62x | 22.57x |
+| micro-calls | 13.0 | 6.5 | 4.1 | - | 2.00x | - | 3.14x |
+| micro-global-vars | 8.0 | 3.5 | 1.6 | 2.0 | 2.29x | 4.00x | 4.93x |
+| micro-int-math | 12.0 | 6.4 | 4.2 | 4.0 | 1.88x | 3.00x | 2.87x |
+| micro-json-parse | 7.0 | 12.2 | 3.8 | 11.0 | 0.57x | 0.64x | 1.83x |
+| micro-json-stringify | 4.0 | 15.2 | 3.5 | 12.0 | 0.26x | 0.33x | 1.13x |
+| micro-props | 12.0 | 5.9 | 3.0 | 4.0 | 2.05x | 3.00x | 3.97x |
+| micro-strings | 22.0 | 7.7 | 3.7 | 5.0 | 2.85x | 4.40x | 5.87x |
+| octane-box2d | 476 | 218 | 161 | 115 | 2.19x | 4.14x | 2.96x |
+| octane-code-load | - | 13.3 | 6.7 | 23.0 | - | - | - |
+| octane-earley-boyer | - | 202 | 65.7 | 111 | - | - | - |
+| octane-gbemu | 2,273 | 827 | 442 | 446 | 2.75x | 5.10x | 5.14x |
+| octane-mandreel | 6,330 | 4,064 | 1,614 | 1,381 | 1.56x | 4.58x | 3.92x |
+| octane-pdfjs | 732 | 374 | 134 | 230 | 1.96x | 3.18x | 5.47x |
+| octane-regexp | 512 | 272 | 41.3 | 172 | 1.88x | 2.98x | 12.41x |
+| octane-typescript | 7,116 | 2,727 | 1,418 | 1,772 | 2.61x | 4.02x | 5.02x |
+| octane-zlib | 27,188 | 21,479 | 7,224 | 10,794 | 1.27x | 2.52x | 3.76x |
+| page-youtube-all | - | - | - | - | - | - | - |
+| page-youtube-base | - | - | - | - | - | - | - |
+| tooling-acorn | 790 | 660 | 253 | 346 | 1.20x | 2.28x | 3.12x |
+| tooling-babel-parser | 2,042 | 626 | 248 | - | 3.26x | - | 8.25x |
+| tooling-csso | 1,455 | 970 | 444 | - | 1.50x | - | 3.28x |
+| tooling-esprima | 1,006 | 807 | 362 | 454 | 1.25x | 2.22x | 2.78x |
+| tooling-marked | 1,941 | 1,966 | 97.5 | - | 0.99x | - | 19.91x |
+| tooling-postcss | 1,741 | 269 | 135 | - | 6.48x | - | 12.88x |
+| tooling-prettier | 3,509 | 874 | 403 | - | 4.01x | - | 8.70x |
+| tooling-source-map | 1,689 | 736 | 300 | 421 | 2.29x | 4.01x | 5.62x |
+| tooling-terser | 1,378 | 625 | 326 | - | 2.20x | - | 4.22x |
+| tooling-typescript-transpile | 1,745 | 267 | 195 | - | 6.53x | - | 8.94x |
+| tooling-uglify | 2,612 | 1,235 | 560 | 735 | 2.12x | 3.55x | 4.66x |
+| zoo-crypto | 233 | 266 | 103 | 90.0 | 0.87x | 2.59x | 2.26x |
+| zoo-deltablue | 18.0 | 9.9 | 5.6 | 6.0 | 1.81x | 3.00x | 3.23x |
+| zoo-navier-stokes | 91.0 | 126 | 101 | 88.0 | 0.72x | 1.03x | 0.90x |
+| zoo-raytrace | 67.0 | 58.9 | 23.1 | 47.0 | 1.14x | 1.43x | 2.90x |
+| zoo-richards | 9.0 | 5.2 | 2.8 | 3.0 | 1.73x | 3.00x | 3.16x |
+| zoo-splay | 3.0 | 3.9 | 1.6 | 5.0 | 0.76x | 0.60x | 1.86x |
 
 #### Peak RSS of the whole process while executing (MiB)
 
 Ferroscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code cache for units) and the loaded runtime; the compile table gives the run-phase peak without the compile.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 70 | 8 | 12 | 60 | - | 73 | 9.03x | - | 1.18x |
-| app-classes | 69 | 5 | 11 | 62 | - | 54 | 13.11x | - | 1.12x |
-| app-eventloop | 63 | 8 | 12 | 64 | 15 | 66 | 8.33x | 4.31x | 0.98x |
-| app-functional | 84 | 10 | 14 | 116 | 14 | 80 | 7.98x | 6.19x | 0.72x |
-| app-generators | 85 | 6 | 11 | 81 | - | 56 | 15.29x | - | 1.05x |
-| app-json | 171 | 28 | 27 | 162 | 22 | 168 | 6.06x | 7.79x | 1.06x |
-| app-mapset | 80 | 15 | 16 | 83 | - | 71 | 5.36x | - | 0.97x |
-| app-number | 51 | 4 | 9 | 57 | 9 | 47 | 13.58x | 5.65x | 0.91x |
-| app-objects | 63 | 8 | 12 | 99 | 13 | 84 | 7.86x | 4.91x | 0.64x |
-| app-proxy | 53 | 5 | 11 | 57 | 10 | 50 | 10.50x | 5.14x | 0.94x |
-| app-templating | 61 | 7 | 13 | 121 | 16 | 118 | 8.23x | 3.80x | 0.50x |
-| app-text | 63 | 8 | 13 | 85 | 14 | 75 | 8.06x | 4.53x | 0.74x |
-| app-typedarray | 61 | 8 | 14 | 64 | 13 | 55 | 7.34x | 4.63x | 0.96x |
-| app-vdom | 68 | 8 | 12 | 100 | 17 | 85 | 8.18x | 4.09x | 0.68x |
-| floor-empty | 40 | 3 | 8 | 42 | 4 | 29 | 12.03x | 9.45x | 0.97x |
-| micro-array-callbacks | 42 | 4 | 9 | 46 | 8 | 39 | 11.88x | 5.23x | 0.91x |
-| micro-array-push | 42 | 4 | 9 | 46 | 8 | 38 | 11.76x | 5.04x | 0.90x |
-| micro-array-queue | 42 | 3 | 9 | 44 | 8 | 36 | 12.74x | 5.20x | 0.94x |
-| micro-arrays | 45 | 4 | 9 | 50 | 8 | 41 | 12.73x | 5.42x | 0.89x |
-| micro-calls | 44 | 3 | 9 | 44 | - | 38 | 13.12x | - | 0.98x |
-| micro-global-vars | 42 | 3 | 9 | 42 | 4 | 36 | 12.63x | 9.78x | 0.99x |
-| micro-int-math | 42 | 3 | 9 | 44 | 4 | 37 | 12.95x | 9.77x | 0.94x |
-| micro-json-parse | 73 | 9 | 13 | 52 | 15 | 46 | 7.87x | 4.97x | 1.39x |
-| micro-json-stringify | 56 | 5 | 10 | 47 | 11 | 38 | 11.17x | 4.92x | 1.20x |
-| micro-props | 42 | 3 | 9 | 42 | 4 | 35 | 12.95x | 9.92x | 1.01x |
-| micro-strings | 42 | 3 | 9 | 51 | 8 | 44 | 12.69x | 5.06x | 0.83x |
-| octane-box2d | 144 | 8 | 13 | 66 | 12 | 70 | 17.38x | 11.79x | 2.17x |
-| octane-code-load | - | 14 | 18 | 148 | 42 | 134 | - | - | - |
-| octane-earley-boyer | - | 16 | 18 | 79 | 17 | 74 | - | - | - |
-| octane-gbemu | 181 | 12 | 28 | 79 | 16 | 74 | 15.38x | 11.56x | 2.28x |
-| octane-mandreel | 494 | 63 | 71 | 94 | 43 | 96 | 7.78x | 11.55x | 5.28x |
-| octane-pdfjs | 267 | 25 | 27 | 104 | 19 | 135 | 10.61x | 14.37x | 2.56x |
-| octane-regexp | 81 | 7 | 13 | 50 | 12 | 50 | 12.00x | 6.75x | 1.62x |
-| octane-typescript | 466 | 98 | 72 | 132 | 45 | 171 | 4.74x | 10.34x | 3.54x |
-| octane-zlib | 607 | 6 | 140 | 46 | 20 | 67 | 97.95x | 30.13x | 13.06x |
-| page-youtube-all | 1,305 | 37 | 45 | 84 | - | 71 | 35.23x | - | 15.50x |
-| page-youtube-base | 1,289 | 34 | 41 | 77 | - | 64 | 37.47x | - | 16.72x |
-| tooling-acorn | 265 | 111 | 89 | 169 | 38 | 182 | 2.39x | 7.00x | 1.57x |
-| tooling-babel-parser | 302 | 101 | 69 | 156 | - | 159 | 2.98x | - | 1.94x |
-| tooling-csso | 181 | 34 | 30 | 95 | - | 103 | 5.31x | - | 1.90x |
-| tooling-esprima | 295 | 117 | 79 | 170 | 40 | 174 | 2.54x | 7.33x | 1.74x |
-| tooling-marked | 70 | 8 | 13 | 52 | - | 54 | 8.67x | - | 1.35x |
-| tooling-postcss | 114 | 26 | 24 | 128 | - | 142 | 4.37x | - | 0.89x |
-| tooling-prettier | - | 23 | 24 | 90 | - | 136 | - | - | - |
-| tooling-source-map | 112 | 21 | 21 | 108 | 21 | 89 | 5.32x | 5.30x | 1.04x |
-| tooling-terser | - | 26 | 27 | 90 | - | 102 | - | - | - |
-| tooling-typescript-transpile | - | 91 | 91 | 124 | - | 146 | - | - | - |
-| tooling-uglify | 169 | 26 | 25 | 72 | 16 | 85 | 6.54x | 10.22x | 2.35x |
-| zoo-crypto | 66 | 4 | 9 | 43 | 5 | 36 | 17.31x | 12.89x | 1.51x |
-| zoo-deltablue | 50 | 4 | 9 | 46 | 10 | 49 | 13.15x | 5.03x | 1.08x |
-| zoo-navier-stokes | 62 | 6 | 10 | 48 | 14 | 43 | 11.09x | 4.31x | 1.30x |
-| zoo-raytrace | 57 | 4 | 9 | 46 | 10 | 41 | 16.03x | 5.48x | 1.23x |
-| zoo-richards | 48 | 4 | 9 | 43 | 5 | 37 | 13.61x | 10.07x | 1.12x |
-| zoo-splay | 552 | 153 | 100 | 347 | 118 | 347 | 3.62x | 4.68x | 1.59x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 28 | 8 | 60 | - | 3.59x | - | 0.47x |
+| app-classes | 30 | 5 | 62 | - | 5.69x | - | 0.49x |
+| app-eventloop | 30 | 8 | 64 | 15 | 3.98x | 2.06x | 0.47x |
+| app-functional | 47 | 10 | 116 | 14 | 4.49x | 3.48x | 0.41x |
+| app-generators | 36 | 6 | 81 | - | 6.52x | - | 0.45x |
+| app-json | 183 | 28 | 162 | 22 | 6.47x | 8.31x | 1.13x |
+| app-mapset | 47 | 15 | 83 | - | 3.17x | - | 0.57x |
+| app-number | 26 | 4 | 57 | 9 | 6.81x | 2.83x | 0.45x |
+| app-objects | 40 | 8 | 99 | 13 | 5.00x | 3.12x | 0.41x |
+| app-proxy | 29 | 5 | 57 | 10 | 5.65x | 2.76x | 0.51x |
+| app-templating | 34 | 7 | 121 | 16 | 4.63x | 2.13x | 0.28x |
+| app-text | 39 | 8 | 85 | 14 | 4.98x | 2.80x | 0.46x |
+| app-typedarray | 39 | 8 | 64 | 13 | 4.67x | 2.95x | 0.61x |
+| app-vdom | 35 | 8 | 100 | 17 | 4.22x | 2.11x | 0.35x |
+| floor-empty | 21 | 3 | 42 | 4 | 6.26x | 4.92x | 0.51x |
+| micro-array-callbacks | 23 | 4 | 46 | 8 | 6.58x | 2.90x | 0.50x |
+| micro-array-push | 23 | 4 | 46 | 8 | 6.53x | 2.80x | 0.50x |
+| micro-array-queue | 23 | 3 | 44 | 8 | 7.14x | 2.91x | 0.53x |
+| micro-arrays | 24 | 4 | 50 | 8 | 6.85x | 2.92x | 0.48x |
+| micro-calls | 23 | 3 | 44 | - | 6.98x | - | 0.52x |
+| micro-global-vars | 23 | 3 | 42 | 4 | 6.88x | 5.33x | 0.54x |
+| micro-int-math | 23 | 3 | 44 | 4 | 7.15x | 5.39x | 0.52x |
+| micro-json-parse | 46 | 9 | 52 | 15 | 4.95x | 3.13x | 0.87x |
+| micro-json-stringify | 30 | 5 | 47 | 11 | 5.95x | 2.62x | 0.64x |
+| micro-props | 23 | 3 | 42 | 4 | 6.94x | 5.32x | 0.54x |
+| micro-strings | 24 | 3 | 51 | 8 | 7.15x | 2.85x | 0.47x |
+| octane-box2d | 44 | 8 | 66 | 12 | 5.31x | 3.60x | 0.66x |
+| octane-code-load | - | 14 | 148 | 42 | - | - | - |
+| octane-earley-boyer | - | 16 | 79 | 17 | - | - | - |
+| octane-gbemu | 171 | 12 | 79 | 16 | 14.53x | 10.92x | 2.16x |
+| octane-mandreel | 250 | 63 | 94 | 43 | 3.93x | 5.84x | 2.67x |
+| octane-pdfjs | 79 | 25 | 104 | 19 | 3.12x | 4.23x | 0.75x |
+| octane-regexp | 42 | 7 | 50 | 12 | 6.19x | 3.48x | 0.83x |
+| octane-typescript | 442 | 98 | 132 | 45 | 4.50x | 9.80x | 3.36x |
+| octane-zlib | 863 | 6 | 46 | 20 | 139.15x | 42.80x | 18.56x |
+| page-youtube-all | 80 | 37 | 84 | - | 2.16x | - | 0.95x |
+| page-youtube-base | 64 | 34 | 77 | - | 1.87x | - | 0.83x |
+| tooling-acorn | 249 | 111 | 169 | 38 | 2.25x | 6.58x | 1.47x |
+| tooling-babel-parser | 288 | 101 | 156 | - | 2.84x | - | 1.85x |
+| tooling-csso | 172 | 34 | 95 | - | 5.07x | - | 1.82x |
+| tooling-esprima | 248 | 117 | 170 | 40 | 2.13x | 6.15x | 1.46x |
+| tooling-marked | 39 | 8 | 52 | - | 4.89x | - | 0.76x |
+| tooling-postcss | 95 | 26 | 128 | - | 3.66x | - | 0.75x |
+| tooling-prettier | 102 | 23 | 90 | - | 4.37x | - | 1.13x |
+| tooling-source-map | 69 | 21 | 108 | 21 | 3.27x | 3.25x | 0.64x |
+| tooling-terser | 85 | 26 | 90 | - | 3.27x | - | 0.95x |
+| tooling-typescript-transpile | 134 | 91 | 124 | - | 1.48x | - | 1.08x |
+| tooling-uglify | 160 | 26 | 72 | 16 | 6.20x | 9.68x | 2.23x |
+| zoo-crypto | 24 | 4 | 43 | 5 | 6.32x | 4.71x | 0.55x |
+| zoo-deltablue | 24 | 4 | 46 | 10 | 6.33x | 2.42x | 0.52x |
+| zoo-navier-stokes | 38 | 6 | 48 | 14 | 6.70x | 2.60x | 0.78x |
+| zoo-raytrace | 24 | 4 | 46 | 10 | 6.66x | 2.28x | 0.51x |
+| zoo-richards | 23 | 4 | 43 | 5 | 6.52x | 4.82x | 0.54x |
+| zoo-splay | 688 | 153 | 347 | 118 | 4.51x | 5.83x | 1.99x |
 
 #### Start-up to the end of the script above an empty script, no iterations (ms)
 
 The script's top level plus setup(), measured from outside: process wall time for QuickJS, V8 and Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Ferroscript and QuickJS-Wasm the host's runtime load, instantiation and run phases with the unit's native code assumed cached (Wasmtime's compile of it excluded). The empty script's own cost is subtracted (next table).
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | -1.1 | -5.6 | 1.0 | -10.9 | - | -8.1 | 0.20x | - | 0.10x |
-| app-classes | 19.3 | 4.6 | 9.9 | -0.9 | - | 7.1 | 4.23x | - | -22.03x |
-| app-eventloop | -2.5 | -5.6 | 1.4 | -10.8 | -3.4 | -3.1 | 0.45x | 0.73x | 0.23x |
-| app-functional | 46.8 | 19.8 | 28.5 | 4.2 | 6.7 | 6.9 | 2.36x | 7.01x | 11.14x |
-| app-generators | 14.6 | 4.5 | 11.9 | -6.2 | - | -3.1 | 3.24x | - | -2.36x |
-| app-json | 250 | 45.2 | 68.9 | 19.7 | 27.4 | 27.3 | 5.53x | 9.11x | 12.70x |
-| app-mapset | 160 | 46.0 | 50.2 | 16.3 | - | 17.6 | 3.47x | - | 9.80x |
-| app-number | -1.2 | -5.6 | 1.0 | -6.1 | -3.4 | -2.8 | 0.21x | 0.35x | 0.20x |
-| app-objects | 3.9 | 6.4 | 2.6 | 40.5 | 9.1 | 23.2 | 0.61x | 0.43x | 0.10x |
-| app-proxy | 1.5 | -2.2 | 1.5 | 33.1 | 4.6 | 23.7 | -0.67x | 0.32x | 0.05x |
-| app-templating | 58.8 | 11.7 | 20.7 | 10.1 | 13.3 | 16.8 | 5.05x | 4.41x | 5.80x |
-| app-text | 101 | 41.8 | 58.8 | 25.4 | 44.7 | 23.9 | 2.41x | 2.26x | 3.97x |
-| app-typedarray | 199 | 182 | 248 | 81.0 | 71.7 | 34.5 | 1.09x | 2.77x | 2.45x |
-| app-vdom | 7.2 | 6.8 | 6.8 | 46.6 | 5.3 | 24.1 | 1.06x | 1.37x | 0.15x |
-| floor-empty | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | - | - | - |
-| micro-array-callbacks | 21.4 | 2.8 | 0.3 | 35.5 | 4.4 | 49.7 | 7.74x | 4.83x | 0.60x |
-| micro-array-push | 4.6 | 4.6 | 0.1 | 11.3 | 5.8 | 34.1 | 1.00x | 0.80x | 0.41x |
-| micro-array-queue | 16.7 | 1.5 | 0.2 | 29.0 | 8.4 | 30.7 | 11.47x | 2.00x | 0.58x |
-| micro-arrays | -2.2 | 0.8 | 0.2 | 23.3 | 1.7 | 18.8 | -2.79x | -1.30x | -0.09x |
-| micro-calls | -2.9 | -5.7 | 0.0 | -10.9 | - | -8.1 | 0.51x | - | 0.27x |
-| micro-global-vars | 0.5 | 5.2 | 0.2 | -4.4 | -1.7 | 12.3 | 0.10x | -0.29x | -0.11x |
-| micro-int-math | -0.8 | -5.5 | 0.1 | -5.9 | -3.5 | -2.9 | 0.14x | 0.23x | 0.14x |
-| micro-json-parse | 111 | 14.9 | 30.2 | 4.9 | 12.0 | 12.8 | 7.48x | 9.31x | 22.74x |
-| micro-json-stringify | 6.9 | -0.6 | 3.8 | -1.1 | 1.7 | 2.5 | -11.75x | 4.18x | -6.31x |
-| micro-props | -0.0 | -5.0 | 0.4 | -0.3 | -2.8 | -2.9 | 0.00x | 0.00x | 0.00x |
-| micro-strings | -0.9 | -5.7 | 0.1 | -6.1 | -3.5 | -3.1 | 0.16x | 0.26x | 0.15x |
-| octane-box2d | 0.4 | 9.8 | 23.5 | -0.9 | -3.3 | 2.0 | 0.04x | -0.12x | -0.46x |
-| octane-code-load | - | -5.2 | 2.0 | -0.7 | -2.5 | 2.3 | - | - | - |
-| octane-earley-boyer | - | 11.3 | 15.1 | -2.6 | -3.2 | 3.1 | - | - | - |
-| octane-gbemu | 100 | 45.3 | 85.2 | 19.2 | 22.1 | 22.3 | 2.21x | 4.53x | 5.22x |
-| octane-mandreel | 4,610 | 3,381 | 3,439 | 1,337 | 1,094 | 334 | 1.36x | 4.21x | 3.45x |
-| octane-pdfjs | 241 | 163 | 264 | 65.4 | 48.2 | 70.1 | 1.48x | 5.00x | 3.68x |
-| octane-regexp | 597 | 313 | 462 | 69.9 | 191 | 50.0 | 1.90x | 3.13x | 8.54x |
-| octane-typescript | 0.0 | 55.3 | 85.1 | 24.3 | 1.7 | 22.3 | - | - | - |
-| octane-zlib | -2.5 | 0.1 | 2.6 | 2.3 | 3.9 | 3.8 | -23.40x | -0.64x | -1.11x |
-| page-youtube-all | 170 | 289 | 399 | 122 | - | 103 | 0.59x | - | 1.40x |
-| page-youtube-base | 162 | 275 | 361 | 116 | - | 104 | 0.59x | - | 1.39x |
-| tooling-acorn | 20.5 | 15.8 | 30.4 | 9.9 | 8.0 | 7.7 | 1.30x | 2.56x | 2.07x |
-| tooling-babel-parser | 10.4 | 25.0 | 42.8 | 9.4 | - | 7.4 | 0.42x | - | 1.11x |
-| tooling-csso | 52.2 | 30.0 | 47.6 | 24.3 | - | 27.2 | 1.74x | - | 2.15x |
-| tooling-esprima | 4.1 | 15.0 | 27.5 | 9.3 | 1.6 | 7.3 | 0.27x | 2.57x | 0.44x |
-| tooling-marked | 12.0 | 8.5 | 14.3 | 16.3 | - | 19.1 | 1.42x | - | 0.73x |
-| tooling-postcss | 1.5 | 4.6 | 15.2 | 4.2 | - | 2.3 | 0.33x | - | 0.36x |
-| tooling-prettier | - | 52.4 | 73.9 | 20.5 | - | 34.8 | - | - | - |
-| tooling-source-map | 1.1 | 5.6 | 10.2 | 0.6 | 2.1 | 4.4 | 0.20x | 0.54x | 1.81x |
-| tooling-terser | - | 59.4 | 80.5 | 19.6 | - | 34.9 | - | - | - |
-| tooling-typescript-transpile | - | 487 | 591 | 156 | - | 197 | - | - | - |
-| tooling-uglify | 2,844 | 52.4 | 76.8 | 19.9 | 22.1 | 27.4 | 54.30x | 128.82x | 143.06x |
-| zoo-crypto | -2.9 | 11.2 | 7.1 | 40.4 | 7.9 | 29.9 | -0.26x | -0.36x | -0.07x |
-| zoo-deltablue | -0.3 | -5.3 | 1.6 | -0.6 | -3.2 | -3.0 | 0.06x | 0.09x | 0.49x |
-| zoo-navier-stokes | 6.5 | 9.7 | 15.8 | 4.3 | 12.9 | 3.1 | 0.67x | 0.50x | 1.50x |
-| zoo-raytrace | -1.0 | -5.5 | 2.0 | -6.1 | -3.5 | -3.1 | 0.18x | 0.28x | 0.16x |
-| zoo-richards | -1.0 | 3.2 | 1.5 | 10.4 | 2.1 | 13.1 | -0.31x | -0.48x | -0.10x |
-| zoo-splay | 522 | 895 | 535 | 199 | 355 | 154 | 0.58x | 1.47x | 2.62x |
+| workload | Ferro | QJS | V8 jitless | Hermes | Ferro / QJS | Ferro / Hermes | Ferro / V8 jitless |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| app-async | 0.2 | -5.6 | -10.9 | - | -0.04x | - | -0.02x |
+| app-classes | 17.9 | 4.6 | -0.9 | - | 3.92x | - | -20.43x |
+| app-eventloop | -0.5 | -5.6 | -10.8 | -3.4 | 0.09x | 0.15x | 0.05x |
+| app-functional | 23.9 | 19.8 | 4.2 | 6.7 | 1.21x | 3.58x | 5.69x |
+| app-generators | 11.1 | 4.5 | -6.2 | - | 2.46x | - | -1.80x |
+| app-json | 214 | 45.2 | 19.7 | 27.4 | 4.74x | 7.81x | 10.89x |
+| app-mapset | 135 | 46.0 | 16.3 | - | 2.94x | - | 8.29x |
+| app-number | -0.4 | -5.6 | -6.1 | -3.4 | 0.07x | 0.12x | 0.07x |
+| app-objects | 2.5 | 6.4 | 40.5 | 9.1 | 0.39x | 0.27x | 0.06x |
+| app-proxy | 29.2 | -2.2 | 33.1 | 4.6 | -13.03x | 6.31x | 0.88x |
+| app-templating | 83.8 | 11.7 | 10.1 | 13.3 | 7.19x | 6.29x | 8.27x |
+| app-text | 90.3 | 41.8 | 25.4 | 44.7 | 2.16x | 2.02x | 3.56x |
+| app-typedarray | 144 | 182 | 81.0 | 71.7 | 0.79x | 2.00x | 1.77x |
+| app-vdom | -0.1 | 6.8 | 46.6 | 5.3 | -0.01x | -0.02x | -0.00x |
+| floor-empty | 0.0 | 0.0 | 0.0 | 0.0 | - | - | - |
+| micro-array-callbacks | 2.5 | 2.8 | 35.5 | 4.4 | 0.90x | 0.56x | 0.07x |
+| micro-array-push | -0.1 | 4.6 | 11.3 | 5.8 | -0.02x | -0.02x | -0.01x |
+| micro-array-queue | -0.2 | 1.5 | 29.0 | 8.4 | -0.14x | -0.02x | -0.01x |
+| micro-arrays | 0.0 | 0.8 | 23.3 | 1.7 | - | - | - |
+| micro-calls | -2.0 | -5.7 | -10.9 | - | 0.35x | - | 0.18x |
+| micro-global-vars | 0.5 | 5.2 | -4.4 | -1.7 | 0.10x | -0.29x | -0.11x |
+| micro-int-math | -0.4 | -5.5 | -5.9 | -3.5 | 0.07x | 0.11x | 0.07x |
+| micro-json-parse | 19.1 | 14.9 | 4.9 | 12.0 | 1.28x | 1.60x | 3.90x |
+| micro-json-stringify | 4.2 | -0.6 | -1.1 | 1.7 | -7.15x | 2.54x | -3.84x |
+| micro-props | -1.5 | -5.0 | -0.3 | -2.8 | 0.30x | 0.53x | 4.57x |
+| micro-strings | 0.0 | -5.7 | -6.1 | -3.5 | - | - | - |
+| octane-box2d | 1.0 | 9.8 | -0.9 | -3.3 | 0.10x | -0.30x | -1.16x |
+| octane-code-load | - | -5.2 | -0.7 | -2.5 | - | - | - |
+| octane-earley-boyer | - | 11.3 | -2.6 | -3.2 | - | - | - |
+| octane-gbemu | 89.4 | 45.3 | 19.2 | 22.1 | 1.97x | 4.05x | 4.66x |
+| octane-mandreel | 4,502 | 3,381 | 1,337 | 1,094 | 1.33x | 4.11x | 3.37x |
+| octane-pdfjs | 94.0 | 163 | 65.4 | 48.2 | 0.58x | 1.95x | 1.44x |
+| octane-regexp | 576 | 313 | 69.9 | 191 | 1.84x | 3.02x | 8.23x |
+| octane-typescript | 4.3 | 55.3 | 24.3 | 1.7 | 0.08x | 2.51x | 0.18x |
+| octane-zlib | 0.4 | 0.1 | 2.3 | 3.9 | 3.74x | 0.10x | 0.18x |
+| page-youtube-all | 3,127 | 289 | 122 | - | 10.83x | - | 25.72x |
+| page-youtube-base | 136 | 275 | 116 | - | 0.50x | - | 1.17x |
+| tooling-acorn | 11.5 | 15.8 | 9.9 | 8.0 | 0.73x | 1.44x | 1.16x |
+| tooling-babel-parser | 9.0 | 25.0 | 9.4 | - | 0.36x | - | 0.96x |
+| tooling-csso | 30.4 | 30.0 | 24.3 | - | 1.01x | - | 1.25x |
+| tooling-esprima | 2.6 | 15.0 | 9.3 | 1.6 | 0.17x | 1.63x | 0.28x |
+| tooling-marked | 4.9 | 8.5 | 16.3 | - | 0.58x | - | 0.30x |
+| tooling-postcss | 2.3 | 4.6 | 4.2 | - | 0.50x | - | 0.55x |
+| tooling-prettier | 10.0 | 52.4 | 20.5 | - | 0.19x | - | 0.49x |
+| tooling-source-map | 0.7 | 5.6 | 0.6 | 2.1 | 0.13x | 0.34x | 1.15x |
+| tooling-terser | 6.0 | 59.4 | 19.6 | - | 0.10x | - | 0.31x |
+| tooling-typescript-transpile | 308 | 487 | 156 | - | 0.63x | - | 1.97x |
+| tooling-uglify | 2,418 | 52.4 | 19.9 | 22.1 | 46.18x | 109.56x | 121.67x |
+| zoo-crypto | 1.3 | 11.2 | 40.4 | 7.9 | 0.12x | 0.16x | 0.03x |
+| zoo-deltablue | 0.4 | -5.3 | -0.6 | -3.2 | -0.08x | -0.12x | -0.65x |
+| zoo-navier-stokes | 7.5 | 9.7 | 4.3 | 12.9 | 0.78x | 0.58x | 1.73x |
+| zoo-raytrace | 0.0 | -5.5 | -6.1 | -3.5 | -0.00x | -0.00x | -0.00x |
+| zoo-richards | 65.9 | 3.2 | 10.4 | 2.1 | 20.43x | 31.58x | 6.33x |
+| zoo-splay | 683 | 895 | 199 | 355 | 0.76x | 1.93x | 3.43x |
 
 #### Empty-script floor
 
 | engine | start (ms; Ferro and QJS-Wasm: host phases) | process wall (ms; Ferro includes the unit's Wasmtime compile) | peak RSS (MiB) |
 | --- | ---: | ---: | ---: |
-| Ferro | 20.3 | 52.3 | 40.4 |
+| Ferro | 5.8 | 16.6 | 20.9 |
 | QJS | 11.1 | 11.1 | 3.3 |
-| QJS-Wasm | 0.9 | 14.1 | 8.5 |
 | V8 jitless | 47.2 | 47.2 | 41.6 |
 | Hermes | 9.0 | 9.0 | 4.3 |
-| V8 JIT | 34.0 | 34.0 | 28.5 |
 
 #### Page scripts: top-level execution only (YouTube watch page, inert DOM shim)
 
 Each cell: user-space instructions and cycles (G) above an empty script, time from process start to the end of the script (as in the start-up table, without subtracting the floor; wall clock, loaded host), peak RSS. Ferroscript and QuickJS-Wasm count only the run phase, after the runtime is loaded and the unit instantiated (Wasmtime's compile of the unit excluded, as when its native code is cached); QuickJS, V8 and Hermes count the whole process, which includes parsing the 2.6 MB script.
 
-| workload | Ferro | QJS | QJS-Wasm | V8 jitless | Hermes | V8 JIT |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| page-youtube-all | 2.12 instr; 0.69 cyc; 191 ms; 1,305 MiB | 1.99 instr; 1.38 cyc; 300 ms; 37 MiB | 3.16 instr; 1.93 cyc; 400 ms; 45 MiB | 0.76 instr; 0.57 cyc; 169 ms; 84 MiB | - | 0.72 instr; 0.56 cyc; 137 ms; 71 MiB |
-| page-youtube-base | 2.06 instr; 0.67 cyc; 182 ms; 1,289 MiB | 1.75 instr; 1.25 cyc; 286 ms; 34 MiB | 2.71 instr; 1.62 cyc; 362 ms; 41 MiB | 0.70 instr; 0.49 cyc; 163 ms; 77 MiB | - | 0.67 instr; 0.47 cyc; 138 ms; 64 MiB |
+| workload | Ferro | QJS | V8 jitless | Hermes |
+| --- | ---: | ---: | ---: | ---: |
+| page-youtube-all | 2.06 instr; 0.50 cyc; 3,133 ms; 80 MiB | 1.99 instr; 1.38 cyc; 300 ms; 37 MiB | 0.76 instr; 0.57 cyc; 169 ms; 84 MiB | - |
+| page-youtube-base | 2.01 instr; 0.58 cyc; 142 ms; 64 MiB | 1.75 instr; 1.25 cyc; 286 ms; 34 MiB | 0.70 instr; 0.49 cyc; 163 ms; 77 MiB | - |
 
 #### Ahead-of-time compile cost: Ferroscript (`compile --link runtime`, warm runtime cache) and Hermes (`hermesc -O -emit-binary`), one CPU
 
 | workload | script bytes | Ferro compile CPU ms | compiler peak MiB | unit Wasm bytes | native code bytes | Wasmtime compile ms | Wasmtime peak MiB | cached start ms | run-phase peak MiB | hermesc CPU ms | hermesc peak MiB | .hbc bytes | Ferro status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-async | 11,554 | 174 | 69 | 185,929 | 917,688 | 346 | 50 | 19.2 | 62 | FAIL | - | - | ok |
-| app-classes | 15,891 | 132 | 64 | 106,100 | 664,584 | 235 | 42 | 39.6 | 65 | FAIL | - | - | ok |
-| app-eventloop | 18,302 | 93.0 | 61 | 68,385 | 328,736 | 97.6 | 25 | 17.8 | 47 | 8.0 | 5 | 22,160 | ok |
-| app-functional | 12,514 | 109 | 62 | 88,031 | 466,816 | 156 | 30 | 67.1 | 57 | 8.6 | 5 | 20,545 | ok |
-| app-generators | 11,306 | 138 | 73 | 206,018 | 1,284,640 | 421 | 52 | 34.9 | 72 | FAIL | - | - | ok |
-| app-json | 9,359 | 78.6 | 60 | 53,318 | 191,592 | 62.4 | 23 | 270 | 74 | 5.3 | 4 | 12,005 | ok |
-| app-mapset | 12,133 | 96.4 | 62 | 69,132 | 289,632 | 96.0 | 29 | 180 | 57 | FAIL | - | - | ok |
-| app-number | 11,168 | 92.1 | 60 | 60,079 | 240,000 | 79.3 | 22 | 19.1 | 43 | 6.3 | 4 | 15,654 | ok |
-| app-objects | 11,002 | 90.3 | 60 | 57,971 | 229,584 | 170 | 24 | 24.2 | 47 | 6.8 | 4 | 13,265 | ok |
-| app-proxy | 9,084 | 86.5 | 59 | 52,841 | 227,656 | 122 | 23 | 21.8 | 44 | 6.5 | 4 | 11,023 | ok |
-| app-templating | 13,005 | 91.8 | 60 | 62,138 | 238,600 | 86.6 | 24 | 79.1 | 50 | 7.5 | 5 | 16,399 | ok |
-| app-text | 13,166 | 89.2 | 60 | 65,291 | 248,424 | 79.9 | 23 | 121 | 49 | 9.1 | 5 | 19,207 | ok |
-| app-typedarray | 12,600 | 98.0 | 60 | 61,634 | 256,760 | 110 | 24 | 219 | 53 | 7.6 | 4 | 15,111 | ok |
-| app-vdom | 23,350 | 138 | 63 | 95,510 | 476,944 | 292 | 30 | 27.5 | 50 | 14.1 | 5 | 27,793 | ok |
-| floor-empty | 2,043 | 56.8 | 58 | 20,189 | 61,544 | 19.1 | 18 | 20.3 | 40 | 2.4 | 4 | 2,105 | ok |
-| micro-array-callbacks | 2,638 | 61.6 | 58 | 23,586 | 81,352 | 43.4 | 18 | 41.7 | 41 | 2.8 | 4 | 3,173 | ok |
-| micro-array-push | 2,286 | 59.7 | 58 | 21,273 | 70,424 | 41.4 | 18 | 24.9 | 40 | 2.4 | 4 | 2,517 | ok |
-| micro-array-queue | 2,324 | 58.4 | 58 | 21,534 | 65,944 | 45.3 | 18 | 37.0 | 40 | 2.9 | 4 | 2,604 | ok |
-| micro-arrays | 2,647 | 43.0 | 59 | 25,138 | 81,000 | 25.4 | 19 | 18.1 | 41 | 3.4 | 4 | 3,140 | ok |
-| micro-calls | 2,876 | 58.4 | 59 | 28,617 | 105,992 | 31.7 | 20 | 17.4 | 41 | FAIL | - | - | ok |
-| micro-global-vars | 2,605 | 60.3 | 58 | 23,398 | 76,184 | 25.3 | 18 | 20.8 | 40 | 2.9 | 4 | 2,959 | ok |
-| micro-int-math | 2,375 | 59.1 | 58 | 21,856 | 70,888 | 20.7 | 18 | 19.5 | 40 | 2.6 | 4 | 2,643 | ok |
-| micro-json-parse | 2,728 | 62.4 | 59 | 24,166 | 80,520 | 23.4 | 19 | 132 | 56 | 2.9 | 4 | 3,420 | ok |
-| micro-json-stringify | 2,683 | 57.2 | 58 | 23,804 | 76,040 | 21.5 | 18 | 27.2 | 43 | 2.6 | 4 | 3,297 | ok |
-| micro-props | 2,888 | 64.3 | 58 | 25,467 | 89,656 | 27.6 | 18 | 20.3 | 41 | 3.1 | 4 | 3,804 | ok |
-| micro-strings | 2,614 | 58.9 | 58 | 23,133 | 74,904 | 22.7 | 18 | 19.4 | 40 | 2.7 | 4 | 3,038 | ok |
-| octane-box2d | 245,549 | 1,152 | 137 | 692,485 | 4,683,008 | 1,423 | 113 | 20.7 | 134 | 196 | 24 | 450,185 | ok |
-| octane-code-load | 131,736 | 102 | 64 | 259,711 | 464,048 | 92.2 | 24 | 20.7 | 45 | 8.9 | 5 | 211,879 | run-error |
+| app-async | 11,554 | 93.1 | 67 | 129,517 | 683,072 | 202 | 34 | 6.0 | 21 | FAIL | - | - | ok |
+| app-classes | 15,891 | 134 | 67 | 101,269 | 520,640 | 133 | 39 | 23.7 | 25 | FAIL | - | - | ok |
+| app-eventloop | 18,302 | 105 | 66 | 66,297 | 258,600 | 87.8 | 24 | 5.3 | 21 | 8.0 | 5 | 22,160 | ok |
+| app-functional | 12,514 | 108 | 66 | 83,254 | 353,432 | 115 | 27 | 29.7 | 32 | 8.6 | 5 | 20,545 | ok |
+| app-generators | 11,306 | 171 | 74 | 159,802 | 869,528 | 251 | 36 | 16.9 | 26 | FAIL | - | - | ok |
+| app-json | 9,359 | 85.5 | 64 | 52,724 | 167,800 | 39.6 | 23 | 220 | 44 | 5.3 | 4 | 12,005 | ok |
+| app-mapset | 12,133 | 99.4 | 65 | 66,889 | 239,024 | 82.0 | 27 | 141 | 30 | FAIL | - | - | ok |
+| app-number | 11,168 | 75.8 | 65 | 60,252 | 224,224 | 53.9 | 23 | 5.4 | 21 | 6.3 | 4 | 15,654 | ok |
+| app-objects | 11,002 | 82.9 | 65 | 56,614 | 192,656 | 46.3 | 24 | 8.3 | 22 | 6.8 | 4 | 13,265 | ok |
+| app-proxy | 9,084 | 88.9 | 64 | 52,527 | 185,880 | 45.2 | 23 | 35.0 | 21 | 6.5 | 4 | 11,023 | ok |
+| app-templating | 13,005 | 104 | 64 | 60,493 | 200,976 | 57.0 | 24 | 89.6 | 28 | 7.5 | 5 | 16,399 | ok |
+| app-text | 13,166 | 104 | 65 | 63,447 | 206,944 | 50.2 | 24 | 96.1 | 25 | 9.1 | 5 | 19,207 | ok |
+| app-typedarray | 12,600 | 106 | 65 | 62,473 | 237,280 | 73.9 | 25 | 150 | 28 | 7.6 | 4 | 15,111 | ok |
+| app-vdom | 23,350 | 128 | 67 | 91,667 | 391,304 | 117 | 28 | 5.7 | 21 | 14.1 | 5 | 27,793 | ok |
+| floor-empty | 2,043 | 61.5 | 63 | 20,334 | 56,448 | 11.5 | 19 | 5.8 | 20 | 2.4 | 4 | 2,105 | ok |
+| micro-array-callbacks | 2,638 | 64.0 | 63 | 23,502 | 71,152 | 20.7 | 20 | 8.3 | 22 | 2.8 | 4 | 3,173 | ok |
+| micro-array-push | 2,286 | 66.6 | 63 | 21,423 | 57,064 | 12.0 | 19 | 5.7 | 21 | 2.4 | 4 | 2,517 | ok |
+| micro-array-queue | 2,324 | 62.3 | 63 | 21,931 | 61,248 | 17.9 | 19 | 5.6 | 20 | 2.9 | 4 | 2,604 | ok |
+| micro-arrays | 2,647 | 66.8 | 63 | 25,682 | 72,144 | 16.0 | 20 | 5.8 | 21 | 3.4 | 4 | 3,140 | ok |
+| micro-calls | 2,876 | 69.2 | 63 | 28,823 | 87,632 | 21.3 | 20 | 3.8 | 21 | FAIL | - | - | ok |
+| micro-global-vars | 2,605 | 57.6 | 63 | 23,471 | 62,624 | 18.9 | 19 | 6.3 | 21 | 2.9 | 4 | 2,959 | ok |
+| micro-int-math | 2,375 | 60.3 | 63 | 22,088 | 61,648 | 13.1 | 19 | 5.4 | 20 | 2.6 | 4 | 2,643 | ok |
+| micro-json-parse | 2,728 | 62.4 | 63 | 24,027 | 70,752 | 20.8 | 19 | 24.9 | 28 | 2.9 | 4 | 3,420 | ok |
+| micro-json-stringify | 2,683 | 64.6 | 63 | 23,844 | 70,672 | 15.7 | 19 | 10.0 | 24 | 2.6 | 4 | 3,297 | ok |
+| micro-props | 2,888 | 61.0 | 63 | 25,656 | 75,928 | 19.7 | 20 | 4.3 | 21 | 3.1 | 4 | 3,804 | ok |
+| micro-strings | 2,614 | 59.0 | 63 | 23,372 | 61,712 | 13.8 | 19 | 5.8 | 21 | 2.7 | 4 | 3,038 | ok |
+| octane-box2d | 245,549 | 680 | 145 | 659,711 | 3,764,440 | 1,318 | 71 | 6.8 | 24 | 196 | 24 | 450,185 | ok |
+| octane-code-load | 131,736 | 96.3 | 66 | 258,527 | 411,392 | 72.3 | 23 | 6.2 | 21 | 8.9 | 5 | 211,879 | run-error |
 | octane-earley-boyer | 211,078 | FAIL | - | - | - | - | - | - | - | 69.0 | 14 | 233,782 | compile-error |
-| octane-gbemu | 531,959 | 853 | 146 | 852,794 | 4,204,096 | 1,341 | 110 | 120 | 132 | 107 | 20 | 428,147 | ok |
-| octane-mandreel | 5,016,251 | 16,953 | 811 | 12,176,018 | 44,294,648 | 10,986 | 458 | 4,630 | 526 | 4,190 | 465 | 11,535,188 | ok |
-| octane-pdfjs | 1,482,047 | 13,349 | 359 | 4,042,334 | 20,282,384 | 12,041 | 1,197 | 261 | 260 | 2,829 | 91 | 2,329,210 | ok |
-| octane-regexp | 142,548 | 388 | 84 | 401,925 | 1,118,344 | 370 | 44 | 617 | 82 | 33.5 | 9 | 159,782 | ok |
-| octane-typescript | 2,530,196 | 2,422 | 301 | 4,076,440 | 12,250,360 | 3,573 | 213 | 20.3 | 220 | 621 | 49 | 2,052,284 | ok |
-| octane-zlib | 212,351 | 80.9 | 67 | 419,755 | 590,280 | 70.3 | 23 | 17.8 | 44 | 6.6 | 5 | 199,639 | ok |
-| page-youtube-all | 3,657,963 | 23,360 | 1,140 | 16,194,116 | 95,409,800 | 31,851 | 1,896 | 191 | 1,308 | FAIL | - | - | ok |
-| page-youtube-base | 2,670,299 | 22,442 | 1,095 | 15,278,703 | 92,546,664 | 28,480 | 1,844 | 182 | 1,291 | FAIL | - | - | ok |
-| tooling-acorn | 536,617 | 557 | 112 | 992,930 | 2,627,848 | 754 | 74 | 40.8 | 99 | 86.4 | 15 | 469,781 | ok |
-| tooling-babel-parser | 808,738 | 1,258 | 189 | 1,579,524 | 6,198,056 | 1,716 | 143 | 30.7 | 159 | FAIL | - | - | ok |
-| tooling-csso | 482,595 | 1,250 | 147 | 1,421,012 | 5,470,456 | 2,164 | 321 | 72.5 | 164 | FAIL | - | - | ok |
-| tooling-esprima | 573,549 | 542 | 110 | 994,779 | 2,627,040 | 686 | 75 | 24.4 | 99 | 81.8 | 15 | 492,837 | ok |
-| tooling-marked | 150,889 | 324 | 79 | 456,081 | 1,639,832 | 527 | 52 | 32.3 | 73 | FAIL | - | - | ok |
-| tooling-postcss | 415,827 | 463 | 102 | 902,856 | 2,650,304 | 706 | 74 | 21.8 | 97 | FAIL | - | - | ok |
-| tooling-prettier | 698,077 | 3,297 | 342 | 2,570,255 | 14,783,368 | 5,118 | 332 | 30.2 | 284 | FAIL | - | - | run-error |
-| tooling-source-map | 245,640 | 252 | 76 | 467,973 | 1,248,752 | 372 | 47 | 21.4 | 69 | 24.8 | 8 | 185,143 | ok |
-| tooling-terser | 1,188,041 | 2,656 | 282 | 2,688,830 | 12,949,648 | 5,162 | 401 | 31.8 | 242 | FAIL | - | - | run-error |
-| tooling-typescript-transpile | 9,160,541 | 34,934 | 1,050 | 15,283,672 | 112,212,200 | 99,243 | 5,083 | 280 | 1,448 | FAIL | - | - | run-error |
-| tooling-uglify | 1,103,189 | 2,309 | 274 | 1,790,793 | 11,795,624 | 4,618 | 239 | 2,864 | 249 | 716 | 46 | 732,332 | ok |
-| zoo-crypto | 67,205 | 177 | 70 | 175,375 | 902,376 | 286 | 42 | 17.4 | 64 | 25.8 | 7 | 71,310 | ok |
-| zoo-deltablue | 44,881 | 121 | 64 | 85,920 | 455,208 | 145 | 30 | 20.0 | 49 | 9.6 | 5 | 30,703 | ok |
-| zoo-navier-stokes | 32,585 | 123 | 61 | 76,634 | 410,600 | 146 | 27 | 26.8 | 50 | 10.1 | 5 | 22,269 | ok |
-| zoo-raytrace | 47,170 | 130 | 65 | 97,847 | 519,032 | 156 | 33 | 19.3 | 55 | 11.7 | 5 | 38,294 | ok |
-| zoo-richards | 34,952 | 99.9 | 62 | 66,894 | 340,704 | 100 | 26 | 19.3 | 48 | 7.9 | 5 | 21,592 | ok |
-| zoo-splay | 30,712 | 82.2 | 61 | 58,960 | 283,696 | 80.1 | 25 | 542 | 172 | 7.7 | 5 | 17,857 | ok |
-
-#### Release build against the test262-profile build (Ferroscript only; ratio release / test262 profile)
-
-| workload | instructions/iter | cycles/iter | compile CPU | compile instructions | Wasmtime compile | peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| app-classes | 0.86x | 0.89x | 0.77x | 0.73x | 0.69x | 0.97x |
-| app-mapset | 0.90x | 0.84x | 0.79x | 0.72x | 0.73x | 0.97x |
-| micro-arrays | 0.94x | 0.92x | 0.72x | 0.66x | 0.77x | 0.96x |
-| micro-calls | 0.78x | 0.75x | 0.74x | 0.68x | 0.74x | 0.95x |
-| micro-json-parse | 0.85x | 0.88x | 0.95x | 0.66x | 0.75x | 0.97x |
-| octane-box2d | 0.90x | 0.94x | 0.96x | 0.75x | 0.64x | 1.01x |
-| octane-regexp | 0.96x | 0.94x | 0.81x | 0.76x | 0.73x | 1.02x |
-| tooling-acorn | 0.95x | 0.94x | 0.77x | 0.73x | 0.76x | 0.99x |
-| tooling-source-map | 0.94x | 1.03x | 0.82x | 0.72x | 0.73x | 0.97x |
-| zoo-crypto | 0.79x | 0.93x | 0.67x | 0.73x | 0.72x | 0.97x |
-| zoo-deltablue | 0.96x | 1.09x | 0.91x | 0.72x | 0.78x | 0.91x |
-| zoo-raytrace | 0.86x | 0.90x | 0.76x | 0.72x | 0.69x | 0.98x |
-| zoo-richards | 0.99x | 0.91x | 0.76x | 0.71x | 0.68x | 0.94x |
-| zoo-splay | 0.74x | 0.84x | 0.81x | 0.70x | 0.74x | 1.01x |
+| octane-gbemu | 531,959 | 789 | 134 | 805,346 | 3,161,888 | 1,582 | 78 | 95.2 | 26 | 107 | 20 | 428,147 | ok |
+| octane-mandreel | 5,016,251 | 21,809 | 742 | 10,777,214 | 37,981,984 | 7,113 | 379 | 4,508 | 248 | 4,190 | 465 | 11,535,188 | ok |
+| octane-pdfjs | 1,482,047 | 1,329 | 197 | 2,594,576 | 6,863,208 | 1,681 | 91 | 99.8 | 54 | 2,829 | 91 | 2,329,210 | ok |
+| octane-regexp | 142,548 | 374 | 82 | 411,444 | 1,038,248 | 353 | 43 | 581 | 41 | 33.5 | 9 | 159,782 | ok |
+| octane-typescript | 2,530,196 | 1,526 | 246 | 3,951,928 | 10,083,968 | 3,017 | 134 | 10.1 | 35 | 621 | 49 | 2,052,284 | ok |
+| octane-zlib | 212,351 | 89.6 | 67 | 419,068 | 548,096 | 68.6 | 23 | 6.2 | 22 | 6.6 | 5 | 199,639 | ok |
+| page-youtube-all | 3,657,963 | 17,159 | 834 | 13,321,164 | 65,858,824 | 19,302 | 808 | 3,133 | 66 | FAIL | - | - | ok |
+| page-youtube-base | 2,670,299 | 16,953 | 824 | 11,342,243 | 62,876,960 | 22,230 | 790 | 142 | 65 | FAIL | - | - | ok |
+| tooling-acorn | 536,617 | 379 | 100 | 951,909 | 2,237,536 | 646 | 56 | 17.3 | 26 | 86.4 | 15 | 469,781 | ok |
+| tooling-babel-parser | 808,738 | 1,122 | 161 | 1,484,249 | 4,899,784 | 1,145 | 86 | 14.8 | 29 | FAIL | - | - | ok |
+| tooling-csso | 482,595 | 1,089 | 140 | 1,331,890 | 4,163,968 | 1,463 | 202 | 36.2 | 33 | FAIL | - | - | ok |
+| tooling-esprima | 573,549 | 450 | 104 | 963,145 | 2,187,112 | 551 | 51 | 8.4 | 25 | 81.8 | 15 | 492,837 | ok |
+| tooling-marked | 150,889 | 223 | 79 | 432,855 | 1,403,840 | 462 | 42 | 10.7 | 24 | FAIL | - | - | ok |
+| tooling-postcss | 415,827 | 415 | 96 | 867,711 | 2,159,128 | 515 | 48 | 8.1 | 25 | FAIL | - | - | ok |
+| tooling-prettier | 698,077 | 2,501 | 299 | 2,234,872 | 11,502,768 | 4,714 | 168 | 15.8 | 35 | FAIL | - | - | ok |
+| tooling-source-map | 245,640 | 212 | 72 | 406,702 | 887,800 | 229 | 30 | 6.5 | 23 | 24.8 | 8 | 185,143 | ok |
+| tooling-terser | 1,188,041 | 1,429 | 250 | 1,877,475 | 8,414,640 | 3,368 | 132 | 11.8 | 33 | FAIL | - | - | ok |
+| tooling-typescript-transpile | 9,160,541 | 24,167 | 926 | 14,010,566 | 87,371,336 | 64,469 | 3,505 | 314 | 67 | FAIL | - | - | ok |
+| tooling-uglify | 1,103,189 | 1,506 | 265 | 1,662,348 | 9,738,752 | 4,567 | 134 | 2,424 | 94 | 716 | 46 | 732,332 | ok |
+| zoo-crypto | 67,205 | 242 | 73 | 169,231 | 728,848 | 275 | 35 | 7.1 | 22 | 25.8 | 7 | 71,310 | ok |
+| zoo-deltablue | 44,881 | 131 | 66 | 81,304 | 336,928 | 116 | 26 | 6.2 | 21 | 9.6 | 5 | 30,703 | ok |
+| zoo-navier-stokes | 32,585 | 103 | 66 | 75,793 | 338,168 | 130 | 25 | 13.3 | 23 | 10.1 | 5 | 22,269 | ok |
+| zoo-raytrace | 47,170 | 135 | 67 | 94,921 | 419,384 | 146 | 29 | 5.8 | 21 | 11.7 | 5 | 38,294 | ok |
+| zoo-richards | 34,952 | 112 | 65 | 64,908 | 264,760 | 91.4 | 24 | 71.7 | 21 | 7.9 | 5 | 21,592 | ok |
+| zoo-splay | 30,712 | 104 | 65 | 57,456 | 226,776 | 79.5 | 23 | 689 | 167 | 7.7 | 5 | 17,857 | ok |
 
 #### Failures and unsupported workloads
 
@@ -785,7 +892,7 @@ Each cell: user-space instructions and cycles (G) above an empty script, time fr
 | app-generators | Hermes | compile-error | hermesc: invalid statement encountered. |
 | app-mapset | Hermes | compile-error | hermesc: invalid statement encountered. |
 | micro-calls | Hermes | compile-error | hermesc: invalid statement encountered. |
-| octane-code-load | Ferro | run-error | exit 1:    14:   0x71ec - <unknown>!fs_scalar_body_function-218    15:  0xedd66 - <unknown>!fs_call_scalar_explicit    16:  0x68192 - <unknown>!fs_call_scalar    17:   0x745c - <unknown>!fs_scalar_bod |
+| octane-code-load | Ferro | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0:   0x752d - <unknown>!fs_unit_run: thrown Wasm exception |
 | octane-earley-boyer | Ferro | compile-error | exit 1: /data/ferro-agents/agents/perf-bench/target/bench/scripts/octane-earley-boyer-ferro/octane-earley-boyer.n.js:1578: Octal escape sequences are not allowed. Use the syntax '\x1c'. /data/ferro-ag |
 | page-youtube-all | Hermes | compile-error | hermesc: Invalid expression encountered; async functions are unsupported |
 | page-youtube-base | Hermes | compile-error | hermesc: Invalid expression encountered; async functions are unsupported |
@@ -793,28 +900,30 @@ Each cell: user-space instructions and cycles (G) above an empty script, time fr
 | tooling-csso | Hermes | compile-error | hermesc: Invalid expression encountered |
 | tooling-marked | Hermes | compile-error | hermesc: private properties are not supported |
 | tooling-postcss | Hermes | compile-error | hermesc: invalid statement encountered. |
-| tooling-prettier | Ferro | run-error | BENCH_ERROR TypeError: Invalid value used as weak collection key: BENCH_ERROR TypeError: Invalid value used as weak collection key |
 | tooling-prettier | Hermes | compile-error | hermesc: private properties are not supported |
-| tooling-terser | Ferro | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0x1a14f9 - <unknown>!fs_unit_run: thrown Wasm exception |
 | tooling-terser | Hermes | compile-error | hermesc: invalid statement encountered. |
-| tooling-typescript-transpile | Ferro | run-error | exit 1: error: guest execution; output: : error while executing at wasm backtrace:     0: 0xa58fe6 - <unknown>!fs_unit_run: thrown Wasm exception |
 | tooling-typescript-transpile | Hermes | compile-error | hermesc: invalid statement encountered.; Invalid expression encountered |
-
-Digest mismatch: app-proxy: {'ferro': '3706,7202,count=3500,ANN3480140,0,true,undefined,1084,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|2,305,{"n":4500},NaN,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,|751000,500', 'qjs': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'qjs-wasm': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8-jitless': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'hermes': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500', 'v8': '3598,7094,count=3500,ANN3480140,0,true,i24+i12+i0+i28+i16+i4+i32+i20+i8,1076,7000|14947,3053,age:-10|name:|email:bad email,149,user5999,u5999@x.test|23,305,{"n":4500},420000,0|3151,{"push":3500,"splice":700,"sort":35,"reverse":0},0,51|751000,500'}
 
 
 
 ## Reproducing
 
 ```sh
-cargo build --release --bin ferroscript                         # jemalloc needs make on PATH
-cargo build --release --features bench-tools --bin qjs-wasm-host
-bench/qjs-wasm/build.sh && scripts/bench.py tools               # Node, Hermes, Deno, QuickJS-NG: pinned and checked
-scripts/bench.py run --engines ferro,qjs,qjs-wasm,v8-jitless,hermes,v8 --jobs 3 --output new.json
-scripts/bench.py compare bench/results/baseline.json new.json   # Ferroscript columns, per workload
-scripts/bench.py profile micro-array-callbacks --iterations 40  # perf record of the execution
-scripts/bench.py compile-phases octane-pdfjs                    # where the compile time goes
+# a release build of the commit to measure, in its own worktree and target directory (jemalloc needs make on PATH)
+git worktree add --detach ../perf-rerun test262/trunk
+(cd ../perf-rerun && CARGO_TARGET_DIR=../perf-rerun-target scripts/cargo.sh build --release --bin ferroscript)
+
+# Ferroscript only; the reference engines come from bench/results/baseline.json after their hashes are checked
+BENCH_FERRO_CACHE=target/bench/ferro-cache-new scripts/bench.py run \
+    --ferro ../perf-rerun-target/release/ferroscript --jobs 2 --output new.json
+scripts/bench.py cold new.json --ferro ../perf-rerun-target/release/ferroscript   # optional: repeat the cold Wasmtime compiles
+scripts/bench.py compare bench/results/baseline.json new.json
+scripts/bench.py rank new.json
+scripts/bench.py page --ferro ../perf-rerun-target/release/ferroscript --profile   # the YouTube cached visit
+scripts/bench.py profile tooling-babel-parser --iterations 3                         # per-workload profiles, then
+scripts/bench.py effects --profiles DIR --results new.json                          # the weighted ranking
 ```
 
-The baseline took about two hours with three workloads in flight. `--engines ferro --quick` is the cheap loop for a lane.
-Keep the host quiet if you want the wall-clock columns to mean anything; the instruction columns do not need it.
+`run` refuses to reuse a reference result whose workload script or engine binary differs from the one measured
+(`--force-references` overrides, `--engines ferro,qjs,...` measures them instead). The whole Ferroscript pass took about
+90 minutes with two workloads in flight.

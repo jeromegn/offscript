@@ -1,27 +1,57 @@
 # Ferroscript benchmark suite
 
-`scripts/bench.py` measures Ferroscript, QuickJS-NG built like Bowser's page
-engine, V8 without its JIT (Node.js `--jitless`) and Hermes with ahead-of-time
-bytecode on the workloads under `bench/workloads/`, and writes a JSON
-scoreboard (full-JIT V8 through Deno stays as a reference column). `bench/RESULTS.md` holds the latest baseline and the ranked
-list of where Ferroscript loses.
+`scripts/bench.py` measures Ferroscript against QuickJS-NG built like Bowser's
+page engine, V8 without its JIT (Node.js `--jitless`) and Hermes with
+ahead-of-time bytecode on the workloads under `bench/workloads/`, and writes a
+JSON scoreboard. `bench/RESULTS.md` holds the latest results and the ranked list
+of where Ferroscript loses; `bench/results/baseline.json` is the scoreboard at
+3662c9d with every engine (also QuickJS compiled to Wasm and V8 with its JIT, as
+reference columns), `bench/results/trunk-93595ce1.json` the Ferroscript rerun at
+trunk 93595ce1 against the baseline's reference engines.
+
+**Scoreboard runs are expensive** (about 90 minutes of two cores for
+Ferroscript alone, hours with every engine) and the host is shared, so the
+default `run` measures **Ferroscript only** and takes the reference engines
+(`qjs`, `v8-jitless`, `hermes`) from `bench/results/baseline.json`. It first
+checks, per workload and engine, the SHA-256 of the assembled script and of the
+engine's binaries against hashes recorded with the results, and refuses to merge
+on a difference (`--force-references` overrides; naming the engines in
+`--engines` measures them instead; `--references none` skips them).
+`bench.py backfill-hashes FILE` adds the hashes to an older recording from this
+checkout.
 
 ```sh
-scripts/agent-cargo.sh build --bin ferroscript   # target/test262/ferroscript (the `ferro-t262` engine)
-# the scoreboard's Ferroscript is a release build (jemalloc's build needs `make` on PATH):
-cargo build --release --bin ferroscript                          # target/release/ferroscript
-cargo build --release --features bench-tools --bin qjs-wasm-host  # the QuickJS-in-Wasm host (feature `bench-tools`, off by default)
-bench/qjs-wasm/build.sh                          # QuickJS-NG compiled to Wasm, like Bowser's (needs clang with wasm32)
-scripts/bench.py tools                           # QuickJS-NG (bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
-scripts/bench.py fetch                           # third-party sources, verified by SHA-256
-scripts/bench.py run --output /tmp/new.json      # ferro,qjs,qjs-wasm,v8-jitless,hermes
-scripts/bench.py report /tmp/new.json            # markdown tables
+cargo build --release --bin ferroscript   # target/release/ferroscript; jemalloc's build needs `make` on PATH
+# or a release build of another commit, in its own worktree and CARGO_TARGET_DIR, and pass --ferro
+scripts/bench.py tools                    # QuickJS-NG (Bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
+scripts/bench.py fetch                    # third-party sources, verified by SHA-256
+scripts/bench.py run --jobs 2 --output /tmp/new.json            # Ferroscript + the baseline's reference engines
+scripts/bench.py report /tmp/new.json                           # markdown tables
 scripts/bench.py compare bench/results/baseline.json /tmp/new.json
-scripts/bench.py profile zoo-splay               # perf record of a Ferroscript run
+scripts/bench.py rank /tmp/new.json                             # losses against the best reference, by metric
+scripts/bench.py cold /tmp/new.json                             # repeat the cold Wasmtime compiles (median of 3)
+scripts/bench.py profile tooling-babel-parser --iterations 3    # perf record of the execution, Wasm functions named
+scripts/bench.py effects --profiles DIR --results /tmp/new.json # losses weighted by their share of real code's cycles
+scripts/bench.py page --profile                                 # the YouTube watch page, as a cached visit
+scripts/bench.py compile-phases octane-pdfjs                    # where the compile time goes
 ```
 
-`run --engines ferro --jobs 4 --quick zoo-richards ...` is the cheap loop for
-a lane: Ferroscript only, `iterations_quick` where a workload has it.
+`run --quick zoo-richards ...` is the cheap loop for a lane: Ferroscript only,
+`iterations_quick` where a workload has it. Set `BENCH_FERRO_CACHE` to a fresh
+directory for a new Ferroscript build (the CLI keys cached native code by
+executable and unit).
+
+Trunk's CLI keeps each unit's native code in its cache and maps it on later
+runs, so the harness measures a **cached visit** (counted runs find the unit's
+native code) and measures the cold Wasmtime compile separately: each unit is run
+once with its cache entry removed (`unit-*-n<SHA-256 of the Wasm>-*.cwasm`), and
+`cold` repeats that three times. Do not set `FERROSCRIPT_TIMINGS` for runs whose
+peak RSS matters: it resets the kernel's peak counter at every phase.
+
+Developer-only engines: `qjs-wasm` (QuickJS compiled to Wasm, run in Wasmtime like
+Bowser does) needs `bench/qjs-wasm/build.sh` and
+`cargo build --release --features bench-tools --bin qjs-wasm-host`; `v8` is Deno
+with the JIT. Both are dropped from the current comparison.
 
 ## What is measured
 

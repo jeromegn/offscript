@@ -29,6 +29,7 @@ See bench/README.md for the workload format and the measurement method.
 """
 import argparse
 import hashlib
+import collections
 import json
 import math
 import os
@@ -70,6 +71,10 @@ HERMESC_FLAGS = ['-O', '-emit-binary']
 ENGINE_LABELS = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
                  'v8': 'V8 JIT', 'ferro-t262': 'Ferro (t262)'}
 DEFAULT_ENGINES = 'ferro,qjs,qjs-wasm,v8-jitless,hermes'
+# The comparison set. `run` measures Ferroscript only by default and takes these from a recorded
+# scoreboard (--references), after checking that the workload and the engine are the ones measured.
+REFERENCE_ENGINES = ('qjs', 'v8-jitless', 'hermes')
+DEFAULT_REFERENCES = BENCH / 'results/baseline.json'
 # CPUs reserved for the merge gate (2, 3) and their SMT siblings.
 RESERVED_CPUS = {2, 3, 18, 19}
 ENGINES = tuple(ENGINE_LABELS)
@@ -409,7 +414,7 @@ def base_env():
 
 def ferro_env(timings=True):
     env = base_env()
-    cache = WORK / 'ferro-cache'
+    cache = Path(os.environ.get('BENCH_FERRO_CACHE') or WORK / 'ferro-cache')
     cache.mkdir(parents=True, exist_ok=True)
     cache.chmod(0o700)
     env['FERROSCRIPT_CACHE_DIR'] = str(cache)
@@ -483,9 +488,25 @@ def parse_bench(stdout):
     return None, 'no BENCH line in the output'
 
 
+def sha256_files(*paths, extra=''):
+    """One digest over the contents of several files (and a text), for an engine's fingerprint."""
+    digest = hashlib.sha256(extra.encode())
+    for path in paths:
+        digest.update(sha256_file(path).encode())
+    return digest.hexdigest()
+
+
 class Engine:
     name = ''
     label = ''
+
+    def fingerprint(self):
+        """A digest of everything that decides this engine's results: binaries, launcher, flags."""
+        raise NotImplementedError
+
+    def cold_run(self, artifact, cpu, timeout, measured):
+        """Hook for engines that cache native code: make the artifact's first (cold) run happen now."""
+        return None
 
     def prepare(self, script, directory, cpu, timeout):
         """Make `script` runnable; returns (artifact, compile record or None)."""
@@ -551,6 +572,28 @@ class Ferro(Engine):
     def command(self, artifact):
         return [self.executable, 'run', artifact]
 
+    def fingerprint(self):
+        return sha256_files(self.executable)
+
+    def cold_run(self, artifact, cpu, timeout, measured):
+        """Run the unit once with its cached native code removed, so the next runs find it cached
+        (the CLI keys a unit's native code by the SHA-256 of its Wasm). A measured cold run returns
+        what Wasmtime's compile cost and what the whole process held while it did."""
+        digest = sha256_file(artifact)
+        cache = Path(self.env()['FERROSCRIPT_CACHE_DIR']) / 'runtimes'
+        for stale in cache.glob(f'unit-*-n{digest}-*.cwasm'):
+            stale.unlink()
+        run = run_process([self.executable, 'run', artifact], self.env(), cpu, timeout, count_instructions=False)
+        if not measured:
+            return {'ok': run.ok}
+        timings = parse_timings(run.stderr)
+        phases = timings['phases']
+        return {'ok': run.ok, 'wasmtime_ms': phases.get('Wasmtime compile', {}).get('ms'),
+                'wasmtime_peak_mib': phases.get('Wasmtime compile', {}).get('peak_mib'),
+                'native_bytes': timings['sizes'].get('native code (serialized)'),
+                'cold_rss_mib': max(run.rss_mib, phases.get('Wasmtime compile', {}).get('peak_mib') or 0),
+                'cold_wall_s': run.wall}
+
 
 class Qjs(Engine):
     name = 'qjs'
@@ -561,6 +604,9 @@ class Qjs(Engine):
 
     def command(self, artifact):
         return [tool_paths()['qjs'], '-C', artifact]
+
+    def fingerprint(self):
+        return sha256_files(tool_paths()['qjs'], extra='qjs -C')
 
 
 class QjsWasm(Engine):
@@ -585,6 +631,9 @@ class QjsWasm(Engine):
         host, module = self.paths()
         return [host, module, artifact]
 
+    def fingerprint(self):
+        return sha256_files(*self.paths())
+
 
 class V8Jitless(Engine):
     """V8 without its JIT compilers (Node.js `--jitless`: interpreter only)."""
@@ -603,6 +652,9 @@ class V8Jitless(Engine):
 
     def command(self, artifact):
         return [tool_paths()['node'], *self.flags, BENCH / 'lib/node-launch.js', artifact]
+
+    def fingerprint(self):
+        return sha256_files(tool_paths()['node'], BENCH / 'lib/node-launch.js', extra=' '.join(self.flags))
 
 
 class Hermes(Engine):
@@ -627,6 +679,9 @@ class Hermes(Engine):
     def command(self, artifact):
         return [tool_paths()['hermes'], artifact]
 
+    def fingerprint(self):
+        return sha256_files(tool_paths()['hermes'], tool_paths()['hermesc'], extra=' '.join(HERMESC_FLAGS))
+
 
 class V8(Engine):
     name = 'v8'
@@ -637,6 +692,9 @@ class V8(Engine):
 
     def env(self):
         return deno_env()
+
+    def fingerprint(self):
+        return sha256_files(tool_paths()['deno'], BENCH / 'lib/deno-launch.js')
 
     def command(self, artifact):
         return [tool_paths()['deno'], 'run', '--quiet', '--no-check', '--no-prompt', '--no-config', '--no-lock',
@@ -734,6 +792,8 @@ def prepare_engine(engine, workload, sources, iterations, cpu, options, root, re
     full.write_text(assemble(workload, iterations, sources))
     base.write_text(assemble(workload, 0, sources))
     result['script_bytes'] = full.stat().st_size
+    result['script_sha256'] = sha256_file(full)
+    result['engine_sha256'] = engine.fingerprint()
     result['run_once'] = workload.run_once
     timeout = workload.timeout * options.timeout_scale
     artifact, record = engine.prepare(full, directory, cpu, timeout)
@@ -766,6 +826,14 @@ def prepare_engine(engine, workload, sources, iterations, cpu, options, root, re
             result['status'] = 'compile-error'
             result['error'] = base_record['error']
             return None
+        # The first run of a unit pays Wasmtime's compile and writes its native code to the CLI's
+        # cache: do that now, on the zero-iteration unit (measured: this is the cold run whose
+        # Wasmtime time, native code size and process memory the compile table reports), and on the
+        # full unit (unmeasured), so that every run that is counted maps cached native code.
+        cold = engine.cold_run(base_artifact, cpu, timeout, True)
+        if cold:
+            record.update({k: v for k, v in cold.items() if k != 'ok'})
+            engine.cold_run(artifact, cpu, timeout, False)
     else:
         base_artifact, artifact = base, full
     return {'engine': engine, 'full': artifact, 'base': base_artifact, 'heavy': heavy, 'timeout': timeout}
@@ -807,6 +875,10 @@ def measure_workload(workload, engines, cpu, options, root):
             del states[name]
             continue
         results[name]['startup'] = summarize_startup(good, states[name]['engine'])
+        cold = results[name].get('compile', {})
+        for key in ('wasmtime_ms', 'wasmtime_peak_mib', 'native_bytes'):
+            if cold.get(key) is not None:
+                results[name]['startup'][key] = cold[key]
 
     # Steady state: the fixed number of iterations, every run under perf stat (the in-script times
     # are unaffected by it, and its own process is kept out of the peak RSS by rsswrap).
@@ -1026,6 +1098,60 @@ def git_describe():
             'dirty': bool(git('status', '--porcelain', '--', 'src', 'vendor'))}
 
 
+def workload_script_hash(workload, iterations):
+    sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
+    return hashlib.sha256(assemble(workload, iterations, sources).encode()).hexdigest()
+
+
+def check_references(path, workloads, wanted, engines):
+    """Reference results for the workloads from a recorded scoreboard, or the reasons they cannot be
+    reused: a workload whose assembled script differs from the one measured, an engine whose binaries
+    differ, a recording without hashes (see `backfill-hashes`). Returns (results, problems)."""
+    recorded = json.loads(Path(path).read_text())
+    results, problems = {}, []
+    fingerprints = {name: engines[name].fingerprint() for name in wanted}
+    for workload in workloads:
+        entry = recorded['workloads'].get(workload.id)
+        if not entry:
+            problems.append(f'{workload.id}: not in {path}')
+            continue
+        for name in wanted:
+            result = entry.get(name)
+            if result is None:
+                continue
+            iterations = result.get('iterations')
+            if not result.get('script_sha256') or not result.get('engine_sha256'):
+                problems.append(f'{workload.id} {name}: the recording has no hashes (run `bench.py backfill-hashes`)')
+            elif result['script_sha256'] != workload_script_hash(workload, iterations):
+                problems.append(f'{workload.id} {name}: the workload source changed since it was measured')
+            elif result['engine_sha256'] != fingerprints[name]:
+                problems.append(f'{workload.id} {name}: the engine binaries differ from the ones measured')
+            else:
+                results[workload.id, name] = dict(result, reference=f'{Path(path).name} recorded {recorded["recorded_utc"]}')
+    return results, problems
+
+
+def cmd_backfill_hashes(args):
+    """Add script and engine hashes to a recording made without them, from the workload sources and
+    engine binaries in this checkout, which are asserted (not proven) to be the ones measured."""
+    path = Path(args.file)
+    document = json.loads(path.read_text())
+    engines = {e.name: e for e in make_engines(args.engines.split(','), args.ferro, args.ferro_t262)}
+    workloads = {w.id: w for w in load_workloads()}
+    for name, entry in document['workloads'].items():
+        for engine_name, result in entry.items():
+            if not isinstance(result, dict) or engine_name not in engines or name not in workloads:
+                continue
+            if result.get('iterations') is not None and not result.get('script_sha256'):
+                result['script_sha256'] = workload_script_hash(workloads[name], result['iterations'])
+            if not result.get('engine_sha256'):
+                result['engine_sha256'] = engines[engine_name].fingerprint()
+    document['hashes_backfilled'] = {'utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(),
+                                     'note': 'computed from the workloads and engine binaries of this checkout'}
+    path.write_text(json.dumps(document, indent=1) + '\n')
+    print(f'backfilled {path}')
+
+
 def cmd_run(args):
     workloads = load_workloads(args.workloads or None)
     if args.group:
@@ -1033,6 +1159,20 @@ def cmd_run(args):
     engines = make_engines(args.engines.split(','), args.ferro, args.ferro_t262)
     if not engines:
         sys.exit('bench: no engine is available')
+    # Reference engines that are not measured here come from a recorded scoreboard, after
+    # checking that they would measure the same thing.
+    reference_results = {}
+    measured = {e.name for e in engines}
+    wanted = [e for e in REFERENCE_ENGINES if e not in measured]
+    if wanted and args.references != 'none':
+        if not Path(args.references).exists():
+            sys.exit(f'bench: reference results {args.references} not found (--references none to skip them)')
+        available = {e.name: e for e in make_engines(wanted, args.ferro, args.ferro_t262)}
+        reference_results, problems = check_references(args.references, workloads, [w for w in wanted if w in available], available)
+        problems += [f'{name}: not available here, so its recorded results cannot be verified' for name in wanted if name not in available]
+        if problems and not args.force_references:
+            print('bench: the reference results cannot be reused:\n  ' + '\n  '.join(problems[:20]), file=sys.stderr)
+            sys.exit('bench: refusing to merge them; measure those engines (--engines ...) or fix the cause')
     cpus = [int(c) for c in args.cpus.split(',')] if args.cpus != 'auto' else pick_cpus(max(args.jobs, 1))
     print(f'bench: CPUs {cpus}, load average {load_average()}, engines {[e.name for e in engines]}, '
           f'{len(workloads)} workloads', flush=True)
@@ -1070,6 +1210,8 @@ def cmd_run(args):
         finally:
             free_cpus.put(cpu)
 
+    for (workload_id, name), result in reference_results.items():
+        document['workloads'].setdefault(workload_id, {'group': next(w.group for w in workloads if w.id == workload_id)})[name] = result
     with ThreadPoolExecutor(max(1, min(args.jobs, len(cpus)))) as pool:
         futures = [pool.submit(job, w) for w in workloads]
         for future in futures:
@@ -1421,6 +1563,290 @@ def cmd_compile_phases(args):
                  'EH conversion', 'WAT to Wasm', 'peak MiB'], rows))
 
 
+PAGE_DIR = Path(os.environ.get('BENCH_PAGE_DIR') or '/data/ferro-agents/bench/youtube')
+# The YouTube watch page as a browser would run it: inline scripts are compiled at their turn, external
+# ones are cached units. `shim` is the inert DOM shim (docs/lazy-compilation.md).
+PAGE_ORDER = [('dom-shim.js', False), ('inline0.js', True), ('inline1.js', True), ('inline2.js', True),
+              ('base.js', False), ('network.js', False), ('scheduler.js', False), ('spf.js', False),
+              ('intersection-observer.min.js', False)]
+PAGE_VARIANTS = {
+    'full page': PAGE_ORDER,
+    'external scripts only': [(f, i) for f, i in PAGE_ORDER if not i],
+    'shim + base.js': [('dom-shim.js', False), ('base.js', False)],
+    'shim only': [('dom-shim.js', False)],
+}
+LOAD_LINE = re.compile(r'^ferroscript-load (\S+(?: \S+)*?)\s+([\d.]+) ms\s+total\s+([\d.]+) ms\s+rss anon\s+([\d.]+) MiB file\s+([\d.]+) MiB\s+peak\s+([\d.]+) MiB')
+
+
+def page_command(executable, variant):
+    command = [executable, 'run']
+    for name, inline in PAGE_VARIANTS[variant]:
+        command += (['--inline'] if inline else []) + [PAGE_DIR / name]
+    return command
+
+
+def parse_load_timings(stderr):
+    """{phase: {ms, anon, file, peak}} from FERROSCRIPT_LOAD_TIMINGS lines, plus the mapped unit count."""
+    phases = {}
+    for line in stderr.splitlines():
+        match = LOAD_LINE.match(line)
+        if match:
+            phases[match.group(1)] = {'ms': float(match.group(2)), 'anon_mib': float(match.group(4)),
+                                      'file_mib': float(match.group(5)), 'peak_mib': float(match.group(6))}
+    phases['units mapped from the cache'] = sum('script unit: mapped from the cache' in l for l in stderr.splitlines())
+    gc = re.search(r'gc capacity=(\d+) resident_bytes=(\d+).*?collections=(\d+)', stderr)
+    if gc:
+        phases['gc'] = {'capacity_mib': int(gc.group(1)) / 2**20, 'collections': int(gc.group(3))}
+    return phases
+
+
+def classify_page_symbol(dso, symbol):
+    """Which part of a cached page visit a sampled function belongs to."""
+    if dso.startswith(('runtime-v8-script', 'unit-v8')):
+        return 'Wasm: top-level execution'
+    if dso.startswith('runtime-engine'):
+        return 'Wasm: regex engine'
+    if dso == 'ferroscript':
+        if re.search(r'gc::|copying::|CopyingHeap|CopyingCollection', symbol):
+            return 'GC'
+        if re.search(r'cranelift|regalloc2|wasmtime_cranelift|pulley', symbol):
+            return 'Wasmtime compile (inline scripts)'
+        if re.search(r'boa_parser|boa_ast|boa_interner|jawsm|tarnik|wast::|wasm_encoder|ferroscript::(numeric|bindings|hoist|constant|call_arg|'
+                     r'string|lookups|function_|generator|async|units|backend|script_sources|type_hints)', symbol):
+            return 'our compile (inline scripts)'
+        if re.search(r'ferroscript::dynamic|link_names|link_script|deserialize|ModuleRegistry|TypeRegistry|register_module|store_code|'
+                     r'func_loc|string_pool|sha256', symbol):
+            return 'map and link'
+        if re.search(r'wasmtime', symbol):
+            return 'host crossings and Wasmtime runtime'
+        return 'native support (allocator, hashing, collections)'
+    if dso == 'libc.so.6':
+        return 'native support (allocator, hashing, collections)'
+    return 'other'
+
+
+def perf_categories(executable, variant, event, cpu):
+    """Share of `event` samples per category for one warm run of a page variant, as absolute counts."""
+    data = WORK / f'page-{variant.replace(" ", "-")}-{event.replace(":", "-")}.data'
+    env = ferro_env(False)
+    env['FERROSCRIPT_PERF_MAP'] = '1'  # a different engine configuration: needs its own cache entries, so run once first
+    command = [str(c) for c in page_command(executable, variant)]
+    subprocess.run(['taskset', '-c', str(cpu), *command], env=env, capture_output=True)
+    subprocess.run(['taskset', '-c', str(cpu), 'perf', 'record', '-e', event, '-F', '10000', '-o', str(data), '--', *command],
+                   env=env, capture_output=True)
+    report = subprocess.run(['perf', 'report', '-i', str(data), '--no-children', '-F', 'sample,dso,sym', '--stdio', '-g', 'none'],
+                            capture_output=True, text=True, env={**env, 'LC_ALL': 'C'}).stdout
+    totals = collections.Counter()
+    for line in report.splitlines():
+        match = re.match(r'\s*(\d+)\s+(\S+)\s+\[.\]\s+(.*?)\s*$', line)
+        if match:
+            totals[classify_page_symbol(match.group(2), match.group(3))] += int(match.group(1))
+    return totals
+
+
+def cmd_page(args):
+    """Where a cached visit to the YouTube watch page goes: phases, instructions, cycles and memory."""
+    executable = Path(args.ferro).resolve()
+    cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
+    # FERROSCRIPT_TIMINGS resets the kernel's peak-RSS counter at every phase (clear_refs), so the
+    # runs measured for memory and instructions do without it; one more run reads the GC statistics.
+    env = ferro_env(False)
+    env['FERROSCRIPT_LOAD_TIMINGS'] = '1'
+    rows, details = [], {}
+    # A first visit: the runtime's native code is cached (it belongs to the browser build), the page's
+    # scripts are not: seed an empty cache with only the runtime files.
+    first = None
+    seeded = WORK / 'page-first-visit-cache'
+    shutil.rmtree(seeded, ignore_errors=True)
+    (seeded / 'runtimes').mkdir(parents=True)
+    seeded.chmod(0o700)
+    (seeded / 'runtimes').chmod(0o700)
+    ferro_engine = Ferro(executable)
+    ferro_engine.warm(cpu)
+    for source in (Path(env['FERROSCRIPT_CACHE_DIR']) / 'runtimes').glob('runtime-*'):
+        shutil.copy2(source, seeded / 'runtimes' / source.name)
+    first_env = dict(env, FERROSCRIPT_CACHE_DIR=str(seeded))
+    first = run_process(page_command(executable, 'full page'), first_env, cpu, 1800, count_instructions=True)
+    for variant in PAGE_VARIANTS:
+        command = page_command(executable, variant)
+        cold = run_process(command, env, cpu, 900, count_instructions=True)   # populates the cache
+        if not cold.ok:
+            print(f'page: {variant} failed: {failure_text(cold)}', file=sys.stderr)
+            continue
+        runs = [run_process(command, env, cpu, 900, count_instructions=True) for _ in range(args.reps)]
+        marks = [parse_load_timings(r.stderr) for r in runs]
+        def med(get):
+            values = [get(m) for m in marks if get(m) is not None]
+            return median(values) if values else None
+        phase = lambda name, key: med(lambda m: m.get(name, {}).get(key) if isinstance(m.get(name), dict) else None)
+        details[variant] = {
+            'wall_s': median([r.wall for r in runs]), 'wall_s_min': min(r.wall for r in runs),
+            'instructions': median([r.instructions for r in runs]), 'cycles': median([r.cycles for r in runs]),
+            'rss_mib': median([r.rss_mib for r in runs]), 'units_mapped': marks[0].get('units mapped from the cache'),
+            'gc_collections': med(lambda m: m.get('gc', {}).get('collections') if isinstance(m.get('gc'), dict) else None),
+            'phases': {name: {k: phase(name, k) for k in ('ms', 'anon_mib', 'file_mib', 'peak_mib')}
+                       for name in ('engine', 'bootstrap native', 'runtime native', 'instantiate', 'link scripts', 'scripts')},
+        }
+    gc_run = run_process(page_command(executable, 'full page'), dict(env, FERROSCRIPT_TIMINGS='1'), cpu, 900, count_instructions=False)
+    gc_stats = parse_load_timings(gc_run.stderr).get('gc')
+    if gc_stats and 'full page' in details:
+        details['full page']['gc_collections'] = gc_stats['collections']
+        details['full page']['gc_capacity_mib'] = gc_stats['capacity_mib']
+    out = ['### Cached visit to the YouTube watch page, by variant (median of %d warm runs after one cold run; one core)\n' % args.reps]
+    rows = []
+    for variant, d in details.items():
+        ph = {name: {k: (v or 0) for k, v in values.items()} for name, values in d['phases'].items()}
+        load = sum((ph[n]['ms'] or 0) for n in ('engine', 'bootstrap native', 'runtime native', 'instantiate'))
+        rows.append([variant, f'{d["wall_s"] * 1000:,.0f} ({d["wall_s_min"] * 1000:,.0f})', f'{load:.1f}', f'{ph["link scripts"]["ms"]:.1f}',
+                     f'{ph["scripts"]["ms"]:.1f}', f'{d["instructions"] / 1e9:.2f}', f'{d["cycles"] / 1e9:.2f}', f'{d["rss_mib"]:.0f}',
+                     f'{ph["scripts"]["anon_mib"]:.0f} / {ph["scripts"]["file_mib"]:.0f}', f'{d["units_mapped"]}'])
+    out.append(table(['variant', 'wall ms (min)', 'map runtime + instantiate ms', 'link scripts ms', 'scripts ms (compile inline + run)',
+                      'instructions G', 'cycles G', 'peak RSS MiB', 'anon / file MiB after scripts', 'units mapped'], rows) + '\n')
+    if first and first.ok:
+        out.append(f'First visit of the full page (runtime cached, none of the page\'s scripts): {first.wall:.1f} s wall, '
+                   f'{first.rss_mib:,.0f} MiB peak RSS, {(first.instructions or 0) / 1e9:.0f} G instructions, '
+                   f'{(first.cycles or 0) / 1e9:.0f} G cycles.\n')
+        details['first visit'] = {'wall_s': first.wall, 'rss_mib': first.rss_mib, 'instructions': first.instructions,
+                                  'cycles': first.cycles}
+    out.append('### Resident memory after each phase of the full page (MiB anon + file, peak so far)\n')
+    rows = []
+    for name in ('engine', 'bootstrap native', 'runtime native', 'instantiate', 'link scripts', 'scripts'):
+        p = {k: (v or 0) for k, v in details['full page']['phases'][name].items()}
+        rows.append([name, f'{p["ms"]:.1f}', f'{p["anon_mib"]:.1f}', f'{p["file_mib"]:.1f}', f'{p["peak_mib"]:.1f}'])
+    out.append(table(['phase', 'ms', 'anon MiB', 'file-backed MiB', 'peak MiB'], rows) + '\n')
+    if args.profile:
+        out.append('### Samples by part of the visit (user space, `perf record`, one warm run)\n')
+        for event in ('cycles:u', 'instructions:u'):
+            full = perf_categories(executable, 'full page', event, cpu)
+            external = perf_categories(executable, 'external scripts only', event, cpu)
+            total = sum(full.values())
+            scale = details['full page']['cycles' if event.startswith('cycles') else 'instructions'] / total
+            rows = []
+            for category, count in full.most_common():
+                rows.append([category, f'{count * scale / 1e9:.3f}', f'{100 * count / total:.1f}%',
+                             f'{max(count - external.get(category, 0) * sum(full.values()) / max(sum(external.values()), 1) , 0) * scale / 1e9:.3f}'])
+            out.append(f'**{event}** (G, share, and the part not present when the three inline scripts are left out)\n')
+            out.append(table(['part', 'G', 'share', 'attributable to the inline scripts (G)'], rows) + '\n')
+    print('\n'.join(out))
+    if args.output:
+        Path(args.output).write_text(json.dumps(details, indent=1) + '\n')
+
+
+# Families of runtime functions, for weighting the losses by how much of real code's time they take.
+FAMILIES = [
+    ('GC: Wasmtime copying collector', None),
+    ('name-keyed variable and global lookup', r'^(variablemap_get|get_variable|get_variable_slow|assign_variable|fs_global_|fs_scope_|fs_resolve_binding|fs_declare_binding|fs_binding_present|fs_identifier|fs_with_)'),
+    ('property access: hash lookups, prototype walk, stores', r'^(propertymap_|get_propertymap|fs_get_property_value|fs_read_named_property|fs_set_named|get_value_of_property|get_own_property|get_own_prototype|set_property_|fs_property_transition|fs_compact_store|fs_try_compact_assignment|get_property_or_array_value|set_property_or_array_value|fs_get_numeric_index|fs_set_numeric_index|fs_invalidate|fs_for_in|operator_in|fs_string_exotic|fs_array_index_key|fs_proxy_record|fs_get_private)'),
+    ('call dispatch', r'^(fs_call_|fs_scalar_fallback|fs_get_call_property|fs_new_|fs_construct)'),
+    ('numbers: boxing, conversion, operators', r'^(fs_box_number|fs_number_to_int32|mod_op|ToNumber|ToNumeric|ToPrimitive|add$|IsLessThan|loose_|strict_equal|cast_ref_to_i32_bool|fs_unboxed|fs_pair_|fs_bit_|is_primitive|type_of|sub$|mul$|div$)'),
+    ('strings', r'^(fs_string_|String_|NumberToString|writeF64AsAscii|ToString|offset_to_string|fs_find_static_string|fs_template_concat|fs_text_kind|fs_memory_utf16|fs_json_string)'),
+    ('RegExp: engine and subject copy', r'^(fs_regex_|wasm\[0\]::function\[\d+\]$|fs_regexp)'),
+    ('JSON, collections, array and generator built-ins', r'^(fs_json_|__fsCollection|fs_collection|push-\d|pop-\d|shift|unshift|splice|map-\d|filter|forEach|reduce|sort|Generator_|fs_async|fs_generator|Array_|Object_|JSON_)'),
+    ('compiled JavaScript (the program)', r'^(0x[0-9a-f]+|fs_scalar_body_|init$|fs_unit_)'),
+]
+# Workloads whose Ferroscript / best-reference cycle ratio stands for a family's loss.
+FAMILY_EVIDENCE = {
+    'GC: Wasmtime copying collector': ['zoo-splay', 'zoo-crypto', 'app-generators'],
+    'name-keyed variable and global lookup': ['micro-array-callbacks', 'micro-global-vars', 'app-classes', 'app-functional'],
+    'property access: hash lookups, prototype walk, stores': ['tooling-babel-parser', 'octane-typescript', 'tooling-acorn', 'tooling-esprima', 'zoo-deltablue'],
+    'call dispatch': ['zoo-richards', 'zoo-deltablue', 'micro-calls'],
+    'numbers: boxing, conversion, operators': ['micro-int-math', 'app-number', 'zoo-crypto'],
+    'strings': ['micro-strings', 'app-text', 'app-templating'],
+    'RegExp: engine and subject copy': ['tooling-postcss', 'tooling-marked', 'octane-regexp'],
+    'JSON, collections, array and generator built-ins': ['micro-json-parse', 'micro-json-stringify', 'micro-arrays', 'micro-array-push', 'app-mapset'],
+}
+
+
+def profile_family(obj, symbol):
+    if obj == 'ferroscript':
+        return FAMILIES[0][0] if re.search(r'copying::|CopyingCollection|CopyingHeap|gc::enabled', symbol) else 'host (Wasmtime runtime, libc, allocator)'
+    for name, pattern in FAMILIES[1:]:
+        if re.search(pattern, symbol):
+            return name
+    return 'other runtime Wasm'
+
+
+def profile_shares(path):
+    """{family: percent of the samples} from a `bench.py profile` table."""
+    totals = collections.Counter()
+    for line in Path(path).read_text().splitlines():
+        match = re.match(r'\| ([\d.]+) \| (\S+(?: \S+)*?) \| `(.*)` \|$', line)
+        if match:
+            totals[profile_family(match.group(2), match.group(3))] += float(match.group(1))
+    total = sum(totals.values())
+    return {k: 100 * v / total for k, v in totals.items()} if total else {}
+
+
+def cmd_effects(args):
+    """Losses ordered by estimated effect: the share of real code's cycles in a family of runtime
+    functions (from profiles of the tooling workloads and the Wasm part of a page visit) times the
+    fraction of those cycles that matching the best reference would save (1 - 1 / ratio)."""
+    document = load_results([args.results])
+    directory = Path(args.profiles)
+    profiles = {p.stem: profile_shares(p) for p in sorted(directory.glob('*.md'))}
+    real = [n for n in profiles if n.startswith(('tooling-', 'octane-'))]
+    page = json.loads((directory / 'page.families.json').read_text()) if (directory / 'page.families.json').exists() else {}
+    page_wasm_share = float(page.pop('wasm_share_of_visit', 40.0)) / 100 if page else 0
+    names = [f for f, _ in FAMILIES] + ['other runtime Wasm', 'host (Wasmtime runtime, libc, allocator)']
+    rows = []
+    for family in names:
+        mean = statistics.mean(profiles[n].get(family, 0) for n in real) if real else 0
+        page_share = page.get(family, 0) * page_wasm_share
+        weighted = (2 * mean + page_share) / 3 if page else mean
+        ratios = []
+        for workload in FAMILY_EVIDENCE.get(family, []):
+            entry = document['workloads'].get(workload, {})
+            f = ok_result(entry, 'ferro')
+            refs = [r['exec'].get('cycles_per_iter') for e in REFERENCES if (r := ok_result(entry, e))]
+            if f and refs and f['exec'].get('cycles_per_iter'):
+                ratios.append(f['exec']['cycles_per_iter'] / min(v for v in refs if v))
+        ratio = math.exp(sum(map(math.log, ratios)) / len(ratios)) if ratios else None
+        effect = weighted * (1 - 1 / ratio) if ratio and ratio > 1 else 0
+        rows.append((effect, family, mean, page_share, weighted, ratio))
+    rows.sort(reverse=True)
+    lines = ['| rank | family | tooling and Octane real code: share of cycles | page visit: share of cycles | weighted share | loss ratio (cycles, vs best reference) | estimated effect: share of Ferroscript\'s cycles recoverable |',
+             '| ---: | --- | ---: | ---: | ---: | ---: | ---: |']
+    for rank, (effect, family, mean, page_share, weighted, ratio) in enumerate(rows, 1):
+        lines.append(f'| {rank} | {family} | {mean:.1f}% | {page_share:.1f}% | {weighted:.1f}% | {fmt_x(ratio)} | {effect:.1f}% |')
+    print('\n'.join(lines))
+    print('\nPer workload (percent of samples):\n')
+    lines = ['| workload | ' + ' | '.join(n.split(':')[0][:24] for n in names) + ' |', '| --- | ' + ' | '.join('---:' for _ in names) + ' |']
+    for name, shares in profiles.items():
+        lines.append(f'| {name} | ' + ' | '.join(f'{shares.get(n, 0):.0f}' for n in names) + ' |')
+    print('\n'.join(lines))
+
+
+def cmd_cold(args):
+    """Re-measure Wasmtime's cold compile of each Ferroscript unit in a recording, `--reps` times with the
+    unit's cached native code removed each time (median), for recordings whose single cold run was disturbed."""
+    path = Path(args.file)
+    document = json.loads(path.read_text())
+    engine = Ferro(args.ferro)
+    cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
+    for name, entry in document['workloads'].items():
+        result = entry.get('ferro')
+        if not result or 'compile' not in result or result['compile'].get('cpu_s') is None:
+            continue
+        if args.workloads and name not in args.workloads:
+            continue
+        unit = WORK / 'scripts' / f'{name}-ferro' / f'{name}.0.unit.wasm'
+        if not unit.exists():
+            continue
+        reps = 1 if result['compile']['cpu_s'] > args.heavy_seconds else args.reps
+        samples = [engine.cold_run(unit, cpu, 1800, True) for _ in range(reps)]
+        samples = [s for s in samples if s and s.get('ok') and s.get('wasmtime_ms') is not None]
+        if not samples:
+            continue
+        for key in ('wasmtime_ms', 'wasmtime_peak_mib', 'native_bytes', 'cold_rss_mib', 'cold_wall_s'):
+            result['compile'][key] = median([s[key] for s in samples if s.get(key) is not None])
+            if key in ('wasmtime_ms', 'wasmtime_peak_mib', 'native_bytes'):
+                result.setdefault('startup', {})[key] = result['compile'][key]
+        result['compile']['cold_samples'] = len(samples)
+        print(f'{name:30} Wasmtime cold {result["compile"]["wasmtime_ms"]:9.1f} ms over {len(samples)} runs, '
+              f'spread {spread([s["wasmtime_ms"] for s in samples]):.0%}', flush=True)
+        path.write_text(json.dumps(document, indent=1) + '\n')
+
+
 def cmd_rank(args):
     """Ferroscript's losses against the comparison set (QuickJS-NG, Hermes, V8 jitless), largest first.
 
@@ -1503,23 +1929,37 @@ def cmd_rank(args):
 
 
 def cmd_compare(args):
+    """Ferroscript's change between two scoreboards, per workload (negative is better)."""
     old, new = load_results([args.old]), load_results([args.new])
-    rows = []
+    rows, ratios = [], collections.defaultdict(list)
     for name, entry in sorted(new['workloads'].items()):
         o, n = old['workloads'].get(name, {}).get('ferro'), entry.get('ferro')
         if not o or not n or o.get('status') != 'ok' or n.get('status') != 'ok':
             continue
-        def change(a, b):
-            return '-' if not a or not b else f'{b / a - 1:+.1%}'
-        rows.append([name,
-                     change(o['exec'].get('instructions_per_iter'), n['exec'].get('instructions_per_iter')),
-                     change(o['exec'].get('cycles_per_iter'), n['exec'].get('cycles_per_iter')),
-                     change(o['exec']['per_iter_ms'], n['exec']['per_iter_ms']),
-                     change(o['exec']['rss_mib'], n['exec']['rss_mib']),
-                     change(o.get('compile', {}).get('cpu_s'), n.get('compile', {}).get('cpu_s')),
-                     change(o.get('compile', {}).get('process_peak_mib'), n.get('compile', {}).get('process_peak_mib')),
-                     change(o['startup'].get('cached_start_ms'), n['startup'].get('cached_start_ms'))])
-    print(table(['workload', 'instr/iter', 'cycles/iter', 'time/iter (loaded host)', 'peak RSS', 'compile CPU', 'compiler peak', 'cached start'], rows))
+        def get(result, *path):
+            for key in path:
+                result = result.get(key) if isinstance(result, dict) else None
+            return result
+        def change(*path, scale=1):
+            a, b = get(o, *path), get(n, *path)
+            if not a or not b:
+                return '-'
+            ratios[path].append(b / a)
+            return f'{b / a - 1:+.1%}'
+        cold = get(n, 'compile', 'cold_rss_mib')
+        rows.append([name, change('exec', 'instructions_per_iter'), change('exec', 'cycles_per_iter'), change('exec', 'per_iter_ms'),
+                     change('exec', 'rss_mib'),
+                     f'{cold / get(o, "exec", "rss_mib") - 1:+.1%}' if cold and get(o, 'exec', 'rss_mib') else '-',
+                     change('compile', 'instructions'), change('compile', 'process_peak_mib'),
+                     change('startup', 'wasmtime_ms'), change('startup', 'native_bytes'), change('startup', 'cached_start_ms')])
+    summary = ['geomean'] + [f'{math.exp(sum(map(math.log, ratios[path])) / len(ratios[path])) - 1:+.1%}' if ratios.get(path) else '-'
+                             for path in (('exec', 'instructions_per_iter'), ('exec', 'cycles_per_iter'), ('exec', 'per_iter_ms'),
+                                          ('exec', 'rss_mib'))] + ['-'] + [
+        f'{math.exp(sum(map(math.log, ratios[path])) / len(ratios[path])) - 1:+.1%}' if ratios.get(path) else '-'
+        for path in (('compile', 'instructions'), ('compile', 'process_peak_mib'), ('startup', 'wasmtime_ms'),
+                     ('startup', 'native_bytes'), ('startup', 'cached_start_ms'))]
+    print(table(['workload', 'instructions/iter', 'cycles/iter', 'wall/iter (noisy)', 'peak RSS', 'cold peak RSS vs old peak RSS',
+                 'compile instructions', 'compiler peak', 'Wasmtime compile ms', 'native code bytes', 'cached start ms'], rows + [summary]))
 
 
 def short_symbol(symbol):
@@ -1540,7 +1980,12 @@ def profile_report(data, env, limit):
     for line in report.splitlines():
         match = re.match(r'\s*([\d.]+)%\s+(.+?)\s+\[[.k]\]\s+(.*?)\s*$', line)
         if match:
-            rows.append((float(match.group(1)), match.group(2).strip(), short_symbol(match.group(3))))
+            dso, symbol = match.group(2).strip(), short_symbol(match.group(3))
+            if dso.startswith(('runtime-v8', 'unit-v8', 'runtime-engine')):
+                # native code mapped from the CLI's cache: Wasm functions named wasm[0]::function[N]::name
+                dso = '[JIT] mapped'
+                symbol = re.sub(r'^wasm\[0\]::function\[\d+\]::', '', symbol)
+            rows.append((float(match.group(1)), dso, symbol))
     return rows
 
 
@@ -1630,8 +2075,12 @@ def build_parser():
     p.add_argument('--output')
     p.add_argument('--label')
     p.add_argument('--merge', action='store_true', help='add to an existing output file')
+    p.add_argument('--references', default=str(DEFAULT_REFERENCES),
+                   help='recorded scoreboard to take the reference engines (qjs, v8-jitless, hermes) from, '
+                        'unless they are measured; refused if a workload or an engine binary differs; "none" to skip')
+    p.add_argument('--force-references', action='store_true', help='merge references although a hash differs')
     common(p)
-    p.set_defaults(func=cmd_run)
+    p.set_defaults(func=cmd_run, engines='ferro')
     p = sub.add_parser('report')
     p.add_argument('files', nargs='+')
     p.set_defaults(func=cmd_report)
@@ -1640,6 +2089,31 @@ def build_parser():
     p.add_argument('--cpu', default='auto')
     p.add_argument('--ferro', default=str(DEFAULT_FERRO))
     p.set_defaults(func=cmd_compile_phases)
+    p = sub.add_parser('backfill-hashes', help='add workload and engine hashes to a recording that lacks them')
+    p.add_argument('file')
+    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--ferro-t262', default=str(T262_FERRO))
+    p.add_argument('--engines', default=','.join(ENGINES))
+    p.set_defaults(func=cmd_backfill_hashes)
+    p = sub.add_parser('page', help='phase breakdown of a cached visit to the YouTube watch page (Ferroscript only)')
+    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--cpu', default='auto')
+    p.add_argument('--reps', type=int, default=5)
+    p.add_argument('--profile', action='store_true', help='also perf-record one warm run per event and split the samples')
+    p.add_argument('--output')
+    p.set_defaults(func=cmd_page)
+    p = sub.add_parser('effects', help='losses ordered by (share of real code\'s cycles) x (what matching the references would save)')
+    p.add_argument('--profiles', required=True, help='directory of `bench.py profile` outputs (NAME.md) and page.families.json')
+    p.add_argument('--results', required=True)
+    p.set_defaults(func=cmd_effects)
+    p = sub.add_parser('cold', help='re-measure the cold Wasmtime compile of the units in a recording')
+    p.add_argument('file')
+    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.add_argument('--cpu', default='auto')
+    p.add_argument('--reps', type=int, default=3)
+    p.add_argument('--heavy-seconds', type=float, default=15)
+    p.add_argument('workloads', nargs='*', help='only these workloads')
+    p.set_defaults(func=cmd_cold)
     p = sub.add_parser('rank')
     p.add_argument('files', nargs='+')
     p.add_argument('--top', type=int, default=15)
