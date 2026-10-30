@@ -1952,6 +1952,107 @@ pub struct DynamicUnit {
     pub names: Vec<(u32, Vec<u8>)>,
 }
 
+/// The offsets among `names` that a unit's code, its encoded `wasm`, uses
+/// only to make string values: every `i32.const OFFSET` is followed by
+/// `i32.const LENGTH` and `struct.new $StaticString` or a call of the
+/// imported `new_static_string`, in a function or a global's initializer.
+/// A property key or binding name is a bare `i32.const OFFSET` argument,
+/// and a unit's data holds nothing but its names, so the code is their only
+/// reference. A string value used as a key at run time is looked up by its
+/// text (`get_data_offset_static_str`), so it need not be a canonical name.
+/// Offsets the code never mentions are no evidence and are left out, and so
+/// is everything when the module names no `StaticString` type.
+pub(crate) fn value_names(wasm: &[u8], names: &[u32]) -> Vec<u32> {
+    value_uses(wasm, names).unwrap_or_default()
+}
+
+fn value_uses(wasm: &[u8], names: &[u32]) -> Result<Vec<u32>> {
+    use wasmparser::{KnownCustom, Name, Operator, OperatorsReader, Payload, TypeRef};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Op {
+        Const(u32),
+        StructNew(u32),
+        Call(u32),
+        Other,
+    }
+    let wanted: HashSet<u32> = names.iter().copied().collect();
+    let mut readers: Vec<OperatorsReader<'_>> = Vec::new();
+    let (mut imported, mut new_static, mut static_type) = (0_u32, None, None);
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        match payload? {
+            Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    let import = import?;
+                    if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                        if import.name == "func/new_static_string" {
+                            new_static = Some(imported);
+                        }
+                        imported += 1;
+                    }
+                }
+            }
+            Payload::GlobalSection(section) => {
+                for global in section {
+                    readers.push(global?.init_expr.get_operators_reader());
+                }
+            }
+            Payload::CodeSectionEntry(body) => readers.push(body.get_operators_reader()?),
+            Payload::CustomSection(section) => {
+                if let KnownCustom::Name(subsections) = section.as_known() {
+                    for subsection in subsections {
+                        if let Name::Type(map) = subsection? {
+                            for naming in map {
+                                let naming = naming?;
+                                if naming.name == "StaticString" {
+                                    static_type = Some(naming.index);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(static_type) = static_type else { return Ok(Vec::new()) };
+    // 1: seen, always as a value; 2: some other use.
+    let mut uses: HashMap<u32, u8> = HashMap::with_capacity(names.len());
+    let mut note = |offset: u32, value: bool| {
+        let state = uses.entry(offset).or_insert(1);
+        if !value {
+            *state = 2;
+        }
+    };
+    for mut reader in readers {
+        // The two operators before the current one.
+        let mut window = [Op::Other, Op::Other];
+        while !reader.eof() {
+            let op = match reader.read()? {
+                Operator::I32Const { value } => Op::Const(value as u32),
+                Operator::StructNew { struct_type_index } => Op::StructNew(struct_type_index),
+                Operator::Call { function_index } => Op::Call(function_index),
+                _ => Op::Other,
+            };
+            if let Op::Const(offset) = window[0] {
+                if wanted.contains(&offset) {
+                    let makes_string = matches!(window[1], Op::Const(_))
+                        && (op == Op::StructNew(static_type) || Some(op) == new_static.map(Op::Call));
+                    note(offset, makes_string);
+                }
+            }
+            window = [window[1], op];
+        }
+        for op in window {
+            if let Op::Const(offset) = op {
+                if wanted.contains(&offset) {
+                    note(offset, false);
+                }
+            }
+        }
+    }
+    Ok(names.iter().copied().filter(|offset| uses.get(offset) == Some(&1)).collect())
+}
+
 #[derive(Debug)]
 pub enum DynamicError {
     /// The source is not valid; the program sees a SyntaxError.
@@ -2138,8 +2239,9 @@ fn compile_dynamic_unit(
     text: Text<'_>,
     interner: Interner,
 ) -> Result<DynamicUnit> {
+    use crate::timings::time;
     let manifest = &runtime.manifest;
-    let mut translator = runtime.baseline.fork_unit(interner);
+    let mut translator = time("fork runtime view", || runtime.baseline.fork_unit(interner));
     let baseline_globals = &runtime.baseline_globals;
     {
         let module = &mut translator.module;
@@ -2200,7 +2302,7 @@ fn compile_dynamic_unit(
     }
     // Its functions report the text they were parsed from. A module's
     // lowering keeps the functions and classes of the module it was given.
-    crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown)?;
+    time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))?;
     let options = runtime.options;
     let mut module = unit_passes(&mut translator, options)?;
     lower_tables(&mut module, manifest, options, request.table_length)?;
@@ -3220,6 +3322,53 @@ mod tests {
                 "{options:?}"
             );
         }
+    }
+
+    /// A dynamic unit may contain a string that a property map interned
+    /// under its own key before the unit existed (a computed key). If the
+    /// unit only reads it as a string value, it stays out of the canonical
+    /// names and lookups with it still find the map's key. Octane's
+    /// code-load evaluates jQuery, which fills `class2type["[object " + name
+    /// + "]"]`, then the Closure Library, which compares with
+    /// '[object Function]'; the second eval was refused.
+    #[test]
+    fn dynamic_units_leave_strings_maps_interned_out_of_the_names() {
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[
+                r#"var o = {}, k = "[object " + "Fun" + "ction]"; o[k] = 1; o["dyn" + "Key"] = 2;
+                   var r = (0, eval)("var lit = '[object Function]'; [lit === k, o[lit], lit in o, typeof lit].join()");
+                   var f = Function("x", "return x === '[object Function]' ? o[x] + o['[object ' + 'Function]'] : 0");
+                   print(r + " " + f(k) + " " + Object.keys(o).join());
+                   // A key the map holds under its own key is refused
+                   // rather than compiled wrong.
+                   var keyed; try { keyed = (0, eval)("o.dynKey"); } catch (e) { keyed = e.constructor.name; }
+                   print(keyed === 2 || keyed === "TypeError");"#,
+                "print(1);",
+            ]);
+            assert_eq!(outputs[0], "true,1,true,string 2 [object Function],dynKey\ntrue\n", "{options:?}");
+        }
+    }
+
+    #[test]
+    fn value_names_are_offsets_only_made_into_string_values() {
+        let wasm = wat::parse_str(
+            r#"(module
+                 (type $StaticString (struct (field i32) (field i32)))
+                 (type $Other (struct (field i32) (field i32)))
+                 (import "runtime" "func/new_static_string" (func $new_static_string (param i32 i32) (result (ref $StaticString))))
+                 (import "runtime" "func/get_variable" (func $get_variable (param i32) (result i32)))
+                 (global $s (ref $StaticString) (struct.new $StaticString (i32.const 100) (i32.const 1)))
+                 (func
+                   (drop (call $new_static_string (i32.const 200) (i32.const 1)))
+                   (drop (call $get_variable (i32.const 200)))
+                   (drop (call $new_static_string (i32.const 300) (i32.const 1)))
+                   (drop (struct.new $Other (i32.const 500) (i32.const 1)))
+                   (drop (i32.const 3000)) (drop (i32.const 600))))"#,
+        )
+        .unwrap();
+        // 200 is also a binding name, 400 never appears, 500 builds another
+        // struct and 600 is only dropped.
+        assert_eq!(value_names(&wasm, &[100, 200, 300, 400, 500, 600]), vec![100, 300]);
     }
 
     fn check_units(options: crate::JavascriptOptions) {
