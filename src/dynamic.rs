@@ -537,12 +537,11 @@ pub(crate) struct State {
     /// Entries of units already linked, by kind and source, so a program
     /// that evaluates the same source again reuses its unit. A unit depends
     /// only on names that stay canonical, so an entry never goes stale.
+    /// Wasmtime frees instances only with their store, so forgetting an
+    /// entry would free nothing and compile the source again: there is one
+    /// entry per unit the store keeps, and its key is smaller than the unit.
     linked: std::collections::HashMap<(i32, String, String), wasmtime::Func>,
-    linked_order: std::collections::VecDeque<(i32, String, String)>,
 }
-
-/// Bound on reusable units per store; the oldest is forgotten first.
-const LINKED_UNITS: usize = 256;
 
 impl State {
     pub(crate) fn new(
@@ -558,7 +557,6 @@ impl State {
             table_capacity: 0,
             index_count: 0,
             linked: Default::default(),
-            linked_order: Default::default(),
         }
     }
 }
@@ -780,12 +778,6 @@ fn compile(
         .context("dynamic entry")
         .map_err(Failure::Trap)?;
     let state = caller.data_mut().dynamic.as_mut().unwrap();
-    if state.linked_order.len() >= LINKED_UNITS {
-        if let Some(oldest) = state.linked_order.pop_front() {
-            state.linked.remove(&oldest);
-        }
-    }
-    state.linked_order.push_back(key.clone());
     state.linked.insert(key, entry);
     Ok(entry)
 }
