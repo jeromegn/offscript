@@ -758,3 +758,35 @@ pub(crate) fn module(module: &tarnik_ast::WatModule) -> Result<Vec<u8>> {
         .collect();
     crate::timings::time("encode", || encode(&declarations, &functions, &data, false))
 }
+
+#[cfg(test)]
+mod tests {
+    /// A whole module (the runtime with a program) encodes to the bytes its
+    /// printed text parses to: both paths run in every library compile that
+    /// keeps the text, and this compares them.
+    #[test]
+    fn whole_modules_encode_as_their_text_does() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                for source in [
+                    "print(1);",
+                    "class A { #x = 1; get x() { return this.#x; } static s() { return new A().x; } }
+                     function* g() { try { yield 1; } finally { print('done'); } }
+                     async function h(v) { try { return await v; } catch (e) { return e; } }
+                     label: for (const k of g()) { if (k) break label; }
+                     h(Promise.resolve(A.s())).then(print);
+                     print(/a+b/.exec('aab')[0], JSON.stringify({ a: [1, -0, 1.5e300] }));",
+                ] {
+                    let artifact = crate::compile_javascript(source).unwrap();
+                    assert!(super::enabled());
+                    let text = wat::parse_str(&artifact.wat).unwrap();
+                    let text = crate::regex_engine::link(text).and_then(crate::wasm_names::prune).unwrap();
+                    assert!(artifact.wasm == text, "{source}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
