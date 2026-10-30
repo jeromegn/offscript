@@ -136,45 +136,57 @@ fn partition_declarations(declarations: Vec<InstructionsList>) -> (InstructionsL
     (variables, functions)
 }
 
+/// Declarations in a block-type instruction's lists: moved to `result`, or,
+/// for a class static block or a script's entry, to the block's start.
+fn gather_block(module: &WatModule, instr: &WatInstruction, result: &mut Vec<InstructionsList>) {
+    if let WatInstruction::Block { label, instructions, .. } = instr {
+        // A class static block is its own var scope: its declarations are
+        // hoisted to the start of the block, which already holds the block's
+        // scope, rather than to the enclosing function's scope.
+        if label == "$fs_static_block_boundary" {
+            let declarations = gather_declarations(module, instructions);
+            let (mut variables, functions) = partition_declarations(declarations);
+            variables.extend(functions);
+            instructions.borrow_mut().splice(0..0, variables);
+            return;
+        }
+        if label == "$fs_script_boundary" {
+            // Script entry owns its var/function declarations. Process the
+            // block separately, retaining the caller's phase hook and the
+            // initial strict-mode assignment before instantiation.
+            let declarations = gather_declarations(module, instructions);
+            let (mut variables, functions) = partition_declarations(declarations);
+            variables.extend(functions);
+            let mut block = instructions.borrow_mut();
+            let insertion = block.iter()
+                .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
+                .map_or(2, |index| index + 1);
+            block.splice(insertion..insertion, variables);
+            return;
+        }
+    }
+    for nested in nested_lists(instr) {
+        result.append(&mut gather_declarations(module, &nested));
+    }
+}
+
 /// Rewrite `list` and the lists nested in it, moving declarations out (into
-/// the result) as described above. Each list is rebuilt once
-/// (`tarnik_ast::rewrite`), so removing many declarations from a long list
-/// does not move the rest of it each time.
+/// the result) as described above. A list with declarations is rebuilt once
+/// (`tarnik_ast::rewrite`), so removing many from a long list does not move
+/// the rest of it each time; a list without stays as it is.
 fn gather_declarations(module: &WatModule, list: &InstructionsListWrapped) -> Vec<InstructionsList> {
     let mut result = Vec::new();
-    rewrite_list(module, list, &mut |rewriter, instr| {
-        if let WatInstruction::Block { label, instructions, .. } = &instr {
-            // A class static block is its own var scope: its declarations are
-            // hoisted to the start of the block, which already holds the block's
-            // scope, rather than to the enclosing function's scope.
-            if label == "$fs_static_block_boundary" {
-                let declarations = gather_declarations(module, instructions);
-                let (mut variables, functions) = partition_declarations(declarations);
-                variables.extend(functions);
-                instructions.borrow_mut().splice(0..0, variables);
-                return Some(instr);
-            }
-            if label == "$fs_script_boundary" {
-                // Script entry owns its var/function declarations. Process the
-                // block separately, retaining the caller's phase hook and the
-                // initial strict-mode assignment before instantiation.
-                let declarations = gather_declarations(module, instructions);
-                let (mut variables, functions) = partition_declarations(declarations);
-                variables.extend(functions);
-                {
-                    let mut block = instructions.borrow_mut();
-                    let insertion = block.iter()
-                        .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
-                        .map_or(2, |index| index + 1);
-                    block.splice(insertion..insertion, variables);
-                }
-                return Some(instr);
-            }
+    let declares = |instr: &WatInstruction| matches!(instr, WatInstruction::Call(name) if name == "$declare_variable");
+    if !list.borrow().iter().any(declares) {
+        let blocks: Vec<_> = list.borrow().iter().filter(|instr| instr.is_block_type()).cloned().collect();
+        for block in &blocks {
+            gather_block(module, block, &mut result);
         }
+        return result;
+    }
+    rewrite_list(module, list, &mut |rewriter, instr| {
         if instr.is_block_type() {
-            for nested in nested_lists(&instr) {
-                result.append(&mut gather_declarations(module, &nested));
-            }
+            gather_block(module, &instr, &mut result);
             return Some(instr);
         }
         if matches!(&instr, WatInstruction::Call(name) if name == "$declare_variable") {

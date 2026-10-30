@@ -656,8 +656,24 @@ pub(crate) fn optimize(
         }
         function.body.borrow_mut().drain(..3); // Original function scope setup.
         let body = function.body.clone();
-        // Rewritten into a new list, so each site costs its own length.
-        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+        // Rewritten into a new list, so each site costs its own length; lists
+        // without a call this rewrites stay as they are.
+        let rewritten = |instruction: &W| {
+            matches!(instruction, W::Call(target) if matches!(
+                target.as_str(),
+                "$new_scope"
+                    | "$extract_parent_scope"
+                    | "$declare_arguments"
+                    | "$get_variable"
+                    | "$get_variable_for_typeof"
+                    | "$assign_variable"
+                    | "$declare_variable"
+                    | "$fs_resolve_binding"
+                    | "$fs_get_binding_reference"
+                    | "$fs_put_binding_reference"
+            ))
+        };
+        tarnik_ast::rewrite::rewrite_where(module, &body, &rewritten, &mut |rewriter, instruction| {
             let W::Call(target) = &instruction else {
                 return Some(instruction);
             };

@@ -121,3 +121,30 @@ pub fn rewrite_list(
     }
     *list.borrow_mut() = rewriter.output;
 }
+
+/// `rewrite`, but a list none of whose instructions `needs` accepts is
+/// left as it is (only the lists nested in it are rewritten), since
+/// rebuilding a long list costs a fresh allocation of its length. `visit`
+/// must return every instruction `needs` rejects unchanged, without other
+/// effects.
+pub fn rewrite_where(
+    module: &WatModule,
+    list: &InstructionsListWrapped,
+    needs: &impl Fn(&WatInstruction) -> bool,
+    visit: &mut impl FnMut(&mut Rewriter<'_>, WatInstruction) -> Option<WatInstruction>,
+) {
+    if list.borrow().iter().any(needs) {
+        rewrite_list(module, list, &mut |rewriter, instruction| {
+            let instruction = visit(rewriter, instruction)?;
+            for nested in nested_lists(&instruction) {
+                rewrite_where(module, &nested, needs, &mut *visit);
+            }
+            Some(instruction)
+        });
+    } else {
+        let nested: Vec<_> = list.borrow().iter().flat_map(nested_lists).collect();
+        for nested in &nested {
+            rewrite_where(module, nested, needs, &mut *visit);
+        }
+    }
+}

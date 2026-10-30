@@ -15,22 +15,23 @@ use tarnik_ast::{
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
 
-fn computed(module: &WatModule, list: &InstructionsListWrapped) {
-    rewrite_list(module, list, &mut |_, instruction| {
-        if matches!(&instruction, W::StructNew(name) if name == "$Number") {
-            return Some(W::call("$fs_box_number"));
+/// Replaces in place: one instruction for one.
+fn computed(list: &InstructionsListWrapped) {
+    for instruction in list.borrow_mut().iter_mut() {
+        if matches!(instruction, W::StructNew(name) if name == "$Number") {
+            *instruction = W::call("$fs_box_number");
+        } else {
+            for nested in nested_lists(instruction) {
+                computed(&nested);
+            }
         }
-        for nested in nested_lists(&instruction) {
-            computed(module, &nested);
-        }
-        Some(instruction)
-    });
+    }
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
     for key in module.function_keys() {
         let body = module.get_function_by_key_unchecked(key).body.clone();
-        computed(module, &body);
+        computed(&body);
     }
     module.add_type(
         "$fs_small_numbers",
@@ -97,6 +98,46 @@ fn visit(
     // Facts are local to one straight-line arm. Wasm locals cannot be changed
     // by a callee; entering or leaving control flow discards these facts.
     let mut locals = BTreeMap::<String, u64>::new();
+    let number = |instruction: &W| matches!(instruction, W::StructNew(name) if name == "$Number");
+    // Counting, or a list without sites, reads the list as it is.
+    if pool.is_none() || !list.borrow().iter().any(number) {
+        let nested: Vec<_> = {
+            let list = list.borrow();
+            for (at, instruction) in list.iter().enumerate() {
+                if pool.is_some() {
+                    break;
+                }
+                let previous_constant = at.checked_sub(1).and_then(|previous| match &list[previous] {
+                    W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
+                    W::LocalGet(name) => locals.get(name).copied(),
+                    _ => None,
+                });
+                match instruction {
+                    W::LocalSet(name) | W::LocalTee(name) => {
+                        if let Some(bits) = previous_constant {
+                            locals.insert(name.clone(), bits);
+                        } else {
+                            locals.remove(name);
+                        }
+                    }
+                    W::StructNew(name) if name == "$Number" => {
+                        if let Some(bits) = previous_constant {
+                            *counts.entry(bits).or_default() += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                if instruction.is_block_type() {
+                    locals.clear();
+                }
+            }
+            list.iter().flat_map(nested_lists).collect()
+        };
+        for nested in &nested {
+            sites += visit(module, nested, &mut *counts, pool);
+        }
+        return sites;
+    }
     rewrite_list(module, list, &mut |rewriter, instruction| {
         let previous_constant = match rewriter.output().last() {
             Some(W::F64Const(value)) if value.is_finite() => Some(value.to_bits()),

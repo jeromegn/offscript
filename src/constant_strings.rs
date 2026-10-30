@@ -18,6 +18,25 @@ fn visit(
     counts: &mut BTreeMap<(i32, i32), usize>,
     pool: Option<&BTreeMap<(i32, i32), String>>,
 ) {
+    let site = |instruction: &W| matches!(instruction, W::Call(name) if name == "$new_static_string");
+    // Counting, or a list without sites, reads the list as it is.
+    if pool.is_none() || !list.borrow().iter().any(site) {
+        let nested: Vec<_> = {
+            let list = list.borrow();
+            if pool.is_none() {
+                for at in 2..list.len() {
+                    if let (W::I32Const(a), W::I32Const(b), true) = (&list[at - 2], &list[at - 1], site(&list[at])) {
+                        *counts.entry((*a, *b)).or_default() += 1;
+                    }
+                }
+            }
+            list.iter().flat_map(nested_lists).collect()
+        };
+        for nested in &nested {
+            visit(module, nested, &mut *counts, pool);
+        }
+        return;
+    }
     rewrite_list(module, list, &mut |rewriter, instruction| {
         if matches!(&instruction, W::Call(name) if name == "$new_static_string") {
             let pair = match rewriter.output() {
