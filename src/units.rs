@@ -623,6 +623,9 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
     // The translator's module is not read again; the passes take it.
     let mut module = std::mem::take(&mut translator.module);
     HoistingTransformer::new(&mut module).transform();
+    if options.optimize_properties {
+        crate::construction::install(&mut module, &translator.translated_functions);
+    }
     let native_async = module.get_function("fs_http_async_start").is_some();
     if options.optimize_bindings {
         let suspended = translator
