@@ -162,3 +162,64 @@ and matches trunk, whose guest runtime always takes the generic path.
 `bench/async/*.js` with N and with N = 0, counts `instructions:u` for both
 and reports the difference per operation, plus the in-program elapsed time
 per operation (best of the repetitions).
+
+## Results
+
+Measured on 2026-10-30 against trunk `6d231c1` on a shared, loaded host.
+Instruction counts are user-space instructions per operation, the
+difference between N = 20,000 and N = 0 (median of three); times are the best
+in-program elapsed time and vary by about 2x with host load.
+
+| Benchmark | Trunk instr/op | Lane instr/op | Ratio | Trunk µs/op | Lane µs/op |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `await` of a resolved promise | 39,581 | 2,412 | 16.4x | 2.95 | 0.20 |
+| `await` of a plain value | 57,170 | 2,284 | 25.0x | 4.40 | 0.30 |
+| 100 interleaved async functions | 57,271 | 1,933 | 29.6x | 3.85 | 0.10 |
+| async call awaited by its caller | 121,940 | 7,291 | 16.7x | 8.70 | 0.60 |
+| `await new Promise(r => r(1))` | 71,273 | 11,941 | 6.0x | 4.10 | 1.00 |
+| `then` chain link | 89,903 | 20,778 | 4.3x | 5.30 | 1.30 |
+| batched scheduler task | 81,048 | 16,455 | 4.9x | 5.15 | 1.05 |
+| `for await` over an async generator | 177,453 | 19,794 | 9.0x | 11.2 | 1.20 |
+| `for await` over an array | 165,386 | 32,135 | 5.1x | 9.70 | 1.10 |
+
+What remains per operation is mostly not promise machinery:
+
+- An await is two Wasm calls into the core, one ring entry and one resume
+  through `call_function`/`fs_call_explicit` (saving and restoring the
+  execution context) plus the continuation's frame reads and writes. Frame
+  fields are `anyref`, so numeric locals of async functions stay boxed:
+  `sum += await i` allocates Numbers, and GC is about a third of the
+  remaining cost. Typed frame fields (running numeric-local inference before
+  the coroutine split) are the next large step for async-heavy code.
+- `then` chains and the scheduler are dominated by the closures and calls in
+  the benchmark code itself (`fs_call_scalar_explicit`), and a chain of 20,000
+  pending promises by copying GC of the live chain.
+- Each promise is an `Object`, its own empty `PropertyMap` and a
+  `PromiseRecord`; the property map is the largest of the three and exists
+  only because every `Object` has one.
+
+Memory: a pending await holds one `PromiseReaction` (7 fields); each await
+site creates its continuation Function once per activation. Before, every
+await allocated two continuation Functions, a six-element reaction array and
+argument arrays, and each promise carried three own properties. Queued jobs
+take five slots of the ring and no allocation; the ring and an async
+generator's queue release storage above 256 entries and four requests once
+drained. Peak RSS of the CLI is dominated by Wasmtime compilation (about
+1.1 GB), so it does not show these differences.
+
+Zoo instruction counts (perf gate against `6d231c1`) do not involve
+promises, but they move by up to 4% with unrelated changes to interned string
+offsets. The global and named-property lookup caches are direct-mapped by
+string offset, so any prelude or runtime string change reshuffles their
+collisions. With this branch's strings, DeltaBlue measured +3.8% and
+Richards +0.3%; lengthening one prelude error message by 20 characters gave
+DeltaBlue +0.2% and Richards +3.7%. Of five message lengths tried, the one
+kept ("The Promise executor must be a function") measured Richards +0.2% and
+DeltaBlue -0.6%. The choice only selects a collision pattern; the cache
+itself is the fix (the performance lane's), and until then every change to
+runtime strings can move these two workloads by a few percent.
+
+The microtask queue keeps the guest queue's budget of 100,000 jobs per
+drain, which a `for await` over about 50,000 async-generator items (two jobs
+each) already exceeds; a production host needs a larger bound or a time-based
+one.

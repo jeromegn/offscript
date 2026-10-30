@@ -9,7 +9,7 @@ function __fsDrain() {
 // Promise reactions always run at a microtask checkpoint, including adoption.
 function Promise(executor) {
   if (!new.target) throw new TypeError('Promise constructor requires new');
-  if (typeof executor !== 'function') throw new TypeError('Promise executor');
+  if (typeof executor !== 'function') throw new TypeError('The Promise executor must be a function');
   // Brands this and calls the executor with native resolving functions:
   // anonymous built-ins of length 1 without [[Construct]].
   __es.promise_construct(this, executor);
