@@ -34,11 +34,13 @@ including errors, clears the references they hold. They are agent-wide
   stack keeps at most 4,096 slots per column between parses.
 - **Members** are defined in text order with the operations JSON.parse used
   before (`fs_define_literal_named`, or `set_property` with the name for
-  offset 0): a compact map for up to 16 known names, otherwise entries. A
+  offset 0): a compact map for up to 64 known names (the shape key limit,
+  docs/object-model.md), otherwise entries. A
   duplicate key keeps its first position and takes the last value;
   `__proto__` is an ordinary own property; integer-like keys are ordered by
-  OrdinaryOwnPropertyKeys when enumerated, as for any object. Objects with
-  more than 16 members append their entries directly with one temporary
+  OrdinaryOwnPropertyKeys when enumerated, as for any object. Objects that
+  `create_object_literal` makes entries maps (more than 64 members) append
+  their entries directly with one temporary
   hash set of keys (`fs_json_define_large`): `propertymap_set` scans the
   entries for every insertion, which made a 4,000-key dictionary quadratic.
 - **Keys** hash their units (FNV-1a) while scanning. A 128-entry cache of
@@ -221,7 +223,7 @@ nearly free: a minimal program (`print(1)`) is 918,258 bytes against
   runtime's start-up objects, are a quarter of a small document's parse.
   Each GC array read costs about 20 instructions of null, length and heap
   bounds checks in Wasmtime's code, which sets the floor per source unit.
-- Objects with more than 16 members, or with names outside the module's
+- Objects with more than 64 members, or with names outside the module's
   index, use entries maps whose lookups and insertions scan linearly, and a
   per-object interner; JSON dictionaries pay that on every later access. An
   indexed map for large objects is an object-model change.
