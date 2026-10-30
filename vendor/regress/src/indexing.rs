@@ -923,6 +923,11 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         let u1 = self.input.get(self.pos_to_offset(*pos)).copied()?;
         *pos += 1;
 
+        // Ferroscript: without the u or v flag, code units are characters.
+        if !self.unicode {
+            return Some(u1.into());
+        }
+
         // If the code unit is not a high surrogate, it is not the start of a surrogate pair.
         if !Self::is_high_surrogate(u1) {
             return Some(u1.into());
@@ -951,6 +956,10 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         let u2 = self.input.get(self.pos_to_offset(*pos - 1)).copied()?;
         *pos -= 1;
 
+        if !self.unicode {
+            return Some(u2.into());
+        }
+
         // If the code unit is not a low surrogate, it is not the end of a surrogate pair.
         if *pos == left_end || !Self::is_low_surrogate(u2) {
             return Some(u2.into());
@@ -973,6 +982,10 @@ impl<'a> InputIndexer for Utf16Input<'a> {
     fn next_right_pos(&self, mut pos: Self::Position) -> Option<Self::Position> {
         let u1 = self.input.get(self.pos_to_offset(pos)).copied()?;
         pos += 1;
+
+        if !self.unicode {
+            return Some(pos);
+        }
 
         // If the code unit is not a high surrogate, it is not the start of a surrogate pair.
         if !Self::is_high_surrogate(u1) {
@@ -1002,6 +1015,10 @@ impl<'a> InputIndexer for Utf16Input<'a> {
 
         let u2 = self.input.get(self.pos_to_offset(pos - 1)).copied()?;
         pos -= 1;
+
+        if !self.unicode {
+            return Some(pos);
+        }
 
         // If the code unit is not a low surrogate, it is not the end of a surrogate pair.
         if pos == left_end || !Self::is_low_surrogate(u2) {

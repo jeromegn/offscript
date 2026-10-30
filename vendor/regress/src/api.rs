@@ -523,21 +523,14 @@ impl Regex {
     #[cfg(feature = "utf16")]
     pub fn exec_utf16(&self, text: &[u16], start: usize, sticky: bool, out: &mut [i32]) -> bool {
         debug_assert!(out.len() >= 2 * (self.cr.groups as usize + 1));
-        if self.cr.flags.unicode || self.cr.flags.unicode_sets {
-            let input = Utf16Input::new(text, true);
-            super::classicalbacktrack::BacktrackExecutor::new(
-                input,
-                MatchAttempter::new(&self.cr, input.left_end()),
-            )
-            .exec_into(start, sticky, out)
-        } else {
-            let input = Ucs2Input::new(text, false);
-            super::classicalbacktrack::BacktrackExecutor::new(
-                input,
-                MatchAttempter::new(&self.cr, input.left_end()),
-            )
-            .exec_into(start, sticky, out)
-        }
+        // Utf16Input reads code units as characters without u or v, which
+        // keeps one instance of the backtracker in a Wasm build.
+        let input = Utf16Input::new(text, self.cr.flags.unicode || self.cr.flags.unicode_sets);
+        super::classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        )
+        .exec_into(start, sticky, out)
     }
 
     /// Ferroscript: the number of capture groups, excluding the whole match.

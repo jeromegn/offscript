@@ -11,6 +11,10 @@ program (docs/regexp-engine.md). Local changes:
   write capture offsets into a caller buffer instead of allocating a `Match`
   and cloning the group names for every match. `capture_group_count` and
   `capture_group_names` expose the compiled program's groups.
+- `Utf16Input` reads code units as characters when it is not in Unicode
+  mode, like `Ucs2Input`, so `exec_utf16` uses it for every pattern and the
+  Wasm build carries one instance of the backtracker. (`find_from_utf16`
+  therefore no longer pairs surrogates for patterns without u or v.)
 - A backreference to a name shared by several groups is the concatenation of
   their backreferences instead of an alternation, so it matches the one group
   that participated (duplicate named groups, ES2025).
