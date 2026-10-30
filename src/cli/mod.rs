@@ -14,7 +14,7 @@ Usage:
   ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
-                      [--regexp-engine auto|always|never] [--normalizer auto|always|never]
+                      [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--embed-source]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
@@ -37,6 +37,10 @@ provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
 --normalizer works the same for the Unicode normalizer behind
 String.prototype.normalize and localeCompare.
+Compiled modules hold only the position of each function in its script: the host
+supplies the text for Function.prototype.toString, and run does when it compiles
+the source itself. --embed-source adds the scripts' text to the Wasm file as a
+custom section, for a later run (or another host) that has no other copy.
 
 HTTP: serve and --runtime http require a build with --features http.
 TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
@@ -88,6 +92,8 @@ struct Options {
     link_explicit: bool,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
+    /// Carry the scripts' text in the output for Function.prototype.toString.
+    embed_source: bool,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -117,6 +123,7 @@ impl Options {
             link_explicit: false,
             regexp_engine: None,
             normalizer: None,
+            embed_source: false,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -180,6 +187,7 @@ impl Options {
                             .context("--normalizer must be auto, always or never")?,
                     );
                 }
+                "--embed-source" if command == "compile" => result.embed_source = true,
                 "--gc-heap-mib" if command != "compile" => {
                     result.heap = value()?
                         .parse::<u64>()?
@@ -404,7 +412,9 @@ impl Options {
     }
     fn wasm(&self) -> Result<Vec<u8>> {
         if self.is_wasm() {
-            Ok(fs::read(self.input.as_ref().unwrap())?)
+            let wasm = fs::read(self.input.as_ref().unwrap())?;
+            ferroscript::script_sources::load_embedded(&wasm)?;
+            Ok(wasm)
         } else {
             Ok(self.compile(None)?.wasm)
         }
@@ -446,6 +456,9 @@ pub fn run() -> Result<()> {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
                 let request =
                     serde_json::from_slice::<ferroscript::conformance::Request>(&fs::read(input)?)?;
+                // The module is run by another process, which has no other
+                // copy of the test's text for Function.prototype.toString.
+                ferroscript::script_sources::set_embedding(true);
                 match ferroscript::conformance::compile(&request) {
                     Ok(Ok(artifact)) => {
                         fs::write(output, artifact.wasm)?;
@@ -459,7 +472,9 @@ pub fn run() -> Result<()> {
             }
             "run" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
-                serde_json::to_value(ferroscript::conformance::execute(&fs::read(input)?)?)?
+                let wasm = fs::read(input)?;
+                ferroscript::script_sources::load_embedded(&wasm)?;
+                serde_json::to_value(ferroscript::conformance::execute(&wasm)?)?
             }
             "preflight" => {
                 ensure!(args.next().is_none(), "unexpected test262 argument");
@@ -506,6 +521,7 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let options = Options::parse(&command, args.into_iter())?;
+    ferroscript::script_sources::set_embedding(options.embed_source);
     match command.as_str() {
         "run" => {
             ferroscript::run_program(

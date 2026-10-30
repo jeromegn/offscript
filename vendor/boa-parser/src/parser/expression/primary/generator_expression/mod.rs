@@ -54,6 +54,8 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("GeneratorExpression", "Parsing");
+        // The caller consumed `function` (or `async`), which starts the node.
+        let source_start = cursor.last_start();
 
         cursor.expect(
             TokenKind::Punctuator(Punctuator::Mul),
@@ -151,6 +153,7 @@ where
             )));
         }
 
+        let body = body.with_source_span(cursor.span_since(source_start));
         let function = GeneratorExpressionNode::new(name, params, body, name.is_some());
 
         if contains(&function, ContainsSymbol::Super) {

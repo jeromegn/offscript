@@ -1,0 +1,267 @@
+//! Source ranges for `Function.prototype.toString`.
+//!
+//! The output carries no source text. Each source-defined function gets a
+//! 16-byte descriptor in the module's data: the start and end of its text, in
+//! UTF-16 code units of the script it came from, the distance back to the
+//! script's header, which names the script by a 64-bit hash and length, and the
+//! function's arity. The closure is created with `fs_function_with_site`, which
+//! stores the descriptor's word address in the bits of `Function.builtin` that
+//! hold the arity of other functions (it reads the arity from the descriptor),
+//! so creating a closure costs nothing beyond what it cost before, and a
+//! `Function` is no larger. `Function.prototype.toString` asks the host for the
+//! text through the `ferroscript:js` `script_source` import and builds the
+//! string then.
+//!
+//! The descriptors are placed after everything else in the module's data, when
+//! its layout is final, and the closure sequences are patched then: names,
+//! property keys and string literals are addressed by their data offsets, and
+//! their hashing makes a program's speed depend on where each one lands, so a
+//! descriptor table in front of them would change the speed of unrelated
+//! property lookups (it moved two Zoo workloads by 12% and 17%).
+
+use boa_ast::{Position, Span};
+use std::collections::HashMap;
+use tarnik_ast::{WatInstruction as W, WatModule, cursor::InstructionsCursor};
+
+/// Descriptor addresses are stored as word indices in the 23 bits of
+/// `Function.builtin` that otherwise hold the arity.
+const WORD_LIMIT: usize = 1 << 23;
+const HEADER_BYTES: usize = 16;
+const DESCRIPTOR_BYTES: usize = 16;
+const SITE_CALL: &str = "$fs_function_with_site";
+
+/// Text to report that differs from the text that was parsed: `inserted` UTF-16
+/// units were added at offset `at` of the parsed text. CreateDynamicFunction
+/// compiles `(function (a\n) {\n})` but its functions print
+/// `function anonymous(a\n) {\n}`; an anonymous function must not bind its
+/// own name, so the name is only in the text that is shown.
+#[derive(Clone, Copy)]
+pub struct ShownSource<'a> {
+    pub text: &'a str,
+    pub at: u32,
+    pub inserted: u32,
+}
+
+/// A script's identity for hosts: the FNV-1a hash of its UTF-16 code units and
+/// its length in units. Hosts key the text they keep by this pair.
+#[must_use]
+pub fn script_identity(source: &str) -> (u64, u32) {
+    const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET;
+    let mut units = 0_u32;
+    for unit in source.encode_utf16() {
+        hash = (hash ^ u64::from(unit)).wrapping_mul(PRIME);
+        units = units.wrapping_add(1);
+    }
+    (hash, units)
+}
+
+struct Site {
+    script: usize,
+    start: u32,
+    end: u32,
+    arity: i32,
+}
+
+/// The descriptors a translator has handed out, until the module's data is
+/// final and `resolve` places them.
+#[derive(Default)]
+pub struct SourceTable {
+    /// How many functions the module had before any script was translated:
+    /// the runtime's own, which hold no closure sequences to patch.
+    pub(crate) runtime_functions: usize,
+    scripts: Vec<(u64, u32)>,
+    sites: Vec<Site>,
+    by_site: HashMap<(usize, u32, u32, i32), usize>,
+}
+
+impl SourceTable {
+    /// A table for a module that already holds `runtime_functions` functions.
+    pub(crate) fn new(runtime_functions: usize) -> Self {
+        Self { runtime_functions, ..Self::default() }
+    }
+
+    /// The scripts whose text a host must supply, in the order they were first
+    /// used.
+    #[must_use]
+    pub fn scripts(&self) -> &[(u64, u32)] {
+        &self.scripts
+    }
+
+    fn script(&mut self, identity: (u64, u32)) -> usize {
+        self.scripts.iter().position(|known| *known == identity).unwrap_or_else(|| {
+            self.scripts.push(identity);
+            self.scripts.len() - 1
+        })
+    }
+
+    /// The placeholder operand for a descriptor: the complement of its index,
+    /// which no address or arity can be.
+    fn site(&mut self, script: usize, start: u32, end: u32, arity: i32) -> i32 {
+        let next = self.sites.len();
+        let index = *self.by_site.entry((script, start, end, arity)).or_insert(next);
+        if index == next {
+            self.sites.push(Site { script, start, end, arity });
+        }
+        !(index as i32)
+    }
+}
+
+/// The script being translated: its text, positions converted to UTF-16
+/// offsets, and its identity once a function in it needs one.
+pub(crate) struct FunctionSources {
+    source: String,
+    shown: Option<(String, u32, u32)>,
+    offsets: Option<Offsets>,
+    script: Option<usize>,
+}
+
+impl FunctionSources {
+    pub(crate) fn new(source: &str, shown: Option<ShownSource<'_>>) -> Self {
+        Self {
+            source: source.to_owned(),
+            shown: shown.map(|shown| (shown.text.to_owned(), shown.at, shown.inserted)),
+            offsets: None,
+            script: None,
+        }
+    }
+
+    /// The identity of the text functions of this script report, if any has
+    /// been given a descriptor.
+    pub(crate) fn identity(&self, table: &SourceTable) -> Option<(u64, u32)> {
+        self.script.map(|script| table.scripts[script])
+    }
+
+    /// The placeholder operand for the function written at `span`, which takes
+    /// `arity` parameters before the first default or rest parameter.
+    pub(crate) fn placeholder(&mut self, table: &mut SourceTable, span: Span, arity: i32) -> i32 {
+        let script = *self.script.get_or_insert_with(|| {
+            table.script(script_identity(self.shown.as_ref().map_or(&self.source, |shown| &shown.0)))
+        });
+        let offsets = self.offsets.get_or_insert_with(|| Offsets::new(&self.source));
+        // Offsets past an insertion move with the text that follows it.
+        let shift = |unit: u32| match &self.shown {
+            Some((_, at, inserted)) if unit >= *at => unit + inserted,
+            _ => unit,
+        };
+        let length = table.scripts[script].1;
+        let start = shift(offsets.unit(span.start())).min(length);
+        let end = shift(offsets.unit(span.end())).min(length);
+        table.site(script, start, end, arity)
+    }
+}
+
+/// Maps the parser's line and column positions to UTF-16 offsets. The lexer
+/// counts columns in code points and ends a line at `\n`, `\r`, `\r\n`,
+/// U+2028 or U+2029.
+struct Offsets {
+    /// The code point index at which each line starts.
+    line_starts: Vec<u32>,
+    /// Code point indices of characters outside the BMP, which take two units.
+    astral: Vec<u32>,
+}
+
+impl Offsets {
+    fn new(source: &str) -> Self {
+        let mut line_starts = vec![0];
+        let mut astral = Vec::new();
+        let mut chars = source.chars().peekable();
+        let mut index = 0_u32;
+        while let Some(c) = chars.next() {
+            if c.len_utf16() == 2 {
+                astral.push(index);
+            }
+            index += 1;
+            match c {
+                '\r' => {
+                    if chars.next_if_eq(&'\n').is_some() {
+                        index += 1;
+                    }
+                    line_starts.push(index);
+                }
+                '\n' | '\u{2028}' | '\u{2029}' => line_starts.push(index),
+                _ => {}
+            }
+        }
+        Self { line_starts, astral }
+    }
+
+    /// The UTF-16 offset of a position.
+    fn unit(&self, position: Position) -> u32 {
+        let line = (position.line_number() as usize - 1).min(self.line_starts.len() - 1);
+        let code_point = self.line_starts[line] + position.column_number() - 1;
+        code_point + self.astral.partition_point(|&at| at < code_point) as u32
+    }
+}
+
+/// Place the descriptors in `module`'s data, which must be final but for
+/// metadata that follows it, and give every closure sequence its descriptor's
+/// address. Does nothing when no function has a descriptor.
+pub fn resolve(module: &mut WatModule, table: &SourceTable) -> Result<(), String> {
+    if table.sites.is_empty() {
+        return Ok(());
+    }
+    // One header per script, then the descriptors of its sites.
+    let mut blob = Vec::new();
+    let mut offsets = vec![0_usize; table.sites.len()];
+    for (script, &(hash, length)) in table.scripts.iter().enumerate() {
+        let header = blob.len();
+        blob.extend_from_slice(&(hash as u32).to_le_bytes());
+        blob.extend_from_slice(&((hash >> 32) as u32).to_le_bytes());
+        blob.extend_from_slice(&length.to_le_bytes());
+        blob.extend_from_slice(&0_u32.to_le_bytes());
+        debug_assert_eq!(blob.len() - header, HEADER_BYTES);
+        for (index, site) in table.sites.iter().enumerate().filter(|(_, site)| site.script == script) {
+            offsets[index] = blob.len();
+            blob.extend_from_slice(&site.start.to_le_bytes());
+            blob.extend_from_slice(&site.end.to_le_bytes());
+            blob.extend_from_slice(&((blob.len() - header) as u32 - 8).to_le_bytes());
+            blob.extend_from_slice(&site.arity.to_le_bytes());
+        }
+    }
+    debug_assert!(blob.len() >= HEADER_BYTES + DESCRIPTOR_BYTES);
+    let (base, _) = module.add_data(blob);
+    let mut words = Vec::with_capacity(offsets.len());
+    for offset in offsets {
+        let word = (base + offset) / 4;
+        if word >= WORD_LIMIT {
+            return Err("function source descriptors lie beyond the addressable data".into());
+        }
+        words.push(word as i32);
+    }
+    let keys = module.function_keys();
+    let mut cursor = module.cursor();
+    for key in keys.into_iter().skip(table.runtime_functions) {
+        cursor.set_current_function_by_key(key).map_err(|error| error.to_string())?;
+        patch(&mut cursor, &words)?;
+    }
+    Ok(())
+}
+
+fn patch(cursor: &mut InstructionsCursor<'_>, words: &[i32]) -> Result<(), String> {
+    while let Some(instruction) = cursor.next() {
+        let position = cursor.current_position();
+        if matches!(&instruction, W::Call(name) if name == SITE_CALL) {
+            let list = cursor.current_instructions_list();
+            let operand = position.checked_sub(1).map(|at| list.borrow()[at].clone());
+            match operand {
+                Some(W::I32Const(placeholder)) if placeholder < 0 => {
+                    let word = words
+                        .get(!placeholder as usize)
+                        .ok_or("function source placeholder outside the table")?;
+                    list.borrow_mut()[position - 1] = W::I32Const(*word);
+                }
+                _ => return Err("a function source site lost its placeholder".into()),
+            }
+        }
+        if instruction.is_block_type() {
+            let mut arms = cursor.enter_block().map_err(|error| error.to_string())?;
+            while arms.next(cursor) {
+                patch(cursor, words)?;
+            }
+            cursor.exit_block();
+        }
+    }
+    Ok(())
+}

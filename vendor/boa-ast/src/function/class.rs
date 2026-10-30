@@ -8,7 +8,7 @@ use crate::{
     scope::{FunctionScopes, Scope},
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
-    Declaration,
+    Declaration, SourceSpan, Span,
 };
 use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
@@ -33,6 +33,10 @@ pub struct ClassDeclaration {
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Scope,
+
+    /// The class's source range, from `class` to the closing `}`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) source: SourceSpan,
 }
 
 impl ClassDeclaration {
@@ -51,7 +55,22 @@ impl ClassDeclaration {
             constructor,
             elements,
             name_scope: Scope::default(),
+            source: SourceSpan::default(),
         }
+    }
+
+    /// Records the class's source range.
+    #[must_use]
+    pub fn with_source_span(mut self, span: Span) -> Self {
+        self.source = SourceSpan::new(span);
+        self
+    }
+
+    /// The class's source range, if parsed.
+    #[inline]
+    #[must_use]
+    pub const fn source_span(&self) -> Option<Span> {
+        self.source.get()
     }
 
     /// Returns the name of the class declaration.
@@ -181,6 +200,10 @@ pub struct ClassExpression {
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Option<Scope>,
+
+    /// The class's source range, from `class` to the closing `}`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) source: SourceSpan,
 }
 
 impl ClassExpression {
@@ -205,7 +228,22 @@ impl ClassExpression {
             constructor,
             elements,
             name_scope,
+            source: SourceSpan::default(),
         }
+    }
+
+    /// Records the class's source range.
+    #[must_use]
+    pub fn with_source_span(mut self, span: Span) -> Self {
+        self.source = SourceSpan::new(span);
+        self
+    }
+
+    /// The class's source range, if parsed.
+    #[inline]
+    #[must_use]
+    pub const fn source_span(&self) -> Option<Span> {
+        self.source.get()
     }
 
     /// Returns the name of the class expression.

@@ -50,7 +50,7 @@ pub use parameters::{FormalParameter, FormalParameterList, FormalParameterListFl
 use crate::{
     try_break,
     visitor::{VisitWith, Visitor, VisitorMut},
-    StatementList, StatementListItem,
+    SourceSpan, Span, StatementList, StatementListItem,
 };
 
 /// A Function body.
@@ -67,6 +67,13 @@ use crate::{
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FunctionBody {
     pub(crate) statements: StatementList,
+
+    /// Where the function this body belongs to starts and ends in the source,
+    /// from its first token to the closing `}` or the last token of an
+    /// expression body. Unset for synthesized functions and class
+    /// constructors, whose text is the class's.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) source: SourceSpan,
 }
 
 impl FunctionBody {
@@ -78,7 +85,22 @@ impl FunctionBody {
     {
         Self {
             statements: StatementList::new(statements.into(), strict),
+            source: SourceSpan::default(),
         }
+    }
+
+    /// Records the source range of the function this body belongs to.
+    #[must_use]
+    pub fn with_source_span(mut self, span: Span) -> Self {
+        self.source = SourceSpan::new(span);
+        self
+    }
+
+    /// The source range of the function this body belongs to, if parsed.
+    #[inline]
+    #[must_use]
+    pub const fn source_span(&self) -> Option<Span> {
+        self.source.get()
     }
 
     /// Gets the list of statements.
@@ -105,7 +127,10 @@ impl FunctionBody {
 
 impl From<StatementList> for FunctionBody {
     fn from(statements: StatementList) -> Self {
-        Self { statements }
+        Self {
+            statements,
+            source: SourceSpan::default(),
+        }
     }
 }
 

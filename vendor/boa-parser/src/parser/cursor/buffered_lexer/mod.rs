@@ -4,7 +4,7 @@ use crate::{
     source::{ReadChar, UTF8Input},
     Error,
 };
-use boa_ast::Position;
+use boa_ast::{Position, Span};
 use boa_interner::Interner;
 use boa_profiler::Profiler;
 
@@ -30,6 +30,9 @@ pub(super) struct BufferedLexer<R> {
     peeked: [Option<Token>; PEEK_BUF_SIZE],
     read_index: usize,
     write_index: usize,
+    /// The span of the token most recently consumed, ignoring line
+    /// terminators: function and class nodes end where it ends.
+    last_span: Option<Span>,
 }
 
 impl<R> From<Lexer<R>> for BufferedLexer<R>
@@ -52,6 +55,7 @@ where
             ],
             read_index: 0,
             write_index: 0,
+            last_span: None,
         }
     }
 }
@@ -108,6 +112,11 @@ where
 
     pub(super) const fn strict(&self) -> bool {
         self.lexer.strict()
+    }
+
+    /// The span of the most recently consumed token that is not a line terminator.
+    pub(super) const fn last_span(&self) -> Option<Span> {
+        self.last_span
     }
 
     pub(super) fn set_strict(&mut self, strict: bool) {
@@ -199,6 +208,11 @@ where
             }
             let tok = self.peeked[self.read_index].take();
             self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
+            if let Some(token) = &tok {
+                if token.kind() != &TokenKind::LineTerminator {
+                    self.last_span = Some(token.span());
+                }
+            }
 
             Ok(tok)
         } else {

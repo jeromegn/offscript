@@ -167,7 +167,11 @@ pub(crate) const RUNTIME_SOURCES: &[&str] = &[
     include_str!("http/timers.js"),
 ];
 
-fn is_runtime_source(source: &str) -> bool {
+/// Their functions are built-ins and print as native code, and their text is
+/// never kept for `Function.prototype.toString`; a runtime source missing from
+/// the list above is retained by every program (the minimal program's output
+/// size shows it).
+pub(crate) fn is_runtime_source(source: &str) -> bool {
     RUNTIME_SOURCES.iter().any(|runtime| {
         runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || *runtime == source)
     })
@@ -324,6 +328,14 @@ pub(crate) fn start_scripts_with_driver(
         crate::call_arguments::install_stub(&mut translator.module);
     }
     translator.legacy_timers = legacy_timers;
+    // Index zero is the backend's prelude. Every other script that is not a
+    // runtime source reports its own text from Function.prototype.toString.
+    let retained: Vec<bool> = std::iter::once(false)
+        .chain(sources.iter().map(|source| !is_runtime_source(source)))
+        .collect();
+    let texts: Vec<&str> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
+        .chain(sources.iter().copied())
+        .collect();
     for (index, script) in scripts.into_iter().enumerate() {
         if Some(index) == program_start {
             if let Some(init) = translator.function_stack.last_mut() {
@@ -331,9 +343,7 @@ pub(crate) fn start_scripts_with_driver(
             }
         }
         before_script(&mut translator, index);
-        translator
-            .translate_script(&script)
-            .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+        translate_script(&mut translator, &script, texts[index], retained[index])?;
         if index == 0 {
             if let Some(prelude) = &async_iteration {
                 translator
@@ -343,6 +353,40 @@ pub(crate) fn start_scripts_with_driver(
         }
     }
     Ok(translator)
+}
+
+/// Lower one parsed script. A script with functions that is not a runtime
+/// source also registers its text for the `script_source` host import.
+pub(crate) fn translate_script(
+    translator: &mut WasmTranslator,
+    script: &boa_ast::Script,
+    source: &str,
+    user: bool,
+) -> Result<()> {
+    if !user {
+        return translator
+            .translate_script(script)
+            .map_err(|error| anyhow!("JAWSM lowering: {error}"));
+    }
+    translate_script_showing(translator, script, source, None)
+}
+
+/// `translate_script` for a program's own script whose functions report
+/// `shown` rather than the parsed `source` (see `jawsm::ShownSource`).
+pub(crate) fn translate_script_showing(
+    translator: &mut WasmTranslator,
+    script: &boa_ast::Script,
+    source: &str,
+    shown: Option<jawsm::ShownSource<'_>>,
+) -> Result<()> {
+    let identity = translator
+        .translate_script_showing(script, source, shown)
+        .map_err(|error| anyhow!("JAWSM lowering: {error}"))?;
+    // The translator hashed the text when it had functions to describe.
+    if let Some(identity) = identity {
+        crate::script_sources::register_identified(identity, shown.map_or(source, |shown| shown.text));
+    }
+    Ok(())
 }
 
 /// Match upstream main.rs, followed by the shared legacy-EH compatibility pass.
@@ -577,6 +621,10 @@ pub(crate) fn finish_with_partition(
     if let Partition::Runtime(_) = partition {
         crate::dynamic::reserve(&mut module)?;
     }
+    // The functions' source descriptors go after every name, string and table,
+    // so that no literal's address depends on them (jawsm::function_source).
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     crate::lookups::reserve_scratch(&mut module)?;
     if let Partition::Runtime(_) = partition {
         // Each unit registers its own names when it starts.
@@ -681,6 +729,7 @@ pub(crate) fn finish_with_partition(
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
     }
     let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
+    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     Ok(crate::Artifact {
         legacy_wat,
         wat,

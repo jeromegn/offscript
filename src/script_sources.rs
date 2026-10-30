@@ -1,0 +1,332 @@
+//! The text of the scripts a host compiled or loaded, which
+//! `Function.prototype.toString` reads through the `ferroscript:js`
+//! `script_source` import.
+//!
+//! A compiled module carries no source text, only the range of each function
+//! in its script and the script's identity: a 64-bit hash and a length in
+//! UTF-16 units (`jawsm::script_identity`). Compiling registers the text of
+//! every script that has functions here, keeping it for as long as the process
+//! runs, subject to the cap below. A module compiled by one process and run by
+//! another needs the text delivered with it. `embed` appends it to the Wasm
+//! file as the custom section `ferroscript.sources`, which costs file size but
+//! no instantiated memory, and `load_embedded` registers it again before the
+//! module runs. Without the text, `toString` of a source-defined function
+//! reports a NativeFunction string.
+//!
+//! Hosts that cannot use this registry (the browser keeps the page's source
+//! itself) implement the import directly.
+//!
+//! The registry is shared by every store in the process, as is the compiler
+//! that fills it: it is for hosts that run the programs they compiled or
+//! loaded, not for isolating mutually untrusting programs by script text.
+
+use anyhow::{Result, ensure};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The custom section that carries script text with a module.
+pub const SECTION: &str = "ferroscript.sources";
+
+/// Registered text beyond this many bytes (UTF-8, plus UTF-16 copies made for
+/// non-ASCII scripts) evicts the least recently used scripts. A module whose
+/// text was evicted reports NativeFunction strings. A compile-and-run process
+/// keeps far less: Test262's batches of 32 cases hold about a megabyte.
+const CAPACITY: usize = 64 << 20;
+
+static EMBED: AtomicBool = AtomicBool::new(false);
+
+/// Make compiled modules carry the text of their scripts as a custom section,
+/// for hosts in other processes that cannot find it otherwise.
+pub fn set_embedding(enabled: bool) {
+    EMBED.store(enabled, Ordering::Relaxed);
+}
+
+struct Script {
+    text: Box<str>,
+    ascii: bool,
+    /// Built on first use by the first fetch of a script with non-ASCII text.
+    utf16: OnceLock<Box<[u16]>>,
+    units: u32,
+    used: std::sync::atomic::AtomicU64,
+}
+
+impl Script {
+    fn weight(&self) -> usize {
+        self.text.len() + if self.ascii { 0 } else { 2 * self.units as usize }
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    scripts: HashMap<(u64, u32), Arc<Script>>,
+    bytes: usize,
+    clock: u64,
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REGISTRY.get_or_init(Mutex::default)
+}
+
+/// Keep `text` for the host import and return its identity. Scripts with the
+/// same identity share one copy.
+pub fn register(text: &str) -> (u64, u32) {
+    let identity = jawsm::script_identity(text);
+    insert(identity, text);
+    identity
+}
+
+/// `register` for text whose identity the compiler already computed.
+pub(crate) fn register_identified(identity: (u64, u32), text: &str) {
+    insert(identity, text);
+}
+
+fn insert(identity: (u64, u32), text: &str) {
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    registry.clock += 1;
+    let clock = registry.clock;
+    if let Some(script) = registry.scripts.get(&identity) {
+        script.used.store(clock, Ordering::Relaxed);
+        return;
+    }
+    let script = Arc::new(Script {
+        ascii: text.is_ascii(),
+        text: text.into(),
+        utf16: OnceLock::new(),
+        units: identity.1,
+        used: clock.into(),
+    });
+    registry.bytes += script.weight();
+    registry.scripts.insert(identity, script);
+    while registry.bytes > CAPACITY && registry.scripts.len() > 1 {
+        let Some((&oldest, _)) = registry
+            .scripts
+            .iter()
+            .filter(|(key, _)| **key != identity)
+            .min_by_key(|(_, script)| script.used.load(Ordering::Relaxed))
+        else {
+            break;
+        };
+        if let Some(evicted) = registry.scripts.remove(&oldest) {
+            registry.bytes -= evicted.weight();
+        }
+    }
+}
+
+fn lookup(identity: (u64, u32)) -> Option<Arc<Script>> {
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    registry.clock += 1;
+    let clock = registry.clock;
+    let script = registry.scripts.get(&identity)?;
+    script.used.store(clock, Ordering::Relaxed);
+    Some(script.clone())
+}
+
+/// Write the UTF-16 units of a script starting at unit `start`, as
+/// little-endian bytes, filling `out`. Returns false outside the script.
+fn copy_units(script: &Script, start: usize, out: &mut [u8]) -> bool {
+    let count = out.len() / 2;
+    let Some(end) = start.checked_add(count).filter(|&end| end <= script.units as usize) else {
+        return false;
+    };
+    if script.ascii {
+        for (pair, &byte) in out.chunks_exact_mut(2).zip(&script.text.as_bytes()[start..end]) {
+            pair.copy_from_slice(&[byte, 0]);
+        }
+    } else {
+        let all = script
+            .utf16
+            .get_or_init(|| script.text.encode_utf16().collect());
+        for (pair, unit) in out.chunks_exact_mut(2).zip(&all[start..end]) {
+            pair.copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+    true
+}
+
+/// Provide the `script_source` import to every guest linked here.
+pub(crate) fn link(linker: &mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()> {
+    use wasmtime::{Caller, error::Context};
+    linker.func_wrap(
+        "ferroscript:js",
+        "script_source",
+        |mut caller: Caller<'_, crate::host::Host>,
+         low: i32,
+         high: i32,
+         length: i32,
+         start: i32,
+         destination: i32,
+         count: i32|
+         -> wasmtime::Result<i32> {
+            caller.data_mut().import_calls += 1;
+            let identity = (u64::from(low as u32) | u64::from(high as u32) << 32, length as u32);
+            let (Some(script), Ok(start), Ok(count), Ok(destination)) = (
+                lookup(identity),
+                usize::try_from(start),
+                usize::try_from(count),
+                usize::try_from(destination),
+            ) else {
+                return Ok(-1);
+            };
+            let memory = caller
+                .get_export("memory")
+                .and_then(|export| export.into_memory())
+                .context("script source memory")?;
+            // Write straight into guest memory: no intermediate buffer.
+            let Some(out) = count
+                .checked_mul(2)
+                .and_then(|bytes| destination.checked_add(bytes).map(|end| destination..end))
+                .and_then(|range| memory.data_mut(&mut caller).get_mut(range))
+            else {
+                return Ok(-1);
+            };
+            Ok(if copy_units(&script, start, out) { count as i32 } else { -1 })
+        },
+    )?;
+    Ok(())
+}
+
+/// Append the registered text of `scripts` to `wasm` as a custom section, when
+/// embedding is enabled. Does nothing without scripts.
+pub(crate) fn embed(wasm: Vec<u8>, scripts: &[(u64, u32)]) -> Vec<u8> {
+    if EMBED.load(Ordering::Relaxed) {
+        append_section(wasm, scripts)
+    } else {
+        wasm
+    }
+}
+
+fn append_section(mut wasm: Vec<u8>, scripts: &[(u64, u32)]) -> Vec<u8> {
+    if scripts.is_empty() {
+        return wasm;
+    }
+    let mut payload = Vec::new();
+    for &identity in scripts {
+        let Some(script) = lookup(identity) else { continue };
+        payload.extend_from_slice(&identity.0.to_le_bytes());
+        payload.extend_from_slice(&identity.1.to_le_bytes());
+        payload.extend_from_slice(&(script.text.len() as u32).to_le_bytes());
+        payload.extend_from_slice(script.text.as_bytes());
+    }
+    if payload.is_empty() {
+        return wasm;
+    }
+    wasm.push(0);
+    let mut section = Vec::with_capacity(payload.len() + SECTION.len() + 16);
+    leb128(&mut section, SECTION.len() as u64);
+    section.extend_from_slice(SECTION.as_bytes());
+    section.extend_from_slice(&payload);
+    leb128(&mut wasm, section.len() as u64);
+    wasm.extend_from_slice(&section);
+    wasm
+}
+
+fn leb128(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn read_leb128(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0_u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// Register the text a module carries as `ferroscript.sources`, if any, so the
+/// host import can answer for it. Other modules are left alone. Call this
+/// before instantiating a module that came from bytes.
+pub fn load_embedded(wasm: &[u8]) -> Result<()> {
+    ensure!(wasm.get(..4) == Some(b"\0asm"), "not a Wasm module");
+    let mut at = 8;
+    while at < wasm.len() {
+        let id = wasm[at];
+        at += 1;
+        let size = read_leb128(wasm, &mut at).filter(|&size| size <= usize::MAX as u64);
+        let size = size.map(|size| size as usize);
+        let end = size
+            .and_then(|size| at.checked_add(size))
+            .filter(|&end| end <= wasm.len());
+        let Some(end) = end else {
+            anyhow::bail!("truncated Wasm section");
+        };
+        if id == 0 {
+            let section = &wasm[at..end];
+            let mut cursor = 0;
+            let name = read_leb128(section, &mut cursor)
+                .and_then(|length| section.get(cursor..cursor.checked_add(length as usize)?));
+            if name == Some(SECTION.as_bytes()) {
+                read_section(&section[cursor + SECTION.len()..])?;
+            }
+        }
+        at = end;
+    }
+    Ok(())
+}
+
+fn read_section(mut payload: &[u8]) -> Result<()> {
+    while !payload.is_empty() {
+        ensure!(payload.len() >= 16, "truncated script record");
+        let hash = u64::from_le_bytes(payload[..8].try_into()?);
+        let units = u32::from_le_bytes(payload[8..12].try_into()?);
+        let length = u32::from_le_bytes(payload[12..16].try_into()?) as usize;
+        payload = &payload[16..];
+        ensure!(payload.len() >= length, "truncated script text");
+        let text = std::str::from_utf8(&payload[..length])?;
+        ensure!(
+            jawsm::script_identity(text) == (hash, units),
+            "script text does not match its identity"
+        );
+        insert((hash, units), text);
+        payload = &payload[length..];
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn units_are_utf16_slices_of_the_text() {
+        let identity = register("ab\u{1F600}cd");
+        let script = lookup(identity).unwrap();
+        assert_eq!(identity.1, 6);
+        let mut out = [0_u8; 6];
+        assert!(copy_units(&script, 1, &mut out));
+        assert_eq!(out, [b'b', 0, 0x3d, 0xd8, 0x00, 0xde]);
+        assert!(!copy_units(&script, 5, &mut [0_u8; 4]));
+        let ascii = lookup(register("xyz")).unwrap();
+        let mut out = [0_u8; 6];
+        assert!(copy_units(&ascii, 0, &mut out));
+        assert_eq!(out, [b'x', 0, b'y', 0, b'z', 0]);
+    }
+
+    #[test]
+    fn embedded_text_survives_a_round_trip() {
+        let text = "function f() { return 'embedded'; }";
+        let identity = register(text);
+        let module = append_section(b"\0asm\x01\0\0\0".to_vec(), &[identity]);
+        assert!(module.len() > 8 + text.len());
+        // Without scripts, or with embedding off, the module is unchanged.
+        assert_eq!(append_section(b"\0asm\x01\0\0\0".to_vec(), &[]).len(), 8);
+        assert_eq!(embed(b"\0asm\x01\0\0\0".to_vec(), &[identity]).len(), 8);
+        load_embedded(&module).unwrap();
+        load_embedded(b"\0asm\x01\0\0\0").unwrap();
+        assert!(load_embedded(b"nope").is_err());
+    }
+}

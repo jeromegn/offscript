@@ -71,6 +71,7 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("ArrowFunction", "Parsing");
         let next_token = cursor.peek(0, interner).or_abrupt()?;
+        let source_start = next_token.span().start();
 
         let (params, params_start_position) =
             if next_token.kind() == &TokenKind::Punctuator(Punctuator::OpenParen) {
@@ -153,6 +154,7 @@ where
             interner,
         )?;
 
+        let body = body.with_source_span(cursor.span_since(source_start));
         Ok(ast::function::ArrowFunction::new(None, params, body))
     }
 }

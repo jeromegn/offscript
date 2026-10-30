@@ -113,6 +113,36 @@ impl From<Position> for Span {
     }
 }
 
+/// The source text range a function-like or class node was parsed from, kept for
+/// `Function.prototype.toString`.
+///
+/// It is metadata, not syntax: it never takes part in node equality, so two
+/// nodes that differ only in where they were written still compare equal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SourceSpan(Option<Span>);
+
+impl SourceSpan {
+    /// Records `span` as the node's source range.
+    #[inline]
+    #[must_use]
+    pub const fn new(span: Span) -> Self {
+        Self(Some(span))
+    }
+
+    /// The recorded range, if the node came from parsed source.
+    #[inline]
+    #[must_use]
+    pub const fn get(self) -> Option<Span> {
+        self.0
+    }
+}
+
+impl PartialEq for SourceSpan {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 impl PartialOrd for Span {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         if self == other {

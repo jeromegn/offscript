@@ -601,9 +601,8 @@ fn compile_unit(
     detach_runtime_bodies(&mut translator.module);
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
-        translator
-            .translate_script(script)
-            .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
+        // Every script of a unit is the program's: none is runtime source.
+        crate::backend::translate_script(&mut translator, script, sources[index], true)?;
     }
     finish_unit(translator, runtime, &baseline_globals)
 }
@@ -757,6 +756,10 @@ fn finish_unit(
         }
         None => None,
     };
+    // After every name and table: no literal's address depends on the
+    // functions' source descriptors (jawsm::function_source).
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     let runtime_length = manifest
         .tables
         .get("$fs_js_code_table")
@@ -811,6 +814,7 @@ fn finish_unit(
     let wat = crate::exceptions::modernize(&wat)?;
     dump("unit", &wat);
     let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
+    let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());
     Ok(crate::Artifact {
         legacy_wat: String::new(),
         wat,
@@ -1236,7 +1240,8 @@ impl Runtime {
                 return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
             }
             crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
-            return compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported);
+            let text = Text { parsed: &request.body, shown: None };
+            return compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported);
         }
         if request.kind == DynamicKind::Module {
             let mut interner = Interner::default();
@@ -1244,7 +1249,8 @@ impl Runtime {
                 .parse_module(&Scope::default(), &mut interner)
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
             crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
-            return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
+            let text = Text { parsed: &request.body, shown: None };
+            return compile_dynamic_unit(self, request, Unit::Module(&module), text, interner).map_err(unsupported);
         }
         let source = match request.kind {
             DynamicKind::Eval | DynamicKind::Script => request.body.clone(),
@@ -1260,8 +1266,33 @@ impl Runtime {
         let mut interner = Interner::default();
         let script = parse_source(&source, &mut interner)?;
         crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
-        compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported)
+        // CreateDynamicFunction's source text names the function
+        // `anonymous`, but the parsed function must not bind that name.
+        let shown = match request.kind {
+            DynamicKind::Eval => None,
+            kind => {
+                let prefix = kind.prefix();
+                Some(format!("({prefix} anonymous({}\n) {{\n{}\n}})", request.parameters, request.body))
+                    .map(|text| (text, 2 + prefix.len()))
+            }
+        };
+        let text = Text {
+            parsed: &source,
+            shown: shown.as_ref().map(|(text, at)| jawsm::ShownSource {
+                text,
+                at: *at as u32,
+                inserted: "anonymous".len() as u32,
+            }),
+        };
+        compile_dynamic_unit(self, request, Unit::Script(&script), text, interner).map_err(unsupported)
     }
+}
+
+/// The text a dynamic unit's functions report from `toString`: the source it
+/// was parsed from, or that with text inserted.
+struct Text<'a> {
+    parsed: &'a str,
+    shown: Option<jawsm::ShownSource<'a>>,
 }
 
 const COMPLETION: &str = "$fs_completion";
@@ -1279,6 +1310,7 @@ fn compile_dynamic_unit(
     runtime: &Runtime,
     request: &DynamicRequest,
     unit: Unit<'_>,
+    text: Text<'_>,
     interner: Interner,
 ) -> Result<DynamicUnit> {
     let manifest = &runtime.manifest;
@@ -1332,12 +1364,14 @@ fn compile_dynamic_unit(
             global: !request.in_function,
         });
     }
-    translator
-        .translate_script(script)
-        .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
+    // Its functions report the text they were parsed from. A module's
+    // lowering keeps the functions and classes of the module it was given.
+    crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown)?;
     let options = runtime.options;
     let mut module = unit_passes(&mut translator, options)?;
     lower_tables(&mut module, manifest, options, request.table_length)?;
+    jawsm::resolve_function_sources(&mut module, &translator.source_table)
+        .map_err(anyhow::Error::msg)?;
     let data_start = request.data_start as usize;
     let names: Vec<(u32, Vec<u8>)> = module
         .data
@@ -1720,6 +1754,61 @@ mod tests {
     fn units_link_names_errors_async_code_and_fresh_state() {
         for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
             check_units(options);
+        }
+    }
+
+    /// Functions that eval and the Function constructors create report the
+    /// text the specification gives them: CreateDynamicFunction's
+    /// synthesized source, or the evaluated source itself.
+    #[test]
+    fn dynamic_code_reports_its_source_text() {
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[
+                r#"function show(f) { print(JSON.stringify(Function.prototype.toString.call(f))); }
+                   function /* unit */ own( a ) { return a; }
+                   show(own);
+                   show(Function("a", " /* a */ b, c /* b */ //", "/* c */ ; /* d */ //"));
+                   show(new Function());
+                   var G = Object.getPrototypeOf(function* () {}).constructor;
+                   var A = Object.getPrototypeOf(async function () {}).constructor;
+                   var AG = Object.getPrototypeOf(async function* () {}).constructor;
+                   show(G("a", "yield a; function inner() {}"));
+                   show(A("a", "await a"));
+                   show(AG("a", "yield a"));
+                   // A function made by a dynamic function reports its own text,
+                   // after the inserted name has shifted every later offset.
+                   show(Function("x", "return function inner(y) { return x + y; }")(1));
+                   show(Function("x = function d(){}", "return x"));
+                   var named = Function("return typeof anonymous");
+                   print(named() + " " + named.name);
+                   show((0, eval)("(function ev( p ) { return p; })"));
+                   show((0, eval)("(class K { m() {} })"));
+                   function direct() { return eval("(x => x + 1)"); }
+                   show(direct());
+                   show(Function("a", "return a").bind(null));"#,
+                "print(1);",
+            ]);
+            assert_eq!(
+                outputs[0],
+                [
+                    r#""function /* unit */ own( a ) { return a; }""#,
+                    r#""function anonymous(a, /* a */ b, c /* b */ //\n) {\n/* c */ ; /* d */ //\n}""#,
+                    r#""function anonymous(\n) {\n\n}""#,
+                    r#""function* anonymous(a\n) {\nyield a; function inner() {}\n}""#,
+                    r#""async function anonymous(a\n) {\nawait a\n}""#,
+                    r#""async function* anonymous(a\n) {\nyield a\n}""#,
+                    r#""function inner(y) { return x + y; }""#,
+                    r#""function anonymous(x = function d(){}\n) {\nreturn x\n}""#,
+                    "undefined anonymous",
+                    r#""function ev( p ) { return p; }""#,
+                    r#""class K { m() {} }""#,
+                    r#""x => x + 1""#,
+                    r#""function () { [native code] }""#,
+                    "",
+                ]
+                .join("\n"),
+                "{options:?}"
+            );
         }
     }
 

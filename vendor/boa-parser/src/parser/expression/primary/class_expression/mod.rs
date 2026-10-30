@@ -44,6 +44,8 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("ClassExpression", "Parsing");
+        // The caller consumed `class`, which starts the node.
+        let start = cursor.last_start();
         let strict = cursor.strict();
         cursor.set_strict(true);
 
@@ -68,6 +70,7 @@ where
             constructor,
             elements.into_boxed_slice(),
             name.is_some(),
-        ))
+        )
+        .with_source_span(cursor.span_since(start)))
     }
 }

@@ -206,6 +206,10 @@ where
             return Ok(PropertyDefinitionNode::SpreadObject(node));
         }
 
+        // A method's text starts at its first token (`async`, `*`, `get`, `set`
+        // or the name) and ends at its closing brace.
+        let source_start = cursor.peek(0, interner).or_abrupt()?.span().start();
+
         //Async [AsyncMethod, AsyncGeneratorMethod] object methods
         let is_keyword = !matches!(
             cursor.peek(1, interner).or_abrupt()?.kind(),
@@ -252,7 +256,7 @@ where
                         ObjectMethodDefinition::new(
                             property_name,
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(source_start)),
                             MethodDefinitionKind::AsyncGenerator,
                         ),
                     ));
@@ -279,7 +283,7 @@ where
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
-                        body,
+                        body.with_source_span(cursor.span_since(source_start)),
                         MethodDefinitionKind::Async,
                     ),
                 ));
@@ -313,7 +317,7 @@ where
                 ObjectMethodDefinition::new(
                     property_name,
                     params,
-                    body,
+                    body.with_source_span(cursor.span_since(source_start)),
                     MethodDefinitionKind::Generator,
                 ),
             ));
@@ -390,7 +394,7 @@ where
                     ObjectMethodDefinition::new(
                         property_name,
                         FormalParameterList::default(),
-                        body,
+                        body.with_source_span(cursor.span_since(source_start)),
                         MethodDefinitionKind::Get,
                     ),
                 ))
@@ -477,7 +481,7 @@ where
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
-                        body,
+                        body.with_source_span(cursor.span_since(source_start)),
                         MethodDefinitionKind::Set,
                     ),
                 ))
@@ -550,7 +554,7 @@ where
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
-                        body,
+                        body.with_source_span(cursor.span_since(source_start)),
                         MethodDefinitionKind::Ordinary,
                     ),
                 ))

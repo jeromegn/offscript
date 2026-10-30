@@ -40,6 +40,15 @@ pub fn generate_module() -> WatModule {
         #[import("ferroscript:weak", "collect")]
         fn fs_weak_collect();
 
+        // Function.prototype.toString for source-defined functions. The host
+        // keeps the text of every script it compiled or loaded, named by a
+        // 64-bit hash (two words) and a length in UTF-16 units. It copies
+        // `count` units of that script, starting at unit `start`, to
+        // `destination` as UTF-16 and returns the number copied; any other
+        // result means the host cannot supply the text.
+        #[import("ferroscript:js", "script_source")]
+        fn host_script_source(id_low: i32, id_high: i32, length: i32, start: i32, destination: i32, count: i32) -> i32;
+
         #[export("memory")]
         memory!("memory", 1);
 
@@ -12871,13 +12880,105 @@ pub fn generate_module() -> WatModule {
             return Function_bind(global_scope as Scope, function, create_arguments_1(this), null);
         }
 
+        // Units of script text moved per host call: 16 KiB of the scratch area,
+        // which has at least 35,536 bytes.
+        static FS_SOURCE_CHUNK: i32 = 8192;
+
         fn Function_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             // Only callable objects (functions, and proxies that wrap them,
             // which are Function values here) have a source text to report.
             if !ref_test!(this, Function) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function.prototype.toString requires that 'this' be a Function")));
             }
+            return fs_function_source_string(this as Function);
+        }
+
+        // [[SourceText]] of a source-defined function, or a NativeFunction
+        // string. A function with source text has bit 4 of Function.strict set
+        // and the word address of its descriptor in bits 6..28 of builtin
+        // (fs_function_with_site): the start and end of its text, the
+        // distance back to its script's header (hash, length) and its arity.
+        // Built-ins, bound functions and proxies have none.
+        fn fs_function_source_string(function: Function) -> anyref {
+            let reference: i32 = ((function.builtin >> 6) & 8388607) << 2;
+            if function.strict & 16 != 0 {
+                let header: i32 = reference - memory[reference + 8];
+                let text: anyref = fs_host_source_text(memory[header], memory[header + 4], memory[header + 8], memory[reference], memory[reference + 4]);
+                if !ref_test!(text, null) { return text; }
+            }
+            return fs_native_function_source(function);
+        }
+
+        // The text between two offsets of a script, or null when the host
+        // cannot supply it. The host copies at most one chunk at a time into
+        // the scratch area; the string is built from existing constructors.
+        fn fs_host_source_text(id_low: i32, id_high: i32, length: i32, start: i32, end: i32) -> anyref {
+            let total: i32 = end - start;
+            if total <= 0 { return create_empty_string(); }
+            let scratch: i32 = free_memory_offset;
+            let result: anyref = null;
+            let position: i32 = 0;
+            while position < total {
+                let count: i32 = total - position;
+                if count > FS_SOURCE_CHUNK { count = FS_SOURCE_CHUNK; }
+                if host_script_source(id_low, id_high, length, start + position, scratch, count) != count { return null; }
+                let piece: String = fs_memory_utf16_string(scratch, count);
+                if position == 0 { result = piece; } else { result = add_strings(result as String, piece); }
+                position += count;
+            }
+            return result;
+        }
+
+        // `function name() { [native code] }`. The name appears only when the
+        // function's own name is one the NativeFunction grammar allows: an
+        // identifier name or a bracketed computed name, after an optional
+        // `get ` or `set `. Bound functions ("bound f") and others omit it.
+        fn fs_native_function_source(function: Function) -> anyref {
+            let name: anyref = null;
+            let properties: anyref = function.properties;
+            if ref_test!(properties, String) || ref_test!(properties, StaticString) {
+                name = properties;
+            } else if ref_test!(properties, PropertyMap) {
+                let entry: Nullable<Property> = propertymap_get(properties as PropertyMap, data!("name"));
+                if !ref_test!(entry, null) {
+                    let value: anyref = (entry as Property).value;
+                    if ref_test!(value, String) || ref_test!(value, StaticString) { name = value; }
+                }
+            }
+            if !ref_test!(name, null) {
+                let name_text: String = ToString(name);
+                if fs_native_name_allowed(name_text) {
+                    return add_strings(add_strings(create_string_from_array("function "), name_text), create_string_from_array("() { [native code] }"));
+                }
+            }
+            // The text before this change was this literal. Keeping it, and
+            // its place in the data, keeps every later literal's address (and
+            // so the speed of property lookups, which hash it) unchanged.
             return new_static_string(data!("function () { [native code] }"), 29);
+        }
+
+        fn fs_native_name_allowed(name: String) -> i32 {
+            let length: i32 = name.length;
+            let i: i32 = 0;
+            if length == 0 { return 0; }
+            if length > 4 {
+                if fs_string_code(name, 1) == 'e' && fs_string_code(name, 2) == 't' && fs_string_code(name, 3) == ' ' {
+                    let first: i32 = fs_string_code(name, 0);
+                    if first == 'g' || first == 's' { i = 4; }
+                }
+            }
+            if fs_string_code(name, i) == '[' {
+                return (length - i > 2 && fs_string_code(name, length - 1) == ']') as i32;
+            }
+            let leading: i32 = i;
+            while i < length {
+                let c: i32 = fs_string_code(name, i);
+                let letter: i32 = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$';
+                let digit: i32 = c >= '0' && c <= '9';
+                if letter == 0 && (digit == 0 || i == leading) { return 0; }
+                i += 1;
+            }
+            return 1;
         }
 
         fn create_string_prototype() -> Object {
@@ -18402,6 +18503,20 @@ pub fn generate_module() -> WatModule {
             return function;
         }
 
+        // A closure of a function that has source text. Its descriptor (see
+        // function_source.rs) holds the arity as well as the text's location,
+        // so bit 4 of the flag word says the 23 bits that otherwise hold the
+        // arity (bits 6..28 of builtin) are the descriptor's word address.
+        fn fs_function_with_site(function: Function, strict: i32, site: i32) -> Function {
+            if fs_realm_count != 0 {
+                function.strict = fs_realm_tag | strict | 16;
+            } else {
+                function.strict = strict | 16;
+            }
+            function.builtin = function.builtin | 32 | (site << 6);
+            return function;
+        }
+
         // Store common arities in the existing function flags so ordinary
         // closures allocate nothing until their properties are observed.
         // Bit 5 marks packed arity; bits 6..28 carry its nonnegative value.
@@ -18474,6 +18589,8 @@ pub fn generate_module() -> WatModule {
                 function.properties = properties;
                 if function.builtin & 32 != 0 {
                     let length: i32 = (function.builtin >> 6) & 8388607;
+                    // A closure with source text keeps its arity in the descriptor.
+                    if function.strict & 16 != 0 { length = memory[(length << 2) + 12]; }
                     propertymap_set(properties, data!("length"), Property { value: new_number(length as f64), flags: PROPERTY_CONFIGURABLE, key: 0 });
                 } else if function.builtin & 4 != 0 {
                     propertymap_set(properties, data!("length"), Property { value: new_number(1.0), flags: PROPERTY_CONFIGURABLE, key: 0 });

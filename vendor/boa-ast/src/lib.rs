@@ -51,7 +51,7 @@ pub use self::{
     expression::Expression,
     keyword::Keyword,
     module_item_list::{ModuleItem, ModuleItemList},
-    position::{Position, Span},
+    position::{Position, SourceSpan, Span},
     punctuator::Punctuator,
     source::{Module, Script},
     statement::Statement,

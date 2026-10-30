@@ -75,7 +75,10 @@ where
     type Output = ClassDeclarationNode;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect((Keyword::Class, false), "class declaration", interner)?;
+        let start = cursor
+            .expect((Keyword::Class, false), "class declaration", interner)?
+            .span()
+            .start();
         let strict = cursor.strict();
         cursor.set_strict(true);
 
@@ -105,7 +108,8 @@ where
             super_ref,
             constructor,
             elements.into_boxed_slice(),
-        ))
+        )
+        .with_source_span(cursor.span_since(start)))
     }
 }
 
@@ -569,6 +573,9 @@ where
 
         let token = cursor.peek(0, interner).or_abrupt()?;
         let position = token.span().start();
+        // A method's text excludes `static`: it starts at `async`, `*`, `get`,
+        // `set` or the name, and ends at its closing brace.
+        let method_start = position;
         let element = match token.kind() {
             TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
                 cursor.advance(interner);
@@ -721,7 +728,7 @@ where
                 function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                     name,
                     params,
-                    body,
+                    body.with_source_span(cursor.span_since(method_start)),
                     MethodDefinitionKind::Generator,
                     r#static,
                 ))
@@ -780,7 +787,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             name,
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::AsyncGenerator,
                             r#static,
                         ))
@@ -823,7 +830,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             name,
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Async,
                             r#static,
                         ))
@@ -880,7 +887,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name)),
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Get,
                             r#static,
                         ))
@@ -933,7 +940,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PropertyName(name),
                             FormalParameterList::default(),
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Get,
                             r#static,
                         ))
@@ -994,7 +1001,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name)),
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Set,
                             r#static,
                         ))
@@ -1049,7 +1056,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PropertyName(name),
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Set,
                             r#static,
                         ))
@@ -1134,7 +1141,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PrivateName(PrivateName::new(name)),
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Ordinary,
                             r#static,
                         ))
@@ -1235,7 +1242,7 @@ where
                         function::ClassElement::MethodDefinition(ClassMethodDefinition::new(
                             ClassElementName::PropertyName(name),
                             params,
-                            body,
+                            body.with_source_span(cursor.span_since(method_start)),
                             MethodDefinitionKind::Ordinary,
                             r#static,
                         ))

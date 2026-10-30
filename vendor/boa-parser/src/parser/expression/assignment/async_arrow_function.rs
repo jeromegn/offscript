@@ -69,7 +69,10 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let _timer = Profiler::global().start_event("AsyncArrowFunction", "Parsing");
 
-        cursor.expect((Keyword::Async, false), "async arrow function", interner)?;
+        let source_start = cursor
+            .expect((Keyword::Async, false), "async arrow function", interner)?
+            .span()
+            .start();
         cursor.peek_expect_no_lineterminator(0, "async arrow function", interner)?;
 
         let next_token = cursor.peek(0, interner).or_abrupt()?;
@@ -97,7 +100,7 @@ where
                 )
             };
 
-        self.parse_after_parameters(params, params_start_position, cursor, interner)
+        self.parse_after_parameters(params, params_start_position, source_start, cursor, interner)
     }
 }
 
@@ -106,6 +109,7 @@ impl AsyncArrowFunction {
         self,
         params: FormalParameterList,
         params_start_position: boa_ast::Position,
+        source_start: boa_ast::Position,
         cursor: &mut Cursor<R>,
         interner: &mut Interner,
     ) -> ParseResult<ast::function::AsyncArrowFunction>
@@ -158,6 +162,7 @@ impl AsyncArrowFunction {
             interner,
         )?;
 
+        let body = body.with_source_span(cursor.span_since(source_start));
         Ok(ast::function::AsyncArrowFunction::new(None, params, body))
     }
 }
