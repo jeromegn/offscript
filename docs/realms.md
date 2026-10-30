@@ -1,12 +1,11 @@
 # Realms
 
-Status: realm records, realm switching at calls, `$262.createRealm` in the
-Test262 executor and the realm-correct built-in behaviors that need no
-dynamic code are in. `$262.evalScript`, and functions that other realms
-compile at run time (`new other.Function()`, `other.eval`), wait for dynamic
-units (agent/runtime-eval, `src/dynamic.rs`), which are not on trunk yet.
-Lane: realms. Code: `src/realms.rs`, the realm block after `fs_call_explicit`
-in `vendor/jawsm/src/wasm.rs`.
+Status: realm records, realm switching at calls, `$262.createRealm` and
+`$262.evalScript` in the Test262 executor, and the realm-correct built-in
+behaviors are in, including code that other realms compile at run time
+(`new other.Function()`, `other.eval`, on the dynamic units of
+`src/dynamic.rs`). Lane: realms. Code: `src/realms.rs`, the realm block
+after `fs_call_explicit` in `vendor/jawsm/src/wasm.rs`.
 
 ## Requirements
 
@@ -183,18 +182,20 @@ partial.
 | Identity predicates that decide semantics | `fs_is_intrinsic_constructor` (cached in `strict` bits 2..3), `fs_is_error_constructor`, `fs_intrinsic_default_prototype` | Evaluated in the constructor's own realm when it is not the running one. |
 | Pristine fast paths | `fs_array_species_is_default`, `global_array_values`, `fs_builtin_apply`, `fs_regexp_exec`, `fs_array_plain_hole_safe` | Compare with the running realm's intrinsics; another realm's objects take the general path, which is correct. `fs_array_indexed_prototype_clean` is agent-wide and cleared when the second realm is created, since a write to another realm's `Array.prototype` would not clear it. |
 | ArraySpeciesCreate step 4 | `prepend.js` `arraySpeciesConstructor` | `JAWSM.ArraySpeciesForeignArray(C)`: another realm's `%Array%` becomes undefined. |
+| Constructors written in the preludes | Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, Date, Promise | `fs_js_intrinsics`, a per-realm list of each constructor and its prototype, filled from the global object right after the preludes run (`fs_register_js_intrinsics`, at the program start of a whole module, in `fs_runtime_start` and in `fs_realm_create`). `fs_intrinsic_default_prototype` consults it, and `fs_intrinsic_default_for` takes the same entry of newTarget's realm. This also fixes `Reflect.construct(Map, [], C)` with one realm, which fell back to `%Object.prototype%`. |
+| Dynamic functions | `Function`, `GeneratorFunction`, `AsyncFunction`, `AsyncGeneratorFunction` (`src/dynamic.rs`) | Without an object `newTarget.prototype`, the new function's intrinsic prototype is mapped to newTarget's realm. |
+| Lazily materialized objects | a function's `prototype` object (`fs_function_properties`), an arguments object's `callee` (%ThrowTypeError%) and `@@iterator` (`fs_arguments_properties`) | Materialized in the function's realm when another one is running; arguments objects keep their callee for this, also when unmapped. |
 | Intrinsics the preludes capture | `prepend.js` `$Array`, collections, Date, promises | Per realm: each realm runs the preludes. |
 | Agent-wide by specification | well-known symbols, `Symbol.for`, job queue | Shared. |
 
 Known gaps: template objects are cached per call site, not per realm
 (prelude code and a dynamic unit reused across realms would share them);
 resuming a generator through another realm's `%GeneratorPrototype%.next`
-runs its body in the caller's realm; the GetPrototypeFromConstructor
-fallback of constructors implemented in the preludes (Map, Set, WeakMap,
-WeakSet, WeakRef, FinalizationRegistry, Date, Promise, DisposableStack) is
-`%Object.prototype%`, since no per-realm global holds their prototypes; a
-per-realm registry that the preludes fill would fix it. Their Test262 tests
-also need `new other.Function()`.
+runs its body in the caller's realm; the TypeError of a derived constructor
+returning a non-object and the ReferenceError of an uninitialized `this`
+belong to the callee's realm, while [[Construct]] throws them after the
+callee's context is gone, in the caller's realm (they are thrown from the
+constructor's own code; 4 Test262 variants).
 
 ## Cost model
 
@@ -233,15 +234,39 @@ inlining; `perf stat -e instructions:u`):
 A live realm's intrinsics occupy roughly 0.3 MB of GC heap (100 live
 realms raised the peak RSS by 29 MB).
 
-Both remaining costs have clear next steps. A switch copies every per-realm
-global although almost all are written only while a realm is created (a
-scan of the runtime found writers outside the installers for 7 of 104):
-saving only those would halve a switch, but it needs a sound call-graph
-proof, and code compiled later (units) must not write the others. Reading
-cold intrinsics through the record instead of globals would leave about ten
-globals to load. Realm
-creation re-executes the installers and the preludes; creating intrinsics
-lazily, or cloning a pristine realm's object graph, would cut it further.
+A switch saves only the globals that can change after the realm was
+created; creation saves them all (`fs_realm_save_all`). `volatile_globals`
+proves the rest constant: a global is skipped when every function that
+writes it (structured `global.set`s and raw instruction text) runs only
+during realm creation, meaning it is reachable from `install_globals` only
+and is neither referenced (`ref.func`), exported nor in a table. Units are
+compiled later, so the per-realm globals their code writes are listed
+(`UNIT_WRITTEN`: the Test262 hook's `Test262Error.prototype`). That leaves
+11 of 104 globals in the script runtime (the global environment's caches,
+the prelude constructor list, Promise's and AsyncDisposableStack's
+intrinsics, which natives the preludes call set), and a cross-realm call
+went from about 1,420 to 1,040 instructions. Loading still copies all 104;
+reading cold intrinsics through the record instead of globals would leave
+about ten to load.
+
+Creating a realm runs the installers and the preludes again. A profile of
+200 creations: property map stores and lookups (`propertymap_set`,
+`propertymap_get`, `variablemap_get`, `set_property`) take about 30% of all
+instructions, the copying collector about 15%; no single cost stands out.
+Creating intrinsics lazily, or cloning a pristine realm's object graph,
+would cut it; both are larger projects.
+
+**Data offsets.** Property keys are data offsets, and the lookup slot
+caches index them by `(key ^ (key >> 9)) & 511`. One name added to the
+runtime moves every later name, including all of a program's, and can
+change which hot names collide: a `JAWSM.RegisterIntrinsic` native (17
+characters) cost raytrace 8.4% in instructions, with
+`fs_get_property_value_walk`, `fs_global_own_property` and
+`get_variable_slow` growing, and nothing else changed. The registry
+therefore reads the constructors by names the preludes already have. The
+caches' sensitivity to unrelated name insertions is a hazard for every
+lane; a less offset-sensitive index (a better hash, or two-way sets) would
+remove it.
 
 ## Hosts
 
@@ -260,14 +285,17 @@ and returns it. Edits to the protected adapter, kept minimal:
 - `src/conformance.rs`: `instrument` calls `realms::instrument_test262`,
   which binds the const global in every realm.
 - `scripts/test262.py`: the structured executor no longer blocks
-  `createRealm`.
+  `createRealm` or `evalScript`.
 
-`$262.evalScript(source)` will compile the source as a script unit
-(ScriptEvaluation: GlobalDeclarationInstantiation against the target
-realm's global environment, which persists across scripts) and run its
-entry with the target realm entered, through the dynamic-unit compiler of
-the running store. The new realm's `$262.evalScript` reaches its realm
-through a function captured from it before any test code runs.
+`$262.evalScript(source)` compiles the source as a script unit
+(`DynamicKind::Script` in `src/units.rs`: ordinary ScriptEvaluation, with
+GlobalDeclarationInstantiation against the target realm's global
+environment, and the completion value as the result) through the running
+store's dynamic-unit compiler, and runs its entry with the target realm
+entered (`__fs_test262_eval_script(realmFunction, source)`, bound only in a
+runtime that compiles code at run time). Each realm's `$262.evalScript`
+passes `global.Object`, captured before any test code runs there, to name
+its realm. A SyntaxError is the target realm's.
 
 ### Browser
 
@@ -300,35 +328,46 @@ through a function captured from it before any test code runs.
   design); isolation between clusters is the Store's.
 
 Tests: `realms::tests` runs a script that checks the behaviors above
-through the executor's unit and whole-module paths (`cargo test --lib`
-runs in the merge gate), and the classification test pins which globals are
-per-realm.
+through the executor's unit and whole-module paths, and a second one with
+`evalScript`, other realms' dynamic code and constructor defaults through
+units (`cargo test --lib` runs in the merge gate); the classification test
+pins which globals are per-realm.
 
 ## Measurements
 
-Test262 at the realms branch, shipping configuration (selection: every file
-using `createRealm` or `evalScript` or tagged `cross-realm`, 214 files, 401
-variants):
+Test262, shipping configuration (selection: every file using `createRealm`
+or `evalScript` or tagged `cross-realm`, 214 files, 401 variants):
 
-| Selection | Before | After |
-| --- | ---: | ---: |
-| All | 4 pass | 182 pass |
-| Harness-blocked on `createRealm` | 353 | 0 |
+| Step | Passes |
+| --- | ---: |
+| Before realms | 4 |
+| Realms (`$262.createRealm`, switching, built-in behaviors) | 182 |
+| With dynamic units on trunk (`324fdf6`) | 300 |
+| Lazy objects in their own realm, dynamic functions' default, prelude constructor registry | 344 |
+| `$262.evalScript` | 385 |
 
-The remaining 219 failures all need dynamic code: `new other.Function()`
-(134 variants), `other.eval` (40), `$262.evalScript` (44) and direct `eval`
-(1). The same counts hold unoptimized. The stratified sample (559 variants,
-502 passes) matches the trunk statuses at `6d231c1`.
+The same counts hold unoptimized. The remaining 16 variants: 8 need
+SharedArrayBuffer, 4 are the derived-constructor errors above, and 4 are
+GlobalDeclarationInstantiation details that `evalScript` exposes, not
+realm-specific (a `let` after a var declared by sloppy eval; a function
+declaration over a configurable global property). Against the trunk
+statuses at `324fdf6`, the stratified sample (559 variants, 549 passes) and
+the Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, Date,
+Promise, Reflect, Function, GeneratorPrototype, eval, arguments-object and
+global-code directories (6,387 variants, 6,324 passes, 95 new) have no
+regressions.
 
-Zoo user-space instructions against `6d231c1` (`perf-gate.py`, CPUs 20
-and 21): raytrace +0.2%, richards +0.1%, navier-stokes -0.0%, deltablue
--0.2%, splay -0.2%, crypto +0.2%; outputs +0.3% (crypto +2.0%, above).
+Zoo user-space instructions against `324fdf6` (`perf-gate.py`, CPUs 20
+and 21): raytrace +0.0%, richards -0.1%, navier-stokes +0.0%, deltablue
++0.1%, splay +0.3%, crypto -0.3%; outputs +0.1%. Earlier, against `6d231c1`:
+raytrace +0.2%, richards +0.1%, navier-stokes -0.0%, deltablue -0.2%,
+splay -0.2%, crypto +0.2%; outputs +0.3% (crypto +2.0%, a doubled string
+index).
 
 ## Next
 
-- `$262.evalScript`, `new other.Function()` and `other.eval` on dynamic
-  units: a script kind of dynamic unit whose entry runs with the target
-  realm entered; dynamic functions already take the running realm's global
-  scope, which the realm switch provides.
-- A per-realm registry of the prelude constructors' default prototypes.
-- Cheaper switches and creation (Cost model).
+- Errors that [[Construct]] throws after the callee returns, in the
+  caller's realm.
+- Loading only hot intrinsics on a switch; cheaper creation (Cost model).
+- The browser host's API on top of `fs_realm_create`, `fs_realm_enter_probe`
+  and `fs_realm_restore`.

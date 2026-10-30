@@ -403,6 +403,8 @@ fn describe(
         W::i32_const(1),
         W::global_set("$fs_intrinsic_registry_ready"),
         W::call("$init"),
+        // The preludes' constructors of the first realm (src/realms.rs).
+        W::call("$fs_register_js_intrinsics"),
     ]);
     module.add_function(start);
     let mut functions = BTreeMap::new();
@@ -1060,6 +1062,10 @@ pub enum DynamicKind {
     /// A module named by `body`, imported by the module keyed `parameters`:
     /// the host resolves and reads it, then compiles it as `Module`.
     ModuleLoad,
+    /// A script evaluated in the running realm's global environment
+    /// (ScriptEvaluation, for `$262.evalScript`); its result is its
+    /// completion value.
+    Script,
 }
 
 impl DynamicKind {
@@ -1073,6 +1079,7 @@ impl DynamicKind {
             5 => Self::DirectEval,
             6 => Self::Module,
             7 => Self::ModuleLoad,
+            8 => Self::Script,
             _ => return None,
         })
     }
@@ -1083,7 +1090,7 @@ impl DynamicKind {
             Self::Generator => "function*",
             Self::AsyncFunction => "async function",
             Self::AsyncGenerator => "async function*",
-            Self::Eval | Self::DirectEval | Self::Module | Self::ModuleLoad => "",
+            Self::Eval | Self::DirectEval | Self::Module | Self::ModuleLoad | Self::Script => "",
         }
     }
 }
@@ -1232,7 +1239,7 @@ impl Runtime {
             return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
         }
         let source = match request.kind {
-            DynamicKind::Eval => request.body.clone(),
+            DynamicKind::Eval | DynamicKind::Script => request.body.clone(),
             kind => {
                 let prefix = kind.prefix();
                 check_function_text(kind, &format!("({prefix} ({}\n) {{\n}})", request.parameters))?;
