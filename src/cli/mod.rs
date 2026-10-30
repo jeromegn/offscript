@@ -324,6 +324,36 @@ impl Options {
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             return ferroscript::compile_native(&source).context("native TypeScript compilation (use --mode js explicitly for the broader checked mode)");
         }
+        let language_of_bundle = if language == Language::Ts {
+            ferroscript::modules::Language::TypeScript
+        } else {
+            ferroscript::modules::Language::JavaScript
+        };
+        // A checked module graph for the script runtime: TypeScript 7 emits
+        // ES modules, which run on the native module records.
+        if self.runtime == Runtime::Script {
+            if let Some((graph, sources)) = ferroscript::modules::bundle_native(path, language_of_bundle)? {
+                if let Some(output) = output.filter(|p| p.exists()) {
+                    let output = fs::canonicalize(output)?;
+                    ensure!(
+                        !sources.contains(&output),
+                        "output must not overwrite a module source file: {}",
+                        output.display()
+                    );
+                }
+                if self.link_runtime {
+                    return ferroscript::module_bundle::compile_graph_linked(graph);
+                }
+                return ferroscript::module_bundle::compile_graph(
+                    graph,
+                    ferroscript::JavascriptOptions {
+                        regexp_engine: self.regexp_engine.unwrap_or_default(),
+                        normalizer: self.normalizer.unwrap_or_default(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
         let bundle = ferroscript::modules::bundle_file(
             path,
             if language == Language::Ts {
