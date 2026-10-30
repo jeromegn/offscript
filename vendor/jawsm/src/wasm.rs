@@ -19683,6 +19683,97 @@ pub fn generate_module() -> WatModule {
             return fs_read_named_property_slow(target, name);
         }
 
+        // A named read with its own slot hint at `site`, a linear-memory cell
+        // the compiler reserves for this read alone (lookups::read_sites).
+        // Unlike the shared slot cache, no other name or read can evict it,
+        // so whether it hits does not depend on other names' data offsets.
+        // The hint is validated against the map like any other.
+        fn fs_read_named_property_at(target: anyref, name: i32, site: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            let slot: i32 = memory::<i32>[site];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_miss(target, name, site);
+        }
+
+        // The site's second cell hints where a plain Object's direct
+        // prototype holds the name, for reads that miss the receiver's own
+        // compact properties exactly (methods and shared constants).
+        fn fs_read_named_property_miss(target: anyref, name: i32, site: i32) -> anyref {
+            if fs_lookup_cache_enabled && name > 0 {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        if !ref_test!(map.shape, null) {
+                            let slot: i32 = fs_compact_slot(map, name);
+                            if slot >= 0 {
+                                memory::<i32>[site] = slot;
+                                let values: PropertyValuesArray = map.values;
+                                return values[slot];
+                            }
+                            let prototype: anyref = object.own_prototype;
+                            if ref_test!(prototype, Object) {
+                                let holder: Object = prototype as Object;
+                                if ref_test!(holder.value, null) {
+                                    let held: PropertyMap = holder.properties;
+                                    let hint: i32 = memory::<i32>[site + 4];
+                                    if !ref_test!(held.shape, null) {
+                                        let keys: I32Array = (held.shape as PropertyShape).keys;
+                                        // Conditions are not short-circuiting.
+                                        let stale: i32 = hint >= held.size;
+                                        if !stale { stale = keys[hint] != name; }
+                                        if stale {
+                                            hint = fs_compact_slot(held, name);
+                                            if hint >= 0 { memory::<i32>[site + 4] = hint; }
+                                        }
+                                        if hint >= 0 {
+                                            let held_values: PropertyValuesArray = held.values;
+                                            return held_values[hint];
+                                        }
+                                    } else {
+                                        let entries: PropertyEntriesArray = held.entries;
+                                        let stale: i32 = hint >= held.size;
+                                        if !stale { stale = (entries[hint] as Property).key != name; }
+                                        if stale {
+                                            hint = 0;
+                                            while hint < held.size {
+                                                if (entries[hint] as Property).key == name { break; }
+                                                hint += 1;
+                                            }
+                                            if hint < held.size { memory::<i32>[site + 4] = hint; }
+                                        }
+                                        if hint < held.size {
+                                            let property: Property = entries[hint] as Property;
+                                            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                                return property.value;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_slow(target, name);
+        }
+
         fn fs_read_named_property_slow(target: anyref, name: i32) -> anyref {
             // Ordinary Objects are the common receivers: no Proxy dispatch or
             // primitive checks are needed before the walk's own lookup.
@@ -21239,6 +21330,62 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             set_property(target, name, create_property(value));
+        }
+
+        // A named store with its own slot hint at `site` (see
+        // fs_read_named_property_at): replaces an own property of a plain
+        // Object's compact map, whose properties are all writable data.
+        fn set_property_value_at(target: anyref, name: i32, value: anyref, site: i32) {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            let slot: i32 = memory::<i32>[site];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    if !ref_test!(value, AccessorMethod) {
+                                        let values: PropertyValuesArray = map.values;
+                                        values[slot] = value;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            set_property_value_miss(target, name, value, site);
+        }
+
+        fn set_property_value_miss(target: anyref, name: i32, value: anyref, site: i32) {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        if !ref_test!(map.shape, null) {
+                            if !ref_test!(value, AccessorMethod) {
+                                let slot: i32 = fs_compact_slot(map, name);
+                                if slot >= 0 {
+                                    memory::<i32>[site] = slot;
+                                    let values: PropertyValuesArray = map.values;
+                                    values[slot] = value;
+                                    return;
+                                }
+                                // As set_property_value would continue for a
+                                // plain Object without this own property.
+                                fs_set_named_after_own_miss(target, name, value, map as Nullable<PropertyMap>);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            set_property_value(target, name, value);
         }
 
         fn set_property_value(target: anyref, name: i32, value: anyref) {

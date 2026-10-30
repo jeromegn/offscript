@@ -497,6 +497,9 @@ pub(crate) fn finish_with_partition(
         crate::constant_strings::install(&mut module)?;
         crate::string_lengths::install(&mut module)?;
     }
+    if options.optimize_lookups {
+        crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
+    }
     let small_indices = options
         .optimize_lookups
         .then(|| crate::lookups::small_index_names(&mut module))
