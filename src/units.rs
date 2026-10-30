@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -240,12 +240,16 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         crate::dynamic::SOURCE,
     ];
     let (forwarding, scalar) = call_options(variant, options);
-    let mut translator = crate::backend::start_scripts(&sources, forwarding, scalar, true)?;
+    let mut translator =
+        crate::backend::start_scripts_with_driver(&sources, forwarding, scalar, true, true, |_, _| {})?;
     install(&mut translator, variant)?;
     Ok(translator)
 }
 
 fn install(translator: &mut WasmTranslator, variant: Variant) -> Result<()> {
+    // The runtime carries the async generator driver and its helpers, so
+    // units may use async iteration.
+    translator.has_async_iteration = true;
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
     crate::dynamic::install(&mut translator.module)?;
@@ -596,12 +600,6 @@ fn compile_unit(
             .translate_script(script)
             .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
     }
-    // The async generator driver is lowered only into whole programs that
-    // use async iteration, so such scripts are compiled as one module.
-    ensure!(
-        translator.async_generator_functions.is_empty() && !translator.has_async_iteration,
-        "async iteration is compiled as a whole module"
-    );
     finish_unit(translator, runtime, &baseline_globals)
 }
 
@@ -1290,10 +1288,6 @@ fn compile_dynamic_unit(
     translator
         .translate_script(script)
         .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
-    ensure!(
-        translator.async_generator_functions.is_empty() && !translator.has_async_iteration,
-        "async generators are not supported by the shared promise runtime"
-    );
     let options = runtime.options;
     let mut module = unit_passes(&mut translator, options)?;
     lower_tables(&mut module, manifest, options, request.table_length)?;

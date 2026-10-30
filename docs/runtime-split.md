@@ -169,9 +169,10 @@ hash.
   and links it with R. `test262 batch` compiles each case as its own unit
   against one runtime and runs each in its own store; if any case cannot be
   compiled as a unit, the batch takes the whole-module path exactly as
-  before, so failures and their splitting are unchanged. In the sample, the
-  only cases compiled whole were async generators, which neither path
-  supports. `FERROSCRIPT_UNITS=0` disables units;
+  before, so failures and their splitting are unchanged. The runtime unit
+  always carries the async generator driver, which whole modules include
+  only when a script uses async iteration, so those scripts link as units
+  too. `FERROSCRIPT_UNITS=0` disables units;
   `FERROSCRIPT_UNITS_DEBUG=1` prints why a case was compiled whole.
 - **CLI.** `compile` keeps emitting a whole, self-contained module: a unit
   only links with the runtime of the executable that compiled it.

@@ -236,6 +236,20 @@ pub(crate) fn start_scripts_with_hook(
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
+    before_script: impl FnMut(&mut WasmTranslator, usize),
+) -> Result<WasmTranslator> {
+    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, before_script)
+}
+
+/// `start_scripts_with_hook`, also lowering the async generator driver when
+/// `async_iteration` is set: the separately compiled runtime carries it for
+/// every unit, whether or not its own preludes use async iteration.
+pub(crate) fn start_scripts_with_driver(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    async_iteration: bool,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
     let mut interner = Interner::default();
@@ -255,9 +269,8 @@ pub(crate) fn start_scripts_with_hook(
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
     // script, without renumbering the caller's script indices.
-    let async_iteration = scripts
-        .iter()
-        .any(crate::syntax_support::uses_async_iteration)
+    let async_iteration = (async_iteration
+        || scripts.iter().any(crate::syntax_support::uses_async_iteration))
         .then(|| {
             Parser::new(Source::from_bytes(crate::ecmascript::ASYNC_ITERATION_SOURCE))
                 .parse_script(&Scope::default(), &mut interner)
