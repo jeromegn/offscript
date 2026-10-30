@@ -1566,6 +1566,62 @@ mod tests {
         }
     }
 
+    /// A module that can compile source at run time carries the engine
+    /// whatever its static source, and cannot be built without it.
+    #[test]
+    fn dynamic_compilation_forces_the_engine() {
+        use crate::{JavascriptOptions, RegExpEngine};
+        let compile = |engine: RegExpEngine, dynamic: Option<&str>| {
+            std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(16 * 1024 * 1024)
+                    .spawn_scoped(scope, || {
+                        let sources = [
+                            include_str!("javascript.js"),
+                            crate::ecmascript::SOURCE,
+                            include_str!("iterables.js"),
+                            include_str!("collections.js"),
+                            "print(1);",
+                            "__fsDrain();",
+                        ];
+                        let mut translator =
+                            crate::backend::start_scripts(&sources, false, false, true)?;
+                        crate::javascript::install(&mut translator)?;
+                        crate::ecmascript::install(&mut translator, false)?;
+                        let module = &mut translator.module;
+                        match dynamic {
+                            Some(crate::backend::DYNAMIC_COMPILER_GLOBAL) => {
+                                module.globals.insert(
+                                    crate::backend::DYNAMIC_COMPILER_GLOBAL.into(),
+                                    tarnik_ast::Global {
+                                        name: crate::backend::DYNAMIC_COMPILER_GLOBAL.into(),
+                                        ty: tarnik_ast::WasmType::I32,
+                                        mutable: true,
+                                        init: vec![tarnik_ast::WatInstruction::I32Const(0)],
+                                    },
+                                );
+                            }
+                            Some(name) => crate::ecmascript::raw(module, name, &[], None, &[], ""),
+                            None => {}
+                        }
+                        let options =
+                            JavascriptOptions { regexp_engine: engine, ..JavascriptOptions::UNOPTIMIZED };
+                        crate::backend::finish_javascript(translator, options)
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap()
+            })
+        };
+        let linked = |artifact: crate::Artifact| artifact.wat.contains(";; RegExp engine: linked");
+        assert!(!linked(compile(RegExpEngine::Auto, None).unwrap()));
+        for dynamic in [crate::backend::DYNAMIC_COMPILER_GLOBAL, crate::backend::DYNAMIC_COMPILE_FUNCTION] {
+            assert!(linked(compile(RegExpEngine::Auto, Some(dynamic)).unwrap()), "{dynamic}");
+            let error = compile(RegExpEngine::Never, Some(dynamic)).err().expect(dynamic);
+            assert!(error.to_string().contains("compiles source at run time"), "{error:#}");
+        }
+    }
+
     /// Measurement over Test262 cases: JSON lines of `{path, harness, source,
     /// variants}` in FERROSCRIPT_REGEXP_CASES (docs/regexp-elision.md).
     #[test]

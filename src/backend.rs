@@ -177,20 +177,45 @@ fn is_runtime_source(source: &str) -> bool {
 /// (docs/regexp-engine.md); a module without them is never linked.
 const REGEXP_ENGINE_EXPORTS: &str = "fs-regex:";
 
+/// The names through which a module can compile source while it runs
+/// (agent/runtime-eval, src/dynamic.rs): the host stores its compiler in
+/// this global, and the runtime enters it through this function. Dynamic
+/// source is not known when the module is compiled, so the RegExp analysis
+/// cannot cover it.
+pub(crate) const DYNAMIC_COMPILER_GLOBAL: &str = "$fs_dynamic_compiler";
+pub(crate) const DYNAMIC_COMPILE_FUNCTION: &str = "fs_dynamic_compile";
+
+fn compiles_dynamically(module: &tarnik_ast::WatModule) -> bool {
+    module.globals.contains_key(DYNAMIC_COMPILER_GLOBAL)
+        || module.get_function(DYNAMIC_COMPILE_FUNCTION).is_some()
+}
+
 /// Whether the regex engine is linked: as the analysis decided unless the
 /// options override it. A runtime that script units link against always
-/// carries it, since the units are not known yet.
+/// carries it, since the units are not known yet, and so does any module
+/// that can compile source at run time; omitting it there on request is an
+/// error.
 fn link_regexp_engine(
     translator: &WasmTranslator,
+    module: &tarnik_ast::WatModule,
     options: crate::JavascriptOptions,
     partition: &Partition<'_>,
-) -> bool {
-    matches!(partition, Partition::Runtime(_))
-        || match options.regexp_engine {
-            crate::RegExpEngine::Auto => translator.may_use_regexp,
-            crate::RegExpEngine::Always => true,
-            crate::RegExpEngine::Never => false,
+) -> Result<bool> {
+    if matches!(partition, Partition::Runtime(_)) {
+        return Ok(true);
+    }
+    let dynamic = compiles_dynamically(module);
+    Ok(match options.regexp_engine {
+        crate::RegExpEngine::Auto => dynamic || translator.may_use_regexp,
+        crate::RegExpEngine::Always => true,
+        crate::RegExpEngine::Never => {
+            ensure!(
+                !dynamic,
+                "the RegExp engine cannot be omitted from a program that compiles source at run time"
+            );
+            false
         }
+    })
 }
 
 /// Parse source units independently: runtime declarations must not consume a
@@ -522,7 +547,7 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
-    let regexp_engine = link_regexp_engine(&translator, options, &partition);
+    let regexp_engine = link_regexp_engine(&translator, &module, options, &partition)?;
     if !regexp_engine {
         // Unlinked, the engine stubs throw an internal error if reached.
         module.exports.retain(|(name, _, _)| !name.starts_with(REGEXP_ENGINE_EXPORTS));
