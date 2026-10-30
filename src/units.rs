@@ -232,13 +232,14 @@ fn call_options(variant: Variant, options: crate::JavascriptOptions) -> (bool, b
 
 /// The runtime prelude every program shares, lowered but not yet optimized.
 fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmTranslator> {
+    let modules = crate::dynamic::modules_source(&crate::dynamic::MODULE_SECTIONS);
     let sources = [
         include_str!("javascript.js"),
         crate::ecmascript::SOURCE,
         include_str!("iterables.js"),
         include_str!("collections.js"),
         crate::dynamic::SOURCE,
-        crate::dynamic::MODULES_SOURCE,
+        modules.as_str(),
     ];
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
@@ -1678,13 +1679,13 @@ pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
         .parse_module(&Scope::default(), &mut Interner::default())
         .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
     let link = format!(
-        "__fsModuleSetFileUrls(); __fsModuleLinkEntry({}, {});",
+        "__es.module_set_file_urls(); __es.module_link_entry({}, {});",
         serde_json::to_string(&path.to_string_lossy())?,
         serde_json::to_string(&source)?
     );
     on_compiler_thread(|| {
         runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(
-            &[link.as_str(), "__fsModuleEvaluateEntry();", "__fsDrain();", "__fsModuleCheck();"],
+            &[link.as_str(), "__es.module_evaluate_entry();", "__fsDrain();", "__es.module_check();"],
             |_, _| {},
         )
     })
@@ -1845,18 +1846,18 @@ mod tests {
                    var form = { action: "/submit", shadowed: "form" };
                    var element = { id: "button", value: 41 };
                    var source = "value += event; return [id, action, title, shadowed, value, typeof missing, this === element].join();";
-                   var handler = __fsScopedFunction("event", source, document, form, element);
+                   var handler = __es.scoped_function("event", source, document, form, element);
                    print(handler.call(element, 1));
                    print(element.value);
                    // The same source for another element reuses its unit.
                    var other = { id: "other", value: 0 };
-                   print(__fsScopedFunction("event", source, document, form, other).call(other, 2));
+                   print(__es.scoped_function("event", source, document, form, other).call(other, 2));
                    // Strictness comes from the body; the scope is the chain.
-                   var strict = __fsScopedFunction("", "'use strict'; id = 'changed'; undeclared = 1;", element);
+                   var strict = __es.scoped_function("", "'use strict'; id = 'changed'; undeclared = 1;", element);
                    try { strict.call(element); } catch (error) { print(element.id + " " + error.name); }
                    // Parameters and body are checked on their own.
-                   try { __fsScopedFunction("", "}); (function () {", element); } catch (error) { print(error.name); }
-                   print(typeof __fsScopedFunction("a, b", "return a + b", {})(1, 2));"#,
+                   try { __es.scoped_function("", "}); (function () {", element); } catch (error) { print(error.name); }
+                   print(typeof __es.scoped_function("a, b", "return a + b", {})(1, 2));"#,
                 "print(1);",
             ]);
             assert_eq!(

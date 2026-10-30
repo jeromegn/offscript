@@ -252,7 +252,7 @@ fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
     }
     // import() in a script resolves against the test file.
     let referrer = (!request.path.is_empty())
-        .then(|| serde_json::to_string(&request.path).map(|path| format!("__fsModuleSetReferrer({path});")))
+        .then(|| serde_json::to_string(&request.path).map(|path| format!("__es.module_set_referrer({path});")))
         .transpose()
         .ok()?;
     let mut scripts = vec![request.harness.as_str()];
@@ -297,7 +297,7 @@ fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifa
         return Ok(Err(result));
     }
     let link = format!(
-        "__fsModuleLinkEntry({}, {});",
+        "__es.module_link_entry({}, {});",
         serde_json::to_string(&request.path)?,
         serde_json::to_string(&request.source)?
     );
@@ -309,9 +309,9 @@ fn compile_module(request: &Request) -> Result<std::result::Result<crate::Artifa
                 let scripts = [
                     request.harness.as_str(),
                     link.as_str(),
-                    "__fsModuleEvaluateEntry();",
+                    "__es.module_evaluate_entry();",
                     "__fsDrain();",
-                    "__fsModuleCheck();",
+                    "__es.module_check();",
                 ];
                 let artifact = runtime.compile(&scripts, |translator, index| {
                     mark_phase(translator, [1, 3, 2, 2, 2][index], index == 1)

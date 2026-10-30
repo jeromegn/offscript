@@ -17,11 +17,14 @@ pub(crate) const SOURCE: &str = include_str!("dynamic.js");
 /// Module records and their algorithms (docs/modules.md).
 pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
 
+/// Every `//#section` of `MODULES_SOURCE`, which the runtime unit carries.
+pub(crate) const MODULE_SECTIONS: [&str; 4] = ["meta", "namespace", "async", "import"];
+
 /// The core of `MODULES_SOURCE` and those of its `//#section` parts named in
 /// `sections` (meta, namespace, async, import), for a bundle that needs only
-/// some; the runtime unit carries all of it.
+/// some, inside one function so that its names stay off globalThis.
 pub(crate) fn modules_source(sections: &[&str]) -> String {
-    let mut out = String::new();
+    let mut out = String::from("(function () {\n");
     let mut keep = true;
     for line in MODULES_SOURCE.lines() {
         if let Some(section) = line.strip_prefix("//#section ") {
@@ -32,6 +35,7 @@ pub(crate) fn modules_source(sections: &[&str]) -> String {
             out.push('\n');
         }
     }
+    out.push_str("})();\n");
     out
 }
 
@@ -44,6 +48,29 @@ const FILTER_BYTES: usize = 8192;
 const SYNTAX_ERROR: i32 = 1;
 const UNSUPPORTED: i32 = 2;
 const NOT_FOUND: i32 = 3;
+
+/// Installs a named native as a data property of the private `__es` object.
+fn es_native(module: &mut WatModule, name: &str, function: &str, arity: i32) -> Vec<W> {
+    let (es, _) = module.add_data(utf16("__es"));
+    let (key, _) = module.add_data(utf16(name));
+    vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(es as i32),
+        W::call("$get_variable"),
+        W::i32_const(key as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func(function),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(key as i32),
+        W::i32_const(arity),
+        W::call("$fs_named_builtin"),
+        W::call("$create_property"),
+        W::call("$set_property"),
+    ]
+}
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
@@ -282,7 +309,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     );
     // Function and AsyncFunction share a native, as do GeneratorFunction and
     // AsyncGeneratorFunction; the running constructor tells them apart.
-    let (helper, _) = module.add_data(utf16("__fsDynamicFunction"));
+    let (es, _) = module.add_data(utf16("__es"));
+    let (helper, _) = module.add_data(utf16("dynamic_function"));
     for (native, kind, async_constructor) in [
         ("Function_constructor", 0, "$global_async_function_constructor"),
         ("Generator_constructor", 1, "$global_async_generator_constructor"),
@@ -307,7 +335,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
                global.get $current_function local.set $target
              end
              {kind}
-             global.get $global_scope ref.cast (ref $Scope) i32.const {helper} call $get_variable
+             global.get $global_scope ref.cast (ref $Scope) i32.const {es} call $get_variable
+             i32.const {helper} call $get_property_value
              ref.cast (ref $Function) ref.null any
              local.get $kind f64.convert_i32_s call $new_number
              local.get $arguments call $fs_proxy_argument_array
@@ -480,42 +509,15 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         ),
     );
     let (eval_name, _) = module.add_data(utf16("eval"));
-    let (compile_name, _) = module.add_data(utf16("__fsDynamicCompile"));
+    let _ = scope;
     let mut setup = WatFunction::new("fs_dynamic_install");
-    setup.add_instructions(vec![
-        W::global_get("$global_scope"),
-        W::ref_cast(scope.clone()),
-        W::i32_const(compile_name as i32),
-        W::global_get("$global_scope"),
-        W::ref_cast(scope),
-        W::ref_func("$fs_dynamic_function_builtin"),
-        W::ref_null_any(),
-        W::call("$new_function"),
-        W::i32_const(compile_name as i32),
-        W::i32_const(4),
-        W::call("$fs_named_builtin"),
-        // Not a constant: hoisting rewrites only source var declarations.
-        W::global_get("$VARIABLE_VAR"),
-        W::call("$declare_variable"),
-    ]);
-    // The natives of src/modules.js that compile through the host.
-    for (name, function, arity) in [("__fsModuleCompile", "$fs_module_compile_builtin", 3)] {
-        let (name, _) = module.add_data(utf16(name));
-        setup.add_instructions(vec![
-            W::global_get("$global_scope"),
-            W::ref_cast(T::r#ref("$Scope")),
-            W::i32_const(name as i32),
-            W::global_get("$global_scope"),
-            W::ref_cast(T::r#ref("$Scope")),
-            W::ref_func(function),
-            W::ref_null_any(),
-            W::call("$new_function"),
-            W::i32_const(name as i32),
-            W::i32_const(arity),
-            W::call("$fs_named_builtin"),
-            W::global_get("$VARIABLE_VAR"),
-            W::call("$declare_variable"),
-        ]);
+    // The natives dynamic.js and modules.js compile through: properties of
+    // the private __es object, not globals (tests/js/prelude_globals.js).
+    for (name, function, arity) in [
+        ("dynamic_compile", "$fs_dynamic_function_builtin", 4),
+        ("module_compile", "$fs_module_compile_builtin", 3),
+    ] {
+        setup.add_instructions(es_native(module, name, function, arity));
     }
     // Like the other global functions, `eval` is an object-backed binding of
     // a writable, configurable, non-enumerable property, not a declared var:
@@ -556,9 +558,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // handler's (document, form owner, element). The parameters and body
     // are checked as the Function constructor checks them. A host calls
     // fs_scoped_function with an argument list it made (create_arguments_3,
-    // for example); script hosts call __fsScopedFunction(parameters, body,
-    // ...objects). The unit copies the context when it starts, so the chain
-    // is not kept in the runtime's context globals afterwards.
+    // for example); script hosts call __es.scoped_function(parameters, body,
+    // ...objects), a property of the private __es object rather than a
+    // global (tests/js/prelude_globals.js). The unit copies the context when
+    // it starts, so the chain is not kept in the runtime's context globals
+    // afterwards.
     crate::ecmascript::raw(
         module,
         "fs_scoped_function",
@@ -600,22 +604,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          local.get $arguments i32.const 1 call $get_arguments_element
          call $fs_scoped_function",
     );
-    let (scoped_name, _) = module.add_data(utf16("__fsScopedFunction"));
-    setup.add_instructions(vec![
-        W::global_get("$global_scope"),
-        W::ref_cast(T::r#ref("$Scope")),
-        W::i32_const(scoped_name as i32),
-        W::global_get("$global_scope"),
-        W::ref_cast(T::r#ref("$Scope")),
-        W::ref_func("$fs_scoped_function_builtin"),
-        W::ref_null_any(),
-        W::call("$new_function"),
-        W::i32_const(scoped_name as i32),
-        W::i32_const(2),
-        W::call("$fs_named_builtin"),
-        W::global_get("$VARIABLE_VAR"),
-        W::call("$declare_variable"),
-    ]);
+    setup.add_instructions(es_native(module, "scoped_function", "$fs_scoped_function_builtin", 2));
     module.add_function(setup);
     module
         .get_function_mut("install_globals")
@@ -743,23 +732,8 @@ pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
             key2 = number(2),
         ),
     );
-    let (name, _) = module.add_data(utf16("__fsModuleNative"));
     let mut setup = WatFunction::new("fs_module_install");
-    setup.add_instructions(vec![
-        W::global_get("$global_scope"),
-        W::ref_cast(T::r#ref("$Scope")),
-        W::i32_const(name as i32),
-        W::global_get("$global_scope"),
-        W::ref_cast(T::r#ref("$Scope")),
-        W::ref_func("$fs_module_native"),
-        W::ref_null_any(),
-        W::call("$new_function"),
-        W::i32_const(name as i32),
-        W::i32_const(5),
-        W::call("$fs_named_builtin"),
-        W::global_get("$VARIABLE_VAR"),
-        W::call("$declare_variable"),
-    ]);
+    setup.add_instructions(es_native(module, "module_native", "$fs_module_native", 5));
     module.add_function(setup);
     module
         .get_function_mut("install_globals")
@@ -1104,7 +1078,7 @@ fn compile(
                 1 => {
                     serde_json::from_str::<serde_json::Value>(&text)
                         .map_err(|_| Failure::Report(SYNTAX_ERROR))?;
-                    format!("export default __fsModuleParse({});", serde_json::Value::String(text))
+                    format!("export default __es.module_parse({});", serde_json::Value::String(text))
                 }
                 2 => format!("export default {};", serde_json::Value::String(text)),
                 _ => text,

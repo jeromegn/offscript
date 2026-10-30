@@ -5234,11 +5234,18 @@ impl WasmTranslator {
                 } else {
                     Expression::Literal(boa_ast::expression::literal::Literal::Undefined)
                 };
-                let import = Identifier::from(self.interner.get_or_intern("__fsModuleImport"));
+                // __es.module_import (src/modules.js), off globalThis.
+                let es = Expression::Identifier(Identifier::from(self.interner.get_or_intern("__es")));
+                let import = boa_ast::expression::access::PropertyAccess::from(
+                    boa_ast::expression::access::SimplePropertyAccess::new(
+                        es,
+                        self.interner.get_or_intern("module_import"),
+                    ),
+                );
                 let mut arguments = vec![referrer, import_call.argument().clone()];
                 arguments.extend(import_call.options().cloned());
                 let call = boa_ast::expression::Call::new(
-                    Expression::Identifier(import),
+                    Expression::PropertyAccess(import),
                     arguments.into_boxed_slice(),
                 );
                 self.translate_expression(&call.into(), will_use_return)
