@@ -19852,12 +19852,18 @@ pub fn generate_module() -> WatModule {
         fn __yield_drop__() {
         }
 
+        // Out of line: the message's inline character array would make every
+        // call path too large for the engine to inline.
+        fn fs_not_callable_error() -> anyref {
+            return create_error(data!("TypeError"), create_string_from_array("TypeError: Can't call a non-function object"));
+        }
+
         fn call_function(func: anyref, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let function: Function;
             let current_this: anyref;
 
             if !ref_test!(func, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypeError: Can't call a non-function object")));
+                throw!(JSException, fs_not_callable_error());
             }
 
             function = func as Function;
