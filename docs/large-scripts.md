@@ -241,6 +241,26 @@ part of the engine's compatibility hash. base.js lost 36,220 trampolines,
 7.1 MB of machine code, with their symbols and unwind information; Zoo
 compile instructions fell 1.7-2.0%.
 
+Every place the host enters guest code calls an export it looks up by
+name: `wasi:cli/run@0.2.1#run` (`run`, the REPL, the conformance executor,
+Test262 agents, the batch probe), `ferroscript.http.dispatch` and
+`dispatch_ref` (HTTP sessions), `ferroscript.benchmark` and
+`ferroscript.inspect`, and the runtime's helpers that dynamic code calls
+(`runtime.get_func`). The function references the host handles are host
+functions (`Func::wrap`: shared memory's allocator and host operations, the
+dynamic compiler) or other instances' exports (the shared-memory accessor's
+`op` and `copy`, an engine's entry points written into the runtime's engine
+table, a dynamic unit's entry), which the guest calls with `call_ref` or
+`call_indirect`, never through a host entry. No host code reads a guest
+function reference out of a table, a global or an argument and calls it.
+Timers, microtasks, FinalizationRegistry cleanup, Atomics.waitAsync and
+realm switches run inside the guest. The browser target (outside this
+repository) routes callbacks inside the guest and enters through exported
+`init`, `event` and `frame` functions. So the abort is unreachable today; a
+host that later calls a function reference it read from guest state must
+use an exported function instead. `host_entry_tests` runs one program
+through each of these paths, linked and whole.
+
 ## Smaller costs
 
 - Scalar calls pass four argument slots, a count and the call metadata;
@@ -250,6 +270,9 @@ compile instructions fell 1.7-2.0%.
   (49,574 sites in base.js). Wasmtime inlines them in a whole module (its
   inliner turns a callee's `return_call` into a call); units import the
   runtime's.
+- Creating a function was `new_function` and then `fs_function_with_site`,
+  two calls into the runtime from a unit; `fs_new_function_at` does both
+  (15,701 sites in base.js, 0.85 MB of machine code).
 - The WAT printer re-indented every nested instruction's text for each
   enclosing level; it now writes through a line-prefixing adapter, with
   byte-identical output, and a program unit frees each function body once
@@ -259,11 +282,11 @@ compile instructions fell 1.7-2.0%.
 
 | | Trunk `3a18c6b` | Now |
 | --- | ---: | ---: |
-| Wasm (unit) | 15,321,843 B | 11,386,547 B |
+| Wasm (unit) | 15,321,843 B | 11,319,748 B |
 | WAT text | 171.6 MB | 122.8 MB |
-| Ferroscript `compile --link runtime` | 27-44 s, 2.0 GiB | 13.5-15.6 s, 1.09-1.15 GiB |
-| Wasmtime compile (1 CPU) | 69 s, 10.5 GiB | 25.6 s, 0.80 GiB |
-| Native artifact | 93.2 MB (`.text` 58.2 MB) | 64.2 MB (`.text` 38.3 MB) |
+| Ferroscript `compile --link runtime` | 27-44 s, 2.0 GiB | 13.5-20 s, 1.04-1.15 GiB |
+| Wasmtime compile (1 CPU) | 69 s, 10.5 GiB | 25 s, 0.80 GiB |
+| Native artifact | 93.2 MB (`.text` 58.2 MB) | 63.0 MB (`.text` about 37 MB) |
 | Cached visit (mapped artifact) | 222 MiB, 55 ms | 167 MiB, 55 ms |
 
 (Shared host; times vary by about 2x with load. The trunk compile time is
@@ -352,6 +375,75 @@ Evaluating inline0's top level takes 4 ms (1 ms compiled, 28 ms through the
 JavaScript JSON.parse). A literal evaluated many times, in a loop or a hot
 function, pays that difference on each evaluation, which is why only large
 literals take this path.
+
+## Wasmtime configuration
+
+Measured on the base.js unit (one CPU; the first three rows before
+splitting and the patches above, the last two on the final unit):
+
+| Setting | Compile | Peak | Native code |
+| --- | ---: | ---: | ---: |
+| Default (Cranelift `speed`, inlining) | 34 s | 10.7 GiB | 93.2 MB |
+| `cranelift_opt_level(None)` | 31 s | 11.8 GiB | 108.1 MB |
+| Single-pass register allocation | 28.5 s | 4.3 GiB | 144.6 MB |
+| After the patches, default | 25.6 s | 0.80 GiB | 64.2 MB |
+| After the patches, inlining off | 20.9 s | 0.66 GiB | 62.2 MB |
+
+Lower optimization or a faster allocator saves little time and grows the
+code, which a cache keeps resident; they are not worth it. On the same
+unit, inlining costs about 5 s, 140 MiB and 3% more code (units' calls
+into the runtime are imports that cannot be inlined, so it mostly
+duplicates small unit functions into their callers); for whole programs
+it is worth 10-15% on Zoo (docs/runtime-split.md). An embedder that cares
+most about compile memory and cached code size could turn it off, though
+the runtime shares the engine with units and would lose it too. Ferroscript builds Wasmtime without the
+`parallel-compilation` feature, so compilation is serial and has no
+parallel memory spikes; a browser compiling in the background may prefer
+that.
+
+Winch, Wasmtime's baseline compiler, is not an option for Ferroscript's
+output in Wasmtime 50: `Config::compiler_panicking_wasm_features` gives it
+the WebAssembly 2.0 feature set without GC types, plus extended constants,
+memory64 and multi-memory, so GC, exception handling, typed function
+references and tail calls (all WebAssembly 3.0, all used) are unsupported;
+threads are supported. Using it as a first tier would need those four
+proposals implemented in Winch upstream: struct, array, i31 and cast
+instructions with the GC heap's barriers and stack maps, `try_table` and
+`throw`, `call_ref` and `return_call`.
+
+## What is left
+
+For the browser's budget (a page's scripts compiled in the background in a
+few seconds and a few hundred MiB, small cached code), base.js is the
+outlier: Ferroscript about 15 s and 1.0 GiB, Wasmtime about 25 s and
+0.8 GiB, 63 MB of native code (mapped on a cached visit, 167 MiB resident
+for the process). The page's other scripts compile in 0.1-0.4 s each.
+Candidates, with evidence:
+
+- **Our compiler's memory** is the tarnik AST: 96 bytes per instruction
+  plus a heap string for every name, about 600 MB for base.js at its
+  peak. Interned names (a 4-byte id) and boxed rare payloads would bring a
+  `WatInstruction` to about 24 bytes and remove most allocations; every
+  pass matches on these types, so it is a coordinated change. Emitting
+  binary Wasm instead of WAT text would remove the 123 MB text and the
+  parse.
+- **Machine code per operation**: most of `.text` is calls into the
+  runtime, each with its arguments and the spills of live references for
+  stack maps (11 MB of stack maps). The inline `new` sequence (4,613 sites,
+  about 50 instructions each) could be one runtime call, but the class
+  construction pass pattern-matches it. JS function wrappers (about 640
+  bytes each) call their scalar body through the code table on purpose
+  (see `call_arguments`); sharing one adapter per arity needs the call ABI
+  to carry the code index.
+- **Lazy compilation** (another lane): most of a page's functions never run
+  on a visit; compiling a body on first call removes their compile time,
+  memory and code.
+- **Cold code**: the IIFE's top level (now 82 chunks) runs once; an
+  interpreter or a compact bytecode for run-once code would cost less than
+  its machine code.
+- **Address map**: `generate_address_map(false)` saves 4.5 MB of the
+  artifact (7%) with identical code, at the cost of Wasm offsets in trap
+  backtraces; an embedder's choice.
 
 ## Cached visits
 
