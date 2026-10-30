@@ -274,7 +274,7 @@ yet, and the WASI path remains for other hosts.
 
 | Program | Cost |
 | --- | --- |
-| No SharedArrayBuffer | Code size of the new built-ins (measured below). No memory, no M, no host state beyond one `Option`. Ordinary typed-array and DataView paths: unchanged instructions; the failure paths gained a compare. |
+| No SharedArrayBuffer | Code size of the new built-ins (measured below). No shared memory, no M; each store's host state is a few empty fields and one small `Arc` (the waitAsync settled queue). Ordinary typed-array and DataView paths: unchanged instructions; the failure paths gained a compare. |
 | First SharedArrayBuffer | `SharedMemory::new` (a 4 GiB + guard virtual reservation, no committed pages), compiling M once per engine (cached), instantiating it in the store. |
 | Each SharedArrayBuffer | One host call to allocate, one for the handle; a 48-byte record. Data: the block plus a 16-byte header, in shared memory. |
 | Shared element access | Ordinary validation (fails), shared branch, one `call_ref` into M. |
@@ -339,7 +339,8 @@ Kept minimal; listed here as they land:
 ## Measurements
 
 Shared host (other agents running), `test262` profile, 2026-10-30, trunk
-`25c3652` merged.
+`cdfb6c5` merged (Test262 rows; the instruction rows were measured with
+`25c3652` merged and repeated by the gate below).
 
 Test262 (selections below; "trunk" is the recorded `trunk-status.json`):
 
@@ -347,11 +348,30 @@ Test262 (selections below; "trunk" is the recorded `trunk-status.json`):
 | --- | --- | ---: | ---: | ---: |
 | The lane's 542 files (Atomics, SharedArrayBuffer, SAB variants of TypedArray*, ArrayBuffer, DataView, agents, CanBlock) | unoptimized | 1,080 / 1,080 | 0 | 0 |
 | `built-ins/Atomics` | unoptimized | 760 / 760 | 0 | 0 |
-| The lane's files, TypedArray, TypedArrayConstructors, ArrayBuffer, DataView, Promise, async functions, `for await`, `Array.fromAsync`, AsyncGeneratorPrototype, FinalizationRegistry, WeakRef, integrity levels, every file using `createRealm`/`evalScript`/`cross-realm` | shipping | 11,970 / 11,985 | 10,778 | 0 |
-| Stratified sample | shipping | 553 / 559 | 549 | 0 |
+| The lane's files, TypedArray, TypedArrayConstructors, ArrayBuffer, DataView, Promise, async functions, `for await`, `Array.fromAsync`, AsyncGeneratorPrototype, FinalizationRegistry, WeakRef, integrity levels, every file using `createRealm`/`evalScript`/`cross-realm` | shipping | 11,974 / 11,985 | 10,782 | 0 |
+| The lane's 542 files | shipping | 1,080 / 1,080 | 0 | 0 |
+| Stratified sample | shipping | 555 / 559 | 551 | 0 |
 
-Code size of `print(1)` (whole module): 890,545 to 907,164 bytes, +16,619
-(+1.87%): code +9,596, data +3.5 KB (property names and error texts, each
+`scripts/perf-gate.py` against trunk `cdfb6c5` (CPUs 10 and 11, one score
+repetition):
+
+| Workload | Instructions | Output | Compile instructions |
+| --- | ---: | ---: | ---: |
+| raytrace | +0.1% | +1.3% | +1.2% |
+| richards | -0.1% | +1.3% | +1.2% |
+| navier-stokes | -0.5% | +1.3% | +1.2% |
+| deltablue | +0.2% | +1.3% | +1.2% |
+| splay | -1.1% | +1.8% | +1.3% |
+| crypto | +0.2% | +1.2% | +1.1% |
+| `print(1)` | | +1.9% | +1.3% |
+
+Wall-clock scores moved by -39% to +50% between workloads in the same run
+with flat instruction counts (host load); an earlier run's richards -17.6%
+did not reproduce when the two CLIs ran alternately on one CPU (977/973,
+914/920, 934/934, 933/964).
+
+Code size of `print(1)` (whole module): 890,545 to 907,419 bytes, +16,874
+(+1.89%): code about +9,600, data +3.5 KB (property names and error texts, each
 stored once), function names +2.4 KB, element declarations +0.6 KB.
 
 Data layout: the block's 44 new strings (1.7 KB) are added when a module
