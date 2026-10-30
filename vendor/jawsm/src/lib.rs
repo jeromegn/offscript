@@ -1276,6 +1276,9 @@ pub struct WasmTranslator {
     /// The next function translated is a module wrapper: its prologue hands
     /// the module environment to the runtime (docs/modules.md).
     pub module_wrapper: bool,
+    /// Translating module code: `import()` passes the module's key, read from
+    /// the binding the wrapper declares; scripts pass undefined.
+    pub module_code: bool,
     pub legacy_timers: bool,
     /// Whether the program may create or run a RegExp, which links the
     /// regex engine. Ferroscript's feature analysis clears it for programs
@@ -1392,6 +1395,7 @@ impl WasmTranslator {
             async_generator_functions: Default::default(),
             has_async_iteration: false,
             module_wrapper: false,
+            module_code: false,
             legacy_timers: true,
             may_use_regexp: true,
             function_name_counters: Default::default(),
@@ -4876,7 +4880,19 @@ impl WasmTranslator {
                 None,
             ),
             Expression::SuperCall(super_call) => self.translate_super_call(super_call),
-            Expression::ImportCall(_import_call) => todo!(),
+            Expression::ImportCall(import_call) => {
+                let referrer = if self.module_code {
+                    Expression::Identifier(Identifier::from(self.interner.get_or_intern("*referrer*")))
+                } else {
+                    Expression::Literal(boa_ast::expression::literal::Literal::Undefined)
+                };
+                let import = Identifier::from(self.interner.get_or_intern("__fsModuleImport"));
+                let call = boa_ast::expression::Call::new(
+                    Expression::Identifier(import),
+                    vec![referrer, import_call.argument().clone()].into_boxed_slice(),
+                );
+                self.translate_expression(&call.into(), will_use_return)
+            }
             Expression::Optional(optional) => self.translate_optional(optional, None, false),
             Expression::TaggedTemplate(template) => {
                 drop_if_no_use(self.translate_tagged_template(template, None), will_use_return)
@@ -4888,7 +4904,10 @@ impl WasmTranslator {
                     vec![]
                 }
             }
-            Expression::ImportMeta => todo!(),
+            Expression::ImportMeta => {
+                let meta = Identifier::from(self.interner.get_or_intern("*import.meta*"));
+                self.translate_expression(&Expression::Identifier(meta), will_use_return)
+            }
             Expression::Assign(assign) => self.translate_assign(assign, will_use_return),
             Expression::Unary(unary) => self.translate_unary(unary, will_use_return),
             Expression::Update(update) => self.translate_update(update, will_use_return),

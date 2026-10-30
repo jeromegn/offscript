@@ -45,6 +45,8 @@ function __fsModuleRegister(info, wrapper) {
   // environment and the hoisted functions, then stops.
   m.generator = wrapper();
   m.env = __fsModuleNative(0);
+  if (d.m) __fsModuleNative(2, m.env, d.m, __fsObjectCreate(null));
+  if (d.q) __fsModuleNative(2, m.env, d.q, m.key);
   if (d.d) {
     __fsModuleDefineProperty(__fsModuleNative(3, m.env, d.d), 'name', {value: 'default', configurable: true});
   }
@@ -388,6 +390,37 @@ function __fsModuleEvaluate(m) {
     return promise;
   }
   if (!m.asyncEvaluation) __fsSettle(promise, 1, undefined);
+  return promise;
+}
+
+// import() (16.2.1.11 EvaluateImportCall, ContinueDynamicImport). Scripts
+// pass an undefined referrer and resolve against the host's script key.
+var __fsModuleScriptReferrer = undefined;
+var __fsModuleTypeError = TypeError;
+function __fsModuleSetReferrer(key) { __fsModuleScriptReferrer = key; }
+
+function __fsModuleImport(referrer, specifier) {
+  var promise = __fsNewPromise();
+  try {
+    var text = `${specifier}`;
+    var key = referrer === undefined ? __fsModuleScriptReferrer : referrer;
+    if (key === undefined) throw new __fsModuleTypeError('Cannot resolve ' + text + ' without a referrer');
+    var m = __fsModuleCompile(7, key, text);
+    if (typeof m === 'string') m = __fsModuleMap[m];
+    if (m.status === 0) {
+      m.status = 1;
+      __fsModuleLoad(m);
+    }
+    if (m.status === 1) __fsModuleLink(m);
+    var evaluation = __fsModuleEvaluate(m);
+    __fsAsyncAwait(evaluation, function () {
+      var namespace;
+      try { namespace = __fsModuleNamespace(m); } catch (error) { __fsSettle(promise, 2, error); return; }
+      __fsAdopt(promise, namespace);
+    }, function (error) { __fsSettle(promise, 2, error); });
+  } catch (error) {
+    __fsSettle(promise, 2, error);
+  }
   return promise;
 }
 

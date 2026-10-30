@@ -19,7 +19,9 @@ use boa_ast::{
     },
     operations::{ContainsSymbol, contains},
 };
+use boa_ast::visitor::{VisitWith, Visitor};
 use boa_interner::Sym;
+use std::ops::ControlFlow;
 use jawsm::WasmTranslator;
 use serde_json::{Value, json};
 
@@ -66,6 +68,31 @@ fn named_default(expression: &Expression, name: Identifier) -> Option<Expression
         )),
         _ => return None,
     })
+}
+
+/// Whether the module, nested functions included, uses `import.meta` and
+/// `import()`.
+fn meta_and_import(module: &boa_ast::Module) -> (bool, bool) {
+    struct Uses(bool, bool);
+    impl<'ast> Visitor<'ast> for Uses {
+        type BreakTy = ();
+        fn visit_expression(&mut self, node: &'ast Expression) -> ControlFlow<()> {
+            match node {
+                Expression::ImportMeta => self.0 = true,
+                Expression::ImportCall(_) => self.1 = true,
+                _ => {}
+            }
+            node.visit_with(self)
+        }
+    }
+    let mut uses = Uses(false, false);
+    let _ = module.visit_with(&mut uses);
+    (uses.0, uses.1)
+}
+
+fn var_declaration(name: Identifier) -> StatementListItem {
+    let list = VariableList::new(Box::new([Variable::from_identifier(name, None)])).expect("one variable");
+    StatementListItem::Statement(Statement::Var(VarDeclaration(list)))
 }
 
 fn const_declaration(name: Identifier, init: Expression) -> StatementListItem {
@@ -135,6 +162,19 @@ pub(crate) fn script(
         let list = VariableList::new(Box::new([Variable::from_identifier(*name, None)])).expect("one variable");
         body.push(StatementListItem::Statement(Statement::Var(VarDeclaration(list))));
     }
+    // `import.meta` and the key `import()` resolves against are bindings the
+    // runtime initializes; their names cannot be written in source.
+    let (meta, import) = meta_and_import(module);
+    let mut hidden = |name: &str, used: bool, body: &mut Vec<StatementListItem>| {
+        if !used {
+            return Value::Bool(false);
+        }
+        let identifier = Identifier::from(translator.interner.get_or_intern(name));
+        body.push(var_declaration(identifier));
+        json!(translator.add_identifier(&identifier))
+    };
+    let meta = hidden("*import.meta*", meta, &mut body);
+    let referrer = hidden("*referrer*", import, &mut body);
     let mut default_function = Value::Null;
     for item in items.items() {
         match item {
@@ -194,6 +234,8 @@ pub(crate) fn script(
         "s": star,
         "t": tla,
         "d": if default_function.is_null() { Value::Bool(false) } else { default_function },
+        "m": meta,
+        "q": referrer,
     })
     .to_string();
     let body = FunctionBody::new(body, true);
@@ -203,6 +245,7 @@ pub(crate) fn script(
         GeneratorExpression::new(None, FormalParameterList::default(), body, false).into()
     };
     translator.module_wrapper = true;
+    translator.module_code = true;
     let register = Identifier::from(translator.interner.get_or_intern("__fsModuleRegister"));
     let info = Expression::Literal(Literal::String(translator.interner.get_or_intern(info.as_str())));
     let call = Call::new(Expression::Identifier(register), vec![info, wrapper].into_boxed_slice());
@@ -213,4 +256,66 @@ pub(crate) fn script(
         vec![StatementListItem::Statement(Statement::Expression(call.into()))],
         false,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::conformance::{Request, compile, execute};
+
+    fn run(directory: &std::path::Path, files: &[(&str, &str)]) -> crate::conformance::Outcome {
+        for (name, source) in files {
+            std::fs::write(directory.join(name), source).unwrap();
+        }
+        let path = directory.join(files[0].0);
+        let request = Request {
+            source: files[0].1.into(),
+            module: true,
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        match compile(&request).unwrap() {
+            Ok(artifact) => execute(&artifact.wasm).unwrap(),
+            Err(outcome) => outcome,
+        }
+    }
+
+    #[test]
+    fn modules_link_live_bindings_cycles_namespaces_and_top_level_await() {
+        let directory = std::env::temp_dir().join(format!("ferroscript-modules-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let outcome = run(&directory, &[
+            ("main.js", r#"
+                import def, { counter, bump, later as renamed, readMain } from "./dep.js";
+                import * as ns from "./dep.js";
+                export var fromMain = "main";
+                const before = counter;
+                bump();
+                let assigned = "no";
+                try { counter = 5; } catch (e) { assigned = e.constructor.name; }
+                const awaited = await Promise.resolve("tla");
+                const dynamic = await import("./dep.js");
+                print([before, counter, def(), def.name, renamed, readMain(), assigned,
+                       Object.keys(ns).join("|"), ns[Symbol.toStringTag], Object.isExtensible(ns),
+                       awaited, dynamic === ns, typeof import.meta].join());
+            "#),
+            ("dep.js", r#"
+                export let counter = 1;
+                export function bump() { counter++; }
+                export default function () { return "anon"; }
+                export const later = "late";
+                import { fromMain } from "./main.js";
+                export function readMain() { return fromMain; }
+            "#),
+        ]);
+        assert_eq!((outcome.status.as_str(), outcome.stdout.as_str()), (
+            "pass",
+            "1,2,anon,default,late,main,TypeError,bump|counter|default|later|readMain,Module,false,tla,true,object\n",
+        ));
+        let missing = run(&directory, &[("missing.js", "import { nothing } from './dep.js';")]);
+        assert_eq!(
+            (missing.phase.as_str(), missing.error_type.as_deref()),
+            ("resolution", Some("SyntaxError"))
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 }

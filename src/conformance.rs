@@ -250,10 +250,19 @@ fn compile_unit(request: &Request, source: &str) -> Option<crate::Artifact> {
     if !units_enabled() {
         return None;
     }
+    // import() in a script resolves against the test file.
+    let referrer = (!request.path.is_empty())
+        .then(|| serde_json::to_string(&request.path).map(|path| format!("__fsModuleSetReferrer({path});")))
+        .transpose()
+        .ok()?;
+    let mut scripts = vec![request.harness.as_str()];
+    scripts.extend(referrer.as_deref());
+    let test = scripts.len();
+    scripts.extend([source, "__fsDrain();"]);
     crate::units::runtime(crate::units::Variant::Test262, compile_options())
         .and_then(|runtime| {
-            runtime.compile(&[&request.harness, source, "__fsDrain();"], |translator, index| {
-                mark_phase(translator, if index == 0 { 1 } else { 2 }, index == 1)
+            runtime.compile(&scripts, |translator, index| {
+                mark_phase(translator, if index < test { 1 } else { 2 }, index == test)
             })
         })
         .inspect_err(crate::units::report)

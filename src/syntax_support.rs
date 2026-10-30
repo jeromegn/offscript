@@ -105,7 +105,7 @@ pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
                 Expression::SuperCall(_) if !self.derived_constructor => {
                     Some("super constructor calls outside supported derived constructors")
                 }
-                Expression::ImportCall(_) => Some("dynamic import()"),
+                Expression::ImportCall(_) if !self.direct_eval => Some("dynamic import()"),
                 Expression::Optional(optional) => {
                     let mut target = optional.target();
                     while let Expression::Parenthesized(inner) = target {
@@ -130,7 +130,7 @@ pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
                 {
                     Some("tagged template representation limit")
                 }
-                Expression::ImportMeta => Some("import.meta"),
+                Expression::ImportMeta if !self.direct_eval => Some("import.meta"),
                 _ => None,
             };
             if let Some(feature) = missing {

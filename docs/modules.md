@@ -84,16 +84,24 @@ lists and re-exports have no code. The wrapper has no `arguments` object
 (module code that mentions `arguments` resolves it in the global scope), `this` is undefined, and
 module code is strict.
 
+Generators normally instantiate their hoisted functions in the body; the
+hoisting pass keeps a module wrapper's before the marker that starts the body,
+so they exist once the wrapper returns, as InitializeEnvironment requires for
+cycles. The translator emits the hook (`fs_module_environment`) in the same
+prologue, and the binding optimizer treats a wrapper like a direct eval
+caller: its bindings stay in `Scope` storage.
+
 ## Live bindings
 
-Imported names are *indirect* entries of the importing module's `Scope`: the
-entry's slot holds a reference to the exporting module's environment and the
-binding's name, and a flag marks it. `get_variable`, `typeof` reads,
-`fs_resolve_binding` and the namespace's [[Get]] follow it to the target
-binding on every read, so later assignments in the exporter are visible and
-reads before its initialization throw the target's ReferenceError. Writes to
-an import throw a TypeError (imports are immutable bindings). Exporters need
-no change: their bindings stay where they are.
+Imported names are declared by the wrapper as `var`s, so the translator and
+the binding optimizer see them as the module's own; the runtime then replaces
+each slot's value with a `$ModuleImport` (the exporter's environment and the
+binding's key) and marks the binding immutable. `fs_scope_read`, through
+which every scope read goes, follows such a value to the exporter's binding
+on every read (the runtime unit wraps it; whole modules keep the original),
+so later assignments in the exporter are visible and reads before its
+initialization throw the target's ReferenceError. Writes to an import throw
+a TypeError, as for any immutable binding. Exporters need no change.
 
 `import * as ns` binds `ns` directly to the namespace object (an ordinary
 immutable binding). `export * as ns from` exports a namespace.
@@ -110,13 +118,14 @@ optimizations for their own bindings.
 
 A module namespace exotic object has a sorted, fixed export list, a null
 prototype, `@@toStringTag` "Module", and internal methods that read bindings
-live, refuse writes and deletions and never extend. It is a new runtime
-object kind: the property paths that already dispatch on `Proxy`,
-`ArgumentsObject` and typed arrays get a namespace case, each delegating to a
-prelude function, so ordinary objects pay nothing. A namespace is created
-once per module, lazily (GetModuleNamespace). The translator resolves
-`ns.name` for a statically known export of a namespace import to a direct
-binding read.
+live, refuse writes and deletions and never extend. It is implemented as a
+proxy whose handler the prelude owns and never exposes, over a non-extensible
+null-prototype target that has every export as a writable, enumerable,
+non-configurable data property: the proxy machinery already implements every
+internal method and checks the invariants, and the traps implement 10.4.6.
+A namespace is created once per module, lazily (GetModuleNamespace). Each
+`ns.name` goes through the `get` trap; resolving a statically known export of
+a namespace import to a direct binding read is a later optimization.
 
 ## Top-level await
 
@@ -197,11 +206,20 @@ immediate, and a table index an add. The cost is measured before this is
 adopted; names used as property keys are the hot case. Scripts compiled as
 whole modules are unaffected.
 
-## import.meta
+## import.meta and import()
 
-`import.meta` is an object created on first use per module record, with a
-null prototype and the properties HostGetImportMetaProperties returns: `url`
-in the browser and the CLI (a `file:` URL), and nothing in Test262.
+Both are lowered through bindings whose names source cannot spell: a module
+that uses `import.meta` declares `*import.meta*`, which the runtime
+initializes with a null-prototype object when it registers the module (the
+object is unobservable before first use, so creating it then is
+equivalent); HostGetImportMetaProperties adds nothing in Test262, and `url`
+in the browser and the CLI. `import(x)` becomes `__fsModuleImport(referrer,
+x)`, where `referrer` reads `*referrer*`, the module's key, in module code,
+and is undefined in scripts, which resolve against the key the host set with
+`__fsModuleSetReferrer`. The prelude applies ToString to `x`, loads, links
+and evaluates the graph, and resolves the promise with the namespace
+(adopting a `then` export, as the specification's resolve function does);
+any failure rejects it.
 
 ## Import attributes and JSON modules
 

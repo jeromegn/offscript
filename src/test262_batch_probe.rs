@@ -27,13 +27,12 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
     let mut requests: Vec<_> = [
         ("", "let = ;"),
         ("let = ;", "let x = 1;"),
-        // Regular expression literals compile now; dynamic import() is
-        // still unsupported.
-        ("", "import('x');"),
-        // Units lower direct eval; with statements are still unsupported.
+        // Units lower regular expression literals, direct eval and import();
+        // with statements are still unsupported.
+        ("", "function f() { with ({}) {} }"),
         ("", "with ({}) {}"),
-        ("import('x');", "eval('1');"),
-        ("import('x');", "let = ;"),
+        ("with ({}) {}", "eval('1');"),
+        ("with ({}) {}", "let = ;"),
         ("", "let x = 1;"),
     ]
     .into_iter()

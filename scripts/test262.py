@@ -608,9 +608,10 @@ def execute(suite, entry, mode, engine, executable, timeout, work, env, time_too
             wasm = directory / 'test.wasm'
             if structured:
                 request = {'source': source, 'harness': harness, 'strict': mode == 'strict', 'raw': mode == 'raw'}
+                # The executor resolves imports and import() against the test.
+                request['path'] = str((suite / 'test' / entry['path']).resolve())
                 if mode == 'module':
-                    # The executor loads the module's imports relative to it.
-                    request.update(module=True, path=str((suite / 'test' / entry['path']).resolve()))
+                    request['module'] = True
                 source_path = directory / 'request.json'
                 source_path.write_text(json.dumps(request))
                 result['request_sha256'] = file_hash(source_path)
@@ -654,7 +655,7 @@ def execute_batch(suite, tasks, executable, timeout, work, env, time_tool):
             harness = harness_source(suite, entry)
         except ValueError:
             harness = None
-        if ('metadata_error' in entry or harness is None or mode == 'module' or
+        if ('metadata_error' in entry or harness is None or mode == 'module' or 'import(' in source or
                 adapter_blocker(entry, source, harness, engine, True)):
             rows.append(execute(suite, entry, mode, engine, executable, timeout, work, env, time_tool, 'structured'))
             continue
