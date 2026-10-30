@@ -92,8 +92,10 @@ pub(crate) const TRIGGERS: &[&str] = &[
 const INTERNAL_PREFIX: &str = "__fs";
 /// Internal globals audited as harmless: the Test262 executor's
 /// [[IsHTMLDDA]] object (src/conformance.rs), which its bootstrap reads, is a
-/// function that returns null or undefined.
-const HARMLESS_INTERNALS: &[&str] = &["__fs_test262_html_dda"];
+/// function that returns null or undefined; `__fs_test262_create_realm`
+/// (src/realms.rs) only creates a realm and returns its global object, whose
+/// RegExp a program reaches only through names this analysis sees.
+const HARMLESS_INTERNALS: &[&str] = &["__fs_test262_html_dda", "__fs_test262_create_realm"];
 /// Names that are harmless in some shapes only; see [`Class`].
 const CONDITIONAL: &[&str] = &["Reflect", "getOwnPropertyDescriptor", "stringify", "constructor"];
 

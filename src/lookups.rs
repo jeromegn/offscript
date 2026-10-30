@@ -306,14 +306,15 @@ pub(crate) fn specialize_configuration(module: &mut WatModule) -> Result<()> {
         constants.insert(name.to_owned(), *value);
     }
     // A separately compiled runtime registers its script unit's names at run
-    // time; a whole module has none.
-    for name in UNIT_NAMES {
-        let global = module.globals.get(name).context("missing unit names")?;
+    // time; a whole module has none. A module that cannot create realms has
+    // one realm (src/realms.rs).
+    for name in UNIT_NAMES.iter().chain(&crate::realms::SINGLE_REALM_CONSTANTS) {
+        let global = module.globals.get(*name).context("missing unit names")?;
         if !global.mutable {
             let [W::I32Const(value)] = global.init.as_slice() else {
                 anyhow::bail!("unit names must be a constant");
             };
-            constants.insert(name.to_owned(), *value);
+            constants.insert((*name).to_owned(), *value);
         }
     }
     let keys = module.function_keys();

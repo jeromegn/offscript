@@ -350,8 +350,10 @@ def adapter_blocker(entry, source, harness, engine, structured=False):
             return 'keyed or complex $262.detachArrayBuffer requires ArrayBuffer detach-key support'
     hooks = set(re.findall(r'\$262\s*\.\s*(\w+)', combined)) - {'global', 'detachArrayBuffer'}
     if structured:
-        # The structured executor binds a real [[IsHTMLDDA]] object for the bootstrap.
+        # The structured executor binds a real [[IsHTMLDDA]] object and a realm
+        # constructor for the bootstrap.
         hooks.discard('IsHTMLDDA')
+        hooks.discard('createRealm')
     if hooks:
         return 'missing $262 host hooks: ' + ', '.join(sorted(hooks))
     if re.search(r'\$262\s*\[', source + '\n' + harness):
