@@ -1565,12 +1565,27 @@ impl FileStore {
     fn write(&self, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
     }
+    fn retire(&self, _: &str, _: &str) {}
 }
 
 const STORED_LIMIT: u64 = 256 << 20;
 
-/// Stored runtimes belong to one executable: its passes produced them.
+/// Stored runtimes belong to one executable build: its passes produced
+/// them. Names carry `-p<path>-b<build>`: the executable's path, and that
+/// plus its size, mtime, device and inode.
+struct Stored {
+    name: String,
+    /// `-p<path>-`, every build of this executable.
+    owner: String,
+    /// `-p<path>-b<build>`, the running one.
+    current: String,
+}
+
 fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<String> {
+    stored(variant, options).map(|stored| stored.name)
+}
+
+fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored> {
     let executable = std::env::current_exe().ok()?;
     let metadata = std::fs::metadata(&executable).ok()?;
     let modified = metadata
@@ -1585,13 +1600,18 @@ fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<St
         use std::os::unix::fs::MetadataExt;
         let _ = write!(identity, ":{}:{}", metadata.dev(), metadata.ino());
     }
-    Some(format!(
-        "runtime-v{VERSION}-{}-{:03x}-{:016x}{}",
-        variant.name(),
-        option_bits(options),
-        fnv(identity.as_bytes()),
-        if crate::wasm_names::keep_all() { "-names" } else { "" }
-    ))
+    let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
+    let current = format!("{owner}b{:016x}", fnv(identity.as_bytes()));
+    Some(Stored {
+        name: format!(
+            "runtime-v{VERSION}-{}-{:03x}{current}{}",
+            variant.name(),
+            option_bits(options),
+            if crate::wasm_names::keep_all() { "-names" } else { "" }
+        ),
+        owner,
+        current,
+    })
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {
@@ -1616,14 +1636,18 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
 }
 
 fn save(runtime: &Runtime) {
-    let (Some(store), Some(name)) = (FileStore::open(), stored_name(runtime.variant, runtime.options))
+    let (Some(store), Some(stored)) = (FileStore::open(), stored(runtime.variant, runtime.options))
     else {
         return;
     };
+    let name = &stored.name;
     // The manifest goes last: a reader checks the Wasm against its id.
-    let _ = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
+    let saved = store.write(&format!("{name}.wasm"), &runtime.wasm).and_then(|()| {
         store.write(&format!("{name}.json"), &serde_json::to_vec(&runtime.manifest)?)
     });
+    if saved.is_ok() {
+        store.retire(&stored.owner, &stored.current);
+    }
 }
 
 /// The runtime a unit links against, compiled for `engine`. Native code is

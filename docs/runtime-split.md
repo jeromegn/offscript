@@ -193,12 +193,17 @@ that asks for its own cache never falls back to another. Otherwise they are
 kept in `runtimes/` under `$FERROSCRIPT_CACHE_DIR`, `$XDG_CACHE_HOME/ferroscript`
 or `~/.cache/ferroscript`, which must be a 0700 directory owned by the user
 (`src/runtime_cache.rs`, Linux only; `rustix` is now an ordinary Linux
-dependency). Entries are named by variant, options and the executable's path,
-size, modification time and inode; native code is also keyed by the runtime's
-hash and the engine's compatibility hash, and Wasmtime rejects incompatible
-artifacts. Files are written to a temporary name and renamed, read only if
-they are regular, unlinked elsewhere, mode 0600 and owned by the user, and at
-most 48 are kept, oldest first. Any failure is a miss, and a process then
+dependency). Entries are named by variant, options, a hash of the
+executable's path (`-p…`) and a hash of its path, size, modification time,
+device and inode (`-b…`, the build); native code is also keyed by the
+runtime's hash and the engine's compatibility hash, and Wasmtime rejects
+incompatible artifacts. Files are written to a temporary name and renamed,
+read only if they are regular, unlinked elsewhere, mode 0600 and owned by
+the user. Storing a build's runtime removes every entry of older builds of
+the same executable path (they can never load again), so rebuilding a binary
+keeps one entry per variant and options, about 11.8 MB for the script
+runtime (1.43 MB Wasm, 0.97 MB manifest, 9.4 MB native code); across
+executables at most 48 files are kept, oldest first. Any failure is a miss, and a process then
 builds its runtime once (about 0.6 s of Ferro compilation plus Wasmtime's),
 no more than the whole module it replaces. With a warm cache,
 `compile --link runtime print(1)` takes 0.02 s and running the result 0.02 s

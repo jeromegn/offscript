@@ -44,8 +44,9 @@ target/release/ferroscript repl --lang ts --mode js
 against a separately compiled runtime that this executable builds once and
 caches, natively compiled, under `$FERROSCRIPT_CACHE_DIR`,
 `$XDG_CACHE_HOME/ferroscript` or `~/.cache/ferroscript` (a private 0700
-directory; entries are keyed by the executable and its options, so another
-build never reuses them, and an unusable directory only costs the cache).
+directory; entries are keyed by the executable build and its options, so
+another build never reuses them and replaces those of older builds of the same
+executable, and an unusable directory only costs the cache).
 `print(1)` then starts in about 0.1 s instead of several seconds and 1 GB.
 `run --link whole` compiles the whole program instead, as native TypeScript
 and HTTP programs always are. `compile` writes validated core Wasm without

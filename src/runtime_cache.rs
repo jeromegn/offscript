@@ -1,6 +1,8 @@
 //! Private storage for separately compiled runtimes (docs/runtime-split.md):
 //! their Wasm, manifest and Wasmtime-compiled native code. Every failure is a
-//! miss; writes are atomic; the number of stored files is bounded.
+//! miss; writes are atomic; the number of stored files is bounded, and
+//! storing a build's entry retires those of older builds of the same
+//! executable.
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
@@ -44,10 +46,14 @@ impl FileStore {
                     .join(".cache/ferroscript"),
             },
         };
+        Self::in_root(&root)
+    }
+
+    fn in_root(root: &std::path::Path) -> Result<Self> {
         ensure!(root.is_absolute(), "cache directory must be absolute");
-        std::fs::create_dir_all(&root).context("create cache directory")?;
+        std::fs::create_dir_all(root).context("create cache directory")?;
         let parent = open(
-            &root,
+            root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
@@ -119,6 +125,23 @@ impl FileStore {
         Ok(())
     }
 
+    /// Removes the stored files whose names contain `owner` (one executable
+    /// path) but not `current` (its running build): older builds of the same
+    /// executable never load again, so they need not wait for the global
+    /// bound. Entries of other executables are left to that bound.
+    pub(crate) fn retire(&self, owner: &str, current: &str) {
+        debug_assert!(current.contains(owner));
+        let Ok(directory) = rustix::fs::Dir::read_from(&self.directory) else {
+            return;
+        };
+        for entry in directory.flatten() {
+            let name = entry.file_name().to_string_lossy();
+            if name.starts_with(STORED_PREFIX) && name.contains(owner) && !name.contains(current) {
+                let _ = rustix::fs::unlinkat(&self.directory, name.as_ref(), AtFlags::empty());
+            }
+        }
+    }
+
     fn evict(&self) {
         let Ok(directory) = rustix::fs::Dir::read_from(&self.directory) else {
             return;
@@ -142,5 +165,53 @@ impl FileStore {
         for (_, name) in &files[..files.len() - STORED_FILES] {
             let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), AtFlags::empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileStore;
+
+    /// Storing a build's entry removes older builds of the same executable,
+    /// keeps that build's other variants and other executables' entries, and
+    /// the global bound still applies.
+    #[test]
+    fn older_builds_of_the_same_executable_are_retired() {
+        let root = std::env::temp_dir().join(format!("ferroscript-runtime-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FileStore::in_root(&root).unwrap();
+        let old = [
+            "runtime-v8-script-7ff-p00000000000000aa-b0000000000000001.wasm",
+            "runtime-v8-script-7ff-p00000000000000aa-b0000000000000001.json",
+            "runtime-v8-script-7ff-p00000000000000aa-b0000000000000001-00ff-00ee.cwasm",
+            "runtime-v8-test262-1ff-p00000000000000aa-b0000000000000001.wasm",
+        ];
+        let kept = [
+            "runtime-v8-test262-1ff-p00000000000000aa-b0000000000000002.wasm",
+            "runtime-v8-script-7ff-p00000000000000bb-b0000000000000001.wasm",
+            "runtime-v7-script-7ff-0123456789abcdef.wasm",
+        ];
+        for name in old.iter().chain(&kept) {
+            store.write(name, b"x").unwrap();
+        }
+        let current = "runtime-v8-script-7ff-p00000000000000aa-b0000000000000002.wasm";
+        store.write(current, b"y").unwrap();
+        store.retire("-p00000000000000aa-", "-p00000000000000aa-b0000000000000002");
+        let mut names: Vec<String> = std::fs::read_dir(root.join("runtimes"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut expected: Vec<String> = kept.iter().chain([&current]).map(|n| n.to_string()).collect();
+        expected.sort();
+        assert_eq!(names, expected);
+        // The global bound: 48 files at most, oldest removed first.
+        for index in 0..60 {
+            store.write(&format!("runtime-v8-script-7ff-p{index:016x}-b0000000000000001.wasm"), b"z").unwrap();
+        }
+        let count = std::fs::read_dir(root.join("runtimes")).unwrap().count();
+        assert_eq!(count, super::STORED_FILES);
+        assert!(!root.join("runtimes").join(current).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
