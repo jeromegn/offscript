@@ -1,7 +1,9 @@
 //! Internal, non-escaping representation for a dynamic arithmetic result.
 //!
 //! `(number, null)` is a Number; `(0, other)` is a nonnull String or BigInt.
-//! The checked arithmetic runtime contracts permit this encoding.
+//! The checked arithmetic runtime contracts permit this encoding. An element
+//! read (`Repr::Element`, src/element_reads.rs) uses the same pair for any
+//! value, with undefined as a private marker that `$fs_element_value` maps back.
 //! Unknown input values (including JS undefined/null) retain their boxed ABI.
 //! Each addition still executes before later operands are evaluated; only its
 //! result allocation is removed. Helpers materialize values on slow paths.
@@ -17,6 +19,9 @@ pub(crate) enum Repr {
     /// a Number when `value` is the tag object, otherwise `value` itself,
     /// which may be any JS value, including `undefined`.
     Tagged,
+    /// An element read's split result (src/element_reads.rs): a Number when
+    /// `other` is null, otherwise `other`, with undefined as a private marker.
+    Element,
 }
 
 /// The struct type of the one object that marks a `Tagged` number.
@@ -31,6 +36,7 @@ impl Repr {
             Self::Number => 'n',
             Self::Sum => 's',
             Self::Tagged => 't',
+            Self::Element => 'e',
         }
     }
 
@@ -43,7 +49,7 @@ impl Repr {
                 T::F64
             },
         );
-        if matches!(self, Self::Sum | Self::Tagged) {
+        if matches!(self, Self::Sum | Self::Tagged | Self::Element) {
             function.add_param(format!("{name}_other"), &T::Anyref);
         }
     }
@@ -52,7 +58,7 @@ impl Repr {
         match self {
             Self::Boxed => vec![W::local_get(name), W::ref_test(T::r#ref("$Number"))],
             Self::Number => vec![W::I32Const(1)],
-            Self::Sum => vec![
+            Self::Sum | Self::Element => vec![
                 W::local_get(format!("{name}_other")),
                 W::ref_test(T::NullRef),
             ],
@@ -78,18 +84,20 @@ impl Repr {
         match self {
             Self::Boxed => vec![W::local_get(name)],
             Self::Number => vec![W::local_get(name), W::call("$new_number")],
-            Self::Sum | Self::Tagged => {
+            Self::Sum | Self::Tagged | Self::Element => {
                 let mut code = self.check(name);
+                let mut other = vec![W::local_get(format!("{name}_other"))];
+                if self == Self::Element {
+                    other.push(W::call("$fs_element_value"));
+                }
+                other.push(W::local_set("$boxed"));
                 code.push(W::r#if(
                     vec![
                         W::local_get(name),
                         W::call("$new_number"),
                         W::local_set("$boxed"),
                     ],
-                    Some(vec![
-                        W::local_get(format!("{name}_other")),
-                        W::local_set("$boxed"),
-                    ]),
+                    Some(other),
                 ));
                 code.push(W::local_get("$boxed"));
                 code

@@ -9,6 +9,10 @@
 pub enum Fact {
     /// A JS Number (`number`, number literals, numeric enums).
     Number,
+    /// A typed array whose elements are Numbers: `Int8Array` through
+    /// `Float64Array` (not the BigInt kinds). Its element reads yield a
+    /// Number or `undefined` and run no user code.
+    NumberElements,
 }
 
 /// The facts for one function with a body, in the order of its emitted

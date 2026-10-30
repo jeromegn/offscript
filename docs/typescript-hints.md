@@ -357,10 +357,149 @@ trunk: checked for the six perf-gate Zoo workloads.
 
 ## Not yet used
 
-- `number[]` and `Float64Array` element types, class field and object
-  shapes, `boolean`, `string`.
+- `number[]` element types, class field and object shapes, `boolean`,
+  `string` (see "Other facts").
+- Typed-array facts in separate typed functions and on properties.
 - Locals whose writes include untrusted values (call results, property and
   element reads) stay boxed: an accumulator updated from a typed call's
   result still allocates one box per update.
 - HTTP (`compile --runtime http`), `--link runtime` units and the REPL
   compile without hints.
+
+## Typed-array parameters
+
+A parameter whose type is one of the standard library's typed arrays with
+Number elements (`Int8Array` through `Float64Array`, not the BigInt kinds)
+carries `Fact::NumberElements`. Collection resolves a type reference
+(`Float64Array<ArrayBufferLike>`) to its interface and requires the
+declaration to come from a lib file.
+
+What the fact buys is a property of the language, not of the program: an
+element read of a real typed array runs no user code, never consults the
+prototype chain and yields a Number or `undefined` (a missing element, a
+non-integer or out-of-range index, a detached or out-of-bounds view); an
+element write converts the value and stores it, or does nothing. So where
+an element's value is converted with ToNumber anyway, `undefined` can be
+read as NaN: `undefined - 1` and `NaN - 1` are both NaN, `undefined < 1`
+and `NaN < 1` are both false, `undefined | 0` and `NaN | 0` are both 0,
+and a typed-array store converts `undefined` to NaN itself.
+
+- **Guard.** An inline entry tests each such parameter with
+  `$fs_hint_number_elements`: an Object whose value is a
+  `Uint8ArrayRecord` with neither the DataView (8) nor the BigInt (256,
+  512) flags. The typed copy reads the record once into a non-nullable
+  local: a typed array's internal slots never change. The parameter must
+  never be reassigned in the body, or it keeps no fact. The guard runs on
+  every call, so a typed-array fact is used only in a body with a loop
+  whose typed copy rewrites at least one element access; such a function
+  gets the inline entry (the typed-call ABI tests only Number slots), and
+  any other keeps its Number facts and, where it qualifies, its typed
+  function. A small helper such as `(a: Float64Array, i: number) => a[i]
+  * 2` gains nothing from the guard: the typed-array lane already unboxes
+  element reads that feed arithmetic.
+- **Element values.** In the typed copy, `numeric_locals` treats a read of
+  such a parameter, or of a JAWSM temporary written only with it (the
+  receiver of an assignment), at a proven Number index as a Number that
+  may be `undefined` (`Value::undefined`). Its consumer decides: if it
+  converts the operand (`-`, `*`, `/`, the relational comparisons, the
+  bitwise operators, `ToNumber`/`ToNumeric`/`ToInt32`, `+` when no operand
+  can be a string, a typed-array store, `drop`) the read becomes
+  `$fs_typedarray_get_f64`, an `f64` with NaN for `undefined`; any other
+  consumer (equality, `typeof`, a call argument, a return, a property
+  store) gets the generic read and its actual value.
+- **Locals.** A numeric local may be written with such a value only if
+  every read of it is such a consumer; the fixed point of the numeric pass
+  grows that set as the numeric locals shrink. These locals are always
+  unboxed (one that would keep a box for a property store is not numeric).
+- **Writes.** A store of a proven Number (or such a value) at a proven
+  Number index becomes `$fs_typedarray_set_f64`, which applies the kind's
+  conversion. Stores are not boxed for the store's sake any more.
+- **Compound assignments.** `x[i] += v` branches on whether the key is a
+  Number, once for the read and once for the write. For a proven Number key
+  the test is constant; in these typed copies only (plain JavaScript is
+  unchanged) the pass takes the Number arm in place when it has no
+  branches, so the value it reads stays known.
+
+`fs_typedarray_get_f64` and `fs_typedarray_set_f64` belong to the typed-array
+runtime (`agent/typedarray-perf`, docs/typedarray-storage.md): a
+fixed-length `Float64Array` over its own wide storage takes an inlined fast
+path, other kinds and views one more call.
+
+### Measurements
+
+First measured before that lane's storage existed, on `agent/ts-hints` over
+trunk `d8b84e2`, CPU 31, with stand-in helpers that decoded and encoded
+eight bytes in a loop. `fparam` is `s = s + f[i & 7]!;
+f[(i + 1) & 7]! = s * 0.5` over a `Float64Array` parameter, 2,000,000
+iterations; `navier-lit` is `navier` with its top-level constants
+(`STRIDE`, `WIDTH` and so on) replaced by their values in the function
+bodies; "floor" replaces the two helpers by a bounds test without memory
+access (a wrong program, run only to bound what the rest of the typed code
+costs).
+
+| Program | `.js` | `--mode js` before | after | floor | native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fparam` | 4.440 G | 4.340 G | 2.117 G (-51%) | 0.263 G | — |
+| `navier` | 38.574 G | 38.410 G | 30.858 G (-20%) | — | 0.464 G |
+| `navier-lit` | 18.692 G | 18.743 G | 9.509 G (-49%) | 1.538 G | 0.464 G |
+
+On `agent/typedarray-perf` at `4cd0e5a2` (its helpers, wide element storage
+and an inlined `Float64Array` fast path; "before" is that lane alone, which
+also unboxes element reads that feed arithmetic in untyped code), CPU 31:
+
+| Program | `--mode js` before | after |
+| --- | ---: | ---: |
+| `fparam` | 1.850 G | 0.678 G (-63%) |
+| `navier` | 19.399 G | 16.304 G (-16%) |
+| `navier-lit` | 6.881 G | 3.093 G (-55%) |
+
+The four-way programs without typed-array parameters (`calls`, `m2`, `fib`,
+`loop`, `kernel`, `vectors`) and every `.js` program compile to the same
+bytes as on that base; compile time grows 0.4%.
+
+Per `fparam` iteration that is 2,170 instructions on the trunk before both
+lanes, 1,060 with the stand-in helpers, 339 on `4cd0e5a2` and 130 at the
+floor: what remains is the element access itself, about 100 instructions
+per access with its checks. In `navier`,
+reads of top-level `const` bindings cost about 830 instructions each from
+inside a function (`var` about 165): half of its instructions before these
+hints, and they keep indices such as `at + STRIDE` from being proven
+Numbers, so those accesses stay generic. The other four-way programs have no
+typed-array parameters and compile byte-identically. Output: `navier`
+shrinks by 1.1 KB (914,043 bytes: generic element accesses become helper
+calls), `navier-lit` by 8.6 KB; compile time grows 0.8% for `navier` and
+0.4% for programs without typed-array parameters, plain JavaScript included
+(the numeric pass's bookkeeping). Plain JavaScript output is byte-identical
+(the six perf-gate Zoo workloads and the four-way programs, against the same
+base with the stand-in helpers).
+
+Tests: `tests/modules.rs`
+(`typed_array_hints_keep_every_element_access_exact`, QuickJS's output),
+and `src/type_hints.rs` (no allocation per iteration in a recurrence).
+
+### Limits
+
+- A local that starts as an element and is returned (`let s = x[0]; ...;
+  return s`) stays generic: it may hold `undefined`, which an `f64` cannot
+  tell from NaN.
+- Indices that are not proven Numbers (a top-level `const` term, a string)
+  and typed arrays reached through properties (`this.data[i]`) keep the
+  generic path.
+
+## Other facts: what they would buy
+
+Instructions per operation in a `--mode js` loop, 2,000,000 iterations,
+the empty loop (about 46 instructions) subtracted:
+
+| Operation | Instructions | What a fact could remove |
+| --- | ---: | --- |
+| `new P(1)`, a class with one declared field | ~9,300 | little by itself: a function constructor costs ~3,900 and an empty class ~5,500; the class constructor keeps its parameters in `Scope` storage, and the rest is the generic construct path |
+| method call `t = p.get()` | ~730 | the protocol (~170) through typed calls; the method lookup misses the receiver's own properties first |
+| property read `t = p.x`, cached site | ~125 | about 30: a shape guard and a fixed slot instead of the slot hint's checks; the floor is Wasm GC accesses |
+| `number[]` read `t = a[i]` | ~175 | little: the receiver's kind test; the element can be anything, so a sum stays boxed without a representation that can change at run time |
+| `if (flag)` on a boolean | ~32 | at most that |
+| a top-level `const` read | ~830 | nothing a type can tell; constant folding or caching of the binding |
+
+So `number[]` and `boolean` facts do not pay by themselves, and class shapes
+pay little until construction and method calls are cheaper; the costs above
+them are generic.
