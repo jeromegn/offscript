@@ -448,6 +448,23 @@ fn check_node<N: boa_ast::visitor::VisitWith>(
     Ok(())
 }
 
+/// Whether code may run with an object environment on its scope chain: it
+/// contains a `with` statement. Programs without one do not carry the
+/// object environment runtime (jawsm::object_environments).
+pub(crate) fn uses_with<N: boa_ast::visitor::VisitWith>(script: &N) -> bool {
+    struct Detect;
+    impl<'ast> Visitor<'ast> for Detect {
+        type BreakTy = ();
+        fn visit_statement(&mut self, value: &'ast Statement) -> ControlFlow<()> {
+            if matches!(value, Statement::With(_)) {
+                return ControlFlow::Break(());
+            }
+            value.visit_with(self)
+        }
+    }
+    script.visit_with(&mut Detect).is_break()
+}
+
 /// Whether a script contains an async generator function or method, or a
 /// `for await` loop. Only such programs compile the async generator driver.
 pub(crate) fn uses_async_iteration<N: boa_ast::visitor::VisitWith>(script: &N) -> bool {

@@ -198,6 +198,7 @@ mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
+pub mod object_environments;
 pub mod tail_call_transformer;
 pub mod type_hints;
 pub(crate) mod test_helpers;
