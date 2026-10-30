@@ -1923,7 +1923,8 @@ mod tests {
     }
 
     /// Programs that cannot reach Temporal carry none of it; the WAT says
-    /// which.
+    /// which. (Running them is left to tests/js/temporal-*.js: executing
+    /// whole modules here costs a gigabyte of compilation each.)
     #[test]
     fn temporal_is_linked_only_where_reachable() {
         for (source, linked) in [("print(1);", false), ("print(typeof Temporal);", true)] {
@@ -1938,8 +1939,7 @@ mod tests {
             let header = if linked { ";; Temporal: linked" } else { ";; Temporal: omitted" };
             assert!(artifact.wat.contains(header), "{source}");
             assert_eq!(artifact.wat.contains("fs-temporal:"), linked, "{source}");
-            let output = crate::execute_javascript(&artifact.wasm).unwrap();
-            assert_eq!(output, if linked { "object\n" } else { "1\n" });
+            assert_eq!(artifact.wat.contains("ferroscript:temporal"), linked, "{source}");
         }
     }
 

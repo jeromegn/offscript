@@ -31,7 +31,6 @@
   var trunc = MathObject.trunc;
   var invoke = FunctionPrototype.call.bind(FunctionPrototype.call);
   var charCodeAt = StringPrototype.charCodeAt;
-  var stringSlice = StringPrototype.slice;
   var NaN_ = 0 / 0;
 
   // ==== Kinds (crates/temporal/lib.rs) ====
@@ -1575,7 +1574,8 @@
   // ==== Temporal.ZonedDateTime ====
 
   var OFFSET_OPTIONS = ['use', 'prefer', 'ignore', 'reject'];
-  var OFFSET_USE = 0, OFFSET_PREFER = 1, OFFSET_IGNORE = 2, OFFSET_REJECT = 3;
+  // Codes: 0 use, 1 prefer, 2 ignore, 3 reject.
+  var OFFSET_PREFER = 1, OFFSET_REJECT = 3;
   function getOffsetOption(options, fallback) { return getChoice(options, 'offset', OFFSET_OPTIONS, fallback); }
 
   // ZonedDateTime fields: date, time, offset, time zone.

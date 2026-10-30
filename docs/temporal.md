@@ -234,8 +234,8 @@ compared with the trunk CLI byte for byte (the WAT gains only a
 
 Of the 472,661 bytes, 295,335 are the engine and the rest the prelude and
 natives. The engine is 281,456 bytes of code and 12,355 bytes of data
-(ICU4X calendar data that ISO-only use still references, temporal_rs and
-ixdtf tables, messages): temporal_rs 98 KB, the operation dispatch 96 KB
+(mostly temporal_rs's and ixdtf's error messages, calendar names and small
+tables; no time zone data): temporal_rs 98 KB, the operation dispatch 96 KB
 (temporal_rs inlined into it), icu_calendar's multi-calendar dispatch 51 KB,
 the ixdtf parser 17 KB, dlmalloc 5 KB. Its memory starts at 3 pages (128 KiB
 shadow stack, data, heap); instantiation copies the data. The engine keeps
@@ -254,8 +254,11 @@ The runtime that units link against always carries Temporal:
 | Native code (Wasmtime) | 9.39 MB | 11.81 MB |
 | Building it (once per executable, cache miss) | 61.0 G instructions | 71.2 G |
 | `compile --link runtime print(1)` unit | 11,093 B | 11,216 B |
-| `run --link runtime print(1)`, warm cache | 250.5 M instructions | 268.2 M (+7.1%) |
+| `run print(1)` (linked by default since `2f5cad78`), warm cache | 260.2 M instructions | 278.0 M (+6.8%) |
 | `test262 batch` of 32 `Array.prototype.map` cases, warm cache | 20.55 G | 20.74 G (+0.9%) |
+
+(The `run` row compares with trunk `da60ece3`; the others with `25c3652`, this
+branch's base, from which nothing else in these paths changed.)
 
 The per-run cost is mostly loading the larger runtime (manifest, name tables,
 baseline, native code); the prelude's setup in each new store (creating
@@ -273,10 +276,12 @@ runtime-cache evictions from other agents and are not used here.
    reach `Temporal` in a whole module that never names it. Making them
    triggers would add 472 KB and 2.2 G compile instructions to the five Zoo
    workloads that already link the RegExp engine for that reason.
-2. **The runtime always carries Temporal**, as specified; that costs every
-   linked `run` about 18 M instructions (+7%) and every runtime build 17%
-   more. A runtime variant without Temporal for units whose analysis cannot
-   reach it would remove that, at the price of a second cached runtime.
+2. **The runtime always carries Temporal**, as specified; now that `run`
+   links by default, that costs every `run` about 18 M instructions (+6.8%
+   for `print(1)`) and every runtime build 17% more. A runtime variant
+   without Temporal for units whose analysis cannot reach it (no Temporal
+   name, no dynamic code) would remove that, at the price of a second cached
+   runtime and a choice per unit (per batch in the Test262 executor).
 3. **The ToNumber rounding bug** above, for the numbers lane.
 
 ## Known limits
