@@ -1,7 +1,12 @@
 // Shared iterator consumption. Abrupt callbacks close the source iterator.
+// The whole file is one closure, so none of its helpers is a binding of the
+// global scope or a property of globalThis; the ones other preludes need are
+// handed over on the private __es object (each, is_object, iterator,
+// iterator_prototype, iterator_symbol).
+(function () {
 function __fsObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
 var __fsIteratorPrototype;
-// The intrinsic @@iterator. A script-level const, unlike globalThis.Symbol,
+// The intrinsic @@iterator. A closure-level const, unlike globalThis.Symbol,
 // cannot be replaced by user code, so a program cannot choose the key the
 // runtime reads (docs/regexp-elision.md).
 const __fsIteratorSymbol = Symbol.iterator;
@@ -627,4 +632,10 @@ var __fsArrayFlatMap = ({ __fsFlatMapMethod(callbackfn) {
 }}).__fsFlatMapMethod;
 __fsFlatDefineProperty(__fsArrayFlatMap, 'name', { value: 'flatMap', configurable: true });
 __fsFlatDefineProperty(__fsFlatArrayPrototype, 'flatMap', { value: __fsArrayFlatMap, writable: true, enumerable: false, configurable: true });
+})();
+__es.each = __fsEach;
+__es.is_object = __fsObject;
+__es.iterator = __fsIterator;
+__es.iterator_prototype = __fsIteratorPrototype;
+__es.iterator_symbol = __fsIteratorSymbol;
 })();

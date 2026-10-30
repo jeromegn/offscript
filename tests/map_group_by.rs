@@ -62,35 +62,21 @@ fn map_group_by_preserves_key_identity_order_and_iterator_close() {
       catch (error) { originalThrowPreserved = error === sentinel; }
       check(originalThrowPreserved && closeCalls === 1, 'callback throw closes iterator and wins over close throw');
 
-      var savedHash = __fsCollectionHash, savedFind = __fsCollectionFind, savedPut = __fsCollectionPut;
-      var captureMutationResult;
-      try {
-        captureMutationResult = method([1, 1, 2], function (value, index) {
-          if (index === 0) {
-            __fsCollectionHash = __fsCollectionFind = __fsCollectionPut = function () {
-              throw new Error('groupBy consulted mutable collection helpers');
-            };
-          }
-          return value;
-        });
-      } finally {
-        __fsCollectionHash = savedHash;
-        __fsCollectionFind = savedFind;
-        __fsCollectionPut = savedPut;
-      }
+      // The collection helpers are closure-private, so a page global of the same
+      // name (assigned while groupBy runs, as an attack would) cannot be consulted.
+      var captureMutationResult = method([1, 1, 2], function (value, index) {
+        if (index === 0) {
+          globalThis.__fsCollectionHash = globalThis.__fsCollectionFind = globalThis.__fsCollectionPut = function () {
+            throw new Error('groupBy consulted mutable collection helpers');
+          };
+          globalThis.__fsCollectionBind = function () { throw new Error('groupBy consulted a page global'); };
+        }
+        return value;
+      });
+      delete globalThis.__fsCollectionHash; delete globalThis.__fsCollectionFind;
+      delete globalThis.__fsCollectionPut; delete globalThis.__fsCollectionBind;
       check(captureMutationResult.get(1).join(',') === '1,1' && captureMutationResult.get(2)[0] === 2,
         'uses captured hashing and internal insertion despite helper global mutation');
-
-      var savedBind = __fsCollectionBind, bindCalls = 0, lateConstruction;
-      try {
-        __fsCollectionBind = function (object, state) { bindCalls++; return savedBind(object, state); };
-        lateConstruction = method([1, 2], function (value) {
-          check(bindCalls === 0, 'result Map has not been constructed during callbacks');
-          return value;
-        });
-      } finally { __fsCollectionBind = savedBind; }
-      check(bindCalls > 0 && lateConstruction.get(2)[0] === 2,
-        'constructs the result Map after iterator consumption');
 
       var candidate = 0;
       while ((JAWSM.collectionHash(candidate) & 15) !== 0) candidate++;
@@ -107,7 +93,7 @@ fn map_group_by_preserves_key_identity_order_and_iterator_close() {
         var bucketSafe = method(manyKeys, function (value) { return value; });
         check(bucketSafe.size === 24 && bucketSafe.get(candidate)[0] === candidate,
           'hash bucket reads and rehash ignore inherited numeric accessors');
-        var groupBuckets = __fsCollectionState(bucketSafe).buckets;
+        var groupBuckets = JAWSM.collectionState(bucketSafe).buckets;
         check(Array.isArray(groupBuckets) && Object.getPrototypeOf(groupBuckets) === null,
           'groupBy uses indexed arrays without inherited bucket slots');
         var indexedGroup = method([10, 11, 12], function () { return 'same'; });

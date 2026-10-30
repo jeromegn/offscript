@@ -233,7 +233,7 @@ var Promise = (function () {
           __es.promise_resolver(onFulfilled);
           next.then(onFulfilled, capability.reject);
         }
-        __fsEach(iterable, watch);
+        __es.each(iterable, watch);
         if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
       } catch (e) { __es.call1(capability.reject, undefined, e); }
       return capability.promise;
@@ -264,7 +264,7 @@ var Promise = (function () {
           __es.promise_resolver(onFulfilled); __es.promise_resolver(onRejected);
           next.then(onFulfilled, onRejected);
         }
-        __fsEach(iterable, watch);
+        __es.each(iterable, watch);
         if (--remaining === 0) __es.call1(capability.resolve, undefined, result);
       } catch (e) { __es.call1(capability.reject, undefined, e); }
       return capability.promise;
@@ -289,7 +289,7 @@ var Promise = (function () {
           __es.promise_resolver(rejectElement);
           next.then(capability.resolve, rejectElement);
         }
-        __fsEach(iterable, watch);
+        __es.each(iterable, watch);
         if (--remaining === 0) __es.call1(capability.reject, undefined, __fsMakeAggregateError(errors));
       } catch (e) { __es.call1(capability.reject, undefined, e); }
       return capability.promise;
@@ -301,7 +301,7 @@ var Promise = (function () {
       var C = this, capability = __fsPromiseCapability(C);
       try {
         var resolve = __fsPromiseResolveMethod(C);
-        __fsEach(iterable, function (value) {
+        __es.each(iterable, function (value) {
           var next = __es.call1(resolve, C, value);
           next.then(capability.resolve, capability.reject);
         });

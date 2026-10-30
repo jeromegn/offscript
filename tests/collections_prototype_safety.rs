@@ -12,7 +12,7 @@ fn map_and_set_storage_ignores_mutable_array_prototype_slots_and_push() {
         }
         map.set(identity, 'identity');
         set.add(identity);
-        var mapState = __fsCollectionState(map), setState = __fsCollectionState(set);
+        var mapState = JAWSM.collectionState(map), setState = JAWSM.collectionState(set);
         check(Array.isArray(mapState.buckets) && Array.isArray(setState.buckets) &&
           Object.getPrototypeOf(mapState.buckets) === null && Object.getPrototypeOf(setState.buckets) === null,
           label + ': buckets retain indexed arrays without inherited slots');

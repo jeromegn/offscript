@@ -177,7 +177,7 @@ this branch (`tests/js/regexp-elision-runtime.js`):
   binding. After `Object.assign(globalThis, JSON.parse('{"Symbol":
   {"iterator": "match"}}'))`, `new Set("abc")` called `"abc".match()`, and
   `promise.then` could construct the global `RegExp` as a species. They now
-  use script-level consts, which user code can neither replace nor shadow;
+  use closure-level consts (script-level ones before the helpers left the global scope), which user code can neither replace nor shadow;
   that is also what the specification requires.
 - `__fsCollectionMethods` read `constructor.prototype` once for the target
   and once for the value of each `defineProperty`, and was an enumerable

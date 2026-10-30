@@ -89,17 +89,17 @@ function __fsQuerySync(self) {
 function URLSearchParams(init) {
   if (!new.target) throw new TypeError('URLSearchParams requires new');
   this._url = null; this._text = null;
-  if (init !== undefined && init !== null && !__fsObject(init)) {
+  if (init !== undefined && init !== null && !__es.is_object(init)) {
     var text = __fsUSV(init); this._pairs = __fsParamsParse(text[0] === '?' ? text.slice(1) : text); return;
   }
   this._pairs = [];
   if (init === undefined || init === null) return;
   var self = this;
-  if (__fsObject(init)) {
-    var method = init[__fsIteratorSymbol];
+  if (__es.is_object(init)) {
+    var method = init[__es.iterator_symbol];
     if (method !== undefined && method !== null) {
-      __fsEach(init, function (entry) {
-        var pair = []; __fsEach(entry, function (value) { pair.push(__fsUSV(value)); });
+      __es.each(init, function (entry) {
+        var pair = []; __es.each(entry, function (value) { pair.push(__fsUSV(value)); });
         if (pair.length !== 2) throw new TypeError('Query pair must have two items');
         self._pairs.push(pair);
       }, method);
@@ -159,7 +159,7 @@ URLSearchParams.prototype.forEach = function (callback, thisArg) {
 };
 function __fsParamsIterator(self, kind) {
   __fsParams(self); var index = 0;
-  return __fsIterator(function () {
+  return __es.iterator(function () {
     if (index >= self._pairs.length) return { done: true, value: undefined };
     var p = self._pairs[index++]; return { done: false, value: kind === 0 ? p[0] : kind === 1 ? p[1] : [p[0], p[1]] };
   });

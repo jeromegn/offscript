@@ -1,5 +1,12 @@
 // Hash buckets give expected constant-time lookup. Ordered slots have monotonic
 // sequence numbers; iterators survive compaction without retaining deleted keys.
+// The whole file is one closure: none of its helpers is a binding of the global
+// scope or a property of globalThis, so a page's own globals cannot reach or
+// replace them. Map and Set are the only names it assigns on the global object
+// (the runtime preinstalls them as non-enumerable data properties).
+(function () {
+// Shared with iterables.js through the private __es object.
+var __fsObject = __es.is_object, __fsEach = __es.each, __fsIteratorPrototype = __es.iterator_prototype;
 var __fsCollectionHash = JAWSM.collectionHash, __fsCollectionEqual = JAWSM.collectionEqual;
 var __fsCollectionBind = JAWSM.collectionBind, __fsCollectionState = JAWSM.collectionState;
 var __fsCollectionObjectCreate = Object.create, __fsCollectionTrunc = Math.trunc;
@@ -657,7 +664,7 @@ Object.defineProperty(Set,'prototype',{writable:false});
 
 return {Map:Map,Set:Set};
 })();
-var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
+Map = __fsCollectionIntrinsics.Map; Set = __fsCollectionIntrinsics.Set;
 
 // WeakMap and WeakSet keep no reference to their keys or values: a collection is
 // only an identity, and each entry lives in a hidden table on its key (the
@@ -893,4 +900,5 @@ var Map = __fsCollectionIntrinsics.Map, Set = __fsCollectionIntrinsics.Set;
   });
   // register declares its optional token as a third parameter; the spec length is 2.
   defineProperty(FinalizationRegistry.prototype.register, 'length', {value:2, configurable:true});
+})();
 })();
