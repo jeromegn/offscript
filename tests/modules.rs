@@ -758,3 +758,114 @@ console.log(total(shared, 4), total(shared, 5), Array.from(copy).join(), wrap(by
     // QuickJS's output for the emitted JavaScript.
     assert_eq!(output, "7.5 NaN 3,5,7,0 -34 101,-106,0,-29\n");
 }
+
+#[test]
+fn const_snapshot_hints_hold_or_fall_back() {
+    // `const data = this.data` and `const k = this.scale` at the top of a
+    // method carry their types: the guard runs after the last snapshot. A
+    // field that is an Array, a string, a Proxy, a getter or a BigInt64Array,
+    // a snapshot returned as is, declared after control flow, in a nested
+    // block or captured by a closure all behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+class Field {
+    data: Float64Array; scale: number; label: string;
+    constructor(data: Float64Array, scale: number) { this.data = data; this.scale = scale; this.label = "f"; }
+    total(): number {
+        const data = this.data, scale = this.scale, length = data.length;
+        let s = 0;
+        for (let i = 0; i < length; i++) { s = s + data[i]! * scale; }
+        return s;
+    }
+    smooth(): void {
+        const d = this.data;
+        const k = this.scale;
+        let last = d[0]!;
+        for (let i = 1; i < d.length; i++) { last = (last + d[i]!) * k; d[i]! = last; }
+    }
+    first(): number | undefined {
+        const d = this.data;
+        let v = d[0];
+        for (let i = 0; i < 2; i++) { v = d[i + 10]; }
+        return v;
+    }
+    later(): number {
+        if (this.label === "skip") { return -1; }
+        const d = this.data;
+        let s = 0;
+        for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        return s;
+    }
+    nested(): number {
+        let s = 0;
+        {
+            const d = this.data;
+            for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        }
+        return s;
+    }
+    captured(): () => number {
+        const d = this.data;
+        let s = 0;
+        for (let i = 0; i < d.length; i++) { s = s + d[i]!; }
+        return () => s + d.length;
+    }
+}
+const out: string[] = [];
+const good = new Field(new Float64Array([1, 2, 3, 4]), 2);
+out.push(String(good.total()), String(good.first()), String(good.later()), String(good.nested()), String(good.captured()()));
+good.smooth(); out.push(Array.from(good.data).join());
+const array = new Field([1, 2, "3"] as any, 2);
+out.push(String(array.total()), String(array.first()), String(array.later()), String(array.nested()));
+array.smooth(); out.push(String((array.data as any).join()));
+const text = new Field(new Float64Array([1, 2]), "3" as any);
+out.push(String(text.total()));
+text.smooth(); out.push(Array.from(text.data).join());
+const proxied = new Field(new Proxy(new Float64Array([5, 6]), { get(t, k) { out.push("get " + String(k)); return Reflect.get(t, k); } }) as any, 1);
+out.push(String(proxied.total()));
+const getter = new Field(new Float64Array([1]), 1);
+Object.defineProperty(getter, "data", { get() { out.push("data getter"); return new Float64Array([7, 8]); } });
+out.push(String(getter.total()), String(getter.later()));
+const big = new Field(new BigInt64Array([1n, 2n]) as any, 1);
+try { big.total(); } catch (e) { out.push((e as Error).constructor.name); }
+console.log(out.join("\n"));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 2, "total and smooth");
+    assert!(reported(&hinted.wat, "element_accesses") >= 4);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(
+        output,
+        "20\n\
+         undefined\n\
+         10\n\
+         10\n\
+         14\n\
+         1,6,18,44\n\
+         12\n\
+         undefined\n\
+         33\n\
+         33\n\
+         1,6,126\n\
+         9\n\
+         1,9\n\
+         get length\n\
+         get 0\n\
+         get 1\n\
+         11\n\
+         data getter\n\
+         data getter\n\
+         15\n\
+         15\n\
+         TypeError\n"
+    );
+}

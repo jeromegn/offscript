@@ -170,8 +170,39 @@ fn function_hint(node: P<Node>, checker: &mut Checker) -> FunctionHint {
     if !suspends {
         let signature = checker.get_signature_from_declaration_exported(node);
         hint.returns = fact(checker.get_return_type_of_signature_exported(signature));
+        hint.locals = local_facts(node, checker);
     }
     hint
+}
+
+/// The facts of a function body's top-level `const` declarations.
+fn local_facts(node: P<Node>, checker: &mut Checker) -> Vec<(String, Fact)> {
+    let Some(body) = node.body().filter(|body| body.kind() == Kind::Block) else {
+        return Vec::new();
+    };
+    let mut facts = Vec::new();
+    for &statement in body.statements() {
+        if statement.kind() != Kind::VariableStatement {
+            continue;
+        }
+        let list = statement.as_variable_statement().declaration_list();
+        if !tsrs_ast::utilities_1::is_var_const(list) {
+            continue;
+        }
+        for &declaration in list.as_variable_declaration_list().declarations().nodes() {
+            let Some(name) = declaration
+                .name()
+                .filter(|name| name.kind() == Kind::Identifier)
+            else {
+                continue;
+            };
+            let t = checker.get_type_at_location(name);
+            if let Some(fact) = parameter_fact(t, checker) {
+                facts.push((name.text().to_owned(), fact));
+            }
+        }
+    }
+    facts
 }
 
 /// Collect the facts for the functions of one checked TypeScript file.
@@ -634,6 +665,21 @@ fn copied_locals(list: &[W], out: &mut BTreeMap<String, Vec<Option<String>>>) {
     }
 }
 
+/// The name (its data offset) of a renamed lexical binding's local.
+fn lexical_name(local: &str) -> Option<i32> {
+    let id: i32 = local
+        .strip_prefix("$fs_lexical_")?
+        .split('_')
+        .next()?
+        .parse()
+        .ok()?;
+    Some(if id & jawsm::RENAMED_TAG != 0 {
+        id & jawsm::RENAMED_ORIGINAL_MASK
+    } else {
+        id
+    })
+}
+
 fn parameter_read(window: &[W]) -> Option<(usize, &String)> {
     if let [
         W::LocalGet(arguments),
@@ -677,17 +723,17 @@ pub(crate) fn specialize(
     callable: bool,
     readers: &BTreeSet<String>,
     use_arrays: bool,
+    constants: Option<&HashMap<String, i32>>,
 ) -> Option<TypedEntry> {
     let body = function.body.borrow();
-    let split = body
+    let entry = body
         .iter()
         .position(|w| *w == W::call("$arguments_declared"))?
         + 1;
-    let (prologue, rest) = body.split_at(split);
     let mut parameters = Vec::new();
     let mut arrays = Vec::new();
     let mut reads = Vec::new();
-    for window in prologue.windows(4) {
+    for window in body[..entry].windows(4) {
         if let Some((index, local)) = parameter_read(window) {
             reads.push((index, local.clone()));
             let fact = hint.facts.get(index).copied().flatten();
@@ -703,6 +749,45 @@ pub(crate) fn specialize(
             }
         }
     }
+    // Top-level `const` snapshots right after the prologue, before any
+    // control flow, extend it: the guard then runs after the last of them.
+    let mut split = entry;
+    if let Some(offsets) = constants {
+        let wanted: HashMap<i32, Fact> = hint
+            .locals
+            .iter()
+            .filter_map(|(name, fact)| offsets.get(name).map(|offset| (*offset, *fact)))
+            .collect();
+        for (at, w) in body.iter().enumerate().skip(entry) {
+            if matches!(
+                w,
+                W::Block { .. }
+                    | W::Loop { .. }
+                    | W::If { .. }
+                    | W::Try { .. }
+                    | W::Br(_)
+                    | W::BrIf(_)
+                    | W::Return
+                    | W::ReturnCall(_)
+                    | W::Throw(_)
+            ) {
+                break;
+            }
+            if let W::LocalSet(local) = w
+                && let Some(fact) = lexical_name(local).and_then(|id| wanted.get(&id))
+                && function.locals.get(local) == Some(&WasmType::Anyref)
+                && !parameters.iter().chain(&arrays).any(|(_, p)| p == local)
+            {
+                match fact {
+                    Fact::Number => parameters.push((usize::MAX, local.clone())),
+                    Fact::NumberElements => arrays.push((usize::MAX, local.clone())),
+                }
+                split = at + 1;
+            }
+        }
+    }
+    let (prologue, rest) = body.split_at(split);
+    let constant = |(index, _): &&(usize, String)| *index == usize::MAX;
     // A typed-array parameter stays proven only while it holds the
     // argument the guard tested.
     let mut reassigned = BTreeSet::new();
@@ -719,17 +804,25 @@ pub(crate) fn specialize(
         return None;
     }
     // A default or a pattern reads the argument in the prologue and writes
-    // the parameter's binding again; keep those generic. A hinted local is
-    // written once, by its read, and read only after the prologue.
-    if any(prologue, &|w| {
+    // the parameter's binding again; keep those generic. A hinted
+    // parameter is written once, by its read, read only after the
+    // parameters are set up, and not written again before the guard. A
+    // hinted `const` is written once, by its declaration.
+    if any(&body[..entry], &|w| {
         matches!(w, W::Block { .. } | W::Loop { .. } | W::Try { .. })
     }) {
         return None;
     }
-    for (_, parameter) in parameters.iter().chain(&arrays) {
+    for (index, parameter) in parameters.iter().chain(&arrays) {
         let mut writes = 0;
         count_writes(prologue, parameter, &mut writes);
-        if writes != 1 || any(prologue, &|w| matches!(w, W::LocalGet(n) if n == parameter)) {
+        if writes != 1
+            || (*index != usize::MAX
+                && any(
+                    &body[..entry],
+                    &|w| matches!(w, W::LocalGet(n) if n == parameter),
+                ))
+        {
             return None;
         }
     }
@@ -748,10 +841,11 @@ pub(crate) fn specialize(
         .iter()
         .filter(|w| **w == W::local_get("$arguments"))
         .count();
-    // The typed-call ABI tests only Number slots: typed-array facts need
-    // the inline guard.
+    // The typed-call ABI tests only Number slots: typed-array and `const`
+    // facts need the inline guard.
     let separate = callable
         && arrays.is_empty()
+        && !parameters.iter().any(|p| constant(&p))
         && !hint.constructor
         && arguments_reads == reads.len()
         && reads.iter().all(|(index, _)| *index < TYPED_SLOTS)

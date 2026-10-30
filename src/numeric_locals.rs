@@ -1432,6 +1432,34 @@ pub(crate) fn optimize(
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
     let mut needed_elements = BTreeSet::new();
+    // The data offsets of hinted `const` names: their locals are named
+    // after them (`type_hints::lexical_name`).
+    let constants: HashMap<String, i32> = {
+        let wanted: BTreeSet<&str> = names
+            .iter()
+            .filter_map(|name| hints.get(name))
+            .flat_map(|hint| hint.locals.iter().map(|(name, _)| name.as_str()))
+            .collect();
+        if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            module
+                .data
+                .iter()
+                .filter(|(_, bytes)| bytes.len() % 2 == 0)
+                .filter_map(|(offset, bytes)| {
+                    let units: Vec<u16> = bytes
+                        .chunks_exact(2)
+                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                        .collect();
+                    let name = String::from_utf16(&units).ok()?;
+                    (wanted.contains(name.as_str()))
+                        .then(|| Some((name, i32::try_from(*offset).ok()?)))
+                        .flatten()
+                })
+                .collect()
+        }
+    };
     // Typed-array facts pay only in an inline entry whose analysis rewrites
     // element accesses (they rule out a separate typed function); decide
     // which functions take them before the typed functions.
@@ -1447,11 +1475,20 @@ pub(crate) fn optimize(
             let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
                 continue;
             };
-            if !hint.facts.contains(&Some(crate::type_hints::Fact::NumberElements)) {
+            let elements = Some(crate::type_hints::Fact::NumberElements);
+            if !hint.facts.contains(&elements)
+                && !hint.locals.iter().any(|(_, fact)| Some(*fact) == elements)
+            {
                 continue;
             }
-            let Some(typed) = crate::type_hints::specialize(function, hint, false, &readers, true)
-            else {
+            let Some(typed) = crate::type_hints::specialize(
+                function,
+                hint,
+                false,
+                &readers,
+                true,
+                Some(&constants),
+            ) else {
                 continue;
             };
             if typed.views.is_empty() {
@@ -1496,7 +1533,9 @@ pub(crate) fn optimize(
             if array_entries.contains(name) {
                 continue;
             }
-            let Some(typed) = crate::type_hints::specialize(function, hint, true, &readers, false) else {
+            let Some(typed) =
+                crate::type_hints::specialize(function, hint, true, &readers, false, None)
+            else {
                 continue;
             };
             if typed.separate.is_none() {
@@ -1584,6 +1623,9 @@ pub(crate) fn optimize(
                     decided.contains(name),
                     &readers,
                     array_entries.contains(name),
+                    // A typed function keeps its parameter entry; a
+                    // `const` snapshot moves the guard into the body.
+                    (!decided.contains(name)).then_some(&constants),
                 )
         {
             if let Some(entry) = &typed.separate {

@@ -31,4 +31,7 @@ pub struct FunctionHint {
     /// The name callers use: the declared name, or the variable or
     /// property it initializes. Typed calls are tried for these names.
     pub name: Option<String>,
+    /// The body's top-level `const` declarations with a testable type, in
+    /// source order (a snapshot such as `const data = this.data`).
+    pub locals: Vec<(String, Fact)>,
 }

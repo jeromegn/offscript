@@ -483,8 +483,38 @@ and `src/type_hints.rs` (no allocation per iteration in a recurrence).
   return s`) stays generic: it may hold `undefined`, which an `f64` cannot
   tell from NaN.
 - Indices that are not proven Numbers (a top-level `const` term, a string)
-  and typed arrays reached through properties (`this.data[i]`) keep the
-  generic path.
+  and typed arrays read through a property at each use (`this.data[i]` in a
+  loop) keep the generic path; a `const` snapshot does not (below).
+
+## `const` snapshots
+
+Class methods usually reach their arrays through fields. A body's top-level
+`const` declarations whose type is a fact (`const data = this.data`,
+`const k = this.scale`, `const n = data.length`) are hinted like
+parameters: collection records them with the function (`FunctionHint::
+locals`), and `specialize` finds their locals (`$fs_lexical_<key>`, whose low
+21 bits are the name's data offset) among the straight-line instructions
+right after the prologue, before any control flow. The inline entry's split
+then moves to just after the last of them: everything before it, the
+snapshots' own property reads included, runs once as generic code, and the
+guard tests the parameters and the snapshots there. A `const` is never
+reassigned, so a typed-array snapshot keeps its element record for the rest
+of the body. A snapshot declared after control flow, in a nested block, or
+captured by a closure (a cell, not a local) has no fact; a function that
+already has a separate typed function keeps it and ignores its snapshots.
+
+Per element of `a[i] = (b[i - 1] + b[i + 1]) * k + a[i]` in a method, on
+`agent/typedarray-perf` `4cd0e5a2`:
+
+| Form | without hints | with hints |
+| --- | ---: | ---: |
+| `this.a[i]` in the loop | 2,285 | 2,295 |
+| `const a = this.a` before the loop | 1,713 | 581 |
+| a function with `a`, `b` parameters | 1,588 | 566 |
+
+Test: `tests/modules.rs` (`const_snapshot_hints_hold_or_fall_back`, QuickJS's
+output): fields that are Arrays, strings, Proxies, getters or BigInt64Arrays,
+and the forms that keep no fact.
 
 ## Other facts: what they would buy
 
