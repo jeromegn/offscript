@@ -28707,10 +28707,6 @@ pub fn generate_module() -> WatModule {
             if ref_test!(value, Object) {
                 let shared: anyref = (value as Object).value;
                 if ref_test!(shared, SharedArrayBufferRecord) {
-                    if ref_test!(fs_shared_detached, null) {
-                        fs_shared_detached = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 0, detached: 2 };
-                        fs_shared_detached_growable = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 1, detached: 2 };
-                    }
                     if (shared as SharedArrayBufferRecord).growable != 0 { return fs_shared_detached_growable as ArrayBufferRecord; }
                     return fs_shared_detached as ArrayBufferRecord;
                 }
@@ -28805,10 +28801,10 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_species(object: anyref) -> anyref {
             let constructor: anyref = get_property_value(object, data!("constructor"));
             if ref_test!(constructor, null) { return fs_sharedarraybuffer_constructor; }
-            if !is_object(constructor) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer constructor must be an object"), 47); }
+            if !is_object(constructor) { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species"), 33); }
             let species: anyref = get_property_value_sym(constructor, symbol_species as Symbol);
             if is_null_or_undefined(species) { return fs_sharedarraybuffer_constructor; }
-            if fs_is_constructor(species) == 0 { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species is not a constructor"), 46); }
+            if fs_is_constructor(species) == 0 { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species"), 33); }
             return species;
         }
         fn SharedArrayBuffer_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -28823,15 +28819,17 @@ pub fn generate_module() -> WatModule {
             let count: i32 = last - first;
             if count < 0 { count = 0; }
             let result: anyref = fs_array_from_construct(fs_shared_species(this), create_arguments_1(new_number(count as f64)));
-            if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species result is not a SharedArrayBuffer"), 59); }
+            if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
             let target: SharedArrayBufferRecord = fs_shared_record(result);
-            if target.base == record.base { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species returned the source buffer"), 52); }
-            if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species result is too small"), 45); }
+            if target.base == record.base { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
+            if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
             if count > 0 { fs_shared_op(44, target.base, (record.base + first) as i64, count as i64); }
             return result;
         }
 
         fn fs_shared_install() {
+            fs_shared_detached = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 0, detached: 2 };
+            fs_shared_detached_growable = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 1, detached: 2 };
             let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_constructor, null), data!("SharedArrayBuffer"), 1);
             fs_sharedarraybuffer_constructor = constructor;
             constructor.builtin = 1;
@@ -28953,7 +28951,7 @@ pub fn generate_module() -> WatModule {
         // `new TA(sharedView)`: a copy in a new ArrayBuffer.
         fn fs_shared_view_copy(source: Uint8ArrayRecord, kind: i32, element_size: i32, prototype: anyref) -> Object {
             let count: i32 = fs_shared_view_length(source);
-            if count < 0 { fs_shared_throw(data!("TypeError"), data!("Uint8Array is out of bounds"), 27); }
+            if count < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
             let byte_length: i32 = fs_typedarray_byte_length(count, element_size);
             let buffer: Object = fs_uint8array_new_buffer(byte_length);
             if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), data!("Cannot mix BigInt and other types"), 33); }
@@ -29008,7 +29006,7 @@ pub fn generate_module() -> WatModule {
         // shared, after the species result was created.
         fn fs_shared_slice_copy(source: Uint8ArrayRecord, target: Uint8ArrayRecord, result: anyref, begin: i32, end: i32) -> anyref {
             let live: i32 = fs_typedarray_live_length(source);
-            if live < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray source is detached or out of bounds"), 46); }
+            if live < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
             if end > live { end = live; }
             let count: i32 = end - begin;
             let i: i32 = 0;
@@ -29045,7 +29043,7 @@ pub fn generate_module() -> WatModule {
         // %ArrayIteratorPrototype%.next for a typed array over shared memory.
         fn fs_shared_iterator_next(iterator: Uint8ArrayIteratorRecord, view: Uint8ArrayRecord) -> anyref {
             let length: i32 = fs_shared_view_length(view);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("Uint8Array is out of bounds"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
             let index: i32 = iterator.next_index;
             if index >= length {
                 iterator.target = null;
