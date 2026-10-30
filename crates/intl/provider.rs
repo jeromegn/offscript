@@ -26,6 +26,10 @@ unsafe extern "C" {
     /// Copy the payload found by the last `data_len` to `dst`.
     #[link_name = "data_read"]
     fn host_data_read(dst: *mut u8);
+    /// Write the last payload's checksum to `dst` and return 1, or return 0
+    /// if it has none.
+    #[link_name = "data_checksum"]
+    fn host_data_checksum(dst: *mut u64) -> i32;
 }
 
 const CACHE_ENTRIES: usize = 64;
@@ -35,6 +39,7 @@ struct Entry {
     marker: u32,
     id: String,
     payload: DataPayload<BufferMarker>,
+    checksum: Option<u64>,
     bytes: usize,
 }
 
@@ -67,6 +72,7 @@ impl DynamicDataProvider<BufferMarker> for HostProvider {
         if let Some(index) = cache.iter().position(|entry| entry.marker == hash && entry.id == id) {
             let entry = cache.remove(index);
             let payload = entry.payload.clone();
+            metadata.checksum = entry.checksum;
             cache.push(entry);
             return Ok(DataResponse { metadata, payload });
         }
@@ -85,10 +91,15 @@ impl DynamicDataProvider<BufferMarker> for HostProvider {
         let len = len as usize;
         let mut buffer = Vec::with_capacity(len);
         // SAFETY: the host writes exactly `len` bytes, the length it reported.
-        unsafe {
+        let mut checksum = 0u64;
+        // SAFETY: as above; the host writes 8 bytes at `checksum` when it returns 1.
+        let has_checksum = unsafe {
             host_data_read(buffer.as_mut_ptr());
             buffer.set_len(len);
-        }
+            host_data_checksum(&mut checksum) == 1
+        };
+        let checksum = has_checksum.then_some(checksum);
+        metadata.checksum = checksum;
         let payload = DataPayload::from_owned_buffer(buffer.into_boxed_slice());
 
         let mut total: usize = cache.iter().map(|entry| entry.bytes).sum::<usize>() + len;
@@ -96,7 +107,7 @@ impl DynamicDataProvider<BufferMarker> for HostProvider {
             total -= cache.remove(0).bytes;
         }
         if len <= CACHE_BYTES {
-            cache.push(Entry { marker: hash, id, payload: payload.clone(), bytes: len });
+            cache.push(Entry { marker: hash, id, payload: payload.clone(), checksum, bytes: len });
         }
         Ok(DataResponse { metadata, payload })
     }

@@ -30,21 +30,30 @@ pub const fn marker_hash(info: DataMarkerInfo) -> u32 {
     u32::from_le_bytes(info.id.hashed().to_bytes())
 }
 
-fn encode<M: DataMarker>(req: DataRequest) -> Result<Vec<u8>, DataError>
+/// A served payload: postcard bytes and the response's checksum, which
+/// some markers' consumers require (`has_checksum`).
+#[derive(Clone)]
+pub struct Payload {
+    pub bytes: Arc<[u8]>,
+    pub checksum: Option<u64>,
+}
+
+fn encode<M: DataMarker>(req: DataRequest) -> Result<Payload, DataError>
 where
     AllBaked: DataProvider<M>,
     for<'a> <M::DataStruct as yoke::Yokeable<'a>>::Output: serde::Serialize,
 {
     let response = AllBaked.load(req)?;
-    postcard::to_allocvec(response.payload.get())
-        .map_err(|_| DataError::custom("cannot serialize the payload"))
+    let bytes = postcard::to_allocvec(response.payload.get())
+        .map_err(|_| DataError::custom("cannot serialize the payload"))?;
+    Ok(Payload { bytes: bytes.into(), checksum: response.metadata.checksum })
 }
 
 macro_rules! dispatch {
     ($($marker:path,)*) => {
         /// Serialize marker `marker`'s payload for `req`, or `None` for a
         /// marker this host does not serve.
-        fn dispatch(marker: u32, req: DataRequest) -> Option<Result<Vec<u8>, DataError>> {
+        fn dispatch(marker: u32, req: DataRequest) -> Option<Result<Payload, DataError>> {
             $(
                 if marker == const { marker_hash(<$marker as DataMarker>::INFO) } {
                     return Some(encode::<$marker>(req));
@@ -67,7 +76,7 @@ type Key = (u32, Box<str>, bool);
 /// set of identifiers is finite, but a program can ask for many of them, so
 /// the cache is emptied when it grows past `CACHE_BYTES`.
 struct Cache {
-    payloads: HashMap<Key, Result<Arc<[u8]>, i32>>,
+    payloads: HashMap<Key, Result<Payload, i32>>,
     bytes: usize,
 }
 
@@ -81,14 +90,26 @@ fn cache() -> &'static Mutex<Cache> {
 /// The payload for `marker` and identifier `id` (`locale`, then `\x1E` and
 /// the marker attributes if any), after locale fallback. `prefix` allows a
 /// prefix match of the attributes.
-pub fn serve(marker: u32, id: &str, prefix: bool) -> Result<Arc<[u8]>, i32> {
+pub fn serve(marker: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
     let key: Key = (marker, id.into(), prefix);
     if let Some(found) = cache().lock().unwrap().payloads.get(&key) {
         return found.clone();
     }
     let result = load(marker, id, prefix);
+    if std::env::var_os("FERROSCRIPT_INTL_TRACE").is_some() {
+        eprintln!(
+            "intl: marker {marker:08x} {:?}{} -> {}",
+            id.replace('\x1e', "/"),
+            if prefix { " (prefix)" } else { "" },
+            match &result {
+                Ok(payload) => format!("{} bytes", payload.bytes.len()),
+                Err(UNKNOWN_MARKER) => "unknown marker".into(),
+                Err(_) => "not found".into(),
+            }
+        );
+    }
     let mut cache = cache().lock().unwrap();
-    let size = result.as_ref().map_or(0, |bytes| bytes.len()) + id.len() + 32;
+    let size = result.as_ref().map_or(0, |payload| payload.bytes.len()) + id.len() + 48;
     if cache.bytes + size > CACHE_BYTES {
         cache.payloads.clear();
         cache.bytes = 0;
@@ -98,7 +119,7 @@ pub fn serve(marker: u32, id: &str, prefix: bool) -> Result<Arc<[u8]>, i32> {
     result
 }
 
-fn load(marker: u32, id: &str, prefix: bool) -> Result<Arc<[u8]>, i32> {
+fn load(marker: u32, id: &str, prefix: bool) -> Result<Payload, i32> {
     let (locale, attributes) = id.split_once('\x1e').unwrap_or((id, ""));
     let locale: DataLocale = locale.parse().map_err(|_| NOT_FOUND)?;
     let attributes = DataMarkerAttributes::try_from_str(attributes).map_err(|_| NOT_FOUND)?;
@@ -111,7 +132,7 @@ fn load(marker: u32, id: &str, prefix: bool) -> Result<Arc<[u8]>, i32> {
     };
     match dispatch(marker, req) {
         None => Err(UNKNOWN_MARKER),
-        Some(Ok(bytes)) => Ok(bytes.into()),
+        Some(Ok(payload)) => Ok(payload),
         Some(Err(_)) => Err(NOT_FOUND),
     }
 }
@@ -271,4 +292,64 @@ pub fn minimize(tag: &str) -> Option<String> {
     let mut locale = Locale::try_from_str(tag).ok()?;
     expander().minimize(&mut locale.id);
     Some(locale.to_string())
+}
+
+// ==== Time zones (the system's IANA database, through jiff) ====
+
+/// The identifier of a named time zone with its case corrected, or `None`
+/// if the host's database has no such zone. Links stay as they are
+/// (`Asia/Calcutta`), and so do `Etc/UTC` and `GMT`.
+pub fn time_zone(name: &str) -> Option<String> {
+    if name.eq_ignore_ascii_case("UTC") {
+        return Some("UTC".into());
+    }
+    let zone = jiff::tz::db().get(name).ok()?;
+    let found = zone.iana_name()?;
+    // The database may resolve a link to its target; keep the requested
+    // identifier, with the database's case when it names it.
+    if found.eq_ignore_ascii_case(name) {
+        return Some(found.to_string());
+    }
+    jiff::tz::db()
+        .available()
+        .find(|available| available.as_str().eq_ignore_ascii_case(name))
+        .map(|available| available.as_str().to_string())
+}
+
+/// The UTC offset in seconds of time zone `name` at `epoch_ms`.
+pub fn time_zone_offset(name: &str, epoch_ms: f64) -> Option<i32> {
+    let zone = if name == "UTC" { jiff::tz::TimeZone::UTC } else { jiff::tz::db().get(name).ok()? };
+    let timestamp = jiff::Timestamp::from_millisecond(epoch_ms as i64).ok()?;
+    Some(zone.to_offset(timestamp).seconds())
+}
+
+/// The primary identifiers of the host's named time zones, sorted.
+pub fn time_zones() -> Vec<String> {
+    let mut names: Vec<String> = jiff::tz::db().available().map(|name| name.as_str().to_string()).collect();
+    names.sort();
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip<M: DataMarker>(id: &str) -> Result<(), String>
+    where
+        M::DataStruct: for<'de> yoke::Yokeable<'de>,
+        for<'de> <M::DataStruct as yoke::Yokeable<'de>>::Output: serde::Deserialize<'de>,
+    {
+        let payload = serve(marker_hash(M::INFO), id, false).map_err(|code| format!("serve: {code}"))?;
+        postcard::from_bytes::<<M::DataStruct as yoke::Yokeable<'_>>::Output>(&payload.bytes)
+            .map(drop)
+            .map_err(|error| format!("{error:?}"))
+    }
+
+    /// Every payload the engine loads must deserialize as the engine's
+    /// structs (postcard on both sides).
+    #[test]
+    fn payloads_round_trip() {
+        roundtrip::<icu_time::provider::iana::TimezoneIdentifiersIanaCoreV1>("und").unwrap();
+        roundtrip::<icu_decimal::provider::DecimalSymbolsV1>("en").unwrap();
+    }
 }

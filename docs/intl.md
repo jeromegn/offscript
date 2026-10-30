@@ -517,6 +517,56 @@ currencies, display names and relative times). Subsetting them
 (`ICU4X_DATA_DIR`, as `bench/intl/tools/subset-data` does, or a blob) is
 the next size step.
 
+### Step 2: DateTimeFormat and Date's toLocale*String
+
+Implemented:
+
+- `Intl.DateTimeFormat`. The JavaScript layer reads every option in the
+  specification's order and resolves `ca`, `hc` and `nu`. The component
+  options (or `dateStyle`/`timeStyle`) become one ICU4X composite field set:
+  date fields, one length, time precision, time zone style, year style.
+  The engine formats through the `_unstable` constructor over
+  `as_deserializing()`, as the measurements recommended.
+- `format`, `formatToParts` (with `fractionalSecond`), `resolvedOptions`,
+  and `formatRange`/`formatRangeToParts` as a plain range of two formats.
+- Time zones from the host's system database (jiff 0.2.38, the version and
+  features the Temporal lane uses). The default zone is `UTC`, as Date's
+  local time is on this runtime. Offset zones (`+05:30`) are supported, and
+  identifiers keep their case-corrected spelling (`Asia/Calcutta` stays
+  `Asia/Calcutta`). Payloads carry ICU4X's checksum where a marker requires
+  one (the `data_checksum` import).
+- `Date.prototype.toLocaleString`, `toLocaleDateString`,
+  `toLocaleTimeString`.
+
+Approximations, and what is not done yet:
+
+- ICU4X's skeletons have one length for every field and no lone day
+  period, and ICU4X needs an hour with minutes or seconds, so some
+  component combinations format a nearby pattern.
+- Range collapsing (`Jan 3 – 5, 2019`) needs ICU4X's range formatter
+  (`unstable`).
+- Years far from 1970 at the edges of the time value range are rejected.
+- Temporal objects need agent/temporal.
+
+| intl402 selection | Variants passing |
+| --- | ---: |
+| DateTimeFormat and Date | 330 of 514; 124 of the failing variants need `Temporal` |
+| NumberFormat, PluralRules, getCanonicalLocales, Number, BigInt | 582 of 720 (unchanged) |
+| core `toLocale*String` of Date, Number, BigInt, Array and TypedArray | 134 of 134 |
+
+| Cost | Bytes |
+| --- | ---: |
+| `src/intl.wasm` | 235,146 |
+| `print(1)` and the six Zoo workloads, whole modules | unchanged |
+| a whole module using `toLocaleString` or DateTimeFormat | 1,236,798 to 1,237,154 (+346 KB: the whole engine and JavaScript layer) |
+| the same as linked units | 11,348 and 13,361 |
+| `DateTimeFormat` in `de` (long date) and `ja` | 16 requests, 513 bytes of payloads |
+
+Every whole module that reaches Intl carries the whole engine, because the
+link-time pruning measured above is not implemented yet. That is the next
+size step for whole modules: pruning to NumberFormat alone would keep about
+49 KB of the engine's code.
+
 ## Fetched crates
 
 Fetched on 2026-10-30 with network access, after the user approved it. Each

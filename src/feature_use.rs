@@ -98,7 +98,7 @@ impl Feature {
         match self {
             Self::RegExp => &["RegExp", "match", "matchAll", "search"],
             Self::Normalizer => &["normalize", "localeCompare"],
-            Self::Intl => &["Intl", "toLocaleString"],
+            Self::Intl => &["Intl", "toLocaleString", "toLocaleDateString", "toLocaleTimeString"],
         }
     }
 

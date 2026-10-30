@@ -19,7 +19,7 @@ pub(crate) struct Host {
     pub dynamic: Option<Box<crate::dynamic::State>>,
     pub weak: std::sync::Arc<WeakDeaths>,
     /// The Intl payload found by the last `data_len` (src/intl.rs).
-    pub intl_payload: Option<std::sync::Arc<[u8]>>,
+    pub intl_payload: Option<ferroscript_intl_host::Payload>,
 }
 
 /// Which sentinels the collector has swept, for weak collections and

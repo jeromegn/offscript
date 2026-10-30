@@ -33,9 +33,10 @@ const ENGINE_EXPORTS: [(&str, usize); 5] = [
 
 /// The host functions the engine imports (crates/intl/provider.rs and
 /// host.rs), with their parameter and result types.
-const HOST_IMPORTS: [(&str, &[T], Option<T>); 3] = [
+const HOST_IMPORTS: [(&str, &[T], Option<T>); 4] = [
     ("data_len", &[T::I32, T::I32, T::I32, T::I32], Some(T::I32)),
     ("data_read", &[T::I32], None),
+    ("data_checksum", &[T::I32], Some(T::I32)),
     ("locale_op", &[T::I32, T::I32, T::I32, T::I32, T::I32], Some(T::I32)),
 ];
 
@@ -431,9 +432,9 @@ pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result
             let memory = memory(&mut caller)?;
             let id = read_string(&mut caller, memory, id, length)?;
             Ok(match ferroscript_intl_host::serve(marker as u32, &id, flags & 1 != 0) {
-                Ok(bytes) => {
-                    let length = bytes.len() as i32;
-                    caller.data_mut().intl_payload = Some(bytes);
+                Ok(payload) => {
+                    let length = payload.bytes.len() as i32;
+                    caller.data_mut().intl_payload = Some(payload);
                     length
                 }
                 Err(code) => {
@@ -445,10 +446,18 @@ pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result
     )?;
     linker.func_wrap(HOST_MODULE, "data_read", |mut caller: Caller<'_, Host>, out: i32| -> wasmtime::Result<()> {
         let memory = memory(&mut caller)?;
-        if let Some(bytes) = caller.data_mut().intl_payload.take() {
-            memory.write(&mut caller, out as u32 as usize, &bytes)?;
+        if let Some(payload) = caller.data().intl_payload.clone() {
+            memory.write(&mut caller, out as u32 as usize, &payload.bytes)?;
         }
         Ok(())
+    })?;
+    linker.func_wrap(HOST_MODULE, "data_checksum", |mut caller: Caller<'_, Host>, out: i32| -> wasmtime::Result<i32> {
+        let memory = memory(&mut caller)?;
+        let Some(checksum) = caller.data_mut().intl_payload.take().and_then(|payload| payload.checksum) else {
+            return Ok(0);
+        };
+        memory.write(&mut caller, out as u32 as usize, &checksum.to_le_bytes())?;
+        Ok(1)
     })?;
     linker.func_wrap(
         HOST_MODULE,
@@ -462,6 +471,11 @@ pub(crate) fn link_host(linker: &mut wasmtime::Linker<Host>) -> wasmtime::Result
                 2 => ferroscript_intl_host::best_available(&input),
                 3 => ferroscript_intl_host::maximize(&input),
                 4 => ferroscript_intl_host::minimize(&input),
+                5 => ferroscript_intl_host::time_zone(&input),
+                6 => input.split_once('\x1e').and_then(|(name, epoch)| {
+                    let offset = ferroscript_intl_host::time_zone_offset(name, epoch.parse().ok()?)?;
+                    Some(offset.to_string())
+                }),
                 _ => None,
             };
             let Some(result) = result else { return Ok(-1) };

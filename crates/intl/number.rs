@@ -27,7 +27,6 @@ use crate::provider::HostProvider;
 use crate::{Args, Error, Global, Result, Value};
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt;
 use fixed_decimal::{
     CompactDecimal, Decimal, RoundingIncrement, Sign, SignDisplay, SignedRoundingMode, UnsignedRoundingMode,
 };
@@ -38,7 +37,6 @@ use icu_experimental::dimension::percent::formatter::{PercentFormatter, PercentF
 use icu_locale_core::Locale;
 use icu_plurals::{PluralCategory, PluralRuleType, PluralRules, PluralRulesPreferences, PluralRulesWithRanges};
 use icu_provider::buf::AsDeserializingBufferProvider;
-use writeable::{Part, PartsWrite, Writeable};
 
 pub(crate) const NF_FORMAT: u32 = 100;
 pub(crate) const NF_FORMAT_PARTS: u32 = 101;
@@ -276,36 +274,7 @@ fn formatter(locale: &Locale, tag: &str, grouping_code: i32, percent: bool, comp
 
 // ==== Parts ====
 
-/// Collects formatted text and the ranges of ICU4X's decimal parts.
-struct Collector {
-    text: String,
-    parts: Vec<(&'static str, usize, usize)>,
-}
-
-impl fmt::Write for Collector {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.text.push_str(s);
-        Ok(())
-    }
-}
-
-impl PartsWrite for Collector {
-    type SubPartsWrite = Self;
-    fn with_part(&mut self, part: Part, mut f: impl FnMut(&mut Self) -> fmt::Result) -> fmt::Result {
-        let start = self.text.len();
-        f(self)?;
-        if part.category == "decimal" {
-            self.parts.push((part.value, start, self.text.len()));
-        }
-        Ok(())
-    }
-}
-
-fn collect(formatted: &impl Writeable) -> Collector {
-    let mut collector = Collector { text: String::new(), parts: Vec::new() };
-    let _ = formatted.write_to_parts(&mut collector);
-    collector
-}
+use crate::parts::{Collector, collect};
 
 const PERCENT_SIGNS: &[char] = &['%', '٪', '‰', '％', '﹪'];
 
@@ -340,14 +309,7 @@ fn untyped(text: &str, compact: bool, out: &mut Parts) {
 /// one part.
 fn flatten(collector: &Collector, compact: bool) -> Parts {
     let text = &collector.text;
-    let kind_at = |index: usize| {
-        collector
-            .parts
-            .iter()
-            .filter(|&&(_, start, end)| start <= index && index < end)
-            .min_by_key(|&&(_, start, end)| end - start)
-            .map(|&(kind, _, _)| kind)
-    };
+    let kind_at = |index: usize| collector.innermost(index, "decimal");
     let mut out = Parts::new();
     let mut at = 0;
     let mut run: Option<&'static str> = None;

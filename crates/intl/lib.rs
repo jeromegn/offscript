@@ -26,9 +26,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+mod datetime;
 mod host;
 mod locale;
 mod number;
+mod parts;
 mod provider;
 
 #[cfg(target_arch = "wasm32")]
@@ -175,6 +177,7 @@ pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
     let result = match op {
         1..=99 => locale::call(op, &args),
         100..=199 => number::call(op, &args),
+        200..=299 => datetime::call(op, &args),
         _ => Err(Error::Type("unknown Intl operation")),
     };
     match result {

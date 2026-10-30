@@ -23,6 +23,10 @@ pub(crate) const BEST_AVAILABLE: u32 = 2;
 pub(crate) const MAXIMIZE: u32 = 3;
 /// The tag without likely subtags (Intl.Locale.prototype.minimize).
 pub(crate) const MINIMIZE: u32 = 4;
+/// A named time zone's identifier with its case corrected.
+pub(crate) const TIME_ZONE: u32 = 5;
+/// `name\x1Eepoch_ms`: the zone's UTC offset in seconds then.
+pub(crate) const TIME_ZONE_OFFSET: u32 = 6;
 
 /// Run a locale service; `None` when it fails.
 pub(crate) fn locale_op(op: u32, input: &str) -> Option<String> {

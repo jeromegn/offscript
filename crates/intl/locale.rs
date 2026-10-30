@@ -17,6 +17,8 @@ pub(crate) const NUMBERING_SYSTEM_SUPPORTED: u32 = 4;
 pub(crate) const DEFAULT_NUMBERING_SYSTEM: u32 = 5;
 pub(crate) const MAXIMIZE: u32 = 6;
 pub(crate) const MINIMIZE: u32 = 7;
+pub(crate) const TIME_ZONE: u32 = 8;
+pub(crate) const TIME_ZONE_OFFSET: u32 = 9;
 
 pub(crate) fn call(op: u32, args: &Args) -> Result<Value> {
     match op {
@@ -27,6 +29,13 @@ pub(crate) fn call(op: u32, args: &Args) -> Result<Value> {
         BEST_AVAILABLE => Ok(locale_op(host::BEST_AVAILABLE, &args.string(0)).map_or(Value::Undefined, Value::Text)),
         MAXIMIZE => Ok(locale_op(host::MAXIMIZE, &args.string(0)).map_or(Value::Undefined, Value::Text)),
         MINIMIZE => Ok(locale_op(host::MINIMIZE, &args.string(0)).map_or(Value::Undefined, Value::Text)),
+        TIME_ZONE => Ok(locale_op(host::TIME_ZONE, &args.string(0)).map_or(Value::Undefined, Value::Text)),
+        TIME_ZONE_OFFSET => {
+            let mut input = args.string(0);
+            input.push('\x1e');
+            input.push_str(&args.string(1));
+            Ok(locale_op(host::TIME_ZONE_OFFSET, &input).map_or(Value::Undefined, Value::Text))
+        }
         NUMBERING_SYSTEM_SUPPORTED => Ok(Value::Boolean(digits_exist(&args.string(0)))),
         DEFAULT_NUMBERING_SYSTEM => default_numbering_system(&args.string(0)),
         _ => Err(Error::Type("unknown locale operation")),
