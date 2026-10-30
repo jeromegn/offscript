@@ -9506,13 +9506,23 @@ impl WasmTranslator {
         };
 
         let outer = self.current_function().add_local("$try_scope", WasmType::r#ref("$Scope"));
+        // Only a lexical declaration gives the loop bindings of its own, in
+        // the loop's environment and a fresh copy per iteration. Without one
+        // both environments stay empty, so the loop keeps the enclosing scope
+        // (and the global scope's cached lookups in top-level code). The
+        // binding optimizer removes these scopes anyway where it applies.
+        // Suspendable functions keep them: their continue path below
+        // restores the parent with $extract_parent_scope.
+        let suspendable = self.suspendable_function_scopes.last().copied().unwrap_or(false);
+        let loop_scopes = suspendable || matches!(for_loop.init(), Some(ForLoopInitializer::Lexical(_)));
         // `outer` was just saved from `$scope`. Deriving from `$scope` itself
         // keeps this an ordinary block scope for the binding optimizer, which
         // treats a scope derived from a snapshot as a catch environment.
-        let initializer = vec![
-            W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
-            ..initializer_expr,
-        ];
+        let mut initializer = Vec::new();
+        if loop_scopes {
+            initializer.extend([W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope")]);
+        }
+        initializer.extend(initializer_expr);
 
         let condition: InstructionsList = match for_loop.condition() {
             Some(expr) => vec![
@@ -9537,14 +9547,15 @@ impl WasmTranslator {
         self.end_iteration_body(label_start);
         // Suspension lowering resumes inside the body, so suspendable functions
         // keep deriving the iteration parent from the current scope.
-        let suspendable = self.suspendable_function_scopes.last().copied().unwrap_or(false);
         let iteration_parent = (!suspendable)
             .then(|| self.current_function().add_local("$iteration_scope", WasmType::r#ref("$Scope")));
         let mut iteration = Vec::new();
         if let Some(parent) = &iteration_parent {
             iteration.extend([W::local_get("$scope"), W::local_set(parent)]);
         }
-        iteration.extend([W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope")]);
+        if loop_scopes {
+            iteration.extend([W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope")]);
+        }
         iteration.extend(body);
         // Continue exits the body block too, possibly from a nested block
         // scope, so restore the saved parent rather than relying on cleanup at

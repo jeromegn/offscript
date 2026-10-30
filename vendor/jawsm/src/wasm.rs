@@ -20902,6 +20902,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn assign_variable(scope: Scope, name: i32, value: anyref) {
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                if scope == (global_scope as Scope) {
+                    if fs_global_cached_write(scope, name, value) { return; }
+                }
+            }
             let mut current_scope: Nullable<Scope> = scope;
             let slot: i32;
             let flags: i32;
@@ -20950,6 +20955,15 @@ pub fn generate_module() -> WatModule {
         // A Reference remembers its environment before RHS evaluation. Never
         // resolve an originally missing identifier again after RHS side effects.
         fn fs_resolve_binding(scope: Scope, name: i32) -> Nullable<Scope> {
+            // The global read cache holds names that resolve to a global
+            // binding until a declaration, deletion or realm switch.
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) {
+                if scope == (global_scope as Scope) {
+                    let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                    if memory::<i32>[way] != name { way = way + 16; }
+                    if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch { return scope; }
+                }
+            }
             let current: Nullable<Scope> = scope;
             while !ref_test!(current, null) {
                 let slot: i32 = variablemap_get(current as Scope, name);
@@ -22032,6 +22046,45 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return get_variable_slow(scope, name);
+        }
+
+        // An assignment to a global binding the read cache holds: a writable
+        // data property of the global object (var, function or implicit
+        // global), or an initialized let. Anything else (accessors, read-only
+        // properties, const, TDZ, a moved binding) takes the general path,
+        // which also applies strict-mode errors.
+        fn fs_global_cached_write(scope: Scope, name: i32, value: anyref) -> i32 {
+            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+            if memory::<i32>[way] != name { way = way + 16; }
+            if memory::<i32>[way] != name || memory::<i32>[way + 8] != fs_global_read_epoch { return 0; }
+            let index: i32 = memory::<i32>[way + 4];
+            if index >= GLOBAL_LEXICAL_READ {
+                let slot: i32 = index - GLOBAL_LEXICAL_READ;
+                if slot >= scope.size { return 0; }
+                let entries: EntriesArray = scope.entries;
+                let metadata: anyref = entries[slot * 2];
+                if ref_test!(metadata, null) { return 0; }
+                if fs_binding_key(metadata) != name { return 0; }
+                if fs_binding_flags(metadata) & (VARIABLE_CONST | VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 { return 0; }
+                let current: anyref = entries[slot * 2 + 1];
+                if !ref_test!(current, null) {
+                    if ref_test!(current, i31ref) {
+                        if (current as i31ref) == (4 as i31ref) { return 0; }
+                    }
+                }
+                entries[slot * 2 + 1] = value;
+                return 1;
+            }
+            let map: PropertyMap = (global_this as GlobalThis).properties;
+            if index >= map.size || !ref_test!(map.shape, null) { return 0; }
+            let properties: PropertyEntriesArray = map.entries;
+            let property: Property = properties[index] as Property;
+            if property.key != name { return 0; }
+            if ref_test!(property.value, AccessorMethod) { return 0; }
+            if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) != 0 { return 0; }
+            if property.flags & PROPERTY_WRITABLE == 0 { return 0; }
+            property.value = value;
+            return 1;
         }
 
         fn fs_global_read(scope: Scope, name: i32) -> anyref {
