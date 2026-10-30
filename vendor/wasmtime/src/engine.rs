@@ -70,6 +70,9 @@ struct EngineInner {
     tunables: Tunables,
     #[cfg(any(feature = "cranelift", feature = "winch"))]
     compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
+    /// Ferroscript: see `Config::ferroscript_quick_compiler`.
+    #[cfg(any(feature = "cranelift", feature = "winch"))]
+    quick_compiler: Option<Box<dyn wasmtime_environ::Compiler>>,
     #[cfg(feature = "runtime")]
     allocator: Box<dyn crate::runtime::vm::InstanceAllocator + Send + Sync>,
     #[cfg(feature = "runtime")]
@@ -147,6 +150,12 @@ impl Engine {
         } else {
             (config.clone(), None)
         };
+        #[cfg(any(feature = "cranelift", feature = "winch"))]
+        let quick_compiler = if compiler.is_some() {
+            config.build_quick_compiler(&tunables, features)?
+        } else {
+            None
+        };
         #[cfg(not(any(feature = "cranelift", feature = "winch")))]
         let _ = &mut tunables;
 
@@ -159,6 +168,8 @@ impl Engine {
             inner: try_new::<Arc<_>>(EngineInner {
                 #[cfg(any(feature = "cranelift", feature = "winch"))]
                 compiler,
+                #[cfg(any(feature = "cranelift", feature = "winch"))]
+                quick_compiler,
                 #[cfg(feature = "runtime")]
                 allocator: {
                     let allocator = config.build_allocator(&tunables)?;
@@ -699,6 +710,22 @@ impl Engine {
     pub(crate) fn try_compiler(&self) -> Result<&dyn wasmtime_environ::Compiler> {
         self.compiler()
             .ok_or_else(|| format_err!("Engine was not configured with a compiler"))
+    }
+
+    /// Ferroscript: the compiler for a module, its quick one when `quick`
+    /// and the engine has one (`Config::ferroscript_quick_compiler`).
+    pub(crate) fn try_compiler_for(&self, quick: bool) -> Result<&dyn wasmtime_environ::Compiler> {
+        match &self.inner.quick_compiler {
+            Some(compiler) if quick => Ok(&**compiler),
+            _ => self.try_compiler(),
+        }
+    }
+
+    /// Ferroscript: whether modules compiled with
+    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
+    /// get the quick compiler (`Config::ferroscript_quick_compiler`).
+    pub fn ferroscript_has_quick_compiler(&self) -> bool {
+        self.inner.quick_compiler.is_some()
     }
 
     /// Ahead-of-time (AOT) compiles a WebAssembly module.

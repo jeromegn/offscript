@@ -163,50 +163,147 @@ text path's bytes under `FERROSCRIPT_CHECK_ENCODE=1` without falling back.
 trunk, 14.4 s and 924 MiB now (`test262` profile, loaded host; the encoder
 peaked at 1,123 MiB before it freed bodies as it went).
 
-## Wasmtime
+## Load-time compiles (lane load-compile)
 
-For scripts with functions, Wasmtime's compile of the unit now takes
-longer than Ferroscript's (release, loaded host: `spf.js` about 740 ms
-against 340 ms, `webcomponents-sd.js` about 1 s against 0.3-0.6 s; the
-inline scripts, mostly data, 7-17 ms). Measured on units (engine-wide
-settings, so also applied to the runtime):
+Release builds (`cargo build --release`, thin LTO, jemalloc), trunk
+`54014ee8` against this branch, loaded host (load 20-35 on 32 CPUs),
+runtime cached, CPUs pinned with `taskset`. Instructions are
+`perf stat -e instructions:u`; wall and RSS are medians of 3-7 runs.
 
-- **Inlining**: no effect on units (identical native code): their calls
-  into the runtime are imports.
-- **`cranelift_opt_level(None)`**: 15-20% faster compiles, 9-12% larger
-  code. It is an engine setting, so the runtime and every program would
-  lose optimization too; a per-module option needs a Wasmtime patch.
-- **Parallel compilation** (the `parallel-compilation` feature, which this
-  build leaves out): on 12 loaded CPUs, `spf.js` 490 to 260 ms,
-  `webcomponents-sd.js` 970 to 555 ms, `scheduler.js` 88 to 64 ms, no gain
-  for one-function units and up to 7 ms of thread-pool start-up. Compiling
-  the feature in makes Wasmtime's `Config::new` default parallel, which
-  the Test262 executor (`src/conformance.rs`, protected) would inherit, so
-  it is left for the embedder: a browser compiling inline scripts at load
-  would want it, a background compiler may not (memory).
-- **Type section**: a unit carried all 114 runtime type definitions;
-  defining only the ones it names cut `print(1)`'s unit from 11,731 to
-  2,522 bytes and its Wasmtime compile from 5.8 to 4.4 ms.
+### Wasmtime: parallel compilation
+
+Ferroscript now builds Wasmtime with its `parallel-compilation` feature, so
+`runtime_config()` engines (the CLI, the library hosts, the HTTP host)
+compile a module's functions on Rayon's pool: every CPU the process may use
+(`RAYON_NUM_THREADS` or the CPU affinity bounds it). The Test262 executor
+(`src/conformance.rs`) sets `parallel_compilation(false)`: the runner already
+runs cases in parallel processes. Native code is byte-identical either way
+(the runtime's 11.5 MB `.cwasm` has the same SHA-256).
+
+| Compile | serial | parallel | peak RSS |
+| --- | ---: | ---: | ---: |
+| the runtime, cold (8 CPUs) | 4.78 s | 1.76 s | 235 to 277 MiB |
+| `base.js` unit (8 CPUs) | 23.1 s | 5.7 s | 786 to 835 MiB |
+| `webcomponents-sd.js` unit (4 CPUs) | 391 ms (wall 698) | 245 ms (wall 525) | 129 to 148 MiB |
+| `zoo-raytrace` unit (4 CPUs) | 130 ms | 66 ms | 38 to 49 MiB |
+| `micro-strings` unit, 15 KB (4 CPUs) | 18.2 ms | 12.9 ms | 29 to 31 MiB |
+| `print(1)` unit (4 CPUs) | 3.7 ms | 4.3 ms | +1 MiB |
+
+The cost is CPU time on idle pool threads and per-thread allocator
+memory: `print(1)` takes 0.5% more instructions and 0.9 ms more CPU, 1,000
+tiny `eval`s 1.67 s instead of 2.07 s of compile but 14% more CPU, and the
+pool's arenas raise peak RSS by 5-20 MiB for mid-size units.
+
+### Wasmtime: a quick tier for code compiled at load
+
+The vendored Wasmtime gains a second Cranelift compiler per engine
+(`Config::ferroscript_quick_compiler`, `CodeBuilder::ferroscript_quick`;
+recorded in `vendor/wasmtime/ferroscript.patch` and its provenance file).
+Optimization level and register allocator do not change a module's
+interface, and Wasmtime's compatibility checks ignore both, so a quick
+module links into the same stores, serializes with the engine's own
+settings and deserializes in it; the engine's compatibility hash, and so
+every cache key, is unchanged. Quick modules compile without inlining (it
+does not apply to units, whose calls into the runtime are imports).
+
+`units::quick_module` uses it for the units a script waits for: inline
+scripts and `eval`/`Function` code (`dynamic.rs`). The cached runtime,
+program units and linked external scripts keep full optimization.
+`runtime_config` gives the quick compiler `OptLevel::None` with the
+backtracking register allocator. Cranelift's single-pass allocator compiles
+faster still, but Wasmtime documents it as not production-ready and outside
+its security support, which rules it out for page scripts;
+`FERROSCRIPT_QUICK_COMPILER=single_pass` (or `speed`) selects it for
+measurement only, and `FERROSCRIPT_QUICK_UNITS=1` compiles program units at
+the quick tier (uncached) so that benchmarks measure its code.
+
+Wasmtime compile on one CPU and serialized native code, by setting (full is
+the engine's, without inlining):
+
+| unit | full | none (the quick tier) | single-pass | none + single-pass |
+| --- | ---: | ---: | ---: | ---: |
+| `octane-box2d` | 1,036 ms, 3,461 KiB | -14%, +11% | -24%, +51% | -40%, +62% |
+| `zoo-raytrace` | 124 ms, 394 KiB | -12%, +7% | -33%, +52% | -39%, +62% |
+| `app-vdom` | 112 ms, 371 KiB | -32%, +11% | -27%, +51% | -51%, +64% |
+| `tooling-marked` | 394 ms, 1,343 KiB | -37%, +7% | -36%, +51% | -45%, +61% |
+| `micro-calls` | 22.7 ms, 78 KiB | -15%, +5% | -19%, +36% | -39%, +41% |
+
+Execution cost, measured by compiling 16 of the benchmark lane's workloads'
+units at each tier (`scripts/bench.py run --engines ferro --quick`,
+`FERROSCRIPT_QUICK_UNITS=1`; steady-state instructions per iteration against
+full optimization): opt-level none +0.0 to +0.8% (`octane-box2d`,
+`micro-calls`, `micro-props` +0.8%, `zoo-raytrace` +0.3%, the `app-*`
+workloads 0.0-0.3%); with single-pass +0.0 to +3.2% instructions and, in an
+interleaved cycles comparison, +13% cycles on `octane-box2d`, +6%
+`zoo-richards`, +4% `zoo-raytrace`. Units spend most of their time in the
+runtime, which stays optimized.
+
+Octane CodeLoad (`eval` of jQuery 1.7.2 and the Closure Library, two
+iterations): 1.77 s wall on trunk, 1.51 s on one CPU and 0.96 s on four now;
+the jQuery eval's Wasmtime compile is 545 ms on one CPU at the quick tier
+and about 140 ms on four.
+
+### Our compiler at page load
+
+On a cached visit of the YouTube watch page, Wasmtime's share of compiling
+the inline scripts is small; our side and what it drives dominated
+(`scripts/bench.py page`, one core):
+
+| | trunk `54014ee8` | now |
+| --- | ---: | ---: |
+| full page, wall (min) | 259 ms (244) | 199 ms (193) |
+| instructions / cycles | 3.35 G / 0.89 G | 2.91 G / 0.70 G |
+| of which the three inline scripts (full page minus external scripts only) | 1.10 G / 0.43 G / 126 ms | 0.66 G / 0.25 G / 76 ms |
+| scripts phase, same command and cache (anon MiB, peak MiB) | 166 ms (64.8, 125.8) | 134 ms (60.2, 120.5) |
+
+- **Each large inline script was compiled twice.** A dynamic unit's data
+  goes to an arena the host reserves before compiling (its offsets are in
+  the code); the first reserve was 16 KiB, so any unit with more data was
+  compiled again for a larger region (`inline0.js`'s data is 1.25 MB, its
+  source 761 KB). The reserve is now 16 KiB plus three times the source's
+  bytes (the YouTube inline scripts' data took 1.6-2 times); untouched
+  pages cost no memory, and what a unit leaves is the next unit's.
+- **Printing callees.** `translate_call` printed every callee to compare it
+  with `eval`, `setTimeout` and `console.log`; an immediately invoked
+  function printed its whole body (14% of the inline scripts' compile).
+  `special_callee` gives the same answer from identifiers and simple
+  property accesses.
+- **Shared runtime lookups.** `numeric_locals` built a sorted map of the
+  arity of every function in the unit's module (3,348 runtime functions) and
+  `function_tables::lower` sets of the runtime's 1,244 code-table entries,
+  for every unit. `Runtime` now computes both once
+  (`RuntimeArities`, `RuntimeEntries`) and a unit adds only its own
+  functions; the arity snapshot falls back to the full map unless the
+  module still has every runtime function with the same counts. A tiny
+  `eval` went from 30.4 M to 21.4 M instructions, `print(1)`'s unit compile
+  from 125.1 M to 117.8 M; output is byte-identical (406 whole modules and
+  units).
+- **Reading the source.** Boa's `UTF8Input` read through `Read::bytes`, a
+  `read` call per byte; it now reads 8 KiB blocks
+  (`vendor/boa-parser/FERROSCRIPT.md`). `run_inline_script` encodes the
+  script's UTF-16 straight into the store's memory.
+
+Shim plus the three inline scripts, cached: 991 M to 634 M instructions
+(-36%), 338 M to 216 M cycles.
 
 ## What is left
 
 In expected order of benefit for load-time compiles:
 
-1. Wasmtime: parallel compilation for load-time compiles (embedder
-   choice, above), and a per-module Cranelift optimization level, which
-   needs a patch to the vendored Wasmtime (`CodeBuilder` choosing a second
-   compiler; module compatibility checks must accept both).
-2. Cursor iteration clones every instruction (`InstructionsCursor::next`),
-   about 10-15% of a medium unit: `String` names allocate on every clone.
-   Interned names or a borrowing iteration API for the hot passes.
-3. Per-unit work over the whole runtime that remains: `numeric_locals`
-   builds a map of every function's arity (3,348 entries, sorted) and
-   `function_tables::lower` sets of the runtime's 1,244 table entries, about
-   3 M instructions each per unit; both could be built once per runtime.
-   The fork still copies the name and data maps (`data_offsets`, about
-   3 M).
-4. The runtime view's remaining 14 ms (release): the manifest's remaining
-   JSON, the baseline fingerprint (11 M instructions, recomputed to check
-   regeneration) and the signatures `generate_module` still builds.
-5. Lowering and parsing (JAWSM and boa), now the largest single phases for
-   data-heavy inline scripts such as `inline0.js`.
+1. Inline scripts: boa's parse (about half of what remains of their
+   compile; string literals are lexed a code point at a time into a
+   `Vec<u16>`), JSON-literal text generation, and the copies around a
+   dynamic request: the host decodes the script's UTF-16 from memory, and
+   the source is cloned for the request, for the store's reuse key (hashed
+   with SipHash) and for `Function.prototype.toString` offsets.
+2. Each dynamic compile reads every name earlier units made canonical
+   (`link_names`, one allocation per name) and inserts them into the fork's
+   `data_offsets`; on a page with many `eval`s this grows with the page.
+3. The runtime view on the dynamic compiler thread (about 30 MiB resident,
+   10-14 ms on first use): the manifest's JSON, the regenerated baseline
+   and its fingerprint. Library callers that compile on fresh threads
+   (`compile_script` spawns one per call) rebuild it per call (about 35 M
+   instructions); a persistent compiler thread would keep it.
+4. Cursor iteration clones every instruction (`InstructionsCursor::next`):
+   `String` names allocate on every clone. Interned names or a borrowing
+   iteration API for the hot passes.

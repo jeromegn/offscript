@@ -2554,6 +2554,30 @@ impl WasmTranslator {
         instructions
     }
 
+    /// The callee's text when it is one the translator treats specially
+    /// (`eval`, `setTimeout`, `console.log`), else "": what comparing its
+    /// `to_interned_string` with those names decides, without printing every
+    /// callee (an immediately invoked function would print its whole body).
+    fn special_callee(&self, function: &Expression) -> &'static str {
+        use boa_ast::expression::access::PropertyAccessField;
+        let printed = match function {
+            Expression::Identifier(identifier) => identifier.to_interned_string(&self.interner),
+            Expression::PropertyAccess(PropertyAccess::Simple(access))
+                if matches!(access.target(), Expression::Identifier(_))
+                    && matches!(access.field(), PropertyAccessField::Const(_)) =>
+            {
+                access.to_interned_string(&self.interner)
+            }
+            _ => return "",
+        };
+        match printed.as_str() {
+            "eval" => "eval",
+            "setTimeout" => "setTimeout",
+            "console.log" => "console.log",
+            _ => "",
+        }
+    }
+
     fn is_direct_self_tail_call(call: &Call, name: Sym) -> bool {
         let mut callee = call.function();
         while let Expression::Parenthesized(parenthesized) = callee {
@@ -2611,7 +2635,7 @@ impl WasmTranslator {
             }
             Expression::Call(call) if target.name.is_some_and(|name| Self::is_direct_self_tail_call(call, name)) => self.translate_self_tail_call(call, &target.function),
             Expression::Call(call) if !call.args().iter().any(|arg| matches!(arg, Expression::Spread(_)))
-                && !matches!(call.function().to_interned_string(&self.interner).as_str(), "eval" | "console.log" | "setTimeout") => {
+                && !matches!(self.special_callee(call.function()), "eval" | "console.log" | "setTimeout") => {
                 self.translate_call(call, W::ref_null_any(), W::ref_null_any(), None, true, Some(target))
             }
             Expression::TaggedTemplate(template) => self.translate_tagged_template(template, Some(target)),
@@ -4459,11 +4483,11 @@ impl WasmTranslator {
         //     "translate_call {}",
         //     call.function().to_interned_string(&self.interner)
         // );
-        let function_name = call.function().to_interned_string(&self.interner);
+        let function_name = self.special_callee(call.function());
         // Inside `with`, `console` and `setTimeout` may resolve through an
         // object: call them as written.
-        let function_name = if self.with_depth > 0 && matches!(function_name.as_str(), "console.log" | "setTimeout") {
-            String::new()
+        let function_name = if self.with_depth > 0 && matches!(function_name, "console.log" | "setTimeout") {
+            ""
         } else {
             function_name
         };

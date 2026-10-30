@@ -1,7 +1,7 @@
 //! Keep a module-local code index in Function objects, with closure state left
 //! in their ordinary GC fields. This avoids storing/loading Wasm funcrefs in GC
 //! objects, which otherwise crosses Wasmtime's funcref interning helpers.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Context, Result, bail, ensure};
 use tarnik_ast::{
@@ -38,18 +38,61 @@ fn contains_code_reference(ty: &T) -> bool {
     }
 }
 
+/// A runtime's code-table entries by `$name`, with their indices: what the
+/// units compiled against it look up (`lower`), computed once.
+pub(crate) struct RuntimeEntries(HashMap<String, i32>);
+
+impl RuntimeEntries {
+    pub(crate) fn new(entries: &[String]) -> Result<Self> {
+        let mut indices = HashMap::with_capacity(entries.len());
+        for (index, name) in entries.iter().enumerate() {
+            indices.insert(name.clone(), i32::try_from(index)?);
+        }
+        Ok(Self(indices))
+    }
+}
+
+/// Functions with the JS code signature, by `$name`: the module's own and
+/// the runtime's entries.
+struct Eligible<'a> {
+    own: BTreeSet<String>,
+    runtime: Option<&'a HashMap<String, i32>>,
+}
+
+impl Eligible<'_> {
+    fn contains(&self, name: &str) -> bool {
+        self.own.contains(name) || self.runtime.is_some_and(|runtime| runtime.contains_key(name))
+    }
+}
+
+/// Code-table indices: the module's own functions' and the runtime's.
+struct Indices<'a> {
+    own: BTreeMap<String, i32>,
+    runtime: Option<&'a HashMap<String, i32>>,
+}
+
+impl Indices<'_> {
+    fn get(&self, name: &str) -> Option<i32> {
+        self.own
+            .get(name)
+            .or_else(|| self.runtime?.get(name))
+            .copied()
+    }
+}
+
 fn visit(
     cursor: &mut InstructionsCursor<'_>,
-    eligible: &BTreeSet<String>,
+    eligible: &Eligible<'_>,
     referenced: &mut BTreeSet<String>,
-    indices: Option<&BTreeMap<String, i32>>,
+    indices: Option<&Indices<'_>>,
     stats: &mut Stats,
 ) -> Result<()> {
     while let Some(instruction) = cursor.next() {
         match &instruction {
             W::RefFunc(name) if eligible.contains(name) => {
                 if let Some(indices) = indices {
-                    cursor.replace_current(vec![W::I32Const(indices[name])]);
+                    let index = indices.get(name).context("JS code reference without an index")?;
+                    cursor.replace_current(vec![W::I32Const(index)]);
                     stats.references += 1;
                 } else {
                     referenced.insert(name.clone());
@@ -85,9 +128,9 @@ fn visit(
 /// `runtime` lists the runtime table's entries, which keep their indices, and
 /// the table's current length: the unit's own functions follow, in a table
 /// the unit appends.
-pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>) -> Result<Stats> {
+pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&RuntimeEntries, usize)>) -> Result<Stats> {
     let base = runtime.map(|(_, base)| base);
-    let runtime = runtime.map(|(entries, _)| entries);
+    let runtime = runtime.map(|(RuntimeEntries(entries), _)| entries);
     ensure!(
         module.function_tables.is_empty(),
         "existing function table before code lowering"
@@ -186,15 +229,17 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>)
     }
     ensure!(field_count == 1, "missing Function code field");
 
-    let mut eligible: BTreeSet<_> = module
-        .functions()
-        .iter()
-        .filter(|f| {
-            f.params.iter().map(|(_, ty)| ty).eq(expected.iter()) && f.results == [T::Anyref]
-        })
-        .map(|f| format!("${}", f.name))
-        .collect();
-    eligible.extend(runtime.into_iter().flatten().cloned());
+    let eligible = Eligible {
+        own: module
+            .functions()
+            .iter()
+            .filter(|f| {
+                f.params.iter().map(|(_, ty)| ty).eq(expected.iter()) && f.results == [T::Anyref]
+            })
+            .map(|f| format!("${}", f.name))
+            .collect(),
+        runtime,
+    };
     for global in module.globals.values() {
         ensure!(
             !global
@@ -275,20 +320,18 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>)
             visit(&mut cursor, &eligible, &mut referenced, None, &mut stats)?;
         }
     }
-    let mut indices = BTreeMap::new();
+    let mut indices = Indices { own: BTreeMap::new(), runtime };
     let mut table = Vec::new();
     if let Some(runtime) = runtime {
-        for (index, name) in runtime.iter().enumerate() {
-            indices.insert(name.clone(), i32::try_from(index)?);
-        }
-        referenced.retain(|name| !indices.contains_key(name));
+        referenced.retain(|name| !runtime.contains_key(name));
     } else {
         ensure!(!referenced.is_empty(), "no JS code references");
     }
-    let base = base.unwrap_or(indices.len());
-    ensure!(base >= indices.len(), "unit table base precedes runtime entries");
+    let runtime_entries = runtime.map_or(0, HashMap::len);
+    let base = base.unwrap_or(runtime_entries);
+    ensure!(base >= runtime_entries, "unit table base precedes runtime entries");
     for (index, name) in referenced.iter().enumerate() {
-        indices.insert(name.clone(), i32::try_from(base + index)?);
+        indices.own.insert(name.clone(), i32::try_from(base + index)?);
         table.push(name.clone());
     }
     stats.functions = table.len();

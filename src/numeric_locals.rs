@@ -94,8 +94,72 @@ fn pair_companion(name: &str) -> String {
     format!("{name}_pair")
 }
 
+/// Parameter and result counts of a runtime's functions by name (without
+/// `$`), computed once and shared by the units compiled against it
+/// (`optimize`).
+#[derive(Default)]
+pub(crate) struct RuntimeArities(HashMap<String, (usize, usize)>);
+
+impl RuntimeArities {
+    pub(crate) fn new(module: &WatModule) -> Self {
+        Self(
+            module
+                .all_functions()
+                .iter()
+                .map(|f| (f.name.clone(), (f.params.len(), f.results.len())))
+                .collect(),
+        )
+    }
+}
+
+/// The parameter and result counts of the module's functions when the pass
+/// started, by `$name`: the shared runtime's, when the module still has
+/// every one of them with the same counts, and the others.
+struct Calls<'a> {
+    shared: Option<&'a HashMap<String, (usize, usize)>>,
+    own: BTreeMap<String, (usize, usize)>,
+}
+
+impl<'a> Calls<'a> {
+    fn new(module: &WatModule, runtime: Option<&'a RuntimeArities>) -> Self {
+        if let Some(RuntimeArities(shared)) = runtime {
+            let mut own = BTreeMap::new();
+            let mut matched = 0;
+            for f in module.all_functions() {
+                let arity = (f.params.len(), f.results.len());
+                if shared.get(&f.name) == Some(&arity) {
+                    matched += 1;
+                } else {
+                    own.insert(format!("${}", f.name), arity);
+                }
+            }
+            // Function names are unique (they are the module's ids), so
+            // the module has every runtime function, with its counts.
+            if matched == shared.len() {
+                return Self { shared: Some(shared), own };
+            }
+        }
+        let own = module
+            .all_functions()
+            .iter()
+            .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
+            .collect();
+        Self { shared: None, own }
+    }
+
+    fn get(&self, name: &str) -> Option<&(usize, usize)> {
+        self.own
+            .get(name)
+            .or_else(|| self.shared?.get(name.strip_prefix('$')?))
+    }
+
+    fn insert(&mut self, name: String, arity: (usize, usize)) {
+        self.own.insert(name, arity);
+    }
+}
+
 struct Pass<'a> {
-    calls: &'a BTreeMap<String, (usize, usize)>,
+    calls: &'a Calls<'a>,
     structs: &'a BTreeMap<String, usize>,
     numbers: &'a BTreeSet<String>,
     unboxed: &'a BTreeSet<String>,
@@ -1385,7 +1449,7 @@ impl Outcome {
 }
 
 struct Context<'a> {
-    calls: &'a BTreeMap<String, (usize, usize)>,
+    calls: &'a Calls<'a>,
     structs: &'a BTreeMap<String, usize>,
     additions: bool,
     typed_names: &'a BTreeSet<i32>,
@@ -1596,6 +1660,7 @@ pub(crate) fn optimize(
     additions: bool,
     hints: &HashMap<String, crate::type_hints::FunctionHint>,
     strict: &std::collections::HashSet<String>,
+    runtime: Option<&RuntimeArities>,
 ) -> Result<(Stats, Vec<(String, String, u8)>)> {
     if additions {
         crate::addition_pairs::check_runtime(module)?;
@@ -1641,11 +1706,7 @@ pub(crate) fn optimize(
     } else {
         BTreeSet::new()
     };
-    let mut calls: BTreeMap<String, (usize, usize)> = module
-        .all_functions()
-        .iter()
-        .map(|f| (format!("${}", f.name), (f.params.len(), f.results.len())))
-        .collect();
+    let mut calls = Calls::new(module, runtime);
     // Installed below when a typed entry uses it.
     calls.insert(crate::type_hints::NUMBER_ELEMENTS_TEST.into(), (1, 1));
     let mut structs = BTreeMap::new();

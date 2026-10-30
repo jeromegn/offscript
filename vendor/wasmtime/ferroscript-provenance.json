@@ -279,7 +279,8 @@
     "Inlining: drop the IR of Wasm functions over the callee ceiling after translation and translate them again when their layer is processed (same IR, same decisions)",
     "Copying collector: scan grey objects and copy their referents through a raw view of the heap read once per increment, bounds-checking each access and validating sizes, offsets and references read from the heap, instead of re-deriving a checked slice per field (3.3x fewer instructions per collected byte)",
     "Diagnostic surviving_bytes counter: the sum of post-collection occupancy (bytes a copying collection copied)",
-    "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling"
+    "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling",
+    "Opt-in quick compiler (Config::ferroscript_quick_compiler, CodeBuilder::ferroscript_quick): a second Cranelift compiler with its own optimization level and register allocator, for modules a user waits for; such modules compile without inlining, record the engine's own settings (both settings are semantics-free in compatibility checks) and leave the engine's compatibility hash unchanged"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -295,9 +296,11 @@
     "src/config.rs",
     "src/runtime/code.rs",
     "src/runtime/instantiate.rs",
-    "src/runtime/vm/instance.rs"
+    "src/runtime/vm/instance.rs",
+    "src/engine.rs",
+    "src/compile/runtime.rs"
   ],
-  "patch_sha256": "1db124ba1b5f22c01336af181978af32fa6b447ab4262079027bddd310da67ac",
+  "patch_sha256": "02e67fa12fef2c67ad61a8e87d2a34bc1ce3c951e49ea16153deb7edecba1e28",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
     "src/runtime/store/gc.rs": "bbd786c450341801d853c0dc1618d0e93ed00cc42c48fd4b0c01451c3154d865",
@@ -306,11 +309,13 @@
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
     "src/runtime/vm/gc.rs": "ca9ad7ba4bc8aef927b3ad5e668c72666b170bab0cb7d1f7e91360601db4642e",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
-    "src/compile.rs": "e9e26f6c142a7b82d100f8794b667e68ffbc18d5a59b973da64e9a76a1b18633",
-    "src/compile/code_builder.rs": "253641f646a5e7fd0c8ce8bf8d594bbf834f3d8c970da22b0578a5d0288e9814",
-    "src/config.rs": "49154b8ea493d0cc6adb6fca99d3eeccea626d2835708317cce38d25d0c0363d",
+    "src/compile.rs": "7e89435b57bd708d4a772e6e9594110c0ac6f198be94030bbb40130d87035a62",
+    "src/compile/code_builder.rs": "1dd6ef475b416a2d5b81d94db3ebbc71ea539b79ccc0d55ba941f2b9360f43c0",
+    "src/config.rs": "49a5f392bdea783c291b0ce6778773b45661ff7462ced7087699e4ce2a7ef70d",
     "src/runtime/code.rs": "1fd726caf3369445159d5c48ee481d89de148d75aec31cbeb786230d331e356b",
     "src/runtime/instantiate.rs": "f8bdf4db90a611b4d92c2fe11829f0599f8259a912218b6aad981460c51d0b15",
-    "src/runtime/vm/instance.rs": "ecbfa188b85682962a38a30d80a75190e3283356c0747508f944403f2b5b0810"
+    "src/runtime/vm/instance.rs": "ecbfa188b85682962a38a30d80a75190e3283356c0747508f944403f2b5b0810",
+    "src/engine.rs": "d53432386387730cedf7d05613d99803f1842eeffe122a691686ae843f0588ea",
+    "src/compile/runtime.rs": "af94b80251f901707abf46dc219705bd053e94c3712ddf22145af4f9bc109974"
   }
 }

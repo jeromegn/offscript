@@ -195,6 +195,7 @@ pub struct Config {
     pub(crate) force_memory_init_memfd: bool,
     pub(crate) wmemcheck: bool,
     pub(crate) host_entries_for_exports_only: bool,
+    pub(crate) quick_compiler: Option<(OptLevel, RegallocAlgorithm)>,
     #[cfg(feature = "coredump")]
     pub(crate) coredump_on_trap: bool,
     pub(crate) macos_use_mach_ports: bool,
@@ -309,6 +310,7 @@ impl Config {
             force_memory_init_memfd: false,
             wmemcheck: false,
             host_entries_for_exports_only: false,
+            quick_compiler: None,
             #[cfg(feature = "coredump")]
             coredump_on_trap: false,
             macos_use_mach_ports: !cfg!(miri),
@@ -2266,6 +2268,28 @@ impl Config {
         self
     }
 
+    /// Ferroscript: give the engine a second Cranelift compiler, with this
+    /// optimization level and register allocator and every other setting
+    /// the engine's own, for modules compiled with
+    /// [`CodeBuilder::ferroscript_quick`](crate::CodeBuilder::ferroscript_quick)
+    /// (code compiled while a user waits for it, for example).
+    ///
+    /// Neither setting changes a module's interface or semantics, so such
+    /// modules link and run in the engine's stores like any other, and their
+    /// serialized form records the engine's own settings: it deserializes in
+    /// this engine. The engine's other modules and its
+    /// [`Engine::precompile_compatibility_hash`](crate::Engine::precompile_compatibility_hash)
+    /// are unchanged; telling quick from fully optimized native code apart
+    /// in a cache is the embedder's job. Quick modules are compiled without
+    /// inlining. Cranelift only. The default is `None`.
+    pub fn ferroscript_quick_compiler(
+        &mut self,
+        settings: Option<(OptLevel, RegallocAlgorithm)>,
+    ) -> &mut Self {
+        self.quick_compiler = settings;
+        self
+    }
+
     /// Configure whether wasmtime should compile a module using multiple
     /// threads.
     ///
@@ -3178,6 +3202,41 @@ impl Config {
         compiler.wmemcheck(self.compiler_config_mut().wmemcheck);
 
         Ok((self, compiler.build()?))
+    }
+
+    /// Ferroscript: the quick compiler (`Config::ferroscript_quick_compiler`)
+    /// of an engine whose compiler `build_compiler` returned with this
+    /// configuration and these tunables, or `None`.
+    #[cfg(any(feature = "cranelift", feature = "winch"))]
+    pub(crate) fn build_quick_compiler(
+        &self,
+        tunables: &Tunables,
+        features: WasmFeatures,
+    ) -> Result<Option<Box<dyn wasmtime_environ::Compiler>>> {
+        let Some((opt_level, regalloc)) = self.quick_compiler else {
+            return Ok(None);
+        };
+        let Some(compiler_config) = &self.compiler_config else {
+            return Ok(None);
+        };
+        ensure!(
+            matches!(compiler_config.strategy, Some(Strategy::Cranelift)),
+            "a quick compiler needs Cranelift"
+        );
+        let mut config = self.clone();
+        config
+            .cranelift_opt_level(opt_level)
+            .cranelift_regalloc_algorithm(regalloc);
+        // `build_compiler` already settled these tunables for the engine's
+        // compiler; building the quick one must agree with them.
+        let mut quick_tunables = tunables.clone();
+        let (_, compiler) = config.build_compiler(&mut quick_tunables, features)?;
+        debug_assert_eq!(
+            format!("{quick_tunables:?}"),
+            format!("{tunables:?}"),
+            "the quick compiler's tunables differ from the engine's"
+        );
+        Ok(Some(compiler))
     }
 
     /// Internal setting for whether adapter modules for components will have

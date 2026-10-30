@@ -445,6 +445,30 @@ pub struct Runtime {
     /// The baseline's globals, which a unit does not define again.
     baseline_globals: HashSet<String>,
     fingerprint: String,
+    /// What each unit's passes look up in the runtime, computed when the
+    /// first unit needs it.
+    lookups: Lookups,
+}
+
+#[derive(Default)]
+struct Lookups {
+    arities: std::cell::OnceCell<crate::numeric_locals::RuntimeArities>,
+    code_entries: std::cell::OnceCell<crate::function_tables::RuntimeEntries>,
+}
+
+impl Runtime {
+    fn arities(&self) -> &crate::numeric_locals::RuntimeArities {
+        self.lookups.arities.get_or_init(|| crate::numeric_locals::RuntimeArities::new(&self.baseline.module))
+    }
+
+    fn code_entries(&self) -> Result<&crate::function_tables::RuntimeEntries> {
+        if let Some(entries) = self.lookups.code_entries.get() {
+            return Ok(entries);
+        }
+        let functions = &self.manifest.tables.get("$fs_js_code_table").context("runtime code table")?.functions;
+        let entries = crate::function_tables::RuntimeEntries::new(functions)?;
+        Ok(self.lookups.code_entries.get_or_init(|| entries))
+    }
 }
 
 impl Runtime {
@@ -486,6 +510,7 @@ impl Runtime {
             baseline_globals: baseline.module.globals.keys().cloned().collect(),
             baseline,
             fingerprint,
+            lookups: Lookups::default(),
         })
     }
 
@@ -543,12 +568,16 @@ pub(crate) fn run_inline_script(
     let memory = runtime
         .get_memory(&mut *store, "memory")
         .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
-    let units: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let units = source.encode_utf16().count();
     let at = memory.data_size(&*store);
-    memory.grow(&mut *store, (units.len() as u64).div_ceil(65_536).max(1))?;
-    memory.data_mut(&mut *store)[at..at + units.len()].copy_from_slice(&units);
+    memory.grow(&mut *store, (units as u64 * 2).div_ceil(65_536).max(1))?;
+    // Encoded in place: no intermediate copy of the script.
+    let text = &mut memory.data_mut(&mut *store)[at..at + units * 2];
+    for (unit, bytes) in source.encode_utf16().zip(text.chunks_exact_mut(2)) {
+        bytes.copy_from_slice(&unit.to_le_bytes());
+    }
     let inline = page.get_typed_func::<(i32, i32), i32>(&mut *store, PAGE_INLINE)?;
-    let length = i32::try_from(units.len() / 2).map_err(|_| wasmtime::format_err!("inline script too long"))?;
+    let length = i32::try_from(units).map_err(|_| wasmtime::format_err!("inline script too long"))?;
     Ok(inline.call(&mut *store, (i32::try_from(at)?, length))? != 0)
 }
 
@@ -813,7 +842,11 @@ fn compile_unit(
 /// The passes of `backend::finish_with_partition`, over a unit's functions;
 /// the runtime's installed helpers and tables are imported. Code tables are
 /// lowered by `lower_tables`, after the caller adds its name tables.
-fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOptions) -> Result<WatModule> {
+fn unit_passes(
+    translator: &mut WasmTranslator,
+    options: crate::JavascriptOptions,
+    arities: &crate::numeric_locals::RuntimeArities,
+) -> Result<WatModule> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
     for name in crate::backend::top_level(&translator.module) {
@@ -867,6 +900,7 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
                 options.optimize_additions,
                 &Default::default(),
                 &Default::default(),
+                Some(arities),
             )?;
         }
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
@@ -883,6 +917,7 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
                 options.optimize_additions,
                 &translator.translated_function_hints,
                 &translator.strict_hinted_functions,
+                Some(arities),
             )
         })?;
     }
@@ -910,24 +945,15 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
 
 /// Fold the runtime's configuration into the unit and give its JS functions
 /// code-table indices from `base`, the tables' current length.
-fn lower_tables(
-    module: &mut WatModule,
-    manifest: &Manifest,
-    options: crate::JavascriptOptions,
-    base: usize,
-) -> Result<()> {
+fn lower_tables(module: &mut WatModule, runtime: &Runtime, base: usize) -> Result<()> {
+    let options = runtime.options;
     crate::lookups::specialize_configuration(module)?;
     if options.optimize_function_tables {
-        let runtime_entries = &manifest
-            .tables
-            .get("$fs_js_code_table")
-            .context("runtime code table")?
-            .functions;
-        crate::function_tables::lower(module, Some((runtime_entries, base)))?;
+        crate::function_tables::lower(module, Some((runtime.code_entries()?, base)))?;
         if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
             crate::call_arguments::lower(module, Some(base))?;
         }
-        crate::call_protocol::mark(module, Some(base), &manifest.call_observers)?;
+        crate::call_protocol::mark(module, Some(base), &runtime.manifest.call_observers)?;
     }
     Ok(())
 }
@@ -965,7 +991,7 @@ fn finish_unit(
     let manifest = &runtime.manifest;
     let options = runtime.options;
     let passes = crate::timings::phase("passes");
-    let mut module = unit_passes(&mut translator, options)?;
+    let mut module = unit_passes(&mut translator, options, runtime.arities())?;
     drop(passes);
     let tables = crate::timings::phase("names, sources, tables");
     let data_start = manifest.data_end as usize;
@@ -1000,7 +1026,7 @@ fn finish_unit(
         .tables
         .get("$fs_js_code_table")
         .map_or(0, |table| table.functions.len());
-    lower_tables(&mut module, manifest, options, runtime_length)?;
+    lower_tables(&mut module, runtime, runtime_length)?;
     drop(tables);
     let split = crate::timings::time("function splitting", || crate::function_splitting::split(&mut module))?;
     let cleanup = crate::timings::time("late cleanup", || crate::late_cleanup::run(&mut module))?;
@@ -2313,8 +2339,8 @@ fn compile_dynamic_unit(
     // lowering keeps the functions and classes of the module it was given.
     time("lower", || crate::backend::translate_script_showing(&mut translator, script, text.parsed, text.shown))?;
     let options = runtime.options;
-    let mut module = unit_passes(&mut translator, options)?;
-    lower_tables(&mut module, manifest, options, request.table_length)?;
+    let mut module = unit_passes(&mut translator, options, runtime.arities())?;
+    lower_tables(&mut module, runtime, request.table_length)?;
     jawsm::resolve_function_sources(&mut module, &translator.source_table)
         .map_err(anyhow::Error::msg)?;
     let data_start = request.data_start as usize;
@@ -2520,6 +2546,7 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
                 baseline,
                 baseline_globals,
                 fingerprint,
+                lookups: Lookups::default(),
             }
         }
     };
@@ -2717,6 +2744,22 @@ pub fn cached_program_module(
     Some(module)
 }
 
+/// `wasm` compiled for a script that waits for it (an inline script, `eval`,
+/// `Function`), with the engine's quick compiler when it has one
+/// (`host::runtime_config`). Not cached.
+pub fn quick_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let mut builder = wasmtime::CodeBuilder::new(engine);
+    builder.wasm_binary(wasm, None).map_err(convert)?.ferroscript_quick(true);
+    let module = crate::timings::time("Wasmtime compile (quick)", || builder.compile_module()).map_err(convert)?;
+    if crate::timings::enabled() {
+        if let Ok(native) = module.serialize() {
+            crate::timings::size("native code (serialized, quick)", native.len());
+        }
+    }
+    Ok(module)
+}
+
 /// `cached_module`, also storing the native code under the name of the
 /// program it was compiled from.
 pub fn cached_module_for(
@@ -2725,6 +2768,11 @@ pub fn cached_module_for(
     program: Option<(&[&str], crate::JavascriptOptions)>,
 ) -> Result<wasmtime::Module> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    // Measurement: FERROSCRIPT_QUICK_UNITS=1 compiles program units as
+    // inline scripts are, and does not cache them.
+    if std::env::var_os("FERROSCRIPT_QUICK_UNITS").is_some_and(|value| value == "1") {
+        return quick_module(engine, wasm);
+    }
     let store = FileStore::open();
     let name = unit_tokens().map(|(_, current)| {
         format!("unit-v{VERSION}{current}-n{}-{:016x}.cwasm", sha256(wasm), engine_hash(engine))
@@ -2871,6 +2919,7 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
         baseline_globals: baseline.module.globals.keys().cloned().collect(),
         baseline,
         fingerprint,
+        lookups: Lookups::default(),
     })
 }
 
@@ -3201,6 +3250,53 @@ mod tests {
         .unwrap();
         assert_eq!(embedded.0, plain.0);
         assert!(embedded.1 == plain.1);
+    }
+
+    /// Dynamic units with large data (names, strings and literal texts:
+    /// up to three times their source's bytes) link it once, and later units
+    /// see what they created.
+    #[test]
+    fn large_dynamic_units_link_their_data() {
+        let script = r#"var parts = [];
+for (var i = 0; i < 5000; i++) parts.push("k" + i + ":" + i);
+var o = (0, eval)("({" + parts.join(",") + "})");
+var sum = 0;
+for (var i = 0; i < 5000; i++) sum += o["k" + i];
+print(sum);
+print(Object.keys(o).length + " " + Object.keys(o)[4999]);
+var read = (0, eval)("(function (n) { return o['k' + n] + o['k' + 0]; })");
+print(read(4999));
+var strings = [];
+for (var i = 0; i < 3000; i++) strings.push("'value " + i + "'");
+var values = (0, eval)("[" + strings.join(",") + "]");
+print(values[0] + " " + values[1500] + " " + values[2999] + " " + values.length);
+var text = (0, eval)('"' + "x".repeat(100000) + '\\u00e9"');
+print(text.length + " " + text.charCodeAt(100000));
+print(eval("var local = read(10); local * 2"));"#;
+        let outputs = run_units(Default::default(), &[script, "print(1);"]);
+        assert_eq!(outputs[0], "12497500\n5000 k4999\n4999\nvalue 0 value 1500 value 2999 3000\n100001 233\n20\n");
+    }
+
+    /// A unit compiled by the engine's quick compiler (`quick_module`, as
+    /// inline scripts and `eval` code are) is other native code than the
+    /// engine's own, deserializes in the same engine and runs like it.
+    #[test]
+    fn quick_units_link_serialize_and_run() {
+        let engine = testing::engine();
+        assert!(engine.ferroscript_has_quick_compiler());
+        let unit = testing::unit("function f(n) { var t = 0; for (var i = 0; i < n; i++) t += i * 2; return t; } print(f(10));");
+        let full = wasmtime::Module::new(engine, &unit).unwrap().serialize().unwrap();
+        let quick = quick_module(engine, &unit).unwrap().serialize().unwrap();
+        assert_ne!(quick, full, "the quick compiler compiled this unit");
+        let linked = testing::linked(Variant::Script, Default::default());
+        // SAFETY: serialized just above by this engine.
+        let module = unsafe { wasmtime::Module::deserialize(engine, &quick) }.unwrap();
+        let linker = crate::host::linker(engine).unwrap();
+        let mut store = wasmtime::Store::new(engine, crate::host::Host::default());
+        let (_, instance) = instantiate(&mut store, &linker, &linked.module, &module).unwrap();
+        let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").unwrap();
+        assert_eq!(run.call(&mut store, ()).unwrap(), 0);
+        assert_eq!(String::from_utf8(store.data().stdout.clone()).unwrap(), "90\n");
     }
 
     #[test]

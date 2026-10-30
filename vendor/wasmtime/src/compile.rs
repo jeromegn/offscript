@@ -62,11 +62,14 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     wasm: &[u8],
     dwarf_package: Option<&[u8]>,
     obj_state: &T::State,
+    quick: bool,
 ) -> Result<(
     T,
     Option<(CompiledModuleInfo, CompiledFunctionsTable, ModuleTypes)>,
 )> {
-    let compiler = engine.try_compiler()?;
+    // Ferroscript: `CodeBuilder::ferroscript_quick`.
+    let quick = quick && engine.ferroscript_has_quick_compiler();
+    let compiler = engine.try_compiler_for(quick)?;
     let tunables = engine.tunables();
 
     // First a `ModuleEnvironment` is created which records type information
@@ -94,7 +97,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
         functions,
         engine.config().host_entries_for_exports_only,
     );
-    let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
+    let unlinked_compile_outputs = compile_inputs.compile(engine, compiler, quick, &types)?;
     let PreLinkOutput {
         needs_gc_heap,
         compiled_funcs,
@@ -120,6 +123,7 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     let (mut object, compilation_artifacts) = indices.link_and_append_code(
         object,
         engine,
+        compiler,
         compiled_funcs,
         std::iter::once(translation).collect(),
         dwarf_package,
@@ -191,7 +195,8 @@ pub(crate) fn build_component_artifacts<T: FinishedObject>(
             (i, &*translation, functions)
         }),
     );
-    let unlinked_compile_outputs = compile_inputs.compile(&engine, types.module_types_builder())?;
+    let unlinked_compile_outputs =
+        compile_inputs.compile(&engine, compiler, false, types.module_types_builder())?;
 
     let PreLinkOutput {
         needs_gc_heap,
@@ -219,6 +224,7 @@ pub(crate) fn build_component_artifacts<T: FinishedObject>(
     let (mut object, compilation_artifacts) = indices.link_and_append_code(
         object,
         engine,
+        compiler,
         compiled_funcs,
         module_translations,
         None, // TODO: Support dwarf packages for components.
@@ -635,9 +641,10 @@ impl<'a> CompileInputs<'a> {
     fn compile(
         self,
         engine: &Engine,
+        compiler: &dyn Compiler,
+        quick: bool,
         types: &'a ModuleTypesBuilder,
     ) -> Result<UnlinkedCompileOutputs<'a>> {
-        let compiler = engine.try_compiler()?;
 
         if self.inputs.len() > 0 && cfg!(miri) {
             bail!(
@@ -658,7 +665,7 @@ the use case.
         }
 
         let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
-            if engine.tunables().inlining != Inlining::No {
+            if engine.tunables().inlining != Inlining::No && !quick {
                 self.compile_with_inlining(engine, compiler, inlining_compiler, types)?
             } else {
                 // Inlining compiler but inlining is disabled: compile each
@@ -694,7 +701,7 @@ the use case.
         // wasmtime-builtin functions are necessary. If so those need to be
         // collected and then those trampolines additionally need to be
         // compiled.
-        compile_required_builtins(engine, types, &mut raw_outputs)?;
+        compile_required_builtins(engine, compiler, types, &mut raw_outputs)?;
 
         // Sort the outputs by their `FuncKey` which enables deterministically
         // linking this output by function kind.
@@ -1159,10 +1166,10 @@ fn inlining_functions<'a>(
 
 fn compile_required_builtins<'a>(
     engine: &Engine,
+    compiler: &dyn Compiler,
     types: &'a ModuleTypesBuilder,
     raw_outputs: &mut Vec<CompileOutput<'a>>,
 ) -> Result<()> {
-    let compiler = engine.try_compiler()?;
     let mut builtins = HashSet::new();
     let mut new_inputs: Vec<CompileInput<'_>> = Vec::new();
 
@@ -1295,6 +1302,7 @@ impl FunctionIndices {
         self,
         mut obj: object::write::Object<'static>,
         engine: &'a Engine,
+        compiler: &dyn Compiler,
         compiled_funcs: Vec<(String, FuncKey, Box<dyn Any + Send + Sync>)>,
         translations: PrimaryMap<StaticModuleIndex, ModuleTranslation<'_>>,
         dwarf_package_bytes: Option<&[u8]>,
@@ -1304,7 +1312,6 @@ impl FunctionIndices {
         // The result is a vector parallel to `compiled_funcs` where
         // `symbol_ids_and_locs[i]` is the symbol ID and function location of
         // `compiled_funcs[i]`.
-        let compiler = engine.try_compiler()?;
         let tunables = engine.tunables();
         let symbol_ids_and_locs = compiler.append_code(
             &mut obj,
