@@ -168,6 +168,12 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::I32, T::Anyref],
             "local.get $a0 ref.cast (ref $Array) local.get $a1 local.get $a2 call $fs_create_array_data_property ref.null any",
         ),
+        // CreateDataProperty fast path: a boolean that is true when the element was stored.
+        (
+            "try_define_array_data_property",
+            vec![T::Anyref, T::I32, T::Anyref],
+            "local.get $a0 local.get $a1 local.get $a2 call $fs_try_create_array_data_property_any call $new_boolean",
+        ),
         (
             "json_define_data_property",
             vec![T::Anyref, T::Anyref, T::Anyref],

@@ -37,6 +37,8 @@
   const isConstructorValue = __es.is_constructor;
   const arraySpeciesIsDefault = JAWSM.ArraySpeciesIsDefault;
   const arraySpeciesDirect = JAWSM.ArraySpeciesDirect;
+  const arraySpeciesDefaultResult = JAWSM.ArraySpeciesDefaultResult;
+  const arrayRestoreDefaultPrototype = JAWSM.ArrayRestoreDefaultPrototype;
   const arraySpeciesConstructor = function (originalArray) {
     // The runtime re-reads the intrinsic state with no user code; when it still resolves to
     // the intrinsic Array, the observable lookups below would return the same result.
@@ -55,17 +57,18 @@
     var C = arraySpeciesConstructor(originalArray);
     return C === undefined ? new $Array(length) : new C(length);
   };
-  // CreateDataPropertyOrThrow on a result array created by ArraySpeciesCreate.
-  const createResultProperty = function (result, index, value, ordinary) {
-    if (ordinary) createSortedArrayDataProperty(result, index, value);
-    else createDataProperty(result, index, value);
+  // CreateDataPropertyOrThrow on an element of a result array. The runtime stores the element
+  // directly when that is the whole effect (fs_try_create_array_data_property_any); otherwise the
+  // complete define runs. No prototype is consulted on either path.
+  const tryDefineArrayData = typeof __es === 'object' ? __es.try_define_array_data_property : undefined;
+  // Inlined into the map and filter loops: one native call, and the complete define only on fallback.
+  const createResultProperty = function (result, index, value) {
+    if (index >= 2147483647 || tryDefineArrayData === undefined || !tryDefineArrayData(result, index, value)) {
+      createDataProperty(result, index, value);
+    }
   };
-  // The element writer for an ArraySpeciesCreate result, chosen once per call: a fresh
-  // ordinary result takes the dense define directly, and anything else gets CreateDataPropertyOrThrow.
-  const resultWriter = function (ordinary, length) {
-    return ordinary && $defineArrayDataProperty !== undefined && length < 2147483647
-      ? $defineArrayDataProperty : createDataProperty;
-  };
+  // Dense storage for an empty ordinary result, sized in advance without changing its length.
+  const arrayReserve = JAWSM.ArrayReserve;
   // Set(A, "length", length, true) on a result array created by ArraySpeciesCreate.
   const setResultLength = function (result, length, ordinary) {
     if (ordinary) result.length = length;
@@ -199,15 +202,22 @@
       var boundFunction = that === undefined ? callbackfn : bind(callbackfn, that);
       var index = 0;
       var target = undefined;
-      var write = createDataProperty;
       var toIndex = 0;
+      // direct: target is the default-species result, which has no prototype while it is filled
+      // (see JAWSM.ArraySpeciesDefaultResult). Its element stores then create own data properties
+      // exactly as CreateDataPropertyOrThrow does; user code never receives target.
+      var direct = false;
       if (IS_MAP || IS_FILTER || IS_FILTER_REJECT) {
-        // arraySpeciesDirect is read once, before any callback runs, as ArraySpeciesCreate is.
-        var C = arraySpeciesDirect(O) ? undefined : arraySpeciesConstructor(O);
-        var ordinary = C === undefined;
         var targetLength = IS_MAP ? length : 0;
-        target = ordinary ? new $Array(targetLength) : new C(targetLength);
-        write = resultWriter(ordinary, length);
+        // arraySpeciesDefaultResult reads O.constructor and Array[@@species] once, before any callback runs.
+        target = arraySpeciesDefaultResult(O, targetLength);
+        if (target !== undefined && target !== null) {
+          direct = true;
+          if (!IS_MAP) arrayReserve(target, length);
+        } else {
+          var C = arraySpeciesConstructor(O);
+          target = C === undefined ? new $Array(targetLength) : new C(targetLength);
+        }
       }
       var value, result;
       for (;length > index; index++) {
@@ -215,19 +225,20 @@
           value = self[index];
           result = boundFunction(value, index, O);
           if (TYPE) {
-            if (IS_MAP) write(target, index, result); // map
+            if (IS_MAP) { if (direct) target[index] = result; else createDataProperty(target, index, result); } // map
             else if (result) switch (TYPE) {
               case 3: return true;              // some
               case 5: return value;             // find
               case 6: return index;             // findIndex
-              case 2: write(target, toIndex++, value); // filter
+              case 2: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filter
             } else switch (TYPE) {
               case 4: return false;             // every
-              case 7: write(target, toIndex++, value); // filterReject
+              case 7: if (direct) target[toIndex] = value; else createDataProperty(target, toIndex, value); toIndex++; // filterReject
             }
           }
         }
       }
+      if (direct) arrayRestoreDefaultPrototype(target);
       return IS_FIND_INDEX ? -1 : IS_SOME || IS_EVERY ? IS_EVERY : target;
     };
   };
@@ -304,7 +315,7 @@
 
   // `FlattenIntoArray` abstract operation
   // https://tc39.github.io/proposal-flatMap/#sec-FlattenIntoArray
-  var flattenIntoArray = function (target, original, source, sourceLen, start, depth, mapper, thisArg, ordinary) {
+  var flattenIntoArray = function (target, original, source, sourceLen, start, depth, mapper, thisArg) {
     var targetIndex = start;
     var sourceIndex = 0;
     var mapFn = mapper ? bind(mapper, thisArg) : false;
@@ -316,10 +327,10 @@
 
         if (depth > 0 && Array.isArray(element)) {
           elementLen = lengthOfArrayLike(element);
-          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1, undefined, undefined, ordinary) - 1;
+          targetIndex = flattenIntoArray(target, original, element, elementLen, targetIndex, depth - 1, undefined, undefined) - 1;
         } else {
           doesNotExceedSafeInteger(targetIndex + 1);
-          createResultProperty(target, targetIndex, element, ordinary);
+          createResultProperty(target, targetIndex, element);
         }
 
         targetIndex++;
@@ -553,11 +564,12 @@
         if (isConcatSpreadable(E)) {
           len = lengthOfArrayLike(E);
           doesNotExceedSafeInteger(n + len);
-          for (k = 0; k < len; k++, n++) if (k in E) createResultProperty(A, n, E[k], ordinary);
+          for (k = 0; k < len; k++, n++) if (k in E) createResultProperty(A, n, E[k]);
         } else {
           doesNotExceedSafeInteger(n + 1);
           // TODO: using n++ as an argument results in a WASM error
-          createResultProperty(A, n++, E, ordinary);
+          createResultProperty(A, n, E);
+          n++;
         }
       }
       setResultLength(A, n, ordinary);
@@ -617,7 +629,7 @@
       var C = arraySpeciesConstructor(O);
       var ordinary = C === undefined;
       var A = ordinary ? new $Array(0) : new C(0);
-      flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg), undefined, undefined, ordinary);
+      flattenIntoArray(A, O, O, sourceLen, 0, depthArg === undefined ? 1 : toIntegerOrInfinity(depthArg), undefined, undefined);
       return A;
     } }).flat
   });
@@ -634,7 +646,7 @@
       var C = arraySpeciesConstructor(O);
       var ordinary = C === undefined;
       A = ordinary ? new $Array(0) : new C(0);
-      flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined, ordinary);
+      flattenIntoArray(A, O, O, sourceLen, 0, 1, callbackfn, arguments.length > 1 ? arguments[1] : undefined);
       return A;
     } }).flatMap
   });
@@ -741,12 +753,21 @@
       var k = toAbsoluteIndex(start, length);
       var fin = toAbsoluteIndex(end === undefined ? length : end, length);
       var count = max(fin - k, 0);
-      var C = arraySpeciesDirect(O) ? undefined : arraySpeciesConstructor(O);
-      var ordinary = C === undefined;
-      var result = ordinary ? new $Array(count) : new C(count);
-      var write = resultWriter(ordinary, count);
+      var result = arraySpeciesDefaultResult(O, count);
+      var direct = result !== undefined && result !== null;
+      var ordinary = direct;
+      if (!direct) {
+        var C = arraySpeciesConstructor(O);
+        ordinary = C === undefined;
+        result = ordinary ? new $Array(count) : new C(count);
+      }
       var n = 0;
-      for (; k < fin; k++, n++) if (k in O) write(result, n, O[k]);
+      if (direct) {
+        for (; k < fin; k++, n++) if (k in O) result[n] = O[k];
+        arrayRestoreDefaultPrototype(result);
+      } else {
+        for (; k < fin; k++, n++) if (k in O) createResultProperty(result, n, O[k]);
+      }
       setResultLength(result, n, ordinary);
       return result;
     } }).slice
@@ -823,7 +844,7 @@
       A = ordinary ? new $Array(actualDeleteCount) : new C(actualDeleteCount);
       for (k = 0; k < actualDeleteCount; k++) {
         from = actualStart + k;
-        if (from in O) createResultProperty(A, k, O[from], ordinary);
+        if (from in O) createResultProperty(A, k, O[from]);
       }
       setResultLength(A, actualDeleteCount, ordinary);
       if (insertCount < actualDeleteCount) {

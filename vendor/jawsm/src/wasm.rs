@@ -2243,6 +2243,40 @@ pub fn generate_module() -> WatModule {
             return new_boolean(fs_array_species_is_default(object));
         }
 
+        // The ArraySpeciesCreate result for a default species, or null when the species is not
+        // the intrinsic Array or the length is out of range (the caller then takes the complete
+        // path). The result is a fresh Array with no prototype while the caller fills it: no
+        // inherited setter can intercept its element stores, and user code never receives it.
+        // ArrayRestoreDefaultPrototype puts Array.prototype back before the result is returned.
+        fn JAWSM_ArraySpeciesDefaultResult(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let object: anyref = first_argument_or_null(arguments);
+            let length: anyref = second_argument_or_null(arguments);
+            if !ref_test!(length, Number) { return null; }
+            let value: f64 = (length as Number).value;
+            if value < 0.0 || value >= 2147483647.0 { return null; }
+            if !fs_array_species_is_default(object) { return null; }
+            let result: Array = create_array(value as i32);
+            result.own_prototype = null;
+            return result;
+        }
+
+        fn JAWSM_ArrayRestoreDefaultPrototype(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let target: anyref = first_argument_or_null(arguments);
+            if ref_test!(target, Array) { (target as Array).own_prototype = global_array_prototype; }
+            return new_boolean(1);
+        }
+
+        // Reserves dense storage on an empty ordinary result (see fs_array_reserve).
+        fn JAWSM_ArrayReserve(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let target: anyref = first_argument_or_null(arguments);
+            let capacity: anyref = second_argument_or_null(arguments);
+            if ref_test!(target, Array) && ref_test!(capacity, Number) {
+                let value: f64 = (capacity as Number).value;
+                if value >= 0.0 && value < 2147483647.0 { fs_array_reserve(target as Array, value as i32); }
+            }
+            return new_boolean(1);
+        }
+
         fn Array_isArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let result: i31ref;
@@ -18975,6 +19009,40 @@ pub fn generate_module() -> WatModule {
             data[index] = value;
         }
 
+        // CreateDataProperty fast path. An Array without a property map is extensible and
+        // has no named, accessor or non-default index entries, so this write is its whole
+        // effect, and no prototype is consulted. Frozen or sealed elements, a non-writable
+        // length on growth, or any other receiver return 0; the caller then runs the
+        // complete define. Appends inside existing capacity only raise length: the cells
+        // beyond length are always holes.
+        fn fs_try_create_array_data_property_any(object: anyref, index: i32, value: anyref) -> i32 {
+            if !ref_test!(object, Array) { return 0; }
+            let array: Array = object as Array;
+            if index < 0 || index >= 2147483647 { return 0; }
+            if !ref_test!(array.properties, null) || array.length_writable & 6 != 0 { return 0; }
+            if index >= array.length {
+                if array.length_writable & 1 == 0 { return 0; }
+                let elements: AnyrefArray = array.array;
+                let capacity: i32 = len!(elements);
+                if index < capacity {
+                    array.length = index + 1;
+                } else {
+                    array_set_length(array, index + 1);
+                }
+            }
+            let data: AnyrefArray = array.array;
+            data[index] = value;
+            return 1;
+        }
+
+        // Dense storage for an empty Array, sized in advance without changing its length.
+        fn fs_array_reserve(array: Array, capacity: i32) {
+            let elements: AnyrefArray = array.array;
+            if array.length != 0 || capacity <= len!(elements) || capacity >= 2147483647 { return; }
+            let empty: i31ref = 3 as i31ref;
+            array.array = [empty; capacity | 3];
+        }
+
         // Append one flat microtask record without consulting Array.prototype.
         fn fs_array_push3_data(array: Array, first: anyref, second: anyref, third: anyref) {
             let index: i32 = array.length;
@@ -22618,6 +22686,12 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_ArraySpeciesIsDefault, null));
             set_property(JAWSM, data!("ArraySpeciesDirect"),
                 create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDirect, null));
+            set_property(JAWSM, data!("ArrayReserve"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayReserve, null));
+            set_property(JAWSM, data!("ArraySpeciesDefaultResult"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDefaultResult, null));
+            set_property(JAWSM, data!("ArrayRestoreDefaultPrototype"),
+                create_property_function(global_scope as Scope, JAWSM_ArrayRestoreDefaultPrototype, null));
             set_property(JAWSM, data!("DoesNotExceedSafeInteger"),
                 create_property_function(global_scope as Scope, JAWSM_DoesNotExceedSafeInteger, null));
             set_property(JAWSM, data!("ToAbsoluteIndex"),
