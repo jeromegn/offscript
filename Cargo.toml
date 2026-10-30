@@ -9,6 +9,11 @@ rust-version = "1.99"
 anyhow = "1"
 # Intl: payloads and locale services for the engine (docs/intl.md).
 ferroscript-intl-host = { path = "crates/intl-host" }
+# Math results match musl libm (QuickJS on wasi-libc in Bowser) on every platform.
+# This crate supplies sin, cos, tan, asin, acos, atan, atan2, log10, expm1, log1p,
+# tanh and atanh; src/musl_math.rs ports the rest from musl 1.2.3. See
+# docs/math-musl.md. Exact pin: these results must not change between builds.
+libm = "=0.2.16"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -36,6 +36,7 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("acosh", "hostAcosh", vec![T::F64], T::F64),
         ("atanh", "hostAtanh", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
+        ("hypot", "hostHypot", vec![T::F64, T::F64], T::F64),
         (
             "format",
             "hostFormat",
@@ -200,8 +201,9 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
             W::call("$set_property"),
         ]);
     }
-    // A scaled sum of squares avoids intermediate overflow and underflow while
-    // retaining one guest-side pass and no temporary argument collection.
+    // Math.hypot folds the two-argument hypot from libm over its arguments, as
+    // QuickJS does: hypot(hypot(a, b), c) and so on. Each argument is converted
+    // in order, before any result is produced. One argument gives |a|, none gives 0.
     let mut hypot = WatFunction::new("fs_js_math_hypot");
     for (name, ty) in [
         ("$scope", scope.clone()),
@@ -216,49 +218,28 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
     for (name, ty) in [
         ("$i", T::I32),
         ("$length", T::I32),
-        ("$nan", T::I32),
-        ("$infinite", T::I32),
         ("$value", T::F64),
-        ("$magnitude", T::F64),
-        ("$scale", T::F64),
         ("$sum", T::F64),
-        ("$ratio", T::F64),
     ] {
         hypot.add_local_exact(name, ty);
     }
     hypot.add_instruction(W::Identifier(crate::allocator::flat_body(r#"
         local.get $arguments array.len local.set $length
+        local.get $length i32.eqz
+        if f64.const 0 call $new_number return end
+        local.get $arguments i32.const 0 array.get $JSArgs
+        call $ToNumber struct.get $Number $value local.set $sum
+        local.get $length i32.const 1 i32.eq
+        if local.get $sum f64.abs call $new_number return end
+        i32.const 1 local.set $i
         block $done loop $values
             local.get $i local.get $length i32.ge_u br_if $done
             local.get $arguments local.get $i array.get $JSArgs
             call $ToNumber struct.get $Number $value local.set $value
-            local.get $value local.get $value f64.ne
-            if i32.const 1 local.set $nan end
-            local.get $value f64.abs local.tee $magnitude
-            f64.const inf f64.eq
-            if
-                i32.const 1 local.set $infinite
-            else
-                local.get $magnitude f64.const 0 f64.gt
-                if
-                    local.get $magnitude local.get $scale f64.gt
-                    if
-                        local.get $scale local.get $magnitude f64.div local.set $ratio
-                        local.get $ratio local.get $ratio f64.mul
-                        local.get $sum f64.mul f64.const 1 f64.add local.set $sum
-                        local.get $magnitude local.set $scale
-                    else
-                        local.get $magnitude local.get $scale f64.div local.set $ratio
-                        local.get $ratio local.get $ratio f64.mul
-                        local.get $sum f64.add local.set $sum
-                    end
-                end
-            end
+            local.get $sum local.get $value call $fs_js_host_hypot local.set $sum
             local.get $i i32.const 1 i32.add local.set $i br $values
         end end
-        local.get $infinite if f64.const inf call $new_number return end
-        local.get $nan if f64.const nan call $new_number return end
-        local.get $scale local.get $sum f64.sqrt f64.mul call $new_number
+        local.get $sum call $new_number
     "#)));
     translator.module.add_function(hypot);
     let (hypot_key, _) = translator.module.add_data(utf16("hypot"));
@@ -525,7 +506,7 @@ fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
     if base < 0.0 && exponent.fract() != 0.0 {
         return f64::NAN;
     }
-    base.powf(exponent)
+    crate::musl_math::pow(base, exponent)
 }
 
 pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()> {
@@ -594,7 +575,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "log",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.ln()
+            crate::musl_math::log(value)
         },
     )?;
     linker.func_wrap(
@@ -602,7 +583,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "log2",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.log2()
+            crate::musl_math::log2(value)
         },
     )?;
     linker.func_wrap(
@@ -610,7 +591,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "log10",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.log10()
+            libm::log10(value)
         },
     )?;
     linker.func_wrap(
@@ -618,7 +599,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "exp",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.exp()
+            crate::musl_math::exp(value)
         },
     )?;
     linker.func_wrap(
@@ -626,7 +607,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "cbrt",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.cbrt()
+            crate::musl_math::cbrt(value)
         },
     )?;
     linker.func_wrap(
@@ -642,7 +623,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "sin",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.sin()
+            libm::sin(value)
         },
     )?;
     linker.func_wrap(
@@ -650,7 +631,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "cos",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.cos()
+            libm::cos(value)
         },
     )?;
     linker.func_wrap(
@@ -658,7 +639,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "tan",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.tan()
+            libm::tan(value)
         },
     )?;
     linker.func_wrap(
@@ -666,7 +647,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "asin",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.asin()
+            libm::asin(value)
         },
     )?;
     linker.func_wrap(
@@ -674,7 +655,7 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "acos",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.acos()
+            libm::acos(value)
         },
     )?;
     linker.func_wrap(
@@ -682,35 +663,43 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
         "atan",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
-            value.atan()
+            libm::atan(value)
         },
     )?;
     macro_rules! host_unary_math {
-        ($name:literal, $method:ident) => {
+        ($name:literal, $method:path) => {
             linker.func_wrap(
                 "ferroscript:js",
                 $name,
                 |mut caller: Caller<'_, crate::host::Host>, value: f64| {
                     caller.data_mut().import_calls += 1;
-                    value.$method()
+                    $method(value)
                 },
             )?;
         };
     }
-    host_unary_math!("expm1", exp_m1);
-    host_unary_math!("log1p", ln_1p);
-    host_unary_math!("sinh", sinh);
-    host_unary_math!("cosh", cosh);
-    host_unary_math!("tanh", tanh);
-    host_unary_math!("asinh", asinh);
-    host_unary_math!("acosh", acosh);
-    host_unary_math!("atanh", atanh);
+    host_unary_math!("expm1", libm::expm1);
+    host_unary_math!("log1p", libm::log1p);
+    host_unary_math!("sinh", crate::musl_math::sinh);
+    host_unary_math!("cosh", crate::musl_math::cosh);
+    host_unary_math!("tanh", libm::tanh);
+    host_unary_math!("asinh", crate::musl_math::asinh);
+    host_unary_math!("acosh", crate::musl_math::acosh);
+    host_unary_math!("atanh", libm::atanh);
     linker.func_wrap(
         "ferroscript:js",
         "sqrt",
         |mut caller: Caller<'_, crate::host::Host>, value: f64| {
             caller.data_mut().import_calls += 1;
             value.sqrt()
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:js",
+        "hypot",
+        |mut caller: Caller<'_, crate::host::Host>, x: f64, y: f64| {
+            caller.data_mut().import_calls += 1;
+            crate::musl_math::hypot(x, y)
         },
     )?;
     linker.func_wrap(
@@ -795,7 +784,7 @@ fn ecmascript_atan2(y: f64, x: f64) -> f64 {
             signed(0.0)
         };
     }
-    y.atan2(x)
+    libm::atan2(y, x)
 }
 
 // Exact binary64 -> decimal rounding. ECMAScript breaks ties toward the larger
@@ -878,7 +867,7 @@ fn format_number(value: f64, digits: f64, mode: i32) -> Result<String> {
         let mut exponent = if value == 0.0 {
             0
         } else {
-            value.abs().log10().floor() as i32
+            libm::log10(value.abs()).floor() as i32
         };
         let mut rounded = rounded_decimal(value, digits - 1 - exponent);
         let mut exponent_rounded_up = false;
