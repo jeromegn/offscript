@@ -410,6 +410,7 @@ fn environment(module: &mut WatModule, info: &Function) -> InstructionsList {
         code.extend([
             W::ArrayNewFixed("$EntriesArray".into(), (info.captures.len() * 2) as u16),
             W::i32_const(info.captures.len() as i32),
+            W::ref_null(WasmType::ref_null("$I32Array")),
             W::struct_new("$Scope"),
         ]);
     }

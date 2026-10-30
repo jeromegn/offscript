@@ -237,6 +237,8 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod function_source;
+#[doc(hidden)]
+pub mod global_names;
 pub use function_source::{ShownSource, SourceTable, resolve as resolve_function_sources, script_identity};
 mod argument_forwarding;
 pub mod await_keyword_transformer;
@@ -1448,6 +1450,12 @@ pub struct WasmTranslator {
     /// (`may_rebind_undefined`): such reads compile to the value itself
     /// instead of a lookup through every enclosing scope.
     undefined_reads: Option<Sym>,
+    /// The names some declaration of the script being translated binds below
+    /// its top level (global_names.rs); None for a script with `with` or direct
+    /// eval, and for eval code. A reference to any other name resolves in the
+    /// global environment, so it starts there (`fs_global_get`) instead of
+    /// walking every enclosing environment.
+    nested_names: Option<HashSet<Sym>>,
     /// Body scope analysis of a function about to be translated, keyed by
     /// the address of its parameter list; only that function consumes it.
     pending_body_scope: Option<(usize, Scope)>,
@@ -1624,6 +1632,7 @@ impl WasmTranslator {
             in_field_initializer: false,
             with_depth: 0,
             undefined_reads: None,
+            nested_names: None,
             with_functions: HashSet::new(),
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
@@ -1730,6 +1739,7 @@ impl WasmTranslator {
             .interner
             .get("undefined")
             .filter(|&undefined| !self.eval_code && !may_rebind_undefined(script, undefined));
+        self.nested_names = if self.eval_code { None } else { global_names::nested_bindings(script) };
         let strict = i32::from(self.strict);
         // The runtime prelude, harness, and user input are separate scripts.
         // Keep an explicit boundary in init so their declarations are hoisted
@@ -1947,6 +1957,7 @@ impl WasmTranslator {
         };
         body.borrow_mut().push(W::block("$fs_script_boundary", Signature::default(), instructions));
         self.undefined_reads = None;
+        self.nested_names = None;
         Ok(())
     }
 
@@ -5172,9 +5183,21 @@ impl WasmTranslator {
         }
     }
 
+    /// Whether a reference to `identifier` here resolves in the global
+    /// environment (see `nested_names`). `arguments` is bound implicitly.
+    fn resolves_globally(&self, identifier: &Identifier) -> bool {
+        self.with_depth == 0
+            && identifier.sym() != Sym::ARGUMENTS
+            && self.nested_names.as_ref().is_some_and(|names| !names.contains(&identifier.sym()))
+    }
+
     fn translate_identifier(&mut self, identifier: &Identifier) -> InstructionsList {
         if self.with_depth == 0 && self.undefined_reads == Some(identifier.sym()) {
             return vec![W::ref_null_any()];
+        }
+        if self.resolves_globally(identifier) {
+            let offset = self.add_identifier(identifier);
+            return vec![W::i32_const(offset), W::call("$fs_global_get")];
         }
         let offset = self.add_identifier(identifier);
         vec![
@@ -8014,10 +8037,16 @@ impl WasmTranslator {
         use boa_ast::expression::access::PropertyAccessField;
         match target {
             AssignTarget::Identifier(identifier) => {
+                let global = self.resolves_globally(identifier);
                 let offset = self.add_identifier(identifier);
                 let reference = self.current_function().add_local("$binding_reference",
                     WasmType::Ref("$Scope".into(), Nullable::True));
-                (vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference)],
+                let resolve = if global {
+                    vec![W::i32_const(offset), W::call("$fs_global_resolve_binding"), W::local_set(&reference)]
+                } else {
+                    vec![W::local_get("$scope"), W::i32_const(offset), W::call("$fs_resolve_binding"), W::local_set(&reference)]
+                };
+                (resolve,
                  vec![W::local_get(&reference), W::i32_const(offset), W::call("$fs_get_binding_reference")],
                  vec![W::local_get(&reference), W::i32_const(offset), W::local_get(value), W::call("$fs_put_binding_reference")])
             }
@@ -8518,6 +8547,9 @@ impl WasmTranslator {
                 if name == "$get_variable" {
                     target.pop();
                     target.push(W::call("$get_variable_for_typeof"));
+                } else if name == "$fs_global_get" {
+                    target.pop();
+                    target.push(W::call("$fs_global_typeof"));
                 }
             }
             target.push(W::call("$type_of"));

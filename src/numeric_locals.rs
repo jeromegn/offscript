@@ -1113,6 +1113,11 @@ impl Pass<'_> {
                         _ => None,
                     }
                 }
+                // A read that starts at the global environment (global_names.rs).
+                W::Call(name) if name == "$fs_global_get" => match groups[args[0].producer].as_slice() {
+                    [W::I32Const(id)] => Some(*id),
+                    _ => None,
+                },
                 W::LocalGet(name) => self
                     .callee_locals
                     .get(name)

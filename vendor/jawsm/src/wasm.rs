@@ -419,6 +419,10 @@ pub fn generate_module() -> WatModule {
             parent: mut Nullable<Scope>,
             entries: mut EntriesArray,
             size: mut i32,
+            // A scope with many bindings gets a key -> slot index when a lookup
+            // needs it (fs_scope_slot); null otherwise. The field fits in the
+            // object's 16-byte alignment, so no scope grows.
+            index: mut Nullable<I32Array>,
         }
 
         struct FunctionMetadata {
@@ -793,6 +797,11 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
+        // Once a program has several realms, the intrinsic Array.prototype and
+        // Object.prototype of each (agent state, src/realms.rs): code of any
+        // realm can add an indexed property to another realm's, which must
+        // clear the agent-wide flag above as the running realm's do.
+        static mut fs_watched_prototypes: AnyrefArray = [];
         // Weak collection slots: each live collection with entries owns a slot,
         // whose generation changes when the collection dies. Dead slots wait on
         // a stack of free slots. fs_weak_epoch changes whenever slots die.
@@ -1068,8 +1077,9 @@ pub fn generate_module() -> WatModule {
         // fs_global_slot_count entries; any other size rebuilds it.
         static mut fs_global_slot_table: I32Array = [];
         static mut fs_global_slot_count: i32 = -1;
-        // Validated key -> entry index hints for the global object's property
-        // map. A stale or missing hint only costs one scan of that map.
+        // An open-addressed key -> entry index + 1 index of the global object's
+        // property map, exact for its first fs_global_property_hints entries
+        // (fs_global_own_property_index).
         static mut fs_global_property_table: I32Array = [];
         static mut fs_global_property_map: Nullable<PropertyMap> = null;
         static mut fs_global_property_hints: i32 = 0;
@@ -6682,7 +6692,7 @@ pub fn generate_module() -> WatModule {
             let record: ProxyRecord = ProxyRecord { target: target, handler: handler, brand: 1347570777 };
             if ref_test!(target, Function) {
                 let entries: EntriesArray = [record];
-                let scope: Scope = Scope { parent: null, entries: entries, size: 1 };
+                let scope: Scope = Scope { parent: null, entries: entries, size: 1, index: null };
                 let callable_proxy: Function = new_function(scope, fs_proxy_call, null);
                 // Reuse the existing home_object slot as the wrapper's
                 // unforgeable ProxyRecord marker; Proxy_call has no super
@@ -6763,7 +6773,7 @@ pub fn generate_module() -> WatModule {
             let record: ProxyRecord = fs_proxy_record(proxy) as ProxyRecord;
             if ref_test!(proxy, Object) { record = (proxy as Object).value as ProxyRecord; }
             let entries: EntriesArray = [record];
-            let revoke_scope: Scope = Scope { parent: null, entries: entries, size: 1 };
+            let revoke_scope: Scope = Scope { parent: null, entries: entries, size: 1, index: null };
             let revoke: Function = fs_named_builtin(new_function(revoke_scope, Proxy_revoker, null), data!(""), 0);
             let result: Object = create_object();
             set_property(result, data!("proxy"), create_property(proxy));
@@ -23875,6 +23885,7 @@ pub fn generate_module() -> WatModule {
                 parent: parent,
                 entries: fs_empty_scope_entries,
                 size: 0,
+                index: null,
             };
         }
 
@@ -23921,7 +23932,7 @@ pub fn generate_module() -> WatModule {
             // The object component of the global environment can provide a
             // binding without an entry in the declarative scope table.
             if !ref_test!(global_this, null) {
-                if !ref_test!(get_property(global_this, name), null) {
+                if !ref_test!(fs_global_object_property(name), null) {
                     set_property_value(global_this, name, value);
                     return;
                 }
@@ -23952,7 +23963,7 @@ pub fn generate_module() -> WatModule {
                 current = current.parent;
             }
             if !ref_test!(global_this, null) {
-                if !ref_test!(get_property(global_this, name), null) { return global_scope; }
+                if !ref_test!(fs_global_object_property(name), null) { return global_scope; }
             }
             return null;
         }
@@ -24008,7 +24019,7 @@ pub fn generate_module() -> WatModule {
                 current = owner.parent;
             }
             if !ref_test!(global_this, null) {
-                if !ref_test!(get_property(global_this, name), null) {
+                if !ref_test!(fs_global_object_property(name), null) {
                     return fs_delete_global_binding(name);
                 }
             }
@@ -24025,7 +24036,7 @@ pub fn generate_module() -> WatModule {
         // contain no `with` statement do not carry these functions
         // (jawsm::object_environments::strip); none adds data.
         fn fs_with_scope(parent: Scope, object: anyref) -> Scope {
-            return Scope { parent: parent, entries: [object; 1], size: -1 };
+            return Scope { parent: parent, entries: [object; 1], size: -1, index: null };
         }
 
         // The binding object of an object environment, or null.
@@ -24063,7 +24074,7 @@ pub fn generate_module() -> WatModule {
                 current = environment.parent;
             }
             if !ref_test!(global_this, null) {
-                if !ref_test!(get_property(global_this, name), null) { return global_scope; }
+                if !ref_test!(fs_global_object_property(name), null) { return global_scope; }
             }
             return null;
         }
@@ -24471,35 +24482,32 @@ pub fn generate_module() -> WatModule {
             // Conditions are not short-circuiting: test for null before casting.
             let reset: i32 = ref_test!(fs_global_property_map, null);
             if !reset { reset = !((fs_global_property_map as PropertyMap) == map); }
-            if reset || fs_global_property_hints * 2 >= len!(fs_global_property_table) {
+            if reset || size * 2 > len!(fs_global_property_table) || fs_global_property_hints > size {
                 let capacity: i32 = 64;
-                while capacity < map.size * 4 { capacity = capacity * 2; }
+                while capacity < size * 2 { capacity = capacity * 2; }
                 fs_global_property_table = [0; capacity];
                 fs_global_property_map = map;
                 fs_global_property_hints = 0;
             }
             let table: I32Array = fs_global_property_table;
             let mask: i32 = len!(table) - 1;
+            // Entries are appended, and only propertymap_delete moves them,
+            // which drops the index: add the ones appended since, so that a
+            // probe also answers absence without a scan.
+            let count: i32 = fs_global_property_hints;
+            while count < size {
+                let key: i32 = (entries[count] as Property).key;
+                let free: i32 = fs_global_slot_hash(key) & mask;
+                while table[free] != 0 { free = (free + 1) & mask; }
+                table[free] = count + 1;
+                count += 1;
+            }
+            fs_global_property_hints = count;
             let at: i32 = fs_global_slot_hash(name) & mask;
             while table[at] != 0 {
-                // Each hint names an entry index; validate its key, since
-                // entries move when an earlier property is deleted.
                 let index: i32 = table[at] - 1;
-                if index < size {
-                    let candidate: Property = entries[index] as Property;
-                    if candidate.key == name { return index; }
-                }
+                if (entries[index] as Property).key == name { return index; }
                 at = (at + 1) & mask;
-            }
-            let i: i32 = 0;
-            while i < size {
-                let entry: Property = entries[i] as Property;
-                if entry.key == name {
-                    table[at] = i + 1;
-                    fs_global_property_hints += 1;
-                    return i;
-                }
-                i += 1;
             }
             return -1;
         }
@@ -24525,7 +24533,7 @@ pub fn generate_module() -> WatModule {
             if scope == (global_scope as Scope) && fs_scope_flags(scope, slot) & VARIABLE_GLOBAL_OBJECT != 0 {
                 if ref_test!(global_this, null) { return 0; }
                 if !ref_test!(fs_global_own_property(name), null) { return 1; }
-                return !ref_test!(get_property(global_this, name), null);
+                return !ref_test!(fs_global_inherited_property(name), null);
             }
             return 1;
         }
@@ -24547,7 +24555,7 @@ pub fn generate_module() -> WatModule {
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
                     let property: Nullable<Property> = fs_global_own_property(name);
-                    if ref_test!(property, null) { property = get_property(global_this, name); }
+                    if ref_test!(property, null) { property = fs_global_inherited_property(name); }
                     if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
                 }
             }
@@ -24679,7 +24687,7 @@ pub fn generate_module() -> WatModule {
                             return;
                         }
                     }
-                    if !ref_test!(own, null) || !ref_test!(get_property(global_this, name), null) {
+                    if !ref_test!(own, null) || !ref_test!(fs_global_inherited_property(name), null) {
                         set_property_value(global_this, name, value);
                         return;
                     }
@@ -24916,6 +24924,8 @@ pub fn generate_module() -> WatModule {
                     entries[(size - 1) * 2] = null;
                     entries[(size - 1) * 2 + 1] = null;
                     map.size = size - 1;
+                    // Later slots moved down: the index no longer holds.
+                    map.index = null;
                     // Later slots moved down; rebuild the global index lazily.
                     if !ref_test!(global_scope, null) {
                         if map == (global_scope as Scope) {
@@ -24985,7 +24995,8 @@ pub fn generate_module() -> WatModule {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
                         if !ref_test!(global_this, null) {
-                            if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
+                            let typeof_property: Nullable<Property> = fs_global_object_property(name);
+                            if !ref_test!(typeof_property, null) { return get_value_of_property(typeof_property, global_this); }
                         }
                         return null;
                     }
@@ -25066,6 +25077,60 @@ pub fn generate_module() -> WatModule {
             if property.flags & PROPERTY_WRITABLE == 0 { return 0; }
             property.value = value;
             return 1;
+        }
+
+        // A reference that can only resolve in the global environment
+        // (vendor/jawsm/src/global_names.rs) starts there: the running realm's
+        // global scope is the root of every environment of the code that runs
+        // in it. It then takes the global read cache like top-level code.
+        // The global object's property `name`, own or inherited. The own
+        // lookup takes the global object's hash index (fs_global_own_property),
+        // so a name it lacks costs a probe instead of a scan of every global.
+        fn fs_global_object_property(name: i32) -> Nullable<Property> {
+            let own: Nullable<Property> = fs_global_own_property(name);
+            if !ref_test!(own, null) { return own; }
+            return fs_global_inherited_property(name);
+        }
+
+        fn fs_global_inherited_property(name: i32) -> Nullable<Property> {
+            return get_property((global_this as GlobalThis).own_prototype, name);
+        }
+
+        // The global read cache's hit is inline here as in get_variable, so
+        // that a read from a unit, which calls the runtime through an import,
+        // takes one call.
+        fn fs_global_get(name: i32) -> anyref {
+            if fs_lookup_cache_enabled && !ref_test!(global_this, null) {
+                let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                if memory::<i32>[way] != name { way = way + 16; }
+                if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
+                    let map: PropertyMap = (global_this as GlobalThis).properties;
+                    let index: i32 = memory::<i32>[way + 4];
+                    if index < map.size && ref_test!(map.shape, null) {
+                        let properties: PropertyEntriesArray = map.entries;
+                        let property: Property = properties[index] as Property;
+                        if property.key == name {
+                            let value: anyref = property.value;
+                            if !ref_test!(value, AccessorMethod) { return value; }
+                        }
+                    }
+                }
+                return fs_global_read(global_scope as Scope, name);
+            }
+            return get_variable(global_scope as Scope, name);
+        }
+
+        fn fs_global_typeof(name: i32) -> anyref {
+            return get_variable_for_typeof(global_scope as Scope, name);
+        }
+
+        fn fs_global_resolve_binding(name: i32) -> Nullable<Scope> {
+            if fs_lookup_cache_enabled {
+                let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                if memory::<i32>[way] != name { way = way + 16; }
+                if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch { return global_scope; }
+            }
+            return fs_resolve_binding(global_scope as Scope, name);
         }
 
         fn fs_global_read(scope: Scope, name: i32) -> anyref {
@@ -25183,7 +25248,8 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(global_this, null) {
                             let global_property: Nullable<Property> = fs_global_own_property(name);
                             if !ref_test!(global_property, null) { return get_value_of_property(global_property, global_this); }
-                            if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
+                            let inherited: Nullable<Property> = fs_global_inherited_property(name);
+                            if !ref_test!(inherited, null) { return get_value_of_property(inherited, global_this); }
                         }
                         throw!(JSException, create_reference_error(name));
                     }
@@ -28743,13 +28809,35 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // Whether `object` is the running realm's intrinsic Array.prototype or
+        // Object.prototype, or another realm's (fs_watched_prototypes).
+        fn fs_is_intrinsic_prototype(object: Object) -> i32 {
+            if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { return 1; } }
+            if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { return 1; } }
+            let watched: AnyrefArray = fs_watched_prototypes;
+            let i: i32 = 0;
+            while i < len!(watched) {
+                if ref_test!(watched[i], Object) { if (watched[i] as Object) == object { return 1; } }
+                i += 1;
+            }
+            return 0;
+        }
+
+        // Adds the running realm's intrinsic prototypes to fs_watched_prototypes.
+        fn fs_watch_realm_prototypes() {
+            let previous: AnyrefArray = fs_watched_prototypes;
+            let length: i32 = len!(previous);
+            let next: AnyrefArray = [null; length + 2];
+            array_copy(AnyrefArray, AnyrefArray, next, 0, previous, 0, length);
+            next[length] = global_array_prototype;
+            next[length + 1] = global_object_prototype;
+            fs_watched_prototypes = next;
+        }
+
         fn fs_invalidate_array_indexed_prototype(target: anyref, name: i32) {
             if ref_test!(global_this, null) || !ref_test!(target, Object) { return; }
             let object: Object = target as Object;
-            let intrinsic: i32 = 0;
-            if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { intrinsic = 1; } }
-            if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { intrinsic = 1; } }
-            if !intrinsic { return; }
+            if !fs_is_intrinsic_prototype(object) { return; }
             let text: Nullable<String> = null;
             if name == 0 { text = current_string_lookup; }
             else { text = offset_to_string(name); }
@@ -30126,9 +30214,14 @@ pub fn generate_module() -> WatModule {
             let entries: PropertyEntriesArray = map.entries;
             let size: i32 = map.size;
             let slot: i32 = 0;
-            while slot < size {
-                if (entries[slot] as Property).key == key { break; }
-                slot += 1;
+            if key > 0 && fs_is_global_property_map(map) {
+                slot = fs_global_own_property_index(map, key);
+                if slot < 0 { slot = size; }
+            } else {
+                while slot < size {
+                    if (entries[slot] as Property).key == key { break; }
+                    slot += 1;
+                }
             }
 
             // An accessor update can pass the descriptor already in this map.
@@ -30290,6 +30383,14 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
+            // The global object's map, which holds every global, has an index.
+            if fs_is_global_property_map(map) {
+                let global_slot: i32 = fs_global_own_property_index(map, key);
+                if global_slot < 0 { return null; }
+                if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = global_slot; }
+                return entries[global_slot];
+            }
+
             while i < map.size {
                 if entries[i].key == key {
                     if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
@@ -30299,6 +30400,13 @@ pub fn generate_module() -> WatModule {
             }
 
             return null as Nullable<Property>;
+        }
+
+        // Whether `map` is the running realm's global object's property map
+        // (with entries), whose lookups take fs_global_own_property_index.
+        fn fs_is_global_property_map(map: PropertyMap) -> i32 {
+            if ref_test!(global_this, null) || !ref_test!(map.shape, null) { return 0; }
+            return (global_this as GlobalThis).properties == map;
         }
 
         // Delete the property in `slot` of a compact map and keep it compact:
@@ -30339,6 +30447,10 @@ pub fn generate_module() -> WatModule {
 
         fn propertymap_delete(map: PropertyMap, key: i32) {
             fs_property_delete_epoch = fs_property_delete_epoch + 1;
+            // Later entries move down: the global object's index no longer holds.
+            if !ref_test!(fs_global_property_map, null) {
+                if (fs_global_property_map as PropertyMap) == map { fs_global_property_map = null; }
+            }
             if !ref_test!(map.shape, null) {
                 let slot: i32 = fs_compact_slot(map, key);
                 if slot < 0 { return; }
@@ -30426,6 +30538,11 @@ pub fn generate_module() -> WatModule {
                 i = 0;
             }
 
+            if map.size >= 32 {
+                i = fs_scope_slot(map, key);
+                if fs_lookup_cache_enabled && i >= 0 { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
+                return i;
+            }
             while i < map.size {
                 if fs_binding_key(entries[i * 2]) == key {
                     if fs_lookup_cache_enabled { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
@@ -30434,6 +30551,58 @@ pub fn generate_module() -> WatModule {
                 i += 1;
             }
 
+            return -1;
+        }
+
+        // The first slot of `key` in a non-global scope with many bindings,
+        // or -1, through the scope's open-addressed index: index[0] counts the
+        // entries it covers and index[1 + h] holds slot + 1 for hash h. Scope
+        // entries are only appended, except by variablemap_delete, which drops
+        // the index, so entries past the count are added before a lookup and
+        // the index answers misses as exactly as a scan. Capacity is at least
+        // twice the bindings (8 bytes per binding at most).
+        fn fs_scope_slot(map: Scope, key: i32) -> i32 {
+            let size: i32 = map.size;
+            let entries: EntriesArray = map.entries;
+            let existing: Nullable<I32Array> = map.index;
+            let rebuild: i32 = ref_test!(existing, null);
+            if !rebuild {
+                let current: I32Array = existing as I32Array;
+                rebuild = size * 2 > len!(current) - 1 || current[0] > size;
+            }
+            if rebuild {
+                let capacity: i32 = 64;
+                while capacity < size * 2 { capacity = capacity * 2; }
+                map.index = [0; capacity + 1];
+            }
+            let table: I32Array = map.index as I32Array;
+            let mask: i32 = len!(table) - 2;
+            let count: i32 = table[0];
+            while count < size {
+                let name: i32 = fs_binding_key(entries[count * 2]);
+                let at: i32 = fs_global_slot_hash(name) & mask;
+                let placed: i32 = 0;
+                while !placed {
+                    let held: i32 = table[1 + at];
+                    if held == 0 {
+                        table[1 + at] = count + 1;
+                        placed = 1;
+                    } else if fs_binding_key(entries[(held - 1) * 2]) == name {
+                        // A scan finds the first binding of a name.
+                        placed = 1;
+                    } else {
+                        at = (at + 1) & mask;
+                    }
+                }
+                count += 1;
+            }
+            table[0] = count;
+            let probe: i32 = fs_global_slot_hash(key) & mask;
+            while table[1 + probe] != 0 {
+                let slot: i32 = table[1 + probe] - 1;
+                if fs_binding_key(entries[slot * 2]) == key { return slot; }
+                probe = (probe + 1) & mask;
+            }
             return -1;
         }
 
@@ -30810,12 +30979,11 @@ pub fn generate_module() -> WatModule {
                 fs_realm = first;
                 fs_realm_link(first);
                 fs_realm_save_all(first);
+                fs_watch_realm_prototypes();
             }
             let previous: Realm = fs_realm as Realm;
             fs_realm_save(previous);
             fs_realm_count += 1;
-            // Holes no longer trust one realm's intrinsic prototypes.
-            fs_array_indexed_prototype_clean = 0;
             let realm: Realm = fs_realm_allocate(fs_realm_count << 8);
             fs_realm = realm;
             fs_realm_tag = realm.tag;
@@ -30832,6 +31000,8 @@ pub fn generate_module() -> WatModule {
                 fs_intrinsic_registry_ready = ready;
                 fs_realm_prelude();
                 fs_register_js_intrinsics();
+                // Its prototypes now have the preludes' properties, none indexed.
+                fs_watch_realm_prototypes();
                 global = global_this;
             } catch(JSException, exception: anyref) {
                 fs_intrinsic_registry_ready = ready;
@@ -32068,8 +32238,8 @@ pub fn generate_module() -> WatModule {
                     current = get_own_prototype(current);
                 }
             }
-            if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
-                if (target as Object) == (global_array_prototype as Object) { fs_array_indexed_prototype_clean = 0; }
+            if ref_test!(target, Object) {
+                if fs_is_intrinsic_prototype(target as Object) { fs_array_indexed_prototype_clean = 0; }
             }
             if is_null(prototype) { set_own_prototype(target, null); }
             else { set_own_prototype(target, prototype); }
