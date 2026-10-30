@@ -651,18 +651,21 @@ pub(crate) fn optimize(
             function.add_local_exact(cell(*id), WasmType::r#ref("$Scope"));
         }
         function.body.borrow_mut().drain(..3); // Original function scope setup.
-        let mut cursor = module.cursor();
-        cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
-                return;
+        let body = function.body.clone();
+        // Rewritten into a new list, so each site costs its own length.
+        tarnik_ast::rewrite::rewrite(module, &body, &mut |rewriter, instruction| {
+            let W::Call(target) = &instruction else {
+                return Some(instruction);
             };
             if matches!(target.as_str(), "$new_scope" | "$extract_parent_scope") {
-                cursor.replace_current(vec![W::Nop]); // Identity on the parent scope.
-                return;
+                rewriter.extend([W::Nop]); // Identity on the parent scope.
+                return None;
             }
+            let replace = |rewriter: &mut tarnik_ast::rewrite::Rewriter<'_>, code| {
+                rewriter.replace_call_with_arguments(&instruction, code).is_none().then(|| instruction.clone())
+            };
             if target == "$declare_arguments" {
-                let call_args = cursor.get_call_arguments().unwrap();
+                let call_args = rewriter.arguments(&instruction);
                 let code = if info.needs_arguments {
                     let id = arguments_id.unwrap();
                     let mut code = Vec::new();
@@ -681,8 +684,7 @@ pub(crate) fn optimize(
                 } else {
                     vec![W::Nop]
                 };
-                cursor.replace_current_call_with_arguments(code);
-                return;
+                return replace(rewriter, code);
             }
             if !matches!(
                 target.as_str(),
@@ -694,9 +696,9 @@ pub(crate) fn optimize(
                     | "$fs_get_binding_reference"
                     | "$fs_put_binding_reference"
             ) {
-                return;
+                return Some(instruction);
             }
-            let args = cursor.get_call_arguments().unwrap();
+            let args = rewriter.arguments(&instruction);
             let id = identifier(&args).unwrap();
             if !cells.contains(&id) && !locals.contains(&id) {
                 // Globals or a reference crossing an unoptimized scope. A read
@@ -709,20 +711,17 @@ pub(crate) fn optimize(
                     let mut code = owner_load("$parentScope", depth);
                     code.extend(args[1].clone());
                     code.push(W::call(target.clone()));
-                    cursor.replace_current_call_with_arguments(code);
                     stats.skipped_scope_reads += 1;
+                    return replace(rewriter, code);
                 }
-                return;
+                return Some(instruction);
             }
             // A function-level var/parameter binding cannot be deleted or
             // shadowed while an assignment evaluates its right-hand side, so
             // its resolved reference is the binding itself: reads and writes
             // through the reference become the same local or cell accesses.
             if target == "$fs_resolve_binding" {
-                cursor.replace_current_call_with_arguments(vec![W::ref_null(WasmType::ref_null(
-                    "$Scope",
-                ))]);
-                return;
+                return replace(rewriter, vec![W::ref_null(WasmType::ref_null("$Scope"))]);
             }
             let read = matches!(
                 target.as_str(),
@@ -747,9 +746,9 @@ pub(crate) fn optimize(
                 code.push(W::local_set(local(id)));
                 code
             };
-            cursor.replace_current_call_with_arguments(code);
+            replace(rewriter, code)
         });
-        let function = cursor.current_function_mut();
+        let function = module.get_function_mut(name).unwrap();
         clean_scopes(&function.body);
         function.prepend_instructions(prologue);
         stats.functions += 1;

@@ -279,282 +279,14 @@ impl<'a> InstructionsCursor<'a> {
     }
 
     fn instruction_stack_effect(&self, instruction: &WatInstruction) -> (usize, isize) {
-        match instruction {
-            WatInstruction::I32Const(_)
-            | WatInstruction::I64Const(_)
-            | WatInstruction::F32Const(_)
-            | WatInstruction::F64Const(_)
-            | WatInstruction::F64Inf
-            | WatInstruction::F64NegInf
-            | WatInstruction::F64Nan => (0, 1),
-            WatInstruction::I32Add
-            | WatInstruction::I64Add
-            | WatInstruction::F32Add
-            | WatInstruction::F64Add
-            | WatInstruction::I32Sub
-            | WatInstruction::I64Sub
-            | WatInstruction::F32Sub
-            | WatInstruction::F64Sub
-            | WatInstruction::I32Mul
-            | WatInstruction::I64Mul
-            | WatInstruction::F32Mul
-            | WatInstruction::F64Mul
-            | WatInstruction::I32DivS
-            | WatInstruction::I64DivS
-            | WatInstruction::F32Div
-            | WatInstruction::F64Div
-            | WatInstruction::I32And
-            | WatInstruction::I64And
-            | WatInstruction::I32Or
-            | WatInstruction::I64Or
-            | WatInstruction::I32Xor
-            | WatInstruction::I64Xor => (2, 1),
-            WatInstruction::Call(name) => {
-                if let Some(func) = self.module.get_function(name)
-                {
-                    (
-                        func.params.len(),
-                        if func.results.is_empty() { 0 } else { 1 },
-                    )
-                } else {
-                    (0, 0)
-                }
-            }
-            WatInstruction::LocalGet(_) => (0, 1),
-            WatInstruction::LocalSet(_) => (1, 0),
-            WatInstruction::LocalTee(_) => (1, 1),
-            WatInstruction::GlobalGet(_) => (0, 1),
-            WatInstruction::GlobalSet(_) => (1, 0),
-            WatInstruction::RefNull(_) => (0, 1),
-            WatInstruction::Nop => (0, 0),
-            WatInstruction::Local { .. } => (0, 0),
-            WatInstruction::CallIndirect { signature, .. } => {
-                if let Some(WasmType::Func { signature, .. }) = self.module.get_type_by_name(signature) {
-                    (signature.params.len() + 1, if signature.result.is_some() { 1 } else { 0 })
-                } else {
-                    (0, 0)
-                }
-            }
-            WatInstruction::CallRef(name) => {
-                if let Some(func) = self.module.get_function(name)
-                {
-                    (
-                        func.params.len(),
-                        if func.results.is_empty() { 0 } else { 1 },
-                    )
-                } else {
-                    (0, 0)
-                }
-            }
-            WatInstruction::F32Floor => (1, 1),
-            WatInstruction::F64Floor => (1, 1),
-            WatInstruction::F32Trunc => (1, 1),
-            WatInstruction::F64Trunc => (1, 1),
-            WatInstruction::F32Neg => (1, 1),
-            WatInstruction::F64Neg => (1, 1),
-            WatInstruction::I32Eqz => (1, 1),
-            WatInstruction::I64Eqz => (1, 1),
-            WatInstruction::F32Eqz => (1, 1),
-            WatInstruction::F64Eqz => (1, 1),
-            WatInstruction::I32Eq => (2, 1),
-            WatInstruction::I64Eq => (2, 1),
-            WatInstruction::F32Eq => (2, 1),
-            WatInstruction::F64Eq => (2, 1),
-            WatInstruction::I32Ne => (2, 1),
-            WatInstruction::I64Ne => (2, 1),
-            WatInstruction::F32Ne => (2, 1),
-            WatInstruction::F64Ne => (2, 1),
-            WatInstruction::I32DivU => (2, 1),
-            WatInstruction::I64DivU => (2, 1),
-            WatInstruction::I32RemS => (2, 1),
-            WatInstruction::I64RemS => (2, 1),
-            WatInstruction::I64RemU => (2, 1),
-            WatInstruction::I32RemU => (2, 1),
-            WatInstruction::I32LtS => (2, 1),
-            WatInstruction::I64LtS => (2, 1),
-            WatInstruction::I32LtU => (2, 1),
-            WatInstruction::I64LtU => (2, 1),
-            WatInstruction::F32Lt => (2, 1),
-            WatInstruction::F64Lt => (2, 1),
-            WatInstruction::I32LeS => (2, 1),
-            WatInstruction::I64LeS => (2, 1),
-            WatInstruction::I32LeU => (2, 1),
-            WatInstruction::I64LeU => (2, 1),
-            WatInstruction::F32Le => (2, 1),
-            WatInstruction::F64Le => (2, 1),
-            WatInstruction::I32GeS => (2, 1),
-            WatInstruction::I64GeS => (2, 1),
-            WatInstruction::I32GeU => (2, 1),
-            WatInstruction::I64GeU => (2, 1),
-            WatInstruction::F32Ge => (2, 1),
-            WatInstruction::F64Ge => (2, 1),
-            WatInstruction::I32GtS => (2, 1),
-            WatInstruction::I64GtS => (2, 1),
-            WatInstruction::I32GtU => (2, 1),
-            WatInstruction::I64GtU => (2, 1),
-            WatInstruction::F32Gt => (2, 1),
-            WatInstruction::F64Gt => (2, 1),
-            WatInstruction::I32Shl
-            | WatInstruction::I64Shl
-            | WatInstruction::I32ShrS
-            | WatInstruction::I64ShrS
-            | WatInstruction::I32ShrU
-            | WatInstruction::I64ShrU => (2, 1),
-            WatInstruction::I64ExtendI32S => (1, 1),
-            WatInstruction::I32WrapI64 => (1, 1),
-            WatInstruction::F64PromoteF32 => (1, 1),
-            WatInstruction::F32DemoteF64 => (1, 1),
-            WatInstruction::F32ConvertI32S => (1, 1),
-            WatInstruction::F32ConvertI32U => (1, 1),
-            WatInstruction::F32ConvertI64S => (1, 1),
-            WatInstruction::F32ConvertI64U => (1, 1),
-            WatInstruction::F64ConvertI32S => (1, 1),
-            WatInstruction::F64ConvertI32U => (1, 1),
-            WatInstruction::F64ConvertI64S => (1, 1),
-            WatInstruction::F64ConvertI64U => (1, 1),
-            WatInstruction::I32TruncF32S => (1, 1),
-            WatInstruction::I32TruncF32U => (1, 1),
-            WatInstruction::I32TruncF64S => (1, 1),
-            WatInstruction::I32TruncF64U => (1, 1),
-            WatInstruction::I64TruncF32S => (1, 1),
-            WatInstruction::I64TruncF32U => (1, 1),
-            WatInstruction::I64TruncF64S => (1, 1),
-            WatInstruction::I64TruncF64U => (1, 1),
-            WatInstruction::I32ReinterpretF32 => (1, 1),
-            WatInstruction::F32ReinterpretI32 => (1, 1),
-            WatInstruction::I64ReinterpretF64 => (1, 1),
-            WatInstruction::F64ReinterpretI64 => (1, 1),
-            WatInstruction::I31GetS => (1, 1),
-            WatInstruction::I31GetU => (1, 1),
-            WatInstruction::I32Store(_) => (2, 0),
-            WatInstruction::I64Store(_) => (2, 0),
-            WatInstruction::F32Store(_) => (2, 0),
-            WatInstruction::F64Store(_) => (2, 0),
-            WatInstruction::I32Store8(_) => (2, 0),
-            WatInstruction::I32Store16(_) => (2, 0),
-            WatInstruction::I64Store8(_) => (2, 0),
-            WatInstruction::I64Store16(_) => (2, 0),
-            WatInstruction::I64Store32(_) => (2, 0),
-            WatInstruction::I32Load(_) => (1, 1),
-            WatInstruction::I64Load(_) => (1, 1),
-            WatInstruction::F32Load(_) => (1, 1),
-            WatInstruction::F64Load(_) => (1, 1),
-            WatInstruction::I32Load8S(_) => (1, 1),
-            WatInstruction::I32Load8U(_) => (1, 1),
-            WatInstruction::I32Load16S(_) => (1, 1),
-            WatInstruction::I32Load16U(_) => (1, 1),
-            WatInstruction::I64Load8S(_) => (1, 1),
-            WatInstruction::I64Load8U(_) => (1, 1),
-            WatInstruction::I64Load16S(_) => (1, 1),
-            WatInstruction::I64Load16U(_) => (1, 1),
-            WatInstruction::I64Load32S(_) => (1, 1),
-            WatInstruction::I64Load32U(_) => (1, 1),
-            WatInstruction::StructNew(name) => {
-                if let Some(t) = self.module.types.iter().find_map(|t| match t {
-                    TypeDefinition::Type(n, type_) if n == name => Some(type_),
-                    _ => None,
-                }) {
-                    if let WasmType::Struct(fields) = t {
-                        (fields.len(), 1)
-                    } else {
-                        unreachable!()
-                    }
-                } else {
-                    (0, 1)
-                }
-            }
-            WatInstruction::StructGet(_, _) => (1, 1),
-            WatInstruction::StructSet(_, _) => (2, 0),
-            WatInstruction::ArrayNew(_) => (2, 1),
-            WatInstruction::ArrayCopy(_, _) => (5, 0),
-            WatInstruction::ArrayFill(_) => (4, 0),
-            WatInstruction::ArrayNewFixed(_, count) => (*count as usize, 1),
-            WatInstruction::ArrayLen => (1, 1),
-            WatInstruction::ArrayGet(_) => (2, 1),
-            WatInstruction::ArrayGetU(_) => (2, 1),
-            WatInstruction::ArraySet(_) => (3, 0),
-            WatInstruction::RefCast(_) => (1, 1),
-            WatInstruction::RefTest(_) => (1, 1),
-            // TODO: Do we even use this?
-            WatInstruction::Ref(_) => (0, 1),
-            WatInstruction::RefFunc(_) => (0, 1),
-            // TODO: Do we even use this? It's not a realy instruction
-            WatInstruction::Type(_) => (0, 0),
-            // TODO: this will break if we allow more than one return types
-            WatInstruction::Return => (1, 0),
-            WatInstruction::ReturnCall(name) => {
-                if let Some(func) = self.module.get_function(name)
-                {
-                    (
-                        func.params.len(),
-                        if func.results.is_empty() { 0 } else { 1 },
-                    )
-                } else {
-                    (0, 0)
-                }
-            }
-            WatInstruction::Block { signature, .. } => (
-                signature.params.len(),
-                if signature.result.is_some() { 1 } else { 0 },
-            ),
-            WatInstruction::Loop { .. } => (0, 0),
-            WatInstruction::If { .. } => (1, 0),
-            WatInstruction::BrIf(_) => (1, 0),
-            WatInstruction::Br(_) => (0, 0),
-            WatInstruction::Empty => (0, 0),
-            // TODO: this will break if we allow more than one return types
-            WatInstruction::Log => (1, 0),
-            // TODO: this will break if we allow more than one return types
-            WatInstruction::Identifier(_) => (0, 0),
-            WatInstruction::Drop => (1, 0),
-            WatInstruction::RefI31 => (1, 1),
-            // TODO: we need to check how many arguments does the exception type need
-            WatInstruction::Throw(_) => (1, 0),
-            WatInstruction::Try { .. } => (0, 0),
-            WatInstruction::RefEq => (2, 1),
-        }
+        stack_effect(self.module, instruction)
     }
 
     // TODO: can I somehow return Vec<Vec<&WatInstruction>> here?
     pub fn get_arguments_instructions(&'a self, count: usize) -> Vec<Vec<WatInstruction>> {
-        let mut result = Vec::new();
-        let mut stack_size = 0isize;
-        // TODO: get rid of these unwraps
-        let mut pos = self.current_position();
         let instructions_list = self.current_instructions_list();
         let instructions = instructions_list.borrow();
-
-        let mut current_argument = Vec::new();
-        let mut current_argument_stack_size = 0isize;
-        while stack_size < count as isize && pos > 0 {
-            pos -= 1;
-            let instruction = &instructions[pos];
-            let (takes, produces) = self.instruction_stack_effect(instruction);
-
-            current_argument.push(instruction.clone());
-            stack_size += produces;
-            stack_size -= takes as isize;
-
-            current_argument_stack_size += produces;
-            current_argument_stack_size -= takes as isize;
-
-            let can_finish =
-                pos == 0 || self.instruction_stack_effect(&instructions[pos - 1]).1 != 0;
-
-            if current_argument_stack_size == 1 && can_finish {
-                current_argument.reverse();
-                result.push(current_argument);
-                current_argument_stack_size = 0;
-                current_argument = Vec::new();
-            }
-        }
-
-        if !current_argument.is_empty() {
-            result.push(current_argument);
-        }
-
-        result.reverse();
-        result
+        arguments_before(self.module, &instructions[..self.current_position()], count)
     }
 
     pub fn get_block_instructions(&self) -> InstructionsListWrapped {
@@ -1001,6 +733,303 @@ impl<'a> InstructionsCursor<'a> {
             _ => None,
         }
     }
+}
+
+/// How many values `instruction` takes from the stack and how many it leaves
+/// (signatures come from `module`).
+pub fn stack_effect(module: &WatModule, instruction: &WatInstruction) -> (usize, isize) {
+    match instruction {
+        WatInstruction::I32Const(_)
+        | WatInstruction::I64Const(_)
+        | WatInstruction::F32Const(_)
+        | WatInstruction::F64Const(_)
+        | WatInstruction::F64Inf
+        | WatInstruction::F64NegInf
+        | WatInstruction::F64Nan => (0, 1),
+        WatInstruction::I32Add
+        | WatInstruction::I64Add
+        | WatInstruction::F32Add
+        | WatInstruction::F64Add
+        | WatInstruction::I32Sub
+        | WatInstruction::I64Sub
+        | WatInstruction::F32Sub
+        | WatInstruction::F64Sub
+        | WatInstruction::I32Mul
+        | WatInstruction::I64Mul
+        | WatInstruction::F32Mul
+        | WatInstruction::F64Mul
+        | WatInstruction::I32DivS
+        | WatInstruction::I64DivS
+        | WatInstruction::F32Div
+        | WatInstruction::F64Div
+        | WatInstruction::I32And
+        | WatInstruction::I64And
+        | WatInstruction::I32Or
+        | WatInstruction::I64Or
+        | WatInstruction::I32Xor
+        | WatInstruction::I64Xor => (2, 1),
+        WatInstruction::Call(name) => {
+            if let Some(func) = module.get_function(name)
+            {
+                (
+                    func.params.len(),
+                    if func.results.is_empty() { 0 } else { 1 },
+                )
+            } else {
+                (0, 0)
+            }
+        }
+        WatInstruction::LocalGet(_) => (0, 1),
+        WatInstruction::LocalSet(_) => (1, 0),
+        WatInstruction::LocalTee(_) => (1, 1),
+        WatInstruction::GlobalGet(_) => (0, 1),
+        WatInstruction::GlobalSet(_) => (1, 0),
+        WatInstruction::RefNull(_) => (0, 1),
+        WatInstruction::Nop => (0, 0),
+        WatInstruction::Local { .. } => (0, 0),
+        WatInstruction::CallIndirect { signature, .. } => {
+            if let Some(WasmType::Func { signature, .. }) = module.get_type_by_name(signature) {
+                (signature.params.len() + 1, if signature.result.is_some() { 1 } else { 0 })
+            } else {
+                (0, 0)
+            }
+        }
+        WatInstruction::CallRef(name) => {
+            if let Some(func) = module.get_function(name)
+            {
+                (
+                    func.params.len(),
+                    if func.results.is_empty() { 0 } else { 1 },
+                )
+            } else {
+                (0, 0)
+            }
+        }
+        WatInstruction::F32Floor => (1, 1),
+        WatInstruction::F64Floor => (1, 1),
+        WatInstruction::F32Trunc => (1, 1),
+        WatInstruction::F64Trunc => (1, 1),
+        WatInstruction::F32Neg => (1, 1),
+        WatInstruction::F64Neg => (1, 1),
+        WatInstruction::I32Eqz => (1, 1),
+        WatInstruction::I64Eqz => (1, 1),
+        WatInstruction::F32Eqz => (1, 1),
+        WatInstruction::F64Eqz => (1, 1),
+        WatInstruction::I32Eq => (2, 1),
+        WatInstruction::I64Eq => (2, 1),
+        WatInstruction::F32Eq => (2, 1),
+        WatInstruction::F64Eq => (2, 1),
+        WatInstruction::I32Ne => (2, 1),
+        WatInstruction::I64Ne => (2, 1),
+        WatInstruction::F32Ne => (2, 1),
+        WatInstruction::F64Ne => (2, 1),
+        WatInstruction::I32DivU => (2, 1),
+        WatInstruction::I64DivU => (2, 1),
+        WatInstruction::I32RemS => (2, 1),
+        WatInstruction::I64RemS => (2, 1),
+        WatInstruction::I64RemU => (2, 1),
+        WatInstruction::I32RemU => (2, 1),
+        WatInstruction::I32LtS => (2, 1),
+        WatInstruction::I64LtS => (2, 1),
+        WatInstruction::I32LtU => (2, 1),
+        WatInstruction::I64LtU => (2, 1),
+        WatInstruction::F32Lt => (2, 1),
+        WatInstruction::F64Lt => (2, 1),
+        WatInstruction::I32LeS => (2, 1),
+        WatInstruction::I64LeS => (2, 1),
+        WatInstruction::I32LeU => (2, 1),
+        WatInstruction::I64LeU => (2, 1),
+        WatInstruction::F32Le => (2, 1),
+        WatInstruction::F64Le => (2, 1),
+        WatInstruction::I32GeS => (2, 1),
+        WatInstruction::I64GeS => (2, 1),
+        WatInstruction::I32GeU => (2, 1),
+        WatInstruction::I64GeU => (2, 1),
+        WatInstruction::F32Ge => (2, 1),
+        WatInstruction::F64Ge => (2, 1),
+        WatInstruction::I32GtS => (2, 1),
+        WatInstruction::I64GtS => (2, 1),
+        WatInstruction::I32GtU => (2, 1),
+        WatInstruction::I64GtU => (2, 1),
+        WatInstruction::F32Gt => (2, 1),
+        WatInstruction::F64Gt => (2, 1),
+        WatInstruction::I32Shl
+        | WatInstruction::I64Shl
+        | WatInstruction::I32ShrS
+        | WatInstruction::I64ShrS
+        | WatInstruction::I32ShrU
+        | WatInstruction::I64ShrU => (2, 1),
+        WatInstruction::I64ExtendI32S => (1, 1),
+        WatInstruction::I32WrapI64 => (1, 1),
+        WatInstruction::F64PromoteF32 => (1, 1),
+        WatInstruction::F32DemoteF64 => (1, 1),
+        WatInstruction::F32ConvertI32S => (1, 1),
+        WatInstruction::F32ConvertI32U => (1, 1),
+        WatInstruction::F32ConvertI64S => (1, 1),
+        WatInstruction::F32ConvertI64U => (1, 1),
+        WatInstruction::F64ConvertI32S => (1, 1),
+        WatInstruction::F64ConvertI32U => (1, 1),
+        WatInstruction::F64ConvertI64S => (1, 1),
+        WatInstruction::F64ConvertI64U => (1, 1),
+        WatInstruction::I32TruncF32S => (1, 1),
+        WatInstruction::I32TruncF32U => (1, 1),
+        WatInstruction::I32TruncF64S => (1, 1),
+        WatInstruction::I32TruncF64U => (1, 1),
+        WatInstruction::I64TruncF32S => (1, 1),
+        WatInstruction::I64TruncF32U => (1, 1),
+        WatInstruction::I64TruncF64S => (1, 1),
+        WatInstruction::I64TruncF64U => (1, 1),
+        WatInstruction::I32ReinterpretF32 => (1, 1),
+        WatInstruction::F32ReinterpretI32 => (1, 1),
+        WatInstruction::I64ReinterpretF64 => (1, 1),
+        WatInstruction::F64ReinterpretI64 => (1, 1),
+        WatInstruction::I31GetS => (1, 1),
+        WatInstruction::I31GetU => (1, 1),
+        WatInstruction::I32Store(_) => (2, 0),
+        WatInstruction::I64Store(_) => (2, 0),
+        WatInstruction::F32Store(_) => (2, 0),
+        WatInstruction::F64Store(_) => (2, 0),
+        WatInstruction::I32Store8(_) => (2, 0),
+        WatInstruction::I32Store16(_) => (2, 0),
+        WatInstruction::I64Store8(_) => (2, 0),
+        WatInstruction::I64Store16(_) => (2, 0),
+        WatInstruction::I64Store32(_) => (2, 0),
+        WatInstruction::I32Load(_) => (1, 1),
+        WatInstruction::I64Load(_) => (1, 1),
+        WatInstruction::F32Load(_) => (1, 1),
+        WatInstruction::F64Load(_) => (1, 1),
+        WatInstruction::I32Load8S(_) => (1, 1),
+        WatInstruction::I32Load8U(_) => (1, 1),
+        WatInstruction::I32Load16S(_) => (1, 1),
+        WatInstruction::I32Load16U(_) => (1, 1),
+        WatInstruction::I64Load8S(_) => (1, 1),
+        WatInstruction::I64Load8U(_) => (1, 1),
+        WatInstruction::I64Load16S(_) => (1, 1),
+        WatInstruction::I64Load16U(_) => (1, 1),
+        WatInstruction::I64Load32S(_) => (1, 1),
+        WatInstruction::I64Load32U(_) => (1, 1),
+        WatInstruction::StructNew(name) => {
+            if let Some(t) = module.types.iter().find_map(|t| match t {
+                TypeDefinition::Type(n, type_) if n == name => Some(type_),
+                _ => None,
+            }) {
+                if let WasmType::Struct(fields) = t {
+                    (fields.len(), 1)
+                } else {
+                    unreachable!()
+                }
+            } else {
+                (0, 1)
+            }
+        }
+        WatInstruction::StructGet(_, _) => (1, 1),
+        WatInstruction::StructSet(_, _) => (2, 0),
+        WatInstruction::ArrayNew(_) => (2, 1),
+        WatInstruction::ArrayCopy(_, _) => (5, 0),
+        WatInstruction::ArrayFill(_) => (4, 0),
+        WatInstruction::ArrayNewFixed(_, count) => (*count as usize, 1),
+        WatInstruction::ArrayLen => (1, 1),
+        WatInstruction::ArrayGet(_) => (2, 1),
+        WatInstruction::ArrayGetU(_) => (2, 1),
+        WatInstruction::ArraySet(_) => (3, 0),
+        WatInstruction::RefCast(_) => (1, 1),
+        WatInstruction::RefTest(_) => (1, 1),
+        // TODO: Do we even use this?
+        WatInstruction::Ref(_) => (0, 1),
+        WatInstruction::RefFunc(_) => (0, 1),
+        // TODO: Do we even use this? It's not a realy instruction
+        WatInstruction::Type(_) => (0, 0),
+        // TODO: this will break if we allow more than one return types
+        WatInstruction::Return => (1, 0),
+        WatInstruction::ReturnCall(name) => {
+            if let Some(func) = module.get_function(name)
+            {
+                (
+                    func.params.len(),
+                    if func.results.is_empty() { 0 } else { 1 },
+                )
+            } else {
+                (0, 0)
+            }
+        }
+        WatInstruction::Block { signature, .. } => (
+            signature.params.len(),
+            if signature.result.is_some() { 1 } else { 0 },
+        ),
+        WatInstruction::Loop { .. } => (0, 0),
+        WatInstruction::If { .. } => (1, 0),
+        WatInstruction::BrIf(_) => (1, 0),
+        WatInstruction::Br(_) => (0, 0),
+        WatInstruction::Empty => (0, 0),
+        // TODO: this will break if we allow more than one return types
+        WatInstruction::Log => (1, 0),
+        // TODO: this will break if we allow more than one return types
+        WatInstruction::Identifier(_) => (0, 0),
+        WatInstruction::Drop => (1, 0),
+        WatInstruction::RefI31 => (1, 1),
+        // TODO: we need to check how many arguments does the exception type need
+        WatInstruction::Throw(_) => (1, 0),
+        WatInstruction::Try { .. } => (0, 0),
+        WatInstruction::RefEq => (2, 1),
+    }
+}
+
+/// The `count` arguments that end `instructions`, each the instructions that
+/// produce one value, as `InstructionsCursor::get_arguments_instructions`
+/// finds them before the current instruction.
+pub fn arguments_before(
+    module: &WatModule,
+    instructions: &[WatInstruction],
+    count: usize,
+) -> Vec<Vec<WatInstruction>> {
+    let mut result = Vec::new();
+    let mut stack_size = 0isize;
+    let mut pos = instructions.len();
+    let mut current_argument = Vec::new();
+    let mut current_argument_stack_size = 0isize;
+    while stack_size < count as isize && pos > 0 {
+        pos -= 1;
+        let instruction = &instructions[pos];
+        let (takes, produces) = stack_effect(module, instruction);
+
+        current_argument.push(instruction.clone());
+        stack_size += produces;
+        stack_size -= takes as isize;
+
+        current_argument_stack_size += produces;
+        current_argument_stack_size -= takes as isize;
+
+        let can_finish = pos == 0 || stack_effect(module, &instructions[pos - 1]).1 != 0;
+
+        if current_argument_stack_size == 1 && can_finish {
+            current_argument.reverse();
+            result.push(current_argument);
+            current_argument_stack_size = 0;
+            current_argument = Vec::new();
+        }
+    }
+
+    if !current_argument.is_empty() {
+        result.push(current_argument);
+    }
+
+    result.reverse();
+    result
+}
+
+/// Where the arguments of a call taking `params` values begin, when the call
+/// follows `instructions`: as `InstructionsCursor::replace_current_call_with_arguments`
+/// finds the instructions it removes.
+pub fn call_arguments_start(module: &WatModule, instructions: &[WatInstruction], params: usize) -> usize {
+    let mut stack_size = 0isize;
+    let mut pos = instructions.len();
+    while stack_size < params as isize && pos > 0 {
+        pos -= 1;
+        let (takes, produces) = stack_effect(module, &instructions[pos]);
+        stack_size += produces;
+        stack_size -= takes as isize;
+    }
+    pos
 }
 
 #[derive(Debug, Default)]

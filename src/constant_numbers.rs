@@ -7,36 +7,30 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
 use tarnik_ast::{
-    Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule,
-    cursor::InstructionsCursor,
+    Global, InstructionsListWrapped, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W,
+    WatModule,
+    rewrite::{nested_lists, rewrite_list},
 };
 
 const MAX_CONSTANTS: usize = 256;
 const SMALL_INTEGERS: u32 = 256;
 
-fn computed(cursor: &mut InstructionsCursor<'_>) {
-    while let Some(instruction) = cursor.next() {
-        if instruction == W::StructNew("$Number".into()) {
-            let at = cursor.current_position();
-            cursor.replace_range(at, at, vec![W::call("$fs_box_number")]);
-        } else if instruction.is_block_type() {
-            let mut arms = cursor.enter_block().unwrap();
-            while arms.next(cursor) {
-                computed(cursor);
-            }
-            cursor.exit_block();
+fn computed(module: &WatModule, list: &InstructionsListWrapped) {
+    rewrite_list(module, list, &mut |_, instruction| {
+        if matches!(&instruction, W::StructNew(name) if name == "$Number") {
+            return Some(W::call("$fs_box_number"));
         }
-    }
+        for nested in nested_lists(&instruction) {
+            computed(module, &nested);
+        }
+        Some(instruction)
+    });
 }
 
 fn small_integers(module: &mut WatModule) -> Result<()> {
-    let keys = module.function_keys();
-    {
-        let mut cursor = module.cursor();
-        for key in keys {
-            cursor.set_current_function_by_key(key)?;
-            computed(&mut cursor);
-        }
+    for key in module.function_keys() {
+        let body = module.get_function_by_key_unchecked(key).body.clone();
+        computed(module, &body);
     }
     module.add_type(
         "$fs_small_numbers",
@@ -94,7 +88,8 @@ pub(crate) struct Stats {
 }
 
 fn visit(
-    cursor: &mut InstructionsCursor<'_>,
+    module: &WatModule,
+    list: &InstructionsListWrapped,
     counts: &mut BTreeMap<u64, usize>,
     pool: Option<&BTreeMap<u64, String>>,
 ) -> usize {
@@ -102,15 +97,12 @@ fn visit(
     // Facts are local to one straight-line arm. Wasm locals cannot be changed
     // by a callee; entering or leaving control flow discards these facts.
     let mut locals = BTreeMap::<String, u64>::new();
-    while let Some(instruction) = cursor.next() {
-        let position = cursor.current_position();
-        let previous_constant = position.checked_sub(1).and_then(|previous| {
-            match &cursor.current_instructions_list().borrow()[previous] {
-                W::F64Const(value) if value.is_finite() => Some(value.to_bits()),
-                W::LocalGet(name) => locals.get(name).copied(),
-                _ => None,
-            }
-        });
+    rewrite_list(module, list, &mut |rewriter, instruction| {
+        let previous_constant = match rewriter.output().last() {
+            Some(W::F64Const(value)) if value.is_finite() => Some(value.to_bits()),
+            Some(W::LocalGet(name)) => locals.get(name).copied(),
+            _ => None,
+        };
         match &instruction {
             W::LocalSet(name) | W::LocalTee(name) => {
                 if let Some(bits) = previous_constant {
@@ -123,9 +115,9 @@ fn visit(
                 if let Some(bits) = previous_constant {
                     if let Some(pool) = pool {
                         if let Some(name) = pool.get(&bits) {
-                            cursor.replace_range(position - 1, position, vec![W::global_get(name)]);
-                            cursor.set_position(position - 1);
+                            rewriter.replace_tail(1, [W::global_get(name)]);
                             sites += 1;
+                            return None;
                         }
                     } else {
                         *counts.entry(bits).or_default() += 1;
@@ -136,13 +128,12 @@ fn visit(
         }
         if instruction.is_block_type() {
             locals.clear();
-            let mut arms = cursor.enter_block().unwrap();
-            while arms.next(cursor) {
-                sites += visit(cursor, counts, pool);
+            for nested in nested_lists(&instruction) {
+                sites += visit(module, &nested, &mut *counts, pool);
             }
-            cursor.exit_block();
         }
-    }
+        Some(instruction)
+    });
     sites
 }
 
@@ -163,12 +154,9 @@ pub(crate) fn pool(module: &mut WatModule) -> Result<Stats> {
     );
     let keys = module.function_keys();
     let mut counts = BTreeMap::new();
-    {
-        let mut cursor = module.cursor();
-        for key in &keys {
-            cursor.set_current_function_by_key(*key)?;
-            visit(&mut cursor, &mut counts, None);
-        }
+    for key in &keys {
+        let body = module.get_function_by_key_unchecked(*key).body.clone();
+        visit(module, &body, &mut counts, None);
     }
     // Prefer constants used at more sites. Sorting ties by bits keeps the
     // selection deterministic; a unique site can still be hot inside a loop.
@@ -199,12 +187,9 @@ pub(crate) fn pool(module: &mut WatModule) -> Result<Stats> {
         constants: pool.len(),
         sites: 0,
     };
-    {
-        let mut cursor = module.cursor();
-        for key in keys {
-            cursor.set_current_function_by_key(key)?;
-            stats.sites += visit(&mut cursor, &mut counts, Some(&pool));
-        }
+    for key in keys {
+        let body = module.get_function_by_key_unchecked(key).body.clone();
+        stats.sites += visit(module, &body, &mut counts, Some(&pool));
     }
     small_integers(module)?;
     Ok(stats)

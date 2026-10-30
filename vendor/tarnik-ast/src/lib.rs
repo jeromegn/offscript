@@ -1232,9 +1232,7 @@ impl WatFunction {
     }
 
     pub fn prepend_instructions(&mut self, instructions: InstructionsList) {
-        for instruction in instructions.into_iter().rev() {
-            self.body.borrow_mut().insert(0, instruction);
-        }
+        self.body.borrow_mut().splice(0..0, instructions);
     }
 
     pub fn has_results(&self) -> bool {
@@ -1251,6 +1249,7 @@ impl WatFunction {
 }
 
 pub mod cursor;
+pub mod rewrite;
 pub mod test_helpers;
 pub mod wat_converter;
 
