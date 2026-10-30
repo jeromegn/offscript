@@ -51,6 +51,28 @@ program, so run `target/test262/ferroscript` directly. The `test262` profile is 
 because Ferro's compiler and Wasmtime run for every test; its build cost is
 almost entirely the unoptimized JAWSM runtime crate (below).
 
+The library's unit tests share what is expensive to make
+(`units::testing`): one Wasmtime engine, and each runtime configuration
+built once per process (`units::runtime` keeps built runtimes for every
+thread, and concurrent requests wait for one build) and compiled once.
+Tests that only check behavior run their scripts as units against it
+rather than compiling whole modules, and the library tests' engine compiles
+without Cranelift's module-wide inlining, which retains IR for every
+function (a whole `print(1)` module peaks at 1,038 MiB with it and 105 MiB
+without; the Test262 executor already disables it). With four test threads
+and an empty runtime cache, the library tests at `c1b5f83` peaked at
+8.27–8.30 GiB (scope `memory.peak`, three runs) in 130–153 s and 504–589 s of
+CPU before, and at 1.23–1.41 GiB in 92–104 s and 327–341 s of CPU after.
+`js_regressions` runs its whole modules on one shared engine without
+inlining too (the CLI, `modules` and `pipeline` tests keep running whole and
+linked programs with it). At `a3fd460`, four threads, 147 scripts:
+
+| Variants | Before: peak, wall, CPU | After |
+| --- | ---: | ---: |
+| `unoptimized` (the default) | 7.95 GiB, 210 s, 817 s | 1.10 GiB, 171 s, 668 s |
+| `default` | 7.56 GiB, 231 s, 898 s | 1.19 GiB, 160 s, 628 s |
+| `default,unoptimized` (the merge gate) | 7.91 GiB, 465 s, 1,815 s | 1.14 GiB, 399 s, 1,474 s |
+
 `agent-test262.sh` is tuned for iteration. It runs the selection in 32-case
 batches and writes its report under `target/test262-agent/`. It reuses a
 verified inventory (`--inventory-cache`) and a Wasmtime function cache

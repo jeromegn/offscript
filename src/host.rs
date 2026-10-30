@@ -267,13 +267,23 @@ pub fn runtime_config() -> Config {
         .wasm_gc(true)
         .wasm_function_references(true)
         .wasm_exceptions(true)
-        .compiler_inlining(wasmtime::Inlining::Yes)
+        .compiler_inlining(INLINING)
         .gc_heap_initial_size(8 * 1024 * 1024)
         // Lets a SharedArrayBuffer create the cluster's shared memory; no
         // generated code changes (docs/atomics.md).
         .shared_memory(true);
     config
 }
+
+/// Module-wide inlining retains compiler IR for every function: compiling
+/// `print(1)`'s whole module peaks at 1,038 MiB with it and 105 MiB without.
+/// The library's unit tests compile dozens of whole modules on four threads,
+/// so they compile without it (as the Test262 executor does); their Wasm is
+/// the same, and every other build, including the integration tests, inlines.
+#[cfg(not(test))]
+const INLINING: wasmtime::Inlining = wasmtime::Inlining::Yes;
+#[cfg(test)]
+const INLINING: wasmtime::Inlining = wasmtime::Inlining::No;
 
 pub(crate) fn engine(metered: bool) -> Result<Engine> {
     let mut config = runtime_config();

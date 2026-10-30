@@ -1562,20 +1562,61 @@ thread_local! {
         Default::default();
 }
 
-/// The runtime for this configuration: built at most once per thread, and
-/// shared between processes through the private cache when one is configured.
-/// Must run on a compiler thread.
+/// A built runtime's Wasm and manifest, shared by every thread of the
+/// process. A runtime's baseline cannot cross threads, but it is rebuilt from
+/// the manifest in about 20 ms (as `load` does), while building the runtime
+/// takes seconds and gigabytes.
+struct Built {
+    wasm: Vec<u8>,
+    manifest: Manifest,
+}
+
+type BuiltSlot = std::sync::Arc<std::sync::OnceLock<std::result::Result<std::sync::Arc<Built>, String>>>;
+
+/// One slot per configuration, filled once per process: threads asking for a
+/// runtime that another is building wait for it instead of building their
+/// own. At most one entry per variant and option set, for the process's life.
+static BUILT: std::sync::Mutex<Option<HashMap<(Variant, u32), BuiltSlot>>> = std::sync::Mutex::new(None);
+
+/// Runtime builds take gigabytes; one at a time per process.
+static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The runtime for this configuration: built at most once per process (each
+/// further thread rebuilds only its baseline), and shared between processes
+/// through the private cache when one is configured. Must run on a compiler
+/// thread.
 pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<std::rc::Rc<Runtime>> {
     let key = (variant, option_bits(options));
     if let Some(runtime) = RUNTIMES.with(|cache| cache.borrow().get(&key).cloned()) {
         return Ok(runtime);
     }
-    let runtime = match load(variant, options) {
+    let slot = {
+        let mut built = BUILT.lock().unwrap_or_else(|error| error.into_inner());
+        built.get_or_insert_with(HashMap::new).entry(key).or_default().clone()
+    };
+    let mut own = None;
+    let shared = slot.get_or_init(|| {
+        let _building = BUILDING.lock().unwrap_or_else(|error| error.into_inner());
+        let runtime = match load(variant, options) {
+            Some(runtime) => runtime,
+            None => {
+                let runtime = Runtime::build(variant, options).map_err(|error| format!("{error:#}"))?;
+                save(&runtime);
+                runtime
+            }
+        };
+        let built = std::sync::Arc::new(Built { wasm: runtime.wasm.clone(), manifest: runtime.manifest.clone() });
+        own = Some(runtime);
+        Ok(built)
+    });
+    let runtime = match own {
         Some(runtime) => runtime,
         None => {
-            let runtime = Runtime::build(variant, options)?;
-            save(&runtime);
-            runtime
+            let built = shared.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?;
+            let baseline = unit_baseline(variant, options, &built.manifest)?;
+            let fingerprint = fingerprint(&baseline.module);
+            ensure!(fingerprint == built.manifest.fingerprint, "runtime baseline does not match its manifest");
+            Runtime { variant, options, wasm: built.wasm.clone(), manifest: built.manifest.clone(), baseline, fingerprint }
         }
     };
     let runtime = std::rc::Rc::new(runtime);
@@ -1777,6 +1818,130 @@ fn on_compiler_thread<R: Send>(work: impl FnOnce() -> Result<R> + Send) -> Resul
     })
 }
 
+/// What library tests share instead of building runtimes and compiling
+/// whole modules of their own: one engine, and each runtime configuration
+/// built and compiled once per process. Each compiled runtime keeps its
+/// native code (about 10 MB) for the life of the test process.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    /// The engine of every test that links units: the CLI's configuration,
+    /// without fuel.
+    pub(crate) fn engine() -> &'static wasmtime::Engine {
+        static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
+        ENGINE.get_or_init(|| crate::host::engine(false).expect("Wasmtime engine"))
+    }
+
+    /// A runtime compiled for [`engine`].
+    pub(crate) struct Linked {
+        pub(crate) id: String,
+        pub(crate) module: wasmtime::Module,
+    }
+
+    type LinkedSlot = Arc<OnceLock<Arc<Linked>>>;
+
+    /// The runtime for this configuration, compiled once per process.
+    /// Compiling a runtime takes about a gigabyte, so one at a time.
+    pub(crate) fn linked(variant: Variant, options: crate::JavascriptOptions) -> Arc<Linked> {
+        static LINKED: Mutex<Option<HashMap<(Variant, u32), LinkedSlot>>> = Mutex::new(None);
+        static COMPILING: Mutex<()> = Mutex::new(());
+        let slot = {
+            let mut linked = LINKED.lock().unwrap_or_else(|error| error.into_inner());
+            linked.get_or_insert_with(HashMap::new).entry((variant, option_bits(options))).or_default().clone()
+        };
+        slot.get_or_init(|| {
+            let (id, wasm) = on_compiler_thread(|| {
+                let runtime = runtime(variant, options)?;
+                Ok((runtime.manifest.id.clone(), runtime.wasm.clone()))
+            })
+            .expect("runtime");
+            let _compiling = COMPILING.lock().unwrap_or_else(|error| error.into_inner());
+            let module = runtime_module(engine(), variant, options, &id, || Ok(wasm)).expect("runtime module");
+            Arc::new(Linked { id, module })
+        })
+        .clone()
+    }
+
+    /// Each script compiled as a unit against the runtime of this
+    /// configuration.
+    pub(crate) fn units(variant: Variant, options: crate::JavascriptOptions, scripts: &[&str]) -> Vec<Vec<u8>> {
+        on_compiler_thread(|| {
+            let runtime = runtime(variant, options)?;
+            scripts
+                .iter()
+                .map(|source| Ok(runtime.compile(&[source, "__fsDrain();"], |_, _| {})?.wasm))
+                .collect()
+        })
+        .expect("unit compilation")
+    }
+
+    /// A unit instantiated with its runtime in a fresh store and run; the
+    /// runtime can compile source at run time when `dynamic` is set. Returns
+    /// the store, the runtime's instance and the run's result.
+    pub(crate) fn start(
+        options: crate::JavascriptOptions,
+        unit: &[u8],
+        dynamic: bool,
+    ) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance, wasmtime::Result<i32>) {
+        start_with_budget(options, unit, dynamic, None)
+    }
+
+    /// [`start`] with a microtask budget, as `RunOptions::microtask_budget`.
+    pub(crate) fn start_with_budget(
+        options: crate::JavascriptOptions,
+        unit: &[u8],
+        dynamic: bool,
+        budget: Option<u32>,
+    ) -> (wasmtime::Store<crate::host::Host>, wasmtime::Instance, wasmtime::Result<i32>) {
+        let linked = linked(Variant::Script, options);
+        let module = wasmtime::Module::new(engine(), unit).expect("unit module");
+        assert_eq!(runtime_id(&module).as_deref(), Some(linked.id.as_str()));
+        let linker = crate::host::linker(engine()).expect("linker");
+        let mut store = wasmtime::Store::new(engine(), crate::host::Host::default());
+        let (runtime_instance, instance) = instantiate(&mut store, &linker, &linked.module, &module).expect("instantiation");
+        if dynamic {
+            crate::dynamic::enable(&mut store, runtime_instance, Variant::Script, options).expect("dynamic code");
+        }
+        if let Some(budget) = budget {
+            crate::host::set_microtask_budget(&mut store, &runtime_instance, budget).expect("microtask budget");
+        }
+        let run = instance.get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run").expect("run export");
+        let result = run.call(&mut store, ());
+        (store, runtime_instance, result)
+    }
+
+    /// Run `source` as a script unit with the default options, as `run`
+    /// does, and return its output; panics if it throws.
+    pub(crate) fn run(source: &str) -> String {
+        run_with(crate::JavascriptOptions::default(), source)
+    }
+
+    pub(crate) fn run_with(options: crate::JavascriptOptions, source: &str) -> String {
+        let unit = units(Variant::Script, options, &[source]).remove(0);
+        try_run_unit(&unit, None).unwrap_or_else(|error| panic!("unit failed: {error:#}"))
+    }
+
+    /// Run a unit compiled against the default script runtime, as
+    /// `crate::run_program` would: its output, or the error with the output
+    /// so far.
+    pub(crate) fn try_run_unit(unit: &[u8], budget: Option<u32>) -> anyhow::Result<String> {
+        let (store, _, result) = start_with_budget(crate::JavascriptOptions::default(), unit, true, budget);
+        let stdout = String::from_utf8(store.data().stdout.clone())?;
+        match result {
+            Ok(0) => Ok(stdout),
+            Ok(code) => anyhow::bail!("guest returned exit code {code}; output: {stdout}"),
+            Err(error) => anyhow::bail!("guest execution: {error:#}; output: {stdout}"),
+        }
+    }
+
+    /// A unit of `source` against the default script runtime.
+    pub(crate) fn unit(source: &str) -> Vec<u8> {
+        units(Variant::Script, crate::JavascriptOptions::default(), &[source]).remove(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1784,49 +1949,14 @@ mod tests {
     /// Compile each script as a unit against one runtime and run it in a
     /// fresh store; units must behave as the whole program would.
     fn run_units(options: crate::JavascriptOptions, scripts: &[&str]) -> Vec<String> {
-        let (runtime, id, units) = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .spawn({
-                let scripts: Vec<String> = scripts.iter().map(|s| s.to_string()).collect();
-                move || {
-                    let runtime = Runtime::build(Variant::Script, options).unwrap();
-                    let units: Vec<_> = scripts
-                        .iter()
-                        .map(|source| {
-                            runtime
-                                .compile(&[source.as_str(), "__fsDrain();"], |_, _| {})
-                                .unwrap()
-                                .wasm
-                        })
-                        .collect();
-                    (runtime.wasm.clone(), runtime.manifest.id.clone(), units)
-                }
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        let engine = crate::host::engine(false).unwrap();
-        let runtime = runtime_module(&engine, Variant::Script, options, &id, || Ok(runtime)).unwrap();
+        let units = testing::units(Variant::Script, options, scripts);
         units
             .iter()
             .enumerate()
             .map(|(index, wasm)| {
                 assert!(wasm.len() < 100_000, "a unit excludes the runtime");
-                let module = wasmtime::Module::new(&engine, wasm).unwrap();
-                assert_eq!(runtime_id(&module).as_deref(), Some(id.as_str()));
-                let linker = crate::host::linker(&engine).unwrap();
-                let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
-                let (runtime_instance, instance) =
-                    instantiate(&mut store, &linker, &runtime, &module).unwrap();
                 // The last script runs as a host without a compiler would.
-                if index + 1 < units.len() {
-                    crate::dynamic::enable(&mut store, runtime_instance, Variant::Script, options)
-                        .unwrap();
-                }
-                let run = instance
-                    .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-                    .unwrap();
-                let code = run.call(&mut store, ());
+                let (store, _, code) = testing::start(options, wasm, index + 1 < units.len());
                 let stdout = String::from_utf8(store.data().stdout.clone()).unwrap();
                 assert!(code.is_ok_and(|code| code == 0), "unit failed: {stdout}");
                 stdout
