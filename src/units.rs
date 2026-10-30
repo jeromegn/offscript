@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 3;
+const VERSION: u32 = 8;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -237,16 +237,23 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
         crate::ecmascript::SOURCE,
         include_str!("iterables.js"),
         include_str!("collections.js"),
+        crate::dynamic::SOURCE,
+        crate::dynamic::MODULES_SOURCE,
     ];
     let (forwarding, scalar) = call_options(variant, options);
-    let mut translator = crate::backend::start_scripts(&sources, forwarding, scalar, true)?;
+    let mut translator =
+        crate::backend::start_scripts_with_driver(&sources, forwarding, scalar, true, true, |_, _| {})?;
     install(&mut translator, variant)?;
     Ok(translator)
 }
 
 fn install(translator: &mut WasmTranslator, variant: Variant) -> Result<()> {
+    // The runtime carries the async generator driver and its helpers, so
+    // units may use async iteration.
+    translator.has_async_iteration = true;
     crate::javascript::install(translator)?;
     crate::ecmascript::install(translator, false)?;
+    crate::dynamic::install(&mut translator.module)?;
     if variant == Variant::Test262 {
         crate::conformance::instrument(&mut translator.module)?;
     }
@@ -302,6 +309,7 @@ fn unit_baseline(
             }
         }
     }
+    strip_runtime_bodies(&mut translator.module);
     Ok(translator)
 }
 
@@ -333,6 +341,7 @@ impl Runtime {
             },
         )?;
         let mut manifest = manifest.context("runtime manifest")?;
+        dump("runtime", &artifact.wat);
         manifest.id = format!("{:016x}", fnv(&artifact.wasm));
         manifest.names = state
             .names
@@ -521,6 +530,45 @@ const READ_BODIES: &[&str] = &[
     "fs_bit_not",
 ];
 
+/// A unit's view of the runtime holds only what the passes read: function
+/// signatures, and bodies for `READ_BODIES`. The baseline drops the rest once,
+/// so forking a unit copies no runtime code or locals.
+fn strip_runtime_bodies(module: &mut WatModule) {
+    for function in module.all_functions_mut() {
+        if !READ_BODIES.contains(&function.name.as_str()) {
+            function.set_body(Vec::new());
+            function.locals.clear();
+            function.locals_counters.clear();
+        }
+    }
+}
+
+/// Give the unit private copies of the bodies its passes read, so no pass
+/// can rewrite the baseline's.
+fn detach_runtime_bodies(module: &mut WatModule) {
+    for name in READ_BODIES {
+        if let Some(function) = module.get_function_mut(name) {
+            let body = crate::call_arguments::detach(&function.body.borrow());
+            function.set_body(body);
+        }
+    }
+}
+
+/// The stripped runtime bodies are shared with the baseline; a pass that
+/// wrote into one would change later units' view of the runtime.
+fn check_runtime_bodies(module: &WatModule) -> Result<()> {
+    for function in module.all_functions() {
+        ensure!(
+            READ_BODIES.contains(&function.name.as_str())
+                || !module.is_frozen(&function.name)
+                || function.body.borrow().is_empty(),
+            "a unit pass rewrote runtime function {}",
+            function.name
+        );
+    }
+    Ok(())
+}
+
 fn compile_unit(
     runtime: &Runtime,
     sources: &[&str],
@@ -541,49 +589,25 @@ fn compile_unit(
         );
     }
     for script in &scripts {
-        crate::syntax_support::check(script, &interner)?;
+        crate::syntax_support::check_with(script, &interner, true)?;
     }
     let mut translator = runtime.baseline.fork_unit(interner);
+    translator.direct_eval = true;
     let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
-    {
-        let module = &mut translator.module;
-        for name in module
-            .all_functions()
-            .iter()
-            .map(|f| f.name.clone())
-            .collect::<Vec<_>>()
-        {
-            let function = module.get_function_mut(&name).unwrap();
-            let body = if READ_BODIES.contains(&name.as_str()) {
-                crate::call_arguments::detach(&function.body.borrow())
-            } else {
-                Vec::new()
-            };
-            function.set_body(body);
-        }
-    }
+    detach_runtime_bodies(&mut translator.module);
     for (index, script) in scripts.iter().enumerate() {
         hook(&mut translator, index);
         translator
             .translate_script(script)
             .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
     }
-    // The async generator driver is lowered only into whole programs that
-    // use async iteration, so such scripts are compiled as one module.
-    ensure!(
-        translator.async_generator_functions.is_empty() && !translator.has_async_iteration,
-        "async iteration is compiled as a whole module"
-    );
     finish_unit(translator, runtime, &baseline_globals)
 }
 
-fn finish_unit(
-    mut translator: WasmTranslator,
-    runtime: &Runtime,
-    baseline_globals: &HashSet<String>,
-) -> Result<crate::Artifact> {
-    let manifest = &runtime.manifest;
-    let options = runtime.options;
+/// The passes of `backend::finish_with_partition`, over a unit's functions;
+/// the runtime's installed helpers and tables are imported. Code tables are
+/// lowered by `lower_tables`, after the caller adds its name tables.
+fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOptions) -> Result<WatModule> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
     let init = translator.module.get_function_mut("init").context("unit init")?;
@@ -593,9 +617,8 @@ fn finish_unit(
         W::ref_cast(scope_type),
         W::local_set("$scope"),
     ]);
-    // The same passes as `backend::finish_with_partition`, over the unit's
-    // functions; the runtime's installed helpers and tables are imported.
-    let mut module = translator.module.clone();
+    // The translator's module is not read again; the passes take it.
+    let mut module = std::mem::take(&mut translator.module);
     HoistingTransformer::new(&mut module).transform();
     let native_async = module.get_function("fs_http_async_start").is_some();
     if options.optimize_bindings {
@@ -609,12 +632,12 @@ fn finish_unit(
             .collect();
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended);
     }
-    GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();
+    GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
     }
-    AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
+    AsyncFunctionsTransformer::new(&mut module, translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
     if options.optimize_numbers {
         crate::numeric_locals::optimize(
@@ -641,6 +664,65 @@ fn finish_unit(
         // The runtime already has these names; this only checks that.
         crate::lookups::small_index_names(&mut module)?;
     }
+    check_runtime_bodies(&module)?;
+    Ok(module)
+}
+
+/// Fold the runtime's configuration into the unit and give its JS functions
+/// code-table indices from `base`, the tables' current length.
+fn lower_tables(
+    module: &mut WatModule,
+    manifest: &Manifest,
+    options: crate::JavascriptOptions,
+    base: usize,
+) -> Result<()> {
+    crate::lookups::specialize_configuration(module)?;
+    if options.optimize_function_tables {
+        let runtime_entries = &manifest
+            .tables
+            .get("$fs_js_code_table")
+            .context("runtime code table")?
+            .functions;
+        crate::function_tables::lower(module, Some((runtime_entries, base)))?;
+        if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
+            crate::call_arguments::lower(module, Some(base))?;
+        }
+    }
+    Ok(())
+}
+
+/// Grow each code table the unit adds to and copy its functions in, after
+/// checking that the tables are as long as the unit was compiled for.
+fn table_link(module: &WatModule, bases: &BTreeMap<String, usize>) -> Result<String> {
+    let mut link = String::new();
+    for (name, table) in &module.function_tables {
+        if table.functions.is_empty() {
+            continue;
+        }
+        let base = bases.get(name).context("unit table without runtime table")?;
+        let _ = write!(
+            link,
+            " table.size {name} i32.const {base} i32.ne if unreachable end
+              ref.null {signature} i32.const {count} table.grow {name}
+              i32.const -1 i32.eq if unreachable end
+              i32.const {base} i32.const 0 i32.const {count} table.init {name} {elements}
+              elem.drop {elements} ",
+            signature = table.signature,
+            count = table.functions.len(),
+            elements = elements(name),
+        );
+    }
+    Ok(link)
+}
+
+fn finish_unit(
+    mut translator: WasmTranslator,
+    runtime: &Runtime,
+    baseline_globals: &HashSet<String>,
+) -> Result<crate::Artifact> {
+    let manifest = &runtime.manifest;
+    let options = runtime.options;
+    let mut module = unit_passes(&mut translator, options)?;
     let data_start = manifest.data_end as usize;
     let names: Vec<_> = module
         .data
@@ -665,18 +747,11 @@ fn finish_unit(
         }
         None => None,
     };
-    crate::lookups::specialize_configuration(&mut module)?;
-    if options.optimize_function_tables {
-        let runtime_entries = &manifest
-            .tables
-            .get("$fs_js_code_table")
-            .context("runtime code table")?
-            .functions;
-        crate::function_tables::lower(&mut module, Some(runtime_entries))?;
-        if options.optimize_call_arguments && module.get_function("fs_call_scalar").is_some() {
-            crate::call_arguments::lower(&mut module, Some(runtime_entries.len()))?;
-        }
-    }
+    let runtime_length = manifest
+        .tables
+        .get("$fs_js_code_table")
+        .map_or(0, |table| table.functions.len());
+    lower_tables(&mut module, manifest, options, runtime_length)?;
     let entry = entry(&module)?;
     module.add_function(entry);
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
@@ -707,30 +782,24 @@ fn finish_unit(
               i32.const {mask} global.set $fs_unit_index_mask "
         );
     }
-    for (name, table) in &module.function_tables {
-        if table.functions.is_empty() {
-            continue;
-        }
-        let base = manifest.tables.get(name).context("unit table without runtime table")?;
-        let _ = write!(
-            link,
-            " table.size {name} i32.const {base} i32.ne if unreachable end
-              ref.null {signature} i32.const {count} table.grow {name}
-              i32.const -1 i32.eq if unreachable end
-              i32.const {base} i32.const 0 i32.const {count} table.init {name} {elements}
-              elem.drop {elements} ",
-            base = base.functions.len(),
-            signature = table.signature,
-            count = table.functions.len(),
-            elements = elements(name),
-        );
-    }
+    let bases = manifest
+        .tables
+        .iter()
+        .map(|(name, table)| (name.clone(), table.functions.len()))
+        .collect();
+    link.push_str(&table_link(&module, &bases)?);
     module
         .get_function_mut("fs_unit_run")
         .unwrap()
         .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
-    let wat = print_unit(&module, manifest, baseline_globals, &bytes, runtime.variant)?;
+    let wat = print_unit(
+        &module,
+        manifest,
+        baseline_globals,
+        Entry::Program { data: &bytes, variant: runtime.variant },
+    )?;
     let wat = crate::exceptions::modernize(&wat)?;
+    dump("unit", &wat);
     let wasm = wat::parse_str(&wat)?;
     Ok(crate::Artifact {
         legacy_wat: String::new(),
@@ -797,13 +866,23 @@ fn identifiers(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// How a unit starts: a program with its own data, or code compiled while
+/// the runtime runs, whose data the host has already placed.
+enum Entry<'a> {
+    Program { data: &'a [u8], variant: Variant },
+    Dynamic,
+}
+
 fn print_unit(
     module: &WatModule,
     manifest: &Manifest,
     baseline_globals: &HashSet<String>,
-    data: &[u8],
-    variant: Variant,
+    entry: Entry<'_>,
 ) -> Result<String> {
+    let variant = match entry {
+        Entry::Program { variant, .. } => Some(variant),
+        Entry::Dynamic => None,
+    };
     let namespace = manifest.namespace();
     let runtime_types: HashMap<&str, &str> = manifest
         .types
@@ -873,7 +952,7 @@ fn print_unit(
     }
     let mut referenced = BTreeSet::new();
     identifiers(&code, &mut referenced);
-    if variant == Variant::Test262 {
+    if variant == Some(Variant::Test262) {
         // Re-exported for the executor.
         referenced.insert("$fs_test_phase".into());
         referenced.insert("$fs_test_exception".into());
@@ -932,11 +1011,13 @@ fn print_unit(
         wat.push_str(text);
     }
     wat.push_str(&body);
-    wat.push_str(&format!("(data {UNIT_DATA} \""));
-    for byte in data {
-        let _ = write!(wat, "\\{byte:02x}");
+    if let Entry::Program { data, .. } = entry {
+        wat.push_str(&format!("(data {UNIT_DATA} \""));
+        for byte in data {
+            let _ = write!(wat, "\\{byte:02x}");
+        }
+        wat.push_str("\")\n");
     }
-    wat.push_str("\")\n");
     if !declared.is_empty() {
         wat.push_str("(elem declare func");
         for name in &declared {
@@ -946,15 +1027,395 @@ fn print_unit(
         wat.push_str(")\n");
     }
     wat.push_str(&code);
-    wat.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
-    wat.push_str("(export \"memory\" (memory $memory))\n");
-    if variant == Variant::Test262 {
-        for name in ["fs_test_phase", "fs_test_exception"] {
-            let _ = writeln!(wat, "(export \"ferroscript.test.{name}\" (global ${name}))");
+    match variant {
+        Some(variant) => {
+            wat.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
+            wat.push_str("(export \"memory\" (memory $memory))\n");
+            if variant == Variant::Test262 {
+                for name in ["fs_test_phase", "fs_test_exception"] {
+                    let _ =
+                        writeln!(wat, "(export \"ferroscript.test.{name}\" (global ${name}))");
+                }
+            }
         }
+        None => wat.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n"),
     }
     wat.push_str(")\n");
     Ok(wat)
+}
+
+/// Source compiled while a program runs: CreateDynamicFunction's kinds and
+/// PerformEval (docs/runtime-split.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicKind {
+    Function,
+    Generator,
+    AsyncFunction,
+    AsyncGenerator,
+    Eval,
+    /// `eval(...)` resolving to %eval%, in its caller's environment.
+    DirectEval,
+    /// A module's source; `parameters` is its host key (docs/modules.md).
+    Module,
+    /// A module named by `body`, imported by the module keyed `parameters`:
+    /// the host resolves and reads it, then compiles it as `Module`.
+    ModuleLoad,
+}
+
+impl DynamicKind {
+    pub fn from_i32(kind: i32) -> Option<Self> {
+        Some(match kind {
+            0 => Self::Function,
+            1 => Self::Generator,
+            2 => Self::AsyncFunction,
+            3 => Self::AsyncGenerator,
+            4 => Self::Eval,
+            5 => Self::DirectEval,
+            6 => Self::Module,
+            7 => Self::ModuleLoad,
+            _ => return None,
+        })
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Generator => "function*",
+            Self::AsyncFunction => "async function",
+            Self::AsyncGenerator => "async function*",
+            Self::Eval | Self::DirectEval | Self::Module | Self::ModuleLoad => "",
+        }
+    }
+}
+
+/// What a running program's link state contributes to a dynamic unit.
+pub struct DynamicRequest {
+    pub kind: DynamicKind,
+    /// For direct eval: whether the caller is strict code, and whether its
+    /// variable environment is a function's rather than the global one.
+    pub strict_caller: bool,
+    pub in_function: bool,
+    /// The call is in a non-arrow function's parameter list.
+    pub in_parameters: bool,
+    /// The caller's function context: a derived constructor (super calls),
+    /// a class field initializer (no `arguments`), its own new.target, a
+    /// home object (super properties), an enclosing class (private names).
+    pub in_derived_constructor: bool,
+    pub in_field_initializer: bool,
+    pub has_new_target: bool,
+    pub in_method: bool,
+    pub in_class: bool,
+    pub parameters: String,
+    pub body: String,
+    /// Names the program has already made canonical: its units' and earlier
+    /// dynamic units'. The runtime's own come from the manifest.
+    pub names: Vec<(u32, Vec<u8>)>,
+    /// Where the unit's data will be placed.
+    pub data_start: u32,
+    /// The code tables' current length.
+    pub table_length: usize,
+}
+
+pub struct DynamicUnit {
+    pub wasm: Vec<u8>,
+    /// Bytes to place at the request's `data_start`.
+    pub data: Vec<u8>,
+    /// The unit's new names, which become canonical when it is linked.
+    pub names: Vec<(u32, Vec<u8>)>,
+}
+
+#[derive(Debug)]
+pub enum DynamicError {
+    /// The source is not valid; the program sees a SyntaxError.
+    Syntax(String),
+    /// Valid source this compiler cannot compile.
+    Unsupported(String),
+}
+
+fn parse_source(
+    source: &str,
+    interner: &mut Interner,
+) -> std::result::Result<boa_ast::Script, DynamicError> {
+    Parser::new(Source::from_bytes(source))
+        .parse_script(&Scope::default(), interner)
+        .map_err(|error| DynamicError::Syntax(error.to_string()))
+}
+
+/// CreateDynamicFunction parses the parameters and the body on their own,
+/// so neither can close the other's syntax early: each must form exactly one
+/// function expression of the requested kind.
+fn check_function_text(kind: DynamicKind, source: &str) -> std::result::Result<(), DynamicError> {
+    use boa_ast::{Expression as E, StatementListItem, statement::Statement};
+    let script = parse_source(source, &mut Interner::default())?;
+    let items = script.statements().statements();
+    let single = match items {
+        [StatementListItem::Statement(Statement::Expression(E::Parenthesized(inner)))] => {
+            matches!(
+                (kind, inner.expression()),
+                (DynamicKind::Function, E::FunctionExpression(_))
+                    | (DynamicKind::Generator, E::GeneratorExpression(_))
+                    | (DynamicKind::AsyncFunction, E::AsyncFunctionExpression(_))
+                    | (DynamicKind::AsyncGenerator, E::AsyncGeneratorExpression(_))
+            )
+        }
+        _ => false,
+    };
+    if single {
+        Ok(())
+    } else {
+        Err(DynamicError::Syntax("invalid dynamic function source".into()))
+    }
+}
+
+impl Runtime {
+    /// Compile source that a running program supplied, as a unit linked
+    /// against this runtime and the program's link state. Must run on a
+    /// compiler thread.
+    pub fn compile_dynamic(
+        &self,
+        request: &DynamicRequest,
+    ) -> std::result::Result<DynamicUnit, DynamicError> {
+        let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
+        if request.kind == DynamicKind::DirectEval {
+            use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
+            let mut interner = Interner::default();
+            let mut parser = Parser::new(Source::from_bytes(&request.body));
+            if request.strict_caller {
+                parser.set_strict();
+            }
+            let script = parser
+                .parse_eval(true, &mut interner)
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            // PerformEval's early errors for the caller's context.
+            if contains(&script, ContainsSymbol::NewTarget) && !request.in_function {
+                return Err(DynamicError::Syntax("new.target outside a function".into()));
+            }
+            if contains(&script, ContainsSymbol::SuperProperty) && !request.in_method {
+                return Err(DynamicError::Syntax("super property outside a method".into()));
+            }
+            if contains(&script, ContainsSymbol::SuperCall) && !request.in_derived_constructor {
+                return Err(DynamicError::Syntax("super call outside a derived constructor".into()));
+            }
+            if request.in_field_initializer && boa_ast::operations::contains_arguments(&script) {
+                return Err(DynamicError::Syntax("arguments in a class field initializer".into()));
+            }
+            if !all_private_identifiers_valid(&script, Vec::new()) && !request.in_class {
+                return Err(DynamicError::Syntax("undeclared private name".into()));
+            }
+            // A sloppy direct eval in parameter expressions may not declare
+            // `arguments`, which the function's own arguments object owns.
+            if request.in_parameters
+                && !script.strict()
+                && boa_ast::operations::var_declared_names(&script)
+                    .iter()
+                    .any(|name| name.sym() == boa_interner::Sym::ARGUMENTS)
+            {
+                return Err(DynamicError::Syntax("eval in parameters declares arguments".into()));
+            }
+            // These need the caller's function or class context, which a
+            // unit does not receive yet.
+            if (contains(&script, ContainsSymbol::NewTarget) && !request.has_new_target)
+                || contains(&script, ContainsSymbol::SuperCall)
+                || !all_private_identifiers_valid(&script, Vec::new())
+            {
+                return Err(DynamicError::Unsupported("eval code needs more of its caller's context".into()));
+            }
+            crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+            return compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported);
+        }
+        if request.kind == DynamicKind::Module {
+            let mut interner = Interner::default();
+            let module = Parser::new(Source::from_bytes(&request.body))
+                .parse_module(&Scope::default(), &mut interner)
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            crate::syntax_support::check_module(&module, &interner).map_err(unsupported)?;
+            return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
+        }
+        let source = match request.kind {
+            DynamicKind::Eval => request.body.clone(),
+            kind => {
+                let prefix = kind.prefix();
+                check_function_text(kind, &format!("({prefix} ({}\n) {{\n}})", request.parameters))?;
+                check_function_text(kind, &format!("({prefix} () {{\n{}\n}})", request.body))?;
+                let source = format!("({prefix} ({}\n) {{\n{}\n}})", request.parameters, request.body);
+                check_function_text(kind, &source)?;
+                source
+            }
+        };
+        let mut interner = Interner::default();
+        let script = parse_source(&source, &mut interner)?;
+        crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+        compile_dynamic_unit(self, request, Unit::Script(&script), interner).map_err(unsupported)
+    }
+}
+
+const COMPLETION: &str = "$fs_completion";
+/// A direct eval unit's copies of its caller's context.
+const EVAL_ENVIRONMENT: [&str; 4] =
+    ["$fs_eval_scope", "$fs_eval_var_scope", "$fs_eval_this", "$fs_eval_new_target"];
+
+/// What a dynamic unit lowers: a script, or a module that becomes one.
+enum Unit<'a> {
+    Script(&'a boa_ast::Script),
+    Module(&'a boa_ast::Module),
+}
+
+fn compile_dynamic_unit(
+    runtime: &Runtime,
+    request: &DynamicRequest,
+    unit: Unit<'_>,
+    interner: Interner,
+) -> Result<DynamicUnit> {
+    let manifest = &runtime.manifest;
+    let mut translator = runtime.baseline.fork_unit(interner);
+    let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
+    {
+        let module = &mut translator.module;
+        detach_runtime_bodies(module);
+        let start = request.data_start as usize;
+        ensure!(start >= manifest.data_end as usize && start % 4 == 0, "invalid dynamic data start");
+        for (offset, bytes) in &request.names {
+            module.data_offsets.insert(bytes.clone(), *offset as usize);
+        }
+        module.data_offset = start;
+        module.globals.insert(
+            COMPLETION.into(),
+            Global {
+                name: COMPLETION.into(),
+                ty: T::Anyref,
+                mutable: true,
+                init: vec![W::ref_null_any()],
+            },
+        );
+    }
+    // A module's names are data of this unit too, so lower it once the
+    // unit's data region and the canonical names are known.
+    let lowered;
+    let script = match unit {
+        Unit::Script(script) => script,
+        Unit::Module(module) => {
+            lowered = crate::module_units::script(&mut translator, module, &request.parameters)?;
+            &lowered
+        }
+    };
+    translator.completion = Some(COMPLETION.into());
+    translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval);
+    translator.direct_eval = true;
+    let direct = request.kind == DynamicKind::DirectEval;
+    if direct {
+        for name in EVAL_ENVIRONMENT {
+            translator.module.globals.insert(
+                name.into(),
+                Global { name: name.into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()] },
+            );
+        }
+        translator.eval_environment = Some(jawsm::EvalEnvironment {
+            scope: EVAL_ENVIRONMENT[0].into(),
+            var_scope: EVAL_ENVIRONMENT[1].into(),
+            this: EVAL_ENVIRONMENT[2].into(),
+            new_target: EVAL_ENVIRONMENT[3].into(),
+            global: !request.in_function,
+        });
+    }
+    translator
+        .translate_script(script)
+        .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
+    let options = runtime.options;
+    let mut module = unit_passes(&mut translator, options)?;
+    lower_tables(&mut module, manifest, options, request.table_length)?;
+    let data_start = request.data_start as usize;
+    let names: Vec<(u32, Vec<u8>)> = module
+        .data
+        .iter()
+        .filter(|(offset, _)| *offset >= data_start)
+        .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, bytes.clone())))
+        .collect::<Result<_>>()?;
+    let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
+    let mut data = vec![0_u8; data_end - data_start];
+    for (offset, bytes) in &names {
+        let at = *offset as usize - data_start;
+        data[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+    let bases = module
+        .function_tables
+        .keys()
+        .map(|name| (name.clone(), request.table_length))
+        .collect();
+    let link = table_link(&module, &bases)?;
+    // The host may run one instance again for the same source, so link only
+    // once, and keep a running evaluation's context if the same instance is
+    // entered recursively.
+    module.globals.insert(
+        "$fs_unit_linked".into(),
+        Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
+    );
+    let mut entry = WatFunction::new("fs_dynamic_run");
+    entry.add_result(T::Anyref);
+    entry.add_local_exact("$strict", T::I32);
+    entry.add_local_exact("$result", T::Anyref);
+    let mut saved = vec![COMPLETION];
+    if direct {
+        saved.extend(EVAL_ENVIRONMENT);
+    }
+    let mut save = String::new();
+    let mut restore = String::new();
+    for (index, name) in saved.iter().enumerate() {
+        entry.add_local_exact(format!("$saved{index}"), T::Anyref);
+        let _ = write!(save, " global.get {name} local.set $saved{index}");
+        let _ = write!(restore, " local.get $saved{index} global.set {name}");
+    }
+    // A nested direct eval reuses the runtime's context globals: copy them.
+    let context = if direct {
+        "global.get $fs_direct_eval_scope global.set $fs_eval_scope
+         global.get $fs_direct_eval_var_scope global.set $fs_eval_var_scope
+         global.get $fs_direct_eval_this global.set $fs_eval_this
+         global.get $fs_direct_eval_new_target global.set $fs_eval_new_target"
+    } else {
+        ""
+    };
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $fs_unit_linked i32.eqz
+         if {link} i32.const 1 global.set $fs_unit_linked end
+         {save}
+         {context}
+         ref.null any global.set {COMPLETION}
+         global.get $global_strict_mode local.set $strict"
+    ))));
+    // Code a running program compiles keeps the caller's strictness state.
+    entry.add_instruction(W::r#try(
+        vec![W::call("$init")],
+        vec![(
+            "$JSException".into(),
+            vec![
+                W::local_set("$result"),
+                W::Identifier(crate::allocator::flat_body(&restore)),
+                W::local_get("$result"),
+                W::throw("$JSException"),
+            ],
+        )],
+        None,
+    ));
+    entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get $strict global.set $global_strict_mode
+         global.get {COMPLETION} local.set $result
+         {restore}
+         local.get $result"
+    ))));
+    module.add_function(entry);
+    let wat = print_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
+    let wat = crate::exceptions::modernize(&wat)?;
+    dump("unit", &wat);
+    let wasm = wat::parse_str(&wat)?;
+    Ok(DynamicUnit { wasm, data, names })
+}
+
+/// Write a runtime's or unit's WAT to `$FERROSCRIPT_UNITS_DUMP`, for debugging.
+fn dump(kind: &str, wat: &str) {
+    if let Some(directory) = std::env::var_os("FERROSCRIPT_UNITS_DUMP") {
+        let path = std::path::Path::new(&directory)
+            .join(format!("{kind}-{:016x}.wat", fnv(wat.as_bytes())));
+        let _ = std::fs::write(path, wat);
+    }
 }
 
 /// Report why a program was compiled whole when `FERROSCRIPT_UNITS_DEBUG` is set.
@@ -964,13 +1425,13 @@ pub fn report(error: &anyhow::Error) {
     }
 }
 
-/// Instantiate a runtime and a unit in one store; returns the unit instance.
+/// Instantiate a runtime and a unit in one store; returns both instances.
 pub fn instantiate<T>(
     store: &mut wasmtime::Store<T>,
     linker: &wasmtime::Linker<T>,
     runtime: &wasmtime::Module,
     unit: &wasmtime::Module,
-) -> wasmtime::Result<wasmtime::Instance> {
+) -> wasmtime::Result<(wasmtime::Instance, wasmtime::Instance)> {
     let instance = linker.instantiate(&mut *store, runtime)?;
     let namespace = unit
         .imports()
@@ -986,7 +1447,7 @@ pub fn instantiate<T>(
                 .ok_or_else(|| wasmtime::format_err!("runtime lacks {}", import.name()))?,
         );
     }
-    wasmtime::Instance::new(store, unit, &imports)
+    Ok((instance, wasmtime::Instance::new(store, unit, &imports)?))
 }
 
 thread_local! {
@@ -1186,13 +1647,20 @@ mod tests {
         let runtime = runtime_module(&engine, Variant::Script, options, &id, || Ok(runtime)).unwrap();
         units
             .iter()
-            .map(|wasm| {
+            .enumerate()
+            .map(|(index, wasm)| {
                 assert!(wasm.len() < 100_000, "a unit excludes the runtime");
                 let module = wasmtime::Module::new(&engine, wasm).unwrap();
                 assert_eq!(runtime_id(&module).as_deref(), Some(id.as_str()));
                 let linker = crate::host::linker(&engine).unwrap();
                 let mut store = wasmtime::Store::new(&engine, crate::host::Host::default());
-                let instance = instantiate(&mut store, &linker, &runtime, &module).unwrap();
+                let (runtime_instance, instance) =
+                    instantiate(&mut store, &linker, &runtime, &module).unwrap();
+                // The last script runs as a host without a compiler would.
+                if index + 1 < units.len() {
+                    crate::dynamic::enable(&mut store, runtime_instance, Variant::Script, options)
+                        .unwrap();
+                }
                 let run = instance
                     .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
                     .unwrap();
@@ -1232,6 +1700,60 @@ mod tests {
                var add = adder(1), total = 0;
                for (var i = 0; i < 3; i++) total = add(total);
                print([1, 2, 3].map(function (v, i, a) { return v * a.length; }).join("-") + " " + total + " " + "ab".length);"#,
+            // Dynamic functions compile as further units in the same store,
+            // with names new to every unit so far and closures over globals.
+            r#"var base = 40;
+               var add = new Function("a", "b", "return a + b + base + this.dynamicOnlyName;");
+               globalThis.dynamicOnlyName = 0;
+               var nested = Function("return new Function('return \"nested\" + typeof anonymous')()")();
+               var caught = "";
+               try { Function("a", "}"); } catch (e) { caught = e.constructor.name; }
+               var G = Object.getPrototypeOf(function* () {}).constructor;
+               print(add(1, 1) + " " + add.name + " " + nested + " " + caught + " " + [...new G("yield 3")()].join());"#,
+            // Indirect eval: completion values, deletable global vars and
+            // lexical declarations in their own environment.
+            r#"var e = eval, outer = 1;
+               var r = e("var evalVar = outer + 1; let hidden = 3; if (true) { evalVar * hidden; }");
+               var deleted = delete globalThis.evalVar;
+               print(r + " " + deleted + " " + typeof hidden + " " + e({}).constructor.name + " " +
+                     e("2; try { 3 } finally { 4 }") + " " + e("'use strict'; var local = 1; local") + typeof local);"#,
+            // Direct eval sees and extends its caller's environments, even in
+            // optimized functions, and cannot hoist over a lexical binding.
+            r#"function f(a) { var local = a + 1; eval("var added = local * 2"); return added + a; }
+               function g() { let x = 1; { try { eval("var x = 2"); } catch (e) { return e.constructor.name; } } }
+               function h(p = eval("var arguments")) {}
+               var caught = ""; try { h(); } catch (e) { caught = e.constructor.name; }
+               var top = 5;
+               print(f(3) + " " + g() + " " + caught + " " + eval("top + 1") + " " + typeof added);"#,
+            // The caller's function context: new.target (also through an
+            // arrow), super properties, and the early errors without them.
+            r#"function F() { return (() => eval("new.target"))(); }
+               var base = { m() { return "base"; } };
+               var derived = { __proto__: base, m() { return eval("super.m()") + "!"; } };
+               function plain() { return eval("super.m"); }
+               var caught = ""; try { plain(); } catch (e) { caught = e.constructor.name; }
+               class C { x = () => eval("arguments"); }
+               try { new C().x(); } catch (e) { caught += " " + e.constructor.name; }
+               print((new F() === F) + " " + derived.m() + " " + caught);"#,
+            // Literal eval code compiles no unit, and errors still come from
+            // the unit compiler; a shadowed undefined is not a literal.
+            r#"var o = { lit: 1 }, e = eval;
+               function u() { var undefined = 5; return eval("undefined"); }
+               var errors = "";
+               try { eval("08n"); } catch (x) { errors += x.constructor.name; }
+               (function () { "use strict"; try { eval("'\\08'"); } catch (x) { errors += " " + x.constructor.name; } })();
+               print([eval(" -2.5 ") + eval("(3);"), Object.is(eval("-0"), -0), eval("true"), eval("null"),
+                      o[eval("'lit'")], e("'s'") + e("1"), u(), errors].join());
+               var re = eval(" /a[/]+/g; ");
+               try { eval("/(/"); } catch (x) { errors = x.constructor.name; }
+               print(re.source + " " + re.flags + " " + (re !== eval("/a[/]+/g")) + " " + errors);"#,
+            // The runtime carries the async generator driver; the global eval
+            // is a built-in property, so a script may declare `let eval`.
+            r#"let eval = 2;
+               (async function () {
+                 for await (const v of (async function* () { yield eval; })()) print(v + " " + typeof globalThis.eval);
+               })();"#,
+            r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
             outputs,
@@ -1240,6 +1762,13 @@ mod tests {
                 "true\nasync 2 1,2\n",
                 "undefined undefined tpl 2\n",
                 "3-6-9 4.5 2\n",
+                "42 anonymous nestedundefined SyntaxError 3\n",
+                "6 true undefined Object 3 1undefined\n",
+                "11 SyntaxError SyntaxError 6 undefined\n",
+                "true base! SyntaxError SyntaxError\n",
+                "0.5,true,true,,1,s1,5,SyntaxError SyntaxError\na[/]+ g true SyntaxError\n",
+                "2 function\n",
+                "EvalError\n",
             ]
         );
     }

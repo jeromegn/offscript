@@ -29,6 +29,16 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_regex_subject_text",
     "$fs_test_thrown",
     "$fs_benchmark_state",
+    // Registers of dynamic code and modules (src/dynamic.rs) that hand a
+    // value from one runtime function to the next within one operation.
+    // Each realm's %eval% ($fs_intrinsic_eval) stays per realm.
+    "$fs_dynamic_value",
+    "$fs_dynamic_flags",
+    "$fs_direct_eval_scope",
+    "$fs_direct_eval_var_scope",
+    "$fs_direct_eval_this",
+    "$fs_direct_eval_new_target",
+    "$fs_module_environment",
 ];
 
 /// Agent-wide prefixes: the well-known symbols, and per-site caches that
@@ -405,6 +415,8 @@ mod tests {
             harness: include_str!("../scripts/test262-bootstrap.js").into(),
             strict: false,
             raw: false,
+            module: false,
+            path: String::new(),
         }
     }
 

@@ -13,7 +13,22 @@ use boa_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
 
 pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> {
+    check_with(script, interner, false)
+}
+
+/// `direct_eval`: the separately compiled runtime lowers direct `eval(...)`
+/// calls; whole modules reject them.
+pub(crate) fn check_module(module: &boa_ast::Module, interner: &Interner) -> anyhow::Result<()> {
+    check_with(module, interner, true)
+}
+
+pub(crate) fn check_with<N: boa_ast::visitor::VisitWith>(
+    script: &N,
+    interner: &Interner,
+    direct_eval: bool,
+) -> anyhow::Result<()> {
     struct Check<'i> {
+        direct_eval: bool,
         interner: &'i Interner,
         derived_constructor: bool,
         /// Arrow functions in the current derived constructor may call
@@ -90,13 +105,13 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 Expression::SuperCall(_) if !self.derived_constructor => {
                     Some("super constructor calls outside supported derived constructors")
                 }
-                Expression::ImportCall(_) => Some("dynamic import()"),
+                Expression::ImportCall(_) if !self.direct_eval => Some("dynamic import()"),
                 Expression::Optional(optional) => {
                     let mut target = optional.target();
                     while let Expression::Parenthesized(inner) = target {
                         target = inner.expression();
                     }
-                    if target.to_interned_string(self.interner) == "eval" {
+                    if !self.direct_eval && target.to_interned_string(self.interner) == "eval" {
                         Some("eval")
                     } else {
                         None
@@ -115,7 +130,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                 {
                     Some("tagged template representation limit")
                 }
-                Expression::ImportMeta => Some("import.meta"),
+                Expression::ImportMeta if !self.direct_eval => Some("import.meta"),
                 _ => None,
             };
             if let Some(feature) = missing {
@@ -348,8 +363,20 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.derived_constructor = outer;
             result
         }
+        fn visit_new(&mut self, value: &'ast boa_ast::expression::New) -> ControlFlow<Self::BreakTy> {
+            // `new eval(...)` is an ordinary construction, never a direct eval.
+            try_break!(self.visit_expression(value.constructor()));
+            for argument in value.arguments() {
+                if let Expression::Spread(spread) = argument {
+                    try_break!(self.visit_expression(spread.target()));
+                } else {
+                    try_break!(self.visit_expression(argument));
+                }
+            }
+            ControlFlow::Continue(())
+        }
         fn visit_call(&mut self, value: &'ast Call) -> ControlFlow<Self::BreakTy> {
-            if value.function().to_interned_string(self.interner) == "eval" {
+            if !self.direct_eval && value.function().to_interned_string(self.interner) == "eval" {
                 return ControlFlow::Break("eval");
             }
             try_break!(self.visit_expression(value.function()));
@@ -396,6 +423,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
         }
     }
     if let ControlFlow::Break(feature) = script.visit_with(&mut Check {
+        direct_eval,
         interner,
         derived_constructor: false,
         arrow_super: false,

@@ -121,6 +121,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         }
         global.init = init;
     }
+    // A separately compiled unit links the runtime's rewritten function.
+    if module.is_frozen("fs_primitive_string_length") {
+        return Ok(());
+    }
     let function = module.get_function_mut("fs_primitive_string_length").unwrap();
     function.add_local_exact("$fs_string", T::ref_null("$String"));
     function.add_local_exact("$fs_length_box", T::ref_null("$Number"));

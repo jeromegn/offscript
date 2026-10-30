@@ -85,7 +85,12 @@ impl<'a> HoistingTransformer<'a> {
                 let scope = body.iter().position(|i| *i == WatInstruction::local_set("$scope"))
                     .expect("hoisted declarations need a function scope") + 1;
                 if let Some(arguments) = body.iter().position(|i| *i == WatInstruction::call("$arguments_declared")) {
-                    body.splice(arguments + 1..arguments + 1, functions);
+                    // A module wrapper's functions belong to its environment's
+                    // initialization, which a generator's prologue performs:
+                    // keep them before the marker that starts the body.
+                    let module = body.contains(&WatInstruction::call("$fs_module_environment"));
+                    let at = if module { arguments } else { arguments + 1 };
+                    body.splice(at..at, functions);
                     if let Some(body_scope) = body.iter().position(|i| *i == WatInstruction::call("$fs_body_variable_scope")) {
                         // Parameters have already been initialized in their own
                         // environment. Initialize each body var separately,

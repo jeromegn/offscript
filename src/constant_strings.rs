@@ -143,6 +143,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
             ],
         },
     );
+    // A separately compiled unit links the runtime's rewritten functions.
+    if module.is_frozen("convert_static_string_to_string") {
+        return Ok(());
+    }
     // Converting a literal to the dynamic primitive representation must not
     // create a fresh pair of GC objects for common punctuation/empty strings.
     // The existing character pool covers these without a growing literal cache.

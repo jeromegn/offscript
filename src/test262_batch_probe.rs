@@ -11,6 +11,7 @@ fn batch_rejects_empty_or_oversized_requests() {
             harness: String::new(),
             strict: false,
             raw: false,
+            ..Default::default()
         })
         .collect();
     assert!(super::compile_batch(&[]).is_err());
@@ -26,12 +27,12 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
     let mut requests: Vec<_> = [
         ("", "let = ;"),
         ("let = ;", "let x = 1;"),
-        // Regular expression literals compile now; dynamic import() is
-        // still unsupported.
-        ("", "import('x');"),
-        ("", "eval('1');"),
-        ("/x/;", "eval('1');"),
-        ("/x/;", "let = ;"),
+        // Units lower regular expression literals, direct eval and import();
+        // with statements are still unsupported.
+        ("", "function f() { with ({}) {} }"),
+        ("", "with ({}) {}"),
+        ("with ({}) {}", "eval('1');"),
+        ("with ({}) {}", "let = ;"),
         ("", "let x = 1;"),
     ]
     .into_iter()
@@ -40,6 +41,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
         harness: harness.into(),
         strict: false,
         raw: false,
+        ..Default::default()
     })
     .collect();
     for raw in [false, true] {
@@ -48,6 +50,7 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
             harness: String::new(),
             strict: true,
             raw,
+            ..Default::default()
         });
     }
     let outcomes = super::preflight_batch(&requests).unwrap();
@@ -238,6 +241,7 @@ fn structured_batch_matches_individual_outcomes() {
         harness: harness.into(),
         strict: false,
         raw: false,
+        ..Default::default()
     })
     .collect();
     requests[5].strict = true;
@@ -274,7 +278,8 @@ fn structured_batch_matches_individual_outcomes() {
             source: "let = ;".into(),
             harness: "".into(),
             strict: false,
-            raw: false
+            raw: false,
+            ..Default::default()
         }])
         .is_err()
     );
@@ -286,6 +291,7 @@ fn structured_batch_matches_individual_outcomes() {
         harness: String::new(),
         strict: false,
         raw: false,
+        ..Default::default()
     };
     let artifact = super::compile_batch(&[large]).unwrap();
     assert!(

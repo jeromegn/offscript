@@ -1,0 +1,1417 @@
+//! Source compiled while a program runs: `Function`, its generator and async
+//! variants, and (later) `eval`. Only a separately compiled runtime has this
+//! (docs/runtime-split.md); whole modules keep their stubs and do not grow.
+//!
+//! The runtime calls a host function, which it finds in a mutable global so
+//! that a host without a compiler can leave it null: the runtime then throws
+//! an EvalError instead of failing to instantiate. The host compiles the
+//! source as a unit against the runtime and the program's link state,
+//! places the unit's data, makes its names canonical, instantiates it in the
+//! same store and returns its entry, which the runtime calls.
+use anyhow::{Context, Result, bail, ensure};
+use tarnik_ast::{Global, Signature, WasmType as T, WatFunction, WatInstruction as W, WatModule};
+
+use crate::units::{DynamicError, DynamicKind, DynamicRequest, Variant};
+
+pub(crate) const SOURCE: &str = include_str!("dynamic.js");
+/// Module records and their algorithms (docs/modules.md).
+pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
+
+/// Bits of a Bloom filter over every string a property map interned under a
+/// map-local (negative) key. A dynamic unit may not make such a string a
+/// canonical name: maps holding it would keep the other key.
+const FILTER_BYTES: usize = 8192;
+
+/// Host reports, read by `fs_dynamic_compile` when it receives no entry.
+const SYNTAX_ERROR: i32 = 1;
+const UNSUPPORTED: i32 = 2;
+const NOT_FOUND: i32 = 3;
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn global(module: &mut WatModule, name: &str, ty: T, mutable: bool, init: W) {
+    module.globals.insert(
+        name.into(),
+        Global {
+            name: name.into(),
+            ty,
+            mutable,
+            init: vec![init],
+        },
+    );
+}
+
+/// `new_static_string(...)` converted to a String, for error messages.
+fn string(module: &mut WatModule, text: &str) -> String {
+    let (offset, _) = module.add_data(utf16(text));
+    format!(
+        "i32.const {offset} i32.const {} call $new_static_string call $convert_static_string_to_string",
+        text.encode_utf16().count()
+    )
+}
+
+fn throw(module: &mut WatModule, error: &str, message: &str) -> String {
+    let (name, _) = module.add_data(utf16(error));
+    let message = string(module, message);
+    format!("i32.const {name} {message} call $create_error throw $JSException")
+}
+
+/// Runtime support, installed in a separately compiled runtime only.
+pub(crate) fn install(module: &mut WatModule) -> Result<()> {
+    module.add_type(
+        "$fs_dynamic_compile_type",
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: vec![(None, T::I32), (None, T::I32), (None, T::I32), (None, T::I32)],
+                result: Some(T::Ref("func".into(), tarnik_ast::Nullable::True)),
+            }),
+        },
+    );
+    module.add_type(
+        "$fs_dynamic_entry_type",
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: vec![],
+                result: Some(T::Anyref),
+            }),
+        },
+    );
+    // The RegExp elision links the engine into modules that contain these,
+    // by name: keep the names in one place.
+    global(
+        module,
+        crate::backend::DYNAMIC_COMPILER_GLOBAL,
+        T::Ref("func".into(), tarnik_ast::Nullable::True),
+        true,
+        W::Identifier("ref.null func".into()),
+    );
+    global(module, "$fs_dynamic_error", T::I32, true, W::I32Const(0));
+    // A literal's value, which the host computes without compiling a unit;
+    // fs_dynamic_literal hands it over as an entry would.
+    global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
+    // A regular expression literal's flags, with its pattern in the value.
+    global(module, "$fs_dynamic_flags", T::Anyref, true, W::ref_null_any());
+    global(module, "$fs_interned_filter", T::I32, false, W::I32Const(0));
+    // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
+    // and function bindings, which become deletable global properties.
+    global(module, "$fs_eval_configurable", T::I32, true, W::I32Const(0));
+    // %eval%, for recognizing direct eval, and a direct eval's caller
+    // context, which its unit reads when it starts.
+    for name in [
+        "$fs_intrinsic_eval",
+        "$fs_direct_eval_scope",
+        "$fs_direct_eval_var_scope",
+        "$fs_direct_eval_this",
+        "$fs_direct_eval_new_target",
+    ] {
+        global(module, name, T::Anyref, true, W::ref_null_any());
+    }
+    let binding = module.get_function("fs_declare_binding").context("declare binding")?;
+    let mut patched = crate::call_arguments::detach(&binding.body.borrow());
+    let sites = add_eval_configurable(&mut patched);
+    ensure!(sites == 2, "global binding properties changed ({sites} sites)");
+    module.get_function_mut("fs_declare_binding").unwrap().set_body(patched);
+    let scope = T::r#ref("$Scope");
+    let js = [
+        ("$scope", scope.clone()),
+        ("$this", T::Anyref),
+        ("$arguments", T::r#ref("$JSArgs")),
+        ("$meta", T::Anyref),
+    ];
+
+    crate::ecmascript::raw(
+        module,
+        "fs_dynamic_length",
+        &[("$value", T::Anyref)],
+        Some(T::I32),
+        &[],
+        "local.get $value ref.test (ref $StaticString)
+         if local.get $value ref.cast (ref $StaticString) struct.get $StaticString $length return end
+         local.get $value ref.cast (ref $String) struct.get $String $length",
+    );
+    // Write a string's UTF-16 code units to memory.
+    crate::ecmascript::raw(
+        module,
+        "fs_dynamic_store",
+        &[("$value", T::Anyref), ("$at", T::I32)],
+        None,
+        &[
+            ("$length", T::I32),
+            ("$i", T::I32),
+            ("$data", T::ref_null("$I32Array")),
+        ],
+        "local.get $value call $fs_dynamic_length local.tee $length i32.eqz if return end
+         local.get $value ref.test (ref $StaticString)
+         if
+           local.get $at
+           local.get $value ref.cast (ref $StaticString) struct.get $StaticString $offset
+           local.get $length i32.const 1 i32.shl
+           memory.copy return
+         end
+         local.get $value ref.cast (ref $String) struct.get $String $data local.set $data
+         block $done loop $copy
+           local.get $i local.get $length i32.ge_u br_if $done
+           local.get $at local.get $i i32.const 1 i32.shl i32.add
+           local.get $data local.get $i array.get $I32Array i32.store16
+           local.get $i i32.const 1 i32.add local.set $i br $copy
+         end end",
+    );
+    let unavailable = throw(module, "EvalError", "Dynamic code compilation is not available");
+    let syntax = throw(module, "SyntaxError", "Invalid dynamic source");
+    let unsupported = throw(module, "TypeError", "Dynamic compilation of this source is not supported");
+    let not_found = throw(module, "TypeError", "Cannot load the requested module");
+    // Compile `body` (with `parameters` for a function kind) through the host
+    // and run the resulting unit; its completion value is the result.
+    crate::ecmascript::raw(
+        module,
+        crate::backend::DYNAMIC_COMPILE_FUNCTION,
+        &[("$kind", T::I32), ("$parameters", T::Anyref), ("$body", T::Anyref)],
+        Some(T::Anyref),
+        &[
+            ("$at", T::I32),
+            ("$plen", T::I32),
+            ("$blen", T::I32),
+            ("$pages", T::I32),
+            ("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True)),
+            ("$strict", T::I32),
+            ("$result", T::Anyref),
+        ],
+        &format!(
+            "global.get $fs_dynamic_compiler ref.is_null if {unavailable} end
+             local.get $parameters call $fs_dynamic_length local.set $plen
+             local.get $body call $fs_dynamic_length local.set $blen
+             global.get $free_memory_offset local.set $at
+             local.get $at local.get $plen local.get $blen i32.add i32.const 1 i32.shl i32.add
+             i32.const 65535 i32.add i32.const 16 i32.shr_u memory.size i32.sub local.tee $pages
+             i32.const 0 i32.gt_s
+             if local.get $pages memory.grow i32.const -1 i32.eq if unreachable end end
+             local.get $parameters local.get $at call $fs_dynamic_store
+             local.get $body local.get $at local.get $plen i32.const 1 i32.shl i32.add call $fs_dynamic_store
+             local.get $kind local.get $at local.get $plen local.get $blen
+             global.get $fs_dynamic_compiler ref.cast (ref $fs_dynamic_compile_type)
+             call_ref $fs_dynamic_compile_type local.tee $entry ref.is_null
+             if
+               global.get $fs_dynamic_error i32.const {SYNTAX_ERROR} i32.eq if {syntax} end
+               global.get $fs_dynamic_error i32.const {NOT_FOUND} i32.eq if {not_found} end
+               {unsupported}
+             end
+             global.get $global_strict_mode local.set $strict
+             local.get $entry ref.cast (ref $fs_dynamic_entry_type) call_ref $fs_dynamic_entry_type
+             local.set $result
+             local.get $strict global.set $global_strict_mode
+             local.get $result"
+        ),
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_dynamic_literal",
+        &[],
+        Some(T::Anyref),
+        &[("$value", T::Anyref), ("$flags", T::Anyref)],
+        "global.get $fs_dynamic_value local.set $value
+         global.get $fs_dynamic_flags local.set $flags
+         ref.null any global.set $fs_dynamic_value
+         ref.null any global.set $fs_dynamic_flags
+         local.get $flags ref.is_null
+         if (result anyref)
+           local.get $value
+         else
+           local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
+         end",
+    );
+    install_modules(module, &js)?;
+    // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
+    let (prototype, _) = module.add_data(utf16("prototype"));
+    let (name, _) = module.add_data(utf16("name"));
+    let (anonymous, _) = module.add_data(utf16("anonymous"));
+    crate::ecmascript::raw(
+        module,
+        "fs_dynamic_function_builtin",
+        &js,
+        Some(T::Anyref),
+        &[("$function", T::Anyref), ("$prototype", T::Anyref)],
+        &format!(
+            "local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber
+             struct.get $Number $value i32.trunc_sat_f64_s
+             local.get $arguments i32.const 1 call $get_arguments_element
+             local.get $arguments i32.const 2 call $get_arguments_element
+             call $fs_dynamic_compile local.set $function
+             local.get $function i32.const {name}
+             i32.const {anonymous} i32.const 9 call $new_static_string i32.const 4 i32.const 0
+             struct.new $Property call $set_property
+             local.get $arguments i32.const 3 call $get_arguments_element
+             i32.const {prototype} call $get_property_value local.tee $prototype call $is_object
+             if
+               local.get $function local.get $prototype call $fs_set_prototype_checked drop
+             end
+             local.get $function"
+        ),
+    );
+    // Function and AsyncFunction share a native, as do GeneratorFunction and
+    // AsyncGeneratorFunction; the running constructor tells them apart.
+    let (helper, _) = module.add_data(utf16("__fsDynamicFunction"));
+    for (native, kind, async_constructor) in [
+        ("Function_constructor", 0, "$global_async_function_constructor"),
+        ("Generator_constructor", 1, "$global_async_generator_constructor"),
+    ] {
+        let kind = format!(
+            "i32.const {kind} local.set $kind
+             global.get $current_function global.get {async_constructor} ref.eq
+             if i32.const {} local.set $kind end",
+            kind + 2
+        );
+        let function = module
+            .get_function_mut(native)
+            .with_context(|| format!("missing {native}"))?;
+        function.add_local_exact("$kind", T::I32);
+        function.add_local_exact("$target", T::Anyref);
+        function.set_body(vec![W::Identifier(crate::allocator::flat_body(&format!(
+            "local.get $meta call $is_new_target
+             if
+               local.get $meta ref.cast (ref $FunctionMetadata) struct.get $FunctionMetadata $new_target
+               local.set $target
+             else
+               global.get $current_function local.set $target
+             end
+             {kind}
+             global.get $global_scope ref.cast (ref $Scope) i32.const {helper} call $get_variable
+             ref.cast (ref $Function) ref.null any
+             local.get $kind f64.convert_i32_s call $new_number
+             local.get $arguments call $fs_proxy_argument_array
+             local.get $target
+             call $create_arguments_3 ref.null any call $call_function"
+        )))]);
+    }
+
+    // Record strings that property maps intern under map-local keys.
+    let interning = "get_or_create_interned_string";
+    let original = module.get_function(interning).context("interning")?.clone();
+    ensure!(
+        original.params.len() == 2 && original.results == [T::I32],
+        "interning signature changed"
+    );
+    module.rename_function(interning, "fs_intern_map_string")?;
+    let mut wrapper = WatFunction::new(interning);
+    wrapper.params = original.params.clone();
+    wrapper.add_result(T::I32);
+    wrapper.add_local_exact("$length", T::I32);
+    wrapper.add_local_exact("$result", T::I32);
+    let interner = original.params[0].0.clone().context("interner parameter")?;
+    let name = original.params[1].0.clone().context("name parameter")?;
+    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {interner} struct.get $Interner $length local.set $length
+         local.get {interner} local.get {name} call $fs_intern_map_string local.set $result
+         local.get {interner} struct.get $Interner $length local.get $length i32.ne
+         if local.get {name} call $fs_note_interned end
+         local.get $result"
+    ))));
+    module.add_function(wrapper);
+    let mut bits = String::new();
+    for shift in [0, 16] {
+        let _ = std::fmt::Write::write_fmt(
+            &mut bits,
+            format_args!(
+                "local.get $hash i32.const {shift} i32.shr_u i32.const 65535 i32.and local.set $bit
+                 global.get $fs_interned_filter local.get $bit i32.const 3 i32.shr_u i32.add
+                 global.get $fs_interned_filter local.get $bit i32.const 3 i32.shr_u i32.add i32.load8_u
+                 i32.const 1 local.get $bit i32.const 7 i32.and i32.shl i32.or i32.store8 "
+            ),
+        );
+    }
+    crate::ecmascript::raw(
+        module,
+        "fs_note_interned",
+        &[("$name", T::r#ref("$String"))],
+        None,
+        &[
+            ("$data", T::ref_null("$I32Array")),
+            ("$length", T::I32),
+            ("$i", T::I32),
+            ("$hash", T::I32),
+            ("$bit", T::I32),
+        ],
+        &format!(
+            "local.get $name struct.get $String $data local.set $data
+             local.get $name struct.get $String $length local.set $length
+             i32.const -2128831035 local.set $hash
+             block $done loop $next
+               local.get $i local.get $length i32.ge_u br_if $done
+               local.get $hash local.get $data local.get $i array.get $I32Array i32.xor
+               i32.const 16777619 i32.mul local.set $hash
+               local.get $i i32.const 1 i32.add local.set $i br $next
+             end end
+             {bits}"
+        ),
+    );
+
+    // eval(x): PerformEval for an indirect call.
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_builtin",
+        &js,
+        Some(T::Anyref),
+        &[("$x", T::Anyref)],
+        "local.get $arguments i32.const 0 call $get_arguments_element local.tee $x
+         ref.test (ref $String) local.get $x ref.test (ref $StaticString) i32.or i32.eqz
+         if local.get $x return end
+         i32.const 4 i32.const -1 i32.const 0 call $new_static_string local.get $x
+         call $fs_dynamic_compile",
+    );
+    // eval(...) where `eval` resolved to %eval%: PerformEval with the
+    // caller's environments; otherwise an ordinary call. Code running with a
+    // home object may use super properties (flag bit 6). Raw bodies are
+    // joined into lines, so they must not contain `;;` comments.
+    crate::ecmascript::raw(
+        module,
+        "fs_direct_eval",
+        &[
+            ("$callee", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$scope", T::r#ref("$Scope")),
+            ("$var_scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$new_target", T::Anyref),
+            ("$flags", T::I32),
+        ],
+        Some(T::Anyref),
+        &[("$x", T::Anyref)],
+        "local.get $callee ref.test (ref eq) global.get $fs_intrinsic_eval ref.test (ref eq) i32.and
+         if
+           local.get $callee ref.cast (ref eq) global.get $fs_intrinsic_eval ref.cast (ref eq) ref.eq
+           if
+             local.get $arguments i32.const 0 call $get_arguments_element local.tee $x
+             ref.test (ref $String) local.get $x ref.test (ref $StaticString) i32.or i32.eqz
+             if local.get $x return end
+             local.get $scope global.set $fs_direct_eval_scope
+             local.get $var_scope global.set $fs_direct_eval_var_scope
+             local.get $this global.set $fs_direct_eval_this
+             local.get $new_target global.set $fs_direct_eval_new_target
+             global.get $current_home_object ref.is_null i32.eqz i32.const 6 i32.shl
+             local.get $flags i32.or local.set $flags
+             i32.const 5 local.get $flags i32.const 8 i32.shl i32.or
+             i32.const -1 i32.const 0 call $new_static_string local.get $x
+             call $fs_dynamic_compile return
+           end
+         end
+         local.get $callee ref.null any local.get $arguments ref.null any call $call_function",
+    );
+    // EvalDeclarationInstantiation: a sloppy direct eval's var may not hoist
+    // over a let, const or class declared between the call and the variable
+    // environment. Catch parameters may be shadowed (Annex B.3.4).
+    let conflict = throw(module, "SyntaxError", "Variable declaration conflicts with a lexical declaration");
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_check_var",
+        &[("$scope", T::r#ref("$Scope")), ("$var_scope", T::r#ref("$Scope")), ("$name", T::I32)],
+        None,
+        &[("$current", T::ref_null("$Scope")), ("$slot", T::I32)],
+        &format!(
+            "local.get $scope local.set $current
+             block $done loop $walk
+               local.get $current ref.is_null br_if $done
+               local.get $current local.get $var_scope ref.eq br_if $done
+               local.get $current ref.as_non_null local.get $name call $variablemap_get local.tee $slot
+               i32.const 0 i32.ge_s
+               if
+                 local.get $current ref.as_non_null local.get $slot call $fs_scope_flags
+                 global.get $VARIABLE_LET global.get $VARIABLE_CONST i32.or i32.and
+                 if {conflict} end
+               end
+               local.get $current ref.as_non_null struct.get $Scope $parent local.set $current br $walk
+             end end"
+        ),
+    );
+    let (eval_name, _) = module.add_data(utf16("eval"));
+    let (compile_name, _) = module.add_data(utf16("__fsDynamicCompile"));
+    let mut setup = WatFunction::new("fs_dynamic_install");
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope.clone()),
+        W::i32_const(compile_name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope),
+        W::ref_func("$fs_dynamic_function_builtin"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(compile_name as i32),
+        W::i32_const(4),
+        W::call("$fs_named_builtin"),
+        // Not a constant: hoisting rewrites only source var declarations.
+        W::global_get("$VARIABLE_VAR"),
+        W::call("$declare_variable"),
+    ]);
+    // The natives of src/modules.js.
+    for (name, function, arity) in [
+        ("__fsModuleNative", "$fs_module_native", 5),
+        ("__fsModuleCompile", "$fs_module_compile_builtin", 3),
+    ] {
+        let (name, _) = module.add_data(utf16(name));
+        setup.add_instructions(vec![
+            W::global_get("$global_scope"),
+            W::ref_cast(T::r#ref("$Scope")),
+            W::i32_const(name as i32),
+            W::global_get("$global_scope"),
+            W::ref_cast(T::r#ref("$Scope")),
+            W::ref_func(function),
+            W::ref_null_any(),
+            W::call("$new_function"),
+            W::i32_const(name as i32),
+            W::i32_const(arity),
+            W::call("$fs_named_builtin"),
+            W::global_get("$VARIABLE_VAR"),
+            W::call("$declare_variable"),
+        ]);
+    }
+    // Like the other global functions, `eval` is an object-backed binding of
+    // a writable, configurable, non-enumerable property, not a declared var:
+    // a script may still declare `let eval`.
+    setup.add_local_exact("$eval", T::Anyref);
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_eval_builtin"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(eval_name as i32),
+        W::i32_const(1),
+        W::call("$fs_named_builtin"),
+        W::local_set("$eval"),
+        W::local_get("$eval"),
+        W::global_set("$fs_intrinsic_eval"),
+    ]);
+    setup.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
+         i32.const {eval_name} local.get $eval i32.const 5 i32.const 0 struct.new $Property
+         call $propertymap_set drop"
+    ))));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(eval_name as i32),
+        W::global_get("$VARIABLE_VAR"),
+        W::global_get("$VARIABLE_GLOBAL_OBJECT"),
+        W::I32Or,
+        W::call("$fs_binding_metadata"),
+        W::ref_null_any(),
+        W::call("$variablemap_set"),
+    ]);
+    module.add_function(setup);
+    module
+        .get_function_mut("install_globals")
+        .context("global initialization")?
+        .add_instruction(W::call("$fs_dynamic_install"));
+    Ok(())
+}
+
+/// Runtime support for module units (docs/modules.md): the environment hook
+/// of module wrappers, import bindings that read another module's binding on
+/// every access, and the natives `src/modules.js` calls.
+fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
+    module.add_type(
+        "$ModuleImport",
+        T::Struct(vec![
+            tarnik_ast::StructField { name: Some("$scope".into()), ty: T::r#ref("$Scope"), mutable: false },
+            tarnik_ast::StructField { name: Some("$key".into()), ty: T::I32, mutable: false },
+        ]),
+    );
+    global(module, "$fs_module_environment", T::Anyref, true, W::ref_null_any());
+    // Called by a module wrapper once its declarations exist.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_environment",
+        &[("$scope", T::r#ref("$Scope"))],
+        None,
+        &[],
+        "local.get $scope global.set $fs_module_environment",
+    );
+    // A binding in a module environment, found from the module's top-level
+    // scope; module top levels have no other enclosing scope below the global.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_slot",
+        &[("$scope", T::r#ref("$Scope")), ("$key", T::I32)],
+        Some(T::I32),
+        &[("$slot", T::I32)],
+        "local.get $scope local.get $key call $variablemap_get local.tee $slot
+         i32.const 0 i32.lt_s
+         if local.get $key call $create_reference_error throw $JSException end
+         local.get $slot",
+    );
+    // Reading an import binding reads the exporter's binding, including its
+    // temporal dead zone.
+    let original = module.get_function("fs_scope_read").context("scope read")?.clone();
+    ensure!(original.params.len() == 2 && original.results == [T::Anyref], "scope read signature changed");
+    module.rename_function("fs_scope_read", "fs_scope_read_binding")?;
+    let mut wrapper = WatFunction::new("fs_scope_read");
+    wrapper.params = original.params.clone();
+    wrapper.add_result(T::Anyref);
+    wrapper.add_local_exact("$value", T::Anyref);
+    wrapper.add_local_exact("$import", T::ref_null("$ModuleImport"));
+    let scope = original.params[0].0.clone().context("scope parameter")?;
+    let slot = original.params[1].0.clone().context("slot parameter")?;
+    wrapper.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "local.get {scope} struct.get $Scope $entries local.get {slot} i32.const 1 i32.shl i32.const 1 i32.add
+         array.get $EntriesArray local.tee $value ref.test (ref $ModuleImport)
+         if
+           local.get $value ref.cast (ref $ModuleImport) local.set $import
+           local.get $import struct.get $ModuleImport $scope
+           local.get $import struct.get $ModuleImport $scope local.get $import struct.get $ModuleImport $key
+           call $fs_module_slot call $fs_scope_read return
+         end
+         local.get {scope} local.get {slot} call $fs_scope_read_binding"
+    ))));
+    module.add_function(wrapper);
+    // __fsModuleNative(op, ...): 0 takes the environment the last wrapper
+    // registered; 1 (env, key, targetEnv, targetKey) makes `key` an import of
+    // the target binding; 2 (env, key, value) initializes `key` immutably
+    // (namespace imports); 3 (env, key) reads a binding.
+    let number = |index: i32| {
+        format!(
+            "local.get $arguments i32.const {index} call $get_arguments_element call $ToNumber
+             struct.get $Number $value i32.trunc_sat_f64_s"
+        )
+    };
+    let env = |index: i32| {
+        format!("local.get $arguments i32.const {index} call $get_arguments_element ref.cast (ref $Scope)")
+    };
+    let bind = |value: &str| {
+        format!(
+            "{env1} local.set $env {key2} local.set $key
+             local.get $env ref.as_non_null local.get $key call $fs_module_slot local.set $slot
+             local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl
+             local.get $key global.get $VARIABLE_CONST call $fs_binding_metadata array.set $EntriesArray
+             local.get $env struct.get $Scope $entries local.get $slot i32.const 1 i32.shl i32.const 1 i32.add
+             {value} array.set $EntriesArray
+             ref.null any return",
+            env1 = env(1),
+            key2 = number(2),
+        )
+    };
+    let import_value = format!("{} {} struct.new $ModuleImport", env(3), number(4));
+    let bound_value = "local.get $arguments i32.const 3 call $get_arguments_element".to_string();
+    crate::ecmascript::raw(
+        module,
+        "fs_module_native",
+        js,
+        Some(T::Anyref),
+        &[("$op", T::I32), ("$env", T::ref_null("$Scope")), ("$key", T::I32), ("$slot", T::I32), ("$value", T::Anyref)],
+        &format!(
+            "{op} local.set $op
+             local.get $op i32.eqz
+             if
+               global.get $fs_module_environment local.set $value
+               ref.null any global.set $fs_module_environment
+               local.get $value return
+             end
+             local.get $op i32.const 1 i32.eq if {import} end
+             local.get $op i32.const 2 i32.eq if {bound} end
+             {env1} local.set $env local.get $env ref.as_non_null {key2} call $fs_module_slot local.set $slot
+             local.get $env ref.as_non_null local.get $slot call $fs_scope_read",
+            op = number(0),
+            import = bind(&import_value),
+            bound = bind(&bound_value),
+            env1 = env(1),
+            key2 = number(2),
+        ),
+    );
+    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
+    // module a specifier names (7: referrer key, specifier), through the host.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_compile_builtin",
+        js,
+        Some(T::Anyref),
+        &[],
+        &format!(
+            "{kind}
+             local.get $arguments i32.const 1 call $get_arguments_element
+             local.get $arguments i32.const 2 call $get_arguments_element
+             call $fs_dynamic_compile",
+            kind = number(0)
+        ),
+    );
+    Ok(())
+}
+
+/// Make global binding properties configurable when `$fs_eval_configurable`
+/// says so: append it to `PROPERTY_WRITABLE | PROPERTY_ENUMERABLE`.
+fn add_eval_configurable(body: &mut Vec<W>) -> usize {
+    let pattern = [
+        W::global_get("$PROPERTY_WRITABLE"),
+        W::global_get("$PROPERTY_ENUMERABLE"),
+        W::I32Or,
+    ];
+    let mut sites = 0;
+    let mut i = 0;
+    while i < body.len() {
+        if body[i..].starts_with(&pattern) {
+            body.splice(i + 3..i + 3, [W::global_get("$fs_eval_configurable"), W::I32Or]);
+            sites += 1;
+            i += 5;
+            continue;
+        }
+        match &mut body[i] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                sites += add_eval_configurable(&mut instructions.borrow_mut());
+            }
+            W::If { then, r#else } => {
+                sites += add_eval_configurable(&mut then.borrow_mut());
+                if let Some(other) = r#else {
+                    sites += add_eval_configurable(&mut other.borrow_mut());
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                sites += add_eval_configurable(&mut try_block.borrow_mut());
+                for (_, body) in catches.iter() {
+                    sites += add_eval_configurable(&mut body.borrow_mut());
+                }
+                if let Some(body) = catch_all {
+                    sites += add_eval_configurable(&mut body.borrow_mut());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    sites
+}
+
+/// Reserve the interned-string filter after the runtime's names and caches.
+pub(crate) fn reserve(module: &mut WatModule) -> Result<()> {
+    let start = module.data_offset.checked_add(3).context("filter overflow")? & !3;
+    module.data_offset = start.checked_add(FILTER_BYTES).context("filter overflow")?;
+    module
+        .globals
+        .get_mut("$fs_interned_filter")
+        .context("interned filter")?
+        .init = vec![W::I32Const(i32::try_from(start)?)];
+    Ok(())
+}
+
+fn fnv(units: impl Iterator<Item = u16>) -> u32 {
+    units.fold(0x811c_9dc5_u32, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(16_777_619))
+}
+
+/// Per-store link state for dynamic units, kept in the host's store data.
+pub(crate) struct State {
+    runtime: wasmtime::Instance,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    /// Free space for dynamic units' data and the relocated name tables.
+    arena: (u32, u32),
+    /// Capacity in entries of the relocated ordered name table, or zero while
+    /// the program unit's own table is still in use.
+    table_capacity: u32,
+    /// Entries in the relocated hash index, or zero while the program unit's
+    /// own index is still in use.
+    index_count: u32,
+    /// Entries of units already linked, by kind and source, so a program
+    /// that evaluates the same source again reuses its unit. A unit depends
+    /// only on names that stay canonical, so an entry never goes stale.
+    /// Wasmtime frees instances only with their store, so forgetting an
+    /// entry would free nothing and compile the source again: there is one
+    /// entry per unit the store keeps, and its key is smaller than the unit.
+    linked: std::collections::HashMap<(i32, String, String), wasmtime::Func>,
+    /// Host keys of the modules compiled into this store; a module is
+    /// compiled once, and later imports get its key.
+    modules: std::collections::HashSet<String>,
+}
+
+impl State {
+    pub(crate) fn new(
+        runtime: wasmtime::Instance,
+        variant: Variant,
+        options: crate::JavascriptOptions,
+    ) -> Self {
+        Self {
+            runtime,
+            variant,
+            options,
+            arena: (0, 0),
+            table_capacity: 0,
+            index_count: 0,
+            linked: Default::default(),
+            modules: Default::default(),
+        }
+    }
+}
+
+/// Let `runtime` compile dynamic source by storing the host's compiler in its
+/// global. Call once per store after instantiating the runtime.
+pub(crate) fn enable(
+    store: &mut wasmtime::Store<crate::host::Host>,
+    runtime: wasmtime::Instance,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+) -> Result<()> {
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    store.data_mut().dynamic = Some(Box::new(State::new(runtime, variant, options)));
+    let compiler = wasmtime::Func::wrap(
+        &mut *store,
+        |mut caller: wasmtime::Caller<'_, crate::host::Host>,
+         kind: i32,
+         at: i32,
+         parameters: i32,
+         body: i32|
+         -> wasmtime::Result<Option<wasmtime::Func>> {
+            match compile(&mut caller, kind, at, parameters, body) {
+                Ok(entry) => Ok(Some(entry)),
+                Err(Failure::Report(code)) => {
+                    let runtime = caller.data().dynamic.as_ref().map(|state| state.runtime);
+                    if let Some(runtime) = runtime {
+                        if let Some(global) = runtime.get_global(&mut caller, "global/fs_dynamic_error") {
+                            global.set(&mut caller, wasmtime::Val::I32(code))?;
+                        }
+                    }
+                    Ok(None)
+                }
+                Err(Failure::Trap(error)) => {
+                    let error = error.context("dynamic compilation failed");
+                    crate::units::report(&error);
+                    Err(wasmtime::format_err!("{error:#}"))
+                }
+            }
+        },
+    );
+    let global = runtime
+        .get_global(
+            &mut *store,
+            &format!("global/{}", crate::backend::DYNAMIC_COMPILER_GLOBAL.trim_start_matches('$')),
+        )
+        .context("runtime without dynamic compilation")?;
+    global
+        .set(&mut *store, wasmtime::Val::FuncRef(Some(compiler)))
+        .map_err(convert)?;
+    Ok(())
+}
+
+enum Failure {
+    /// The program sees an error of this kind.
+    Report(i32),
+    /// The store is in an unexpected state.
+    Trap(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Trap(error)
+    }
+}
+
+fn read_units(memory: &[u8], at: usize, count: usize) -> Result<Vec<u16>> {
+    let bytes = memory.get(at..at + count * 2).context("source out of bounds")?;
+    Ok(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+}
+
+fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        memory.get(at..at + 4).context("table out of bounds")?.try_into().unwrap(),
+    ))
+}
+
+fn global_i32(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    name: &str,
+) -> Result<i32> {
+    runtime
+        .get_global(&mut *caller, &format!("global/{name}"))
+        .with_context(|| format!("runtime global {name}"))?
+        .get(&mut *caller)
+        .i32()
+        .context("runtime global type")
+}
+
+fn set_global_i32(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    name: &str,
+    value: u32,
+) -> Result<()> {
+    runtime
+        .get_global(&mut *caller, &format!("global/{name}"))
+        .with_context(|| format!("runtime global {name}"))?
+        .set(&mut *caller, wasmtime::Val::I32(value as i32))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+fn compile(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    kind: i32,
+    at: i32,
+    parameters: i32,
+    body: i32,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
+    let (runtime, variant, options) = {
+        let state = caller.data().dynamic.as_ref().context("dynamic state")?;
+        (state.runtime, state.variant, state.options)
+    };
+    let kind_and_flags = kind;
+    let flags = kind >> 8;
+    let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
+    let memory = runtime
+        .get_memory(&mut *caller, "memory")
+        .context("runtime memory")?;
+    let (at, parameters, body) = (at as usize, parameters as usize, body as usize);
+    let (parameters, body) = {
+        let data = memory.data(&*caller);
+        (read_units(data, at, parameters)?, read_units(data, at + parameters * 2, body)?)
+    };
+    if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+        if let Some((pattern, flags)) = regexp_literal(&body) {
+            return literal_entry(caller, runtime, Literal::RegExp(pattern.to_vec(), flags.to_vec()));
+        }
+    }
+    let (Ok(parameters), Ok(body)) = (String::from_utf16(&parameters), String::from_utf16(&body))
+    else {
+        // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
+        return Err(Failure::Report(UNSUPPORTED));
+    };
+    // Modules: the host resolves and reads imported modules, and compiles
+    // each key once per store; an import of a compiled module gets its key.
+    let (kind, kind_and_flags, parameters, body) = match kind {
+        DynamicKind::Module => {
+            let key = std::fs::canonicalize(&parameters)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or(parameters);
+            caller.data_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
+            (kind, kind_and_flags, key, body)
+        }
+        DynamicKind::ModuleLoad => {
+            let path = resolve_module(&parameters, &body).ok_or(Failure::Report(NOT_FOUND))?;
+            // The module type from import attributes: 1 JSON, 2 text. They
+            // are keyed apart from the JavaScript module at the same path.
+            let key = match flags {
+                1 => format!("json:{path}"),
+                2 => format!("text:{path}"),
+                _ => path.clone(),
+            };
+            let state = caller.data_mut().dynamic.as_mut().unwrap();
+            if state.modules.contains(&key) {
+                let units = key.encode_utf16().collect();
+                return literal_entry(caller, runtime, Literal::String(units));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|_| Failure::Report(NOT_FOUND))?;
+            let source = match flags {
+                // JSON.parse of the text, after checking it is JSON.
+                1 => {
+                    serde_json::from_str::<serde_json::Value>(&text)
+                        .map_err(|_| Failure::Report(SYNTAX_ERROR))?;
+                    format!("export default __fsModuleParse({});", serde_json::Value::String(text))
+                }
+                2 => format!("export default {};", serde_json::Value::String(text)),
+                _ => text,
+            };
+            state.modules.insert(key.clone());
+            let kind = DynamicKind::Module;
+            (kind, kind as i32 | (kind_and_flags & !0xff), key, source)
+        }
+        _ => (kind, kind_and_flags, parameters, body),
+    };
+    let reusable = kind != DynamicKind::Module;
+    let key = (kind_and_flags, parameters.clone(), body.clone());
+    if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key).filter(|_| reusable) {
+        return Ok(*entry);
+    }
+    if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+        if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
+            return literal_entry(caller, runtime, literal);
+        }
+    }
+    let names = link_names(caller, runtime, memory)?;
+    let table_length = runtime
+        .get_table(&mut *caller, "table/fs_js_code_table")
+        .map_or(0, |table| table.size(&*caller) as usize);
+    // Dynamic data goes to the arena: memory the host grows, beyond anything
+    // the runtime's allocators hand out. Reserve generously first; a unit
+    // that does not fit is compiled again for a larger region.
+    let mut reserve = 16 * 1024;
+    let unit = loop {
+        let data_start = arena(caller, memory, reserve)?;
+        let request = DynamicRequest {
+            kind,
+            strict_caller: flags & 1 != 0,
+            in_function: flags & 2 != 0,
+            in_parameters: flags & 4 != 0,
+            in_derived_constructor: flags & 8 != 0,
+            in_field_initializer: flags & 16 != 0,
+            has_new_target: flags & 32 != 0,
+            in_method: flags & 64 != 0,
+            in_class: flags & 128 != 0,
+            parameters: parameters.clone(),
+            body: body.clone(),
+            names: names.clone(),
+            data_start,
+            table_length,
+        };
+        let unit = match compiler(variant, options, request)? {
+            Ok(unit) => unit,
+            Err(DynamicError::Syntax(message)) => {
+                crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
+                return Err(Failure::Report(SYNTAX_ERROR));
+            }
+            Err(DynamicError::Unsupported(message)) => {
+                crate::units::report(&anyhow::anyhow!("dynamic source: {message}"));
+                return Err(Failure::Report(UNSUPPORTED));
+            }
+        };
+        let state = caller.data().dynamic.as_ref().unwrap();
+        if unit.data.len() as u64 <= u64::from(state.arena.1 - state.arena.0) {
+            break unit;
+        }
+        reserve = unit.data.len() + 4096;
+    };
+    // A string a map interned under its own key cannot become canonical.
+    let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
+    {
+        let data = memory.data(&*caller);
+        for (_, bytes) in &unit.names {
+            let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+            let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
+            if set(hash & 0xffff) && set(hash >> 16) {
+                crate::units::report(&anyhow::anyhow!("dynamic name was interned by a map"));
+                return Err(Failure::Report(UNSUPPORTED));
+            }
+        }
+    }
+    let module = wasmtime::Module::new(caller.engine(), &unit.wasm).map_err(convert)?;
+    let data_start = {
+        let state = caller.data_mut().dynamic.as_mut().unwrap();
+        let start = state.arena.0;
+        state.arena.0 += (unit.data.len() as u32 + 3) & !3;
+        start
+    };
+    memory
+        .write(&mut *caller, data_start as usize, &unit.data)
+        .map_err(|error| Failure::Trap(error.into()))?;
+    register_names(caller, runtime, memory, &unit.names)?;
+    let mut imports = Vec::new();
+    for import in module.imports() {
+        imports.push(
+            runtime
+                .get_export(&mut *caller, import.name())
+                .with_context(|| format!("runtime lacks {}", import.name()))?,
+        );
+    }
+    let instance = wasmtime::Instance::new(&mut *caller, &module, &imports).map_err(convert)?;
+    let entry = instance
+        .get_func(&mut *caller, "ferroscript.dynamic")
+        .context("dynamic entry")
+        .map_err(Failure::Trap)?;
+    let state = caller.data_mut().dynamic.as_mut().unwrap();
+    if reusable {
+        state.linked.insert(key, entry);
+    }
+    Ok(entry)
+}
+
+/// The host key of the module `specifier` names from the module keyed
+/// `referrer`: a relative or absolute path, resolved against the referrer's
+/// directory. Bare specifiers have no resolution yet.
+fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
+    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
+        return None;
+    }
+    let base = std::path::Path::new(referrer).parent()?;
+    let path = std::fs::canonicalize(base.join(specifier)).ok()?;
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+/// The value of eval code that is one literal expression statement.
+enum Literal {
+    Number(f64),
+    String(Vec<u16>),
+    Boolean(bool),
+    Null,
+    Undefined,
+    /// Pattern and flags; the runtime validates and compiles them.
+    RegExp(Vec<u16>, Vec<u16>),
+}
+
+fn is_line_terminator(unit: u16) -> bool {
+    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
+}
+
+fn is_white_space(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09 | 0x0b | 0x0c | 0x20 | 0xa0 | 0xfeff | 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f | 0x3000
+    ) || is_line_terminator(unit)
+}
+
+/// Eval code that is one regular expression literal statement, as
+/// RegularExpressionLiteral delimits it: `/body/flags`, with surrounding
+/// white space and an optional semicolon. The body may hold any code unit
+/// but a line terminator, including lone surrogates; flags here are ASCII
+/// identifier characters (anything else takes the unit compiler's path).
+fn regexp_literal(source: &[u16]) -> Option<(&[u16], &[u16])> {
+    let start = source.iter().position(|unit| !is_white_space(*unit))?;
+    let mut end = source.len();
+    while end > start && is_white_space(source[end - 1]) {
+        end -= 1;
+    }
+    let mut text = &source[start..end];
+    if text.last() == Some(&u16::from(b';')) {
+        text = &text[..text.len() - 1];
+        while text.last().is_some_and(|unit| is_white_space(*unit)) {
+            text = &text[..text.len() - 1];
+        }
+    }
+    let slash = u16::from(b'/');
+    // `/*` and `//` start comments, not literals.
+    if text.first() != Some(&slash) || matches!(text.get(1), Some(&unit) if unit == slash || unit == u16::from(b'*')) {
+        return None;
+    }
+    let mut index = 1;
+    let mut class = false;
+    loop {
+        let unit = *text.get(index)?;
+        if is_line_terminator(unit) {
+            return None;
+        }
+        match unit {
+            0x5c => {
+                let escaped = *text.get(index + 1)?;
+                if is_line_terminator(escaped) {
+                    return None;
+                }
+                index += 1;
+            }
+            0x5b => class = true,
+            0x5d => class = false,
+            0x2f if !class => break,
+            _ => {}
+        }
+        index += 1;
+    }
+    let flags = &text[index + 1..];
+    flags
+        .iter()
+        .all(|unit| matches!(*unit, 0x24 | 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a))
+        .then_some((&text[1..index], flags))
+}
+
+/// Eval code that is a single literal (optionally negated or parenthesized)
+/// has no effects and a known completion value, so it needs no unit. This
+/// parses exactly as the unit compiler would, so errors still go there.
+fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
+    use boa_ast::{
+        Expression as E, StatementListItem,
+        expression::{literal::Literal as L, operator::unary::UnaryOp},
+        statement::Statement,
+    };
+    // Cheap rejection before parsing: most eval code is not a literal.
+    let first = source.trim_start().chars().next()?;
+    if !(first.is_ascii_digit() || "'\"-.(tfn".contains(first)) {
+        return None;
+    }
+    let mut interner = boa_interner::Interner::default();
+    let mut parser = boa_parser::Parser::new(boa_parser::Source::from_bytes(source));
+    if strict {
+        parser.set_strict();
+    }
+    let script = parser.parse_eval(direct, &mut interner).ok()?;
+    let [StatementListItem::Statement(Statement::Expression(expression))] =
+        script.statements().statements()
+    else {
+        return None;
+    };
+    let mut expression = expression;
+    let mut negate = false;
+    loop {
+        match expression {
+            E::Parenthesized(inner) => expression = inner.expression(),
+            E::Unary(unary) if !negate && matches!(unary.op(), UnaryOp::Minus) => {
+                negate = true;
+                expression = unary.target();
+            }
+            _ => break,
+        }
+    }
+    let E::Literal(literal) = expression else { return None };
+    let value = match literal {
+        L::Num(number) => Literal::Number(*number),
+        L::Int(integer) => Literal::Number(f64::from(*integer)),
+        L::String(sym) if !negate => Literal::String(interner.resolve_expect(*sym).utf16().to_vec()),
+        L::Bool(value) if !negate => Literal::Boolean(*value),
+        L::Null if !negate => Literal::Null,
+        L::Undefined if !negate => Literal::Undefined,
+        _ => return None,
+    };
+    Some(match value {
+        Literal::Number(number) if negate => Literal::Number(-number),
+        value => value,
+    })
+}
+
+/// Hand a literal's value to the runtime through `fs_dynamic_literal`.
+fn literal_entry(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    literal: Literal,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
+    let call = |caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+                name: &str,
+                arguments: &[wasmtime::Val]|
+     -> std::result::Result<wasmtime::Val, Failure> {
+        let function = runtime
+            .get_func(&mut *caller, name)
+            .with_context(|| format!("runtime {name}"))?;
+        let mut result = [wasmtime::Val::AnyRef(None)];
+        function.call(&mut *caller, arguments, &mut result).map_err(convert)?;
+        Ok(result[0].clone())
+    };
+    let i31 = |caller: &mut wasmtime::Caller<'_, crate::host::Host>, value: u32| {
+        wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(value))
+    };
+    // A heap string, so a distinct literal retains nothing once its value is
+    // unreachable (unit data lives as long as the store).
+    let string = |caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+                  units: &[u16]|
+     -> std::result::Result<wasmtime::Val, Failure> {
+        let create = runtime
+            .get_func(&mut *caller, "func/create_string_from_array")
+            .context("runtime create_string_from_array")?;
+        let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
+            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array parameter")));
+        };
+        let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
+            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array array type")));
+        };
+        let elements: Vec<wasmtime::Val> =
+            units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
+        let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
+        let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
+        call(caller, "func/create_string_from_array", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
+    };
+    let value = match literal {
+        Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
+        Literal::String(units) => string(caller, &units)?,
+        Literal::RegExp(pattern, flags) => {
+            let flags = string(caller, &flags)?;
+            runtime
+                .get_global(&mut *caller, "global/fs_dynamic_flags")
+                .context("runtime literal flags")?
+                .set(&mut *caller, flags)
+                .map_err(convert)?;
+            string(caller, &pattern)?
+        }
+        // The runtime's encoding: false 0, true 1, null 2 (i31); undefined null.
+        Literal::Boolean(value) => wasmtime::Val::AnyRef(Some(i31(caller, u32::from(value)))),
+        Literal::Null => wasmtime::Val::AnyRef(Some(i31(caller, 2))),
+        Literal::Undefined => wasmtime::Val::AnyRef(None),
+    };
+    runtime
+        .get_global(&mut *caller, "global/fs_dynamic_value")
+        .context("runtime literal value")?
+        .set(&mut *caller, value)
+        .map_err(convert)?;
+    runtime
+        .get_func(&mut *caller, "func/fs_dynamic_literal")
+        .context("runtime literal entry")
+        .map_err(Failure::Trap)
+}
+
+/// Make sure the arena has `bytes` free, growing memory for a new region.
+fn arena(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    memory: wasmtime::Memory,
+    bytes: usize,
+) -> Result<u32> {
+    let (start, end) = caller.data().dynamic.as_ref().unwrap().arena;
+    if (end - start) as usize >= bytes {
+        return Ok(start);
+    }
+    let pages = bytes.div_ceil(65_536).max(1) as u64;
+    let previous = memory
+        .grow(&mut *caller, pages)
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let start = u32::try_from(previous * 65_536)?;
+    let end = u32::try_from((previous + pages) * 65_536)?;
+    caller.data_mut().dynamic.as_mut().unwrap().arena = (start, end);
+    Ok(start)
+}
+
+/// Allocate arena space that is not handed to a unit.
+fn allocate(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    memory: wasmtime::Memory,
+    bytes: usize,
+) -> Result<u32> {
+    let start = arena(caller, memory, bytes)?;
+    caller.data_mut().dynamic.as_mut().unwrap().arena.0 += (bytes as u32 + 3) & !3;
+    Ok(start)
+}
+
+/// The names a program and its earlier dynamic units made canonical: those
+/// in the runtime's linked-unit name table.
+fn link_names(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+) -> Result<Vec<(u32, Vec<u8>)>> {
+    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
+    if table == 0 {
+        return Ok(Vec::new());
+    }
+    let data = memory.data(&*caller);
+    let count = read_u32(data, table)? as usize;
+    let mut names = Vec::with_capacity(count);
+    for i in 0..count {
+        let offset = read_u32(data, table + 4 + i * 8)?;
+        let length = read_u32(data, table + 8 + i * 8)? as usize;
+        let start = offset as usize;
+        names.push((
+            offset,
+            data.get(start..start + length * 2).context("name out of bounds")?.to_vec(),
+        ));
+    }
+    Ok(names)
+}
+
+/// Add a unit's new names to the linked-unit name table and hash index. Both
+/// move to the arena on first use, then grow geometrically, so the total
+/// space stays proportional to the number of names.
+fn register_names(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    memory: wasmtime::Memory,
+    names: &[(u32, Vec<u8>)],
+) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let table = global_i32(caller, runtime, "fs_unit_names")? as usize;
+    let mut existing = link_names(caller, runtime, memory)?;
+    let count = existing.len() + names.len();
+    if global_i32(caller, runtime, "fs_unit_data_start")? == 0 {
+        set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
+    }
+    // The ordered table: count, then (offset, length) pairs by offset.
+    let capacity = caller.data().dynamic.as_ref().unwrap().table_capacity as usize;
+    let table = if table != 0 && capacity >= count {
+        table
+    } else {
+        let capacity = (count * 2).max(64);
+        let table = allocate(caller, memory, 4 + capacity * 8)? as usize;
+        caller.data_mut().dynamic.as_mut().unwrap().table_capacity = capacity as u32;
+        let mut bytes = Vec::with_capacity(existing.len() * 8);
+        for (offset, name) in &existing {
+            bytes.extend(offset.to_le_bytes());
+            bytes.extend((name.len() as u32 / 2).to_le_bytes());
+        }
+        memory
+            .write(&mut *caller, table + 4, &bytes)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        set_global_i32(caller, runtime, "fs_unit_names", table as u32)?;
+        table
+    };
+    let mut entries = Vec::with_capacity(names.len() * 8);
+    for (offset, name) in names {
+        ensure!(existing.last().is_none_or(|(last, _)| last < offset), "names out of order");
+        entries.extend(offset.to_le_bytes());
+        entries.extend((name.len() as u32 / 2).to_le_bytes());
+    }
+    let first = existing.len();
+    memory
+        .write(&mut *caller, table + 4 + first * 8, &entries)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    memory
+        .write(&mut *caller, table, &(count as u32).to_le_bytes())
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    existing.extend(names.iter().cloned());
+    // The hash index exists when the runtime looks names up by hash.
+    let mask = global_i32(caller, runtime, "fs_unit_index_mask")? as usize;
+    if mask == 0 {
+        return Ok(());
+    }
+    let state_count = caller.data().dynamic.as_ref().unwrap().index_count as usize;
+    let (index, mask) = if state_count != 0 && (count * 2) <= mask + 1 {
+        (global_i32(caller, runtime, "fs_unit_index_offset")? as usize, mask)
+    } else {
+        // Rebuild with every name at a load of at most one quarter.
+        let slots = (count * 4).next_power_of_two();
+        let index = allocate(caller, memory, slots * 8)? as usize;
+        memory
+            .write(&mut *caller, index, &vec![0; slots * 8])
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
+        set_global_i32(caller, runtime, "fs_unit_index_mask", (slots - 1) as u32)?;
+        caller.data_mut().dynamic.as_mut().unwrap().index_count = 0;
+        insert(caller, memory, index, slots - 1, &existing[..first])?;
+        (index, slots - 1)
+    };
+    insert(caller, memory, index, mask, names)?;
+    caller.data_mut().dynamic.as_mut().unwrap().index_count = count as u32;
+    Ok(())
+}
+
+/// Insert names into a linear-probing index laid out as `lookups::string_index`.
+fn insert(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    memory: wasmtime::Memory,
+    index: usize,
+    mask: usize,
+    names: &[(u32, Vec<u8>)],
+) -> Result<()> {
+    let data = memory.data_mut(&mut *caller);
+    for (offset, name) in names {
+        let hash = fnv(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+        let mut slot = hash as usize & mask;
+        loop {
+            let at = index + slot * 8;
+            let entry = data.get_mut(at..at + 8).context("index out of bounds")?;
+            if entry[..4] == [0; 4] {
+                entry[..4].copy_from_slice(&offset.to_le_bytes());
+                entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    Ok(())
+}
+
+type Reply = std::result::Result<crate::units::DynamicUnit, DynamicError>;
+type Job = (Variant, crate::JavascriptOptions, DynamicRequest, std::sync::mpsc::Sender<Result<Reply>>);
+
+/// Compile on the process's dynamic compiler thread, which has the compiler's
+/// large stack and keeps its runtime between requests.
+fn compiler(
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    request: DynamicRequest,
+) -> Result<Reply> {
+    use std::sync::{Mutex, OnceLock, mpsc};
+    static JOBS: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("ferroscript-dynamic".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                for (variant, options, request, reply) in receiver {
+                    let result = crate::units::runtime(variant, options)
+                        .map(|runtime| runtime.compile_dynamic(&request));
+                    let _ = reply.send(result);
+                }
+            })
+            .expect("dynamic compiler thread");
+        Mutex::new(sender)
+    });
+    let (reply, result) = mpsc::channel();
+    jobs.lock()
+        .map_err(|_| anyhow::anyhow!("dynamic compiler poisoned"))?
+        .send((variant, options, request, reply))
+        .map_err(|_| anyhow::anyhow!("dynamic compiler stopped"))?;
+    match result.recv() {
+        Ok(result) => result,
+        Err(_) => bail!("dynamic compiler stopped"),
+    }
+}
