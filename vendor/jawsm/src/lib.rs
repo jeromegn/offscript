@@ -1240,6 +1240,24 @@ fn expression_contains_suspension(expression: &Expression) -> bool {
     matches!(expression.visit_with(&mut FindSuspension), ControlFlow::Break(()))
 }
 
+/// Renamed lexical keys (see `push_lexical_renames`) are
+/// RENAMED_TAG | ordinal << RENAMED_ORIGINAL_BITS | original data offset:
+/// above every data offset and below the runtime interner's negative keys.
+pub const RENAMED_TAG: i32 = 1 << 30;
+pub const RENAMED_ORIGINAL_BITS: u32 = 21;
+pub const RENAMED_ORIGINAL_MASK: i32 = (1 << RENAMED_ORIGINAL_BITS) - 1;
+const RENAMED_LIMIT: u32 = 1 << (30 - RENAMED_ORIGINAL_BITS);
+
+/// Lexical renaming state of one function boundary.
+struct LexicalFunction {
+    /// Frame-stack depth at entry, where name lookups stop.
+    depth: usize,
+    /// Whether bindings inside it may be renamed.
+    allow_renames: bool,
+    /// Renames so far per name, the ordinal of the next renamed key.
+    renames: HashMap<Sym, u32>,
+}
+
 pub struct WasmTranslator {
     pub module: WatModule,
     pub function_stack: Vec<WatFunction>,
@@ -1280,13 +1298,11 @@ pub struct WasmTranslator {
     /// error messages.
     pub localized_lexicals: std::collections::BTreeMap<i32, i32>,
     /// Lexical scopes of the code being translated, innermost last: each
-    /// maps its bound names to renamed keys, or to themselves when its
-    /// bindings keep their environment and merely shadow outer renames.
-    lexical_frames: Vec<Vec<(Sym, Sym)>>,
-    /// Frame-stack depth at each function boundary, where lookups stop, and
-    /// whether bindings inside it may be renamed.
-    lexical_barriers: Vec<(usize, bool)>,
-    lexical_rename_counter: u32,
+    /// maps its bound names to renamed keys, or to None when its bindings
+    /// keep their environment and merely shadow outer renames.
+    lexical_frames: Vec<Vec<(Sym, Option<i32>)>>,
+    /// The functions being translated, innermost last.
+    lexical_functions: Vec<LexicalFunction>,
     /// Body scope analysis of a function about to be translated, keyed by
     /// the address of its parameter list; only that function consumes it.
     pending_body_scope: Option<(usize, Scope)>,
@@ -1383,8 +1399,7 @@ impl WasmTranslator {
             localize_lexicals: false,
             localized_lexicals: Default::default(),
             lexical_frames: Vec::new(),
-            lexical_barriers: Vec::new(),
-            lexical_rename_counter: 0,
+            lexical_functions: Vec::new(),
             pending_body_scope: None,
             optimize_scalar_arguments: false,
             forwarded_functions: Vec::new(),
@@ -1656,12 +1671,15 @@ impl WasmTranslator {
 
     fn add_identifier(&mut self, identifier: &Identifier) -> i32 {
         let sym = identifier.sym();
-        let barrier = self.lexical_barriers.last().map_or(0, |(depth, _)| *depth);
+        let barrier = self.lexical_functions.last().map_or(0, |function| function.depth);
         let renamed = self.lexical_frames[barrier..]
             .iter()
             .rev()
             .find_map(|frame| frame.iter().find(|(name, _)| *name == sym).map(|(_, renamed)| *renamed));
-        self.add_symbol(renamed.unwrap_or(sym))
+        match renamed.flatten() {
+            Some(key) => key,
+            None => self.add_symbol(sym),
+        }
     }
 
     /// Whether the lexical bindings with these names, all declared in
@@ -1671,9 +1689,9 @@ impl WasmTranslator {
     /// Every other lexical scope translated inside the function pushes a
     /// frame mapping its names to themselves, so references always resolve
     /// to the innermost binding of a name.
-    fn lexicals_localizable(&self, scope: Option<&Scope>, names: &[Identifier]) -> bool {
+    fn lexicals_localizable(&mut self, scope: Option<&Scope>, names: &[Identifier]) -> bool {
         if !self.localize_lexicals || names.is_empty()
-            || !self.lexical_barriers.last().is_some_and(|(_, allowed)| *allowed)
+            || !self.lexical_functions.last().is_some_and(|function| function.allow_renames)
             || self.suspendable_function_scopes.last().copied().unwrap_or(false)
         {
             return false;
@@ -1681,7 +1699,10 @@ impl WasmTranslator {
         let Some(scope) = scope else { return false };
         names.iter().all(|name| {
             let text = self.interner.resolve_expect(name.sym()).to_string();
-            text != "arguments"
+            let fits = self.add_symbol(name.sym()) <= RENAMED_ORIGINAL_MASK
+                && self.lexical_functions.last().unwrap().renames.get(&name.sym()).copied().unwrap_or(0)
+                    < RENAMED_LIMIT;
+            fits && text != "arguments"
                 && scope
                     .get_binding_reference(&text.as_str().into())
                     .is_some_and(|reference| reference.local())
@@ -1692,30 +1713,34 @@ impl WasmTranslator {
     /// resolve to their original keys until `pop_lexical_renames`.
     fn push_lexical_shadows(&mut self, names: impl IntoIterator<Item = Identifier>) {
         self.lexical_frames
-            .push(names.into_iter().map(|name| (name.sym(), name.sym())).collect());
+            .push(names.into_iter().map(|name| (name.sym(), None)).collect());
     }
 
-    /// Push a frame renaming each of `names` to a fresh key, recorded for
-    /// the binding optimizer; returns the renamed offsets in order.
+    /// Push a frame renaming each of `names` to a key no source string has,
+    /// recorded for the binding optimizer; returns the keys in order.
+    ///
+    /// A key is RENAMED_TAG plus the binding's ordinal among same-named
+    /// renames in its function, shifted above the original name's data
+    /// offset (see create_reference_error). No data is added, so other
+    /// strings keep the offsets they would have without renaming. Keys are
+    /// unique within a function; across functions they may repeat, which is
+    /// harmless since a renamed binding is only named inside its function,
+    /// after its block entry has created it.
     fn push_lexical_renames(&mut self, names: &[Identifier]) -> Vec<i32> {
         let mut frame = Vec::new();
-        let mut offsets = Vec::new();
+        let mut keys = Vec::new();
         for name in names {
             let original = self.add_symbol(name.sym());
-            let text = self.interner.resolve_expect(name.sym()).to_string();
-            self.lexical_rename_counter += 1;
-            // The NUL separator keeps the key distinct from every source
-            // string; create_reference_error drops the suffix.
-            let renamed = self
-                .interner
-                .get_or_intern(format!("{text}\u{0}{}", self.lexical_rename_counter).as_str());
-            let offset = self.add_symbol(renamed);
-            self.localized_lexicals.insert(offset, original);
-            frame.push((name.sym(), renamed));
-            offsets.push(offset);
+            let function = self.lexical_functions.last_mut().unwrap();
+            let ordinal = function.renames.entry(name.sym()).or_default();
+            let key = RENAMED_TAG | ((*ordinal as i32) << RENAMED_ORIGINAL_BITS) | original;
+            *ordinal += 1;
+            self.localized_lexicals.insert(key, original);
+            frame.push((name.sym(), Some(key)));
+            keys.push(key);
         }
         self.lexical_frames.push(frame);
-        offsets
+        keys
     }
 
     fn pop_lexical_renames(&mut self) {
@@ -1724,7 +1749,11 @@ impl WasmTranslator {
 
     /// Function translation boundary: renames never cross it.
     fn enter_lexical_function(&mut self, allow_renames: bool) {
-        self.lexical_barriers.push((self.lexical_frames.len(), allow_renames));
+        self.lexical_functions.push(LexicalFunction {
+            depth: self.lexical_frames.len(),
+            allow_renames,
+            renames: HashMap::new(),
+        });
     }
 
     fn set_pending_body_scope(&mut self, params: &FormalParameterList, scopes: &boa_ast::scope::FunctionScopes) {
@@ -1732,8 +1761,8 @@ impl WasmTranslator {
     }
 
     fn exit_lexical_function(&mut self) {
-        let (barrier, _) = self.lexical_barriers.pop().unwrap_or_default();
-        self.lexical_frames.truncate(barrier);
+        let depth = self.lexical_functions.pop().map_or(0, |function| function.depth);
+        self.lexical_frames.truncate(depth);
     }
 
     fn current_function(&mut self) -> &mut WatFunction {

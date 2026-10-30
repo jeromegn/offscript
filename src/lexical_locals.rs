@@ -1,10 +1,11 @@
 //! Keep renamed lexical bindings in Wasm locals.
 //!
 //! The translator renames a `let`/`const` binding that no closure, direct
-//! eval or `with` can reach and whose name its function declares only once
-//! (vendor/jawsm/src/lexical_locals.rs). Such a binding lives in the current
-//! Scope under a key no other code uses, so when every access is a known
-//! binding operation of one function it can live in a Wasm local instead.
+//! eval or `with` can reach to a key no source name has (jawsm's
+//! `lexicals_localizable` and `push_lexical_renames`). Such a binding lives
+//! in the current Scope under that key, which only its own function names,
+//! so when every access is a known binding operation of that function it can
+//! live in a Wasm local instead.
 //! The local holds the private uninitialized marker (i31 4) during the
 //! binding's TDZ: reads and writes check for it, except where a forward pass
 //! proves an initialization happened first in the same activation.
@@ -43,12 +44,13 @@ fn walk(cursor: &mut tarnik_ast::cursor::InstructionsCursor<'_>, visit: &mut imp
     }
 }
 
+/// The mentions of one renamed key in one function.
 #[derive(Default)]
 struct Binding {
-    functions: BTreeSet<String>,
     constants: usize,
     operations: usize,
     unknown: bool,
+    /// The kind its predeclaration gives, if this function declares it.
     kind: Option<i32>,
 }
 
@@ -63,16 +65,14 @@ pub(crate) fn promote(
         return stats;
     }
     let functions: Vec<&str> = names.iter().map(String::as_str).chain(["init"]).collect();
-    let mut bindings = BTreeMap::<i32, Binding>::new();
+    let mut bindings = BTreeMap::<(String, i32), Binding>::new();
     {
         let mut cursor = module.cursor();
         for name in &functions {
             cursor.set_current_function(name).unwrap();
             walk(&mut cursor, &mut |cursor| match cursor.current_instruction().unwrap() {
                 W::I32Const(id) if renamed.contains_key(&id) => {
-                    let binding = bindings.entry(id).or_default();
-                    binding.constants += 1;
-                    binding.functions.insert((*name).to_owned());
+                    bindings.entry(((*name).to_owned(), id)).or_default().constants += 1;
                 }
                 W::Call(target) => {
                     let scope_operand = match target.as_str() {
@@ -87,7 +87,10 @@ pub(crate) fn promote(
                     let Some([W::I32Const(id)]) = args.get(1).map(Vec::as_slice) else {
                         return;
                     };
-                    let Some(binding) = bindings.get_mut(id).filter(|_| renamed.contains_key(id)) else {
+                    let Some(binding) = bindings
+                        .get_mut(&((*name).to_owned(), *id))
+                        .filter(|_| renamed.contains_key(id))
+                    else {
                         return;
                     };
                     binding.operations += 1;
@@ -107,16 +110,24 @@ pub(crate) fn promote(
             });
         }
     }
-    // Every mention of the key must be one of the operations above, in one
+    // A function names a key only for a binding it declares itself. A key
+    // that some function mentions without declaring it escaped its function,
+    // so it stays in scope storage everywhere.
+    let escaped: BTreeSet<i32> = bindings
+        .iter()
+        .filter(|(_, binding)| binding.kind.is_none())
+        .map(|((_, id), _)| *id)
+        .collect();
+    // Every mention of the key must be one of the operations above, in a
     // function that keeps Wasm locals across its whole activation.
     let mut promoted = BTreeMap::<String, BTreeMap<i32, i32>>::new();
-    for (id, binding) in &bindings {
+    for ((function, id), binding) in &bindings {
         let Some(kind) = binding.kind else { continue };
-        if binding.unknown || binding.constants != binding.operations || binding.functions.len() != 1 {
-            continue;
-        }
-        let function = binding.functions.first().unwrap();
-        if suspended.contains(function) {
+        if binding.unknown
+            || binding.constants != binding.operations
+            || escaped.contains(id)
+            || suspended.contains(function)
+        {
             continue;
         }
         promoted.entry(function.clone()).or_default().insert(*id, kind);

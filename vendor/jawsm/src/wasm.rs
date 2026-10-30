@@ -18429,23 +18429,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_reference_error(name: i32) -> anyref {
-            let text: Nullable<String> = offset_to_string(name);
-            // A renamed lexical binding's key is its name, a NUL and a counter.
-            if !ref_test!(text, null) {
-                let source: String = text as String;
-                let data: I32Array = source.data;
-                let i: i32 = 0;
-                while i < source.length {
-                    if data[i] == 0 {
-                        let name_data: I32Array = [0; i];
-                        array_copy(I32Array, I32Array, name_data, 0, data, 0, i);
-                        text = String { data: name_data, length: i };
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            return create_error(data!("ReferenceError"), ToString(text));
+            // A renamed lexical binding's key (the translator's
+            // push_lexical_renames) carries its source name's offset in its
+            // low 21 bits.
+            if name >= 1073741824 { name = name & 2097151; }
+            return create_error(data!("ReferenceError"), ToString(offset_to_string(name)));
         }
 
         // A renamed lexical binding (see the translator's lexical_locals) is
