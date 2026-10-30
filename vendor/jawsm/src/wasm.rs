@@ -779,6 +779,14 @@ pub fn generate_module() -> WatModule {
         // gives it 35,536 bytes).
         static FS_WRITE_BUDGET: i32 = 8192;
         static FS_WRITE_IOVECS: i32 = 64;
+        // console (docs/host-contract.md): the intrinsic console.log, which a
+        // call written `console.log(...)` writes through directly when it
+        // finds this function, and the group depth that indents output.
+        static mut fs_console_log: Nullable<Function> = null;
+        static mut fs_console_object: Nullable<Object> = null;
+        // The entry of `log` in the console's map, a hint every use validates.
+        static mut fs_console_log_index: i32 = 0;
+        static mut fs_console_indent: i32 = 0;
         static mut data_offsets_offset: i32 = 0;
         // Ferroscript replaces these constants when lookup acceleration is on.
         // Slot caches contain indices only: every hit rechecks the live entry.
@@ -33149,9 +33157,97 @@ pub fn generate_module() -> WatModule {
         // The HTTP runtime replaces this body (src/http/codecs.rs), which
         // uses the len and i locals.
         fn log(arguments: JSArgs) {
+            fs_console_write(1, arguments);
+        }
+
+        // Whether `value` is the intrinsic console.log.
+        fn fs_is_console_log(value: anyref) -> i32 {
+            if !ref_test!(value, Function) || ref_test!(fs_console_log, null) { return 0; }
+            return (value as Function) == (fs_console_log as Function);
+        }
+
+        // Whether `receiver` is the intrinsic console and its `log` the
+        // intrinsic function, so that `console.log(...)` can write directly:
+        // the entry at a validated index hint, or the general check.
+        fn fs_console_fast(receiver: anyref) -> i32 {
+            if !ref_test!(receiver, Object) || ref_test!(fs_console_object, null) { return 0; }
+            let object: Object = receiver as Object;
+            if !(object == (fs_console_object as Object)) { return 0; }
+            let map: PropertyMap = object.properties;
+            let index: i32 = fs_console_log_index;
+            if index < map.size {
+                let shape: Nullable<PropertyShape> = map.shape;
+                if ref_test!(shape, null) {
+                    let entries: PropertyEntriesArray = map.entries;
+                    let hinted: Property = entries[index] as Property;
+                    if hinted.key == data!("log") { return fs_is_console_log(hinted.value); }
+                } else {
+                    let keys: I32Array = (shape as PropertyShape).keys;
+                    if keys[index] == data!("log") {
+                        let values: PropertyValuesArray = map.values;
+                        return fs_is_console_log(values[index]);
+                    }
+                }
+            }
+            return fs_console_log_lookup(map);
+        }
+
+        fn fs_console_log_lookup(map: PropertyMap) -> i32 {
+            if !ref_test!(map.shape, null) {
+                let slot: i32 = fs_compact_slot(map, data!("log"));
+                if slot < 0 { return 0; }
+                fs_console_log_index = slot;
+                let values: PropertyValuesArray = map.values;
+                return fs_is_console_log(values[slot]);
+            }
+            let entries: PropertyEntriesArray = map.entries;
+            let index: i32 = 0;
+            while index < map.size {
+                let entry: Property = entries[index] as Property;
+                if entry.key == data!("log") {
+                    fs_console_log_index = index;
+                    return fs_is_console_log(entry.value);
+                }
+                index += 1;
+            }
+            return 0;
+        }
+
+        // Console output on `fd` (1 stdout, 2 stderr), indented two spaces
+        // per open console.group.
+        fn fs_console_write(fd: i32, arguments: JSArgs) {
+            if fs_console_indent == 0 {
+                fs_write_values(fd, arguments);
+                return;
+            }
+            // The separator after the first value supplies the last space.
             let len: i32 = len!(arguments);
-            let mut i: i32 = 0;
-            fs_write_values(1, arguments);
+            let indented: JSArgs = [null; len + 1];
+            let spaces: StringBytes = [32; fs_console_indent * 2 - 1];
+            indented[0] = create_string_from_array(spaces);
+            array_copy(JSArgs, JSArgs, indented, 1, arguments, 0, len);
+            fs_write_values(fd, indented);
+        }
+
+        fn Console_log(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_console_write(1, arguments);
+            return null;
+        }
+
+        fn Console_warn(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_console_write(2, arguments);
+            return null;
+        }
+
+        fn Console_group(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if len!(arguments) > 0 { fs_console_write(1, arguments); }
+            fs_console_indent += 1;
+            return null;
+        }
+
+        fn Console_groupEnd(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if fs_console_indent > 0 { fs_console_indent -= 1; }
+            return null;
         }
 
         // Writes the values separated by spaces and a newline to a WASI
@@ -34124,6 +34220,54 @@ pub fn generate_module() -> WatModule {
                 value: new_static_string(data!("Reflect"), 7), flags: PROPERTY_CONFIGURABLE, key: 0
             });
             declare_variable(global_scope as Scope, data!("Reflect"), reflect, VARIABLE_VAR);
+
+            // console: a writable, configurable global as in browsers, with
+            // enumerable methods; src/javascript.js adds trace, assert, count
+            // and the timers. Output goes through fs_write_values: stdout,
+            // or stderr for warn and error (docs/host-contract.md).
+            let console: Object = create_object();
+            fs_console_log = fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("log"), 0);
+            set_property(console, data!("log"), Property {
+                value: fs_console_log, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("info"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("info"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("debug"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("debug"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("dir"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("dir"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("dirxml"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("dirxml"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("table"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_log, null), data!("table"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("warn"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_warn, null), data!("warn"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("error"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_warn, null), data!("error"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("group"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_group, null), data!("group"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("groupCollapsed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_group, null), data!("groupCollapsed"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            set_property(console, data!("groupEnd"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Console_groupEnd, null), data!("groupEnd"), 0), flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            // Its [[Prototype]] is an empty object, as the Console standard
+            // asks for web compatibility.
+            console.own_prototype = create_object();
+            set_property_sym(console, symbol_to_string_tag as Symbol, Property {
+                value: new_static_string(data!("console"), 7), flags: PROPERTY_CONFIGURABLE, key: 0
+            });
+            fs_console_object = console;
+            declare_variable(global_scope as Scope, data!("console"), console, VARIABLE_VAR);
 
             promise_prototype = create_promise_prototype();
             generator_prototype = create_generator_prototype();
