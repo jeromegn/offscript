@@ -1596,6 +1596,28 @@ pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result
     on_compiler_thread(|| runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {}))
 }
 
+/// A program unit that loads, links and evaluates the module at `path` and
+/// its imports from the file system (docs/modules.md). Parse errors of the
+/// entry are reported here, with the file's name.
+pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
+    let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
+    let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    Parser::new(Source::from_bytes(source.as_str()))
+        .parse_module(&Scope::default(), &mut Interner::default())
+        .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+    let link = format!(
+        "__fsModuleSetFileUrls(); __fsModuleLinkEntry({}, {});",
+        serde_json::to_string(&path.to_string_lossy())?,
+        serde_json::to_string(&source)?
+    );
+    on_compiler_thread(|| {
+        runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(
+            &[link.as_str(), "__fsModuleEvaluateEntry();", "__fsDrain();", "__fsModuleCheck();"],
+            |_, _| {},
+        )
+    })
+}
+
 /// The ordinary runtime with id `id`, compiled for `engine`.
 pub fn script_runtime_module(engine: &wasmtime::Engine, id: &str) -> Result<wasmtime::Module> {
     let options = crate::JavascriptOptions::default();

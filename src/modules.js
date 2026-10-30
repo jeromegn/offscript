@@ -23,6 +23,24 @@ var __fsModuleSyntaxError = SyntaxError;
 var __fsModuleDefineProperty = Object.defineProperty;
 var __fsModuleAmbiguous = {};
 
+// HostGetImportMetaProperties: the CLI gives file modules their `file:`
+// URL; Test262 gives nothing.
+var __fsModuleFileUrls = false;
+var __fsModuleEncodeURI = encodeURI;
+var __fsModuleSplit = String.prototype.split;
+var __fsModuleJoin = Array.prototype.join;
+function __fsModuleSetFileUrls() { __fsModuleFileUrls = true; }
+function __fsModuleEscape(text, character, escape) {
+  return __es.call1(__fsModuleJoin, __es.call1(__fsModuleSplit, text, character), escape);
+}
+function __fsModuleMeta(key) {
+  var meta = __fsObjectCreate(null);
+  if (__fsModuleFileUrls && key.charAt(0) === '/') {
+    meta.url = 'file://' + __fsModuleEscape(__fsModuleEscape(__fsModuleEncodeURI(key), '#', '%23'), '?', '%3F');
+  }
+  return meta;
+}
+
 function __fsModulePush(list, value) {
   __es.define_array_data_property(list, list.length, value);
 }
@@ -45,7 +63,7 @@ function __fsModuleRegister(info, wrapper) {
   // environment and the hoisted functions, then stops.
   m.generator = wrapper();
   m.env = __fsModuleNative(0);
-  if (d.m) __fsModuleNative(2, m.env, d.m, __fsObjectCreate(null));
+  if (d.m) __fsModuleNative(2, m.env, d.m, __fsModuleMeta(m.key));
   if (d.q) __fsModuleNative(2, m.env, d.q, m.key);
   if (d.d) {
     __fsModuleDefineProperty(__fsModuleNative(3, m.env, d.d), 'name', {value: 'default', configurable: true});

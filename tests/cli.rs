@@ -34,7 +34,8 @@ impl Drop for Directory {
 fn success(output: Output) -> String {
     assert!(
         output.status.success(),
-        "{}",
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
@@ -270,4 +271,34 @@ fn modules_compile_to_self_contained_wasm_and_cannot_overwrite_dependencies() {
     fs::remove_file(dir.0.join("main.ts")).unwrap();
     fs::remove_file(dir.0.join("answer.ts")).unwrap();
     assert_eq!(success(dir.call(&["run", "main.wasm"])), "42\n");
+}
+
+#[test]
+fn run_loads_es_module_graphs_as_linked_units() {
+    let dir = Directory::new();
+    let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();
+    file("dep.mjs", "export let n = 1;\nexport function inc() { n++; }\nimport { fromMain } from './main.mjs';\nexport const readMain = () => fromMain;\n");
+    file("data.json", "{\"x\": [1, 2]}");
+    file(
+        "main.mjs",
+        "import { n, inc, readMain } from './dep.mjs';\nimport * as ns from './dep.mjs';\nexport const fromMain = 'main';\ninc();\nconst json = await import('./data.json', { with: { type: 'json' } });\nconsole.log(n, ns.n, readMain(), json.default.x.length, import.meta.url.startsWith('file:///'));\n",
+    );
+    assert_eq!(success(dir.call(&["run", "main.mjs"])), "2 2 main 2 true\n");
+    // --module treats a .js file as a module; scripts may link too.
+    file("leaf.mjs", "export const n = 1;\n");
+    file("app.js", "import { n } from './leaf.mjs';\nconsole.log(n);\n");
+    assert_eq!(success(dir.call(&["run", "app.js", "--module"])), "1\n");
+    file("script.js", "console.log(typeof eval('1 + 1'));\n");
+    assert_eq!(success(dir.call(&["run", "script.js", "--link", "runtime"])), "number\n");
+    // A dependency's syntax error names the file; an unresolvable import and
+    // an uncaught exception fail the run.
+    file("bad.mjs", "let = ;\n");
+    file("err.mjs", "import './bad.mjs';\n");
+    let output = dir.call(&["run", "err.mjs"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("bad.mjs"));
+    file("missing.mjs", "import { nothing } from './dep.mjs';\n");
+    assert!(!dir.call(&["run", "missing.mjs"]).status.success());
+    // compile does not bundle module graphs yet.
+    assert!(!dir.call(&["compile", "main.mjs"]).status.success());
 }

@@ -528,6 +528,25 @@ What linked output gives up, where a program would feel it:
   function and export rather than what one program needs, and its
   configuration is folded at R build time rather than per program.
 
+`run` itself (compile and execute in one process; `--link runtime` now
+makes it link a script too) on one CPU of a shared host, three runs, warm
+runtime cache, user-space instructions from `perf stat`:
+
+| Workload | Whole: instructions, wall, peak RSS | Linked: instructions, wall, peak RSS |
+| --- | ---: | ---: |
+| `print(1)` | 40.9 G, 6.07 s, 1,050 MiB | 0.24 G, 0.09 s, 78 MiB |
+| richards | 70.3 G, 8.36 s, 1,206 MiB | 38.1 G, 2.27 s, 83 MiB |
+| deltablue | 76.5 G, 8.01 s, 1,235 MiB | 27.5 G, 2.39 s, 104 MiB |
+| crypto | 207.5 G, 19.4 s, 1,307 MiB | 167.8 G, 12.9 s, 166 MiB |
+| raytrace | 93.0 G, 11.2 s, 1,237 MiB | 51.4 G, 4.51 s, 122 MiB |
+| navier-stokes | 88.7 G, 10.0 s, 1,222 MiB | 46.6 G, 3.67 s, 120 MiB |
+| splay | 70.3 G, 10.1 s, 1,181 MiB | 29.9 G, 3.87 s, 709 MiB |
+
+A whole `run` spends about 40 G instructions and 1 GB of memory before the
+program starts, almost all of it Cranelift compiling the runtime's ~2,500
+functions; a linked one loads the runtime's cached native code. Splay's
+linked peak is its own heap.
+
 Startup goes the other way: `compile --link runtime` takes 0.02 s instead of
 0.65–0.9 s, and running the result 0.02 s instead of 2–3 s, because R's
 native code is cached. A linked module is not self-contained, though: it

@@ -199,13 +199,14 @@ bindings are not the specification's (no TDZ for imports, its own
 evaluation order). The plan replaces it for JavaScript with the native
 records above, in two forms, and later lets TypeScript use them too.
 
-**Which path.** An input is a module when it is `.mjs`, when `--module` is
-given, or when it parses as a module and not as a script (it contains
-`import`/`export` declarations, top-level await or `import.meta`). Scripts
-and TypeScript keep today's path, byte for byte, until the native path
-covers what the bundler does.
+**Which path.** An input is a module when it is `.mjs` or `--module` is
+given. A `.js` file with `import` declarations keeps the bundler, which
+existing programs rely on, until the native path covers what the bundler
+does; then a `.js` input that parses only as a module can switch. Scripts
+and TypeScript keep today's path, byte for byte.
 
-**`run`: linked units.** `run main.js` compiles a program unit that is only
+**`run`: linked units (implemented).** A `.mjs` input, or any JavaScript
+input with `--module`, is a module; `run` compiles a program unit that is only
 
 ```
 __fsModuleLinkEntry(path, source); __fsModuleEvaluateEntry(); __fsDrain(); __fsModuleCheck();
@@ -221,7 +222,10 @@ specifiers is one module; `import.meta.url` is its `file:` URL. The JSON and
 text attributes work as in Test262. An uncaught exception or a rejected
 evaluation exits with status 1 and prints the error, like a script.
 Startup costs about 5 ms of compilation per module beyond the cached
-runtime; there is no whole-module compile.
+runtime; there is no whole-module compile. The parser's error for a
+dependency is printed with its path, since the SyntaxError the program
+sees carries no location. Until bundling exists, `compile` of a module is
+an error.
 
 **`compile`: static bundling into one whole module.** A whole module has no
 compiler, so its graph must be known at compile time:

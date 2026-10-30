@@ -953,6 +953,11 @@ fn compile(
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
+                // The SyntaxError a script sees has no location; the CLI
+                // names the module and the parser's position.
+                if kind == DynamicKind::Module && variant == Variant::Script {
+                    eprintln!("ferroscript: {parameters}: {message}");
+                }
                 return Err(Failure::Report(SYNTAX_ERROR));
             }
             Err(DynamicError::Unsupported(message)) => {
@@ -1014,12 +1019,35 @@ fn compile(
 /// `referrer`: a relative or absolute path, resolved against the referrer's
 /// directory. Bare specifiers have no resolution yet.
 fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
+    if let Some(path) = specifier.strip_prefix("file://") {
+        let path = percent_decode(path)?;
+        let path = std::fs::canonicalize(path).ok()?;
+        return path.is_file().then(|| path.to_string_lossy().into_owned());
+    }
     if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
         return None;
     }
     let base = std::path::Path::new(referrer).parent()?;
     let path = std::fs::canonicalize(base.join(specifier)).ok()?;
     path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+/// A `file:` URL's path with its percent escapes decoded.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The value of eval code that is one literal expression statement.
