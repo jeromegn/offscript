@@ -131,7 +131,7 @@ hash.
   addresses stay constants in R's code. The unit carries tables for its *new*
   names only and registers them in mutable R globals
   (`$fs_unit_data_start`, `$fs_unit_names`, `$fs_unit_index_offset`,
-  `$fs_unit_index_mask`). `get_data_offset_str`, `fs_find_static_string`,
+  `$fs_unit_index_size`). `get_data_offset_str`, `fs_find_static_string`,
   `get_data_offset_static_str` and `offset_to_string` consult the unit table
   after a miss in R's, or by offset range; R's own search loops are
   unchanged. In a whole module these globals are immutable zeros that
@@ -169,22 +169,19 @@ hash.
   and links it with R. `test262 batch` compiles each case as its own unit
   against one runtime and runs each in its own store; if any case cannot be
   compiled as a unit, the batch takes the whole-module path exactly as
-  before, so failures and their splitting are unchanged. In the sample, the
-  only cases compiled whole were async generators, which neither path
-  supports. `FERROSCRIPT_UNITS=0` disables units;
+  before, so failures and their splitting are unchanged. The runtime unit
+  always carries the async generator driver, which whole modules include
+  only when a script uses async iteration, so those scripts link as units
+  too. `FERROSCRIPT_UNITS=0` disables units;
   `FERROSCRIPT_UNITS_DEBUG=1` prints why a case was compiled whole.
 - **CLI.** `compile` keeps emitting a whole, self-contained module: a unit
-  only links with the runtime of the executable that compiled it, and
-  dynamic linking costs steady-state speed, because Wasmtime cannot inline
-  across modules and imported calls and globals are indirect. With the Zoo
-  workloads compiled as units, the medians of three runs moved by −9%
-  (richards), −12% (splay) and −4% (crypto) on a busy host whose same-binary
-  spread was itself up to ±30%; that is too uncertain to quantify but enough
-  not to make dynamic linking the default. `compile --link runtime` emits a
-  unit for scripts (`print(1)`: 6,748 bytes), and `run` links one with the
-  runtime, building it if needed. A static linker that merges a unit into R's
-  Wasm would give `compile` both the unit's compile time and whole-module
-  performance; it is not implemented.
+  only links with the runtime of the executable that compiled it.
+  `compile --link runtime` emits a unit for scripts (`print(1)`: 6,748
+  bytes), and `run` links one with the runtime, building it if needed. See
+  "Speed of linked output" for what dynamic linking costs at steady state. A
+  static linker that merges a unit into R's Wasm would give `compile` both
+  the unit's compile time and a self-contained module; it is not
+  implemented.
 - **HTTP.** Unchanged: whole modules. An `http` runtime variant (its own
   preludes and dispatcher) would follow the CLI's `compile` path; servers
   compile once and run long, so the gain is compile time only.
@@ -207,21 +204,289 @@ no more than the whole module it replaces. With a warm cache,
 `compile --link runtime print(1)` takes 0.02 s and running the result 0.02 s
 (a whole module: 0.65–0.9 s and about 2–3 s).
 
+## Dynamic units
+
+`Function`, `AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction`
+compile their source as a further unit in the running store
+(`src/dynamic.rs`, `src/dynamic.js`). Only a separately compiled runtime has
+this: its build adds the support, while whole modules keep their stubs and
+are byte-identical to before.
+
+- **Host.** The runtime finds the compiler in a mutable funcref global,
+  `$fs_dynamic_compiler`, which a host with a compiler sets after
+  instantiating the runtime (`dynamic::enable`). A host without one leaves it
+  null, and the constructors throw an EvalError; nothing extra is imported, so
+  instantiation never fails for lack of a compiler.
+- **Arguments.** `__fsDynamicFunction` (JavaScript) applies ToString to the
+  parameters and body in order; `__fsDynamicCompile` (native) copies both to
+  scratch memory and calls the host. The host parses the parameters and the
+  body each on their own, then together, each time requiring exactly one
+  function expression of the requested kind, so neither part can close the
+  other's syntax; any failure is a SyntaxError. The unit compiles
+  `(function (P\n) {\nbody\n})` (an anonymous expression, so `anonymous` is
+  not bound inside) and returns its completion value, the new function. The
+  native then names it `anonymous` and applies `newTarget.prototype`.
+- **Link state.** The host keeps, per store, an arena of memory it grows
+  itself, beyond anything the runtime's allocators hand out. A unit's data is
+  placed there before it runs. Its new names join the linked-unit name table
+  and hash index, which move to the arena on first use and then grow
+  geometrically; the runtime's existing unit lookups find them unchanged.
+  Code-table indices continue from the tables' current length.
+- **Canonical names.** A property key is a name's data offset, or a key local
+  to one map for strings that were not names. A dynamic unit adds names after
+  maps may already hold such a string under a local key, which would then be
+  found under two keys. The runtime therefore records every string a map
+  interns locally in an 8 KiB Bloom filter, and a unit whose new names may
+  have been interned that way is refused (TypeError, "not supported") rather
+  than compiled wrong.
+- **Compilation.** A process-wide compiler thread with the compiler's stack
+  keeps its runtime between requests. A unit's view of the runtime holds
+  function signatures and the few bodies the passes read (`READ_BODIES`);
+  the baseline drops every other body and its locals once, so forking a
+  unit copies no runtime code, and the passes take the forked module rather
+  than copying it again. Passes that rewrite runtime functions
+  (`constant_strings`, `string_lengths`) leave frozen ones alone, since a
+  unit links the runtime's rewritten copies, and a unit whose passes wrote
+  into a shared runtime body is refused. Program units compile to the same
+  bytes as before (the 57 `tests/js` scripts that `compile --link runtime`
+  accepts and three Zoo workloads, after normalizing the runtime id), and a
+  Test262 case with the usual harness compiles in 51.5 ms instead of 57 ms.
+- **Literals.** Eval code that is one literal expression statement (a
+  number, optionally negated, a string, a boolean or `null`, optionally
+  parenthesized, with surrounding whitespace and an optional semicolon;
+  sources starting otherwise are not parsed for this) has no effects
+  and a known completion value, so the host parses it as the unit compiler
+  would and hands the value to the runtime through `fs_dynamic_literal`
+  without compiling anything. A string becomes a GC string, so it retains
+  nothing once unreachable. Reused units are looked up first, and literals
+  never enter the reuse map. Any parse error still goes through the unit
+  compiler and becomes a SyntaxError. Identifiers are not literals: they
+  need the caller's scope (`undefined` can be shadowed). A regular
+  expression literal is recognized on the UTF-16 source as
+  RegularExpressionLiteral delimits it (so lone surrogates work, which the
+  UTF-8 parser cannot take), with ASCII flags; the runtime's literal entry
+  then validates and compiles it with `fs_regexp_record`, whose pattern and
+  flag errors are SyntaxErrors as the early errors would be, and creates a
+  new RegExp object each time.
+- **Reuse.** A unit depends only on names that stay canonical once linked,
+  so a store keeps the entry of every unit it linked, by kind, flags and
+  source, and evaluating the same source again runs the same instance: it
+  links its tables once, and saves and restores its completion and caller
+  context around each run, so a recursive evaluation of the same source is
+  safe. The map has one entry per unit the store keeps anyway (below), and
+  its key is smaller than the unit; an earlier 256-entry bound freed no unit
+  and made a program cycling through 300 sources compile one per
+  evaluation: 300 sources evaluated 8 times took 11.9 s and peaked at
+  173 MiB with the bound, and 1.5 s and 71 MiB without. Nothing is cached
+  across stores: a unit's code embeds its store's name offsets and table
+  positions.
+
+### Cost of a dynamic unit
+
+Measured on one CPU of a shared host with a warm runtime cache, evaluating
+distinct sources `var qN = N; qN + 1`:
+
+| Phase, median per unit | Before | After |
+| --- | ---: | ---: |
+| Ferro: fork the runtime view | — | 1.16 ms |
+| Ferro: lowering, passes and tables | — | 0.66 ms |
+| Ferro: printing, EH conversion, WAT parsing, freeing | — | 0.82 ms |
+| Wasmtime `Module::new` | — | 2.32 ms |
+| Total, 1,000 distinct sources | 6.06 s, 117.7 MiB peak | 5.10 s, 104.7 MiB peak |
+
+(The phase split was measured only after the change; under load the old
+fork, second module copy and per-unit body dropping took 4.2, 1.1 and
+0.5 ms.) 4,000 distinct literal evaluations (2,000 numbers and 2,000
+strings) took 33.1 s and peaked at 250 MiB before the literal path, and
+0.03 s and 35 MiB after. `language/literals/regexp/S7.8.5_A1.1_T2` and its
+siblings evaluate 65,521 distinct regular expression literals each, about
+850 s as units (13 ms each, measured by the regular expression lane); with
+the literal path `S7.8.5_A1.1_T2` takes 0.56 s and peaks at 37 MiB.
+
+`Module::new` for the measured unit (6.6 KB of Wasm: two functions, 90 types
+and 19 imports) takes 2.65 ms in isolation: a module with only its type
+section takes 0.65 ms, adding the imports 1.06 ms. Cranelift's `none`
+optimization level would save 0.6 ms and disabling inlining 0.35 ms, but
+both are engine settings, and units must share the runtime's engine and
+store, so they would slow the runtime and every program. What is left to
+remove, in expected order of benefit:
+
+- Prune each unit's type section to the rec groups its code and imports
+  reach (it now carries all of the runtime's): less of the 0.65 ms of type
+  processing and of the 16 KiB of type metadata each unit keeps.
+- Fork the next runtime view on the compiler thread while the host runs
+  Wasmtime: 1.2 ms off each evaluation's latency, not its CPU time.
+- A layered module in `tarnik-ast` whose frozen functions are shared rather
+  than copied would remove the fork altogether; it touches every function
+  lookup.
+- Emitting binary Wasm directly instead of WAT would save at most the
+  0.6 ms of printing and parsing.
+
+### Retention
+
+Wasmtime frees an instance, and the compiled module it keeps alive, only
+with its store; there is no API to drop one instance. Each distinct unit
+therefore stays for the store's life. Going from 300 to 2,400 distinct
+sources raised peak RSS from 70.6 to 174.2 MiB, 50.5 KiB per unit. Nearly
+all of it is the compiled module: 500 copies of the measured unit's module
+in one engine retain 54 KiB each (its serialized image is 22.7 KB), against
+16 KiB for a module with only the same type section and 20 KiB with the
+imports too. The instance, its globals, table slots and the unit's arena
+data are small by comparison. So a store that evaluates N distinct
+non-literal sources keeps about 50 KiB × N: 65,521 would be about 3.2 GiB.
+
+The hosts with a compiler are `run` (one program per process) and the
+Test262 executor (one store per case). The HTTP runtime has none (`eval`
+throws an EvalError), and its session store lives across requests, so
+enabling dynamic code there would need one of the mitigations below.
+Literal sources and repeated sources create no units. Possible mitigations,
+none applied because each changes behavior:
+
+1. *A per-store budget*, by units or bytes and set by the host, beyond which
+   a new source throws (a RangeError such as "dynamic code budget
+   exhausted"). Deterministic and visible, and it bounds both memory and
+   the reuse map; it fails programs that legitimately evaluate many
+   distinct sources. A host option (`--max-dynamic-units`) with no limit
+   for `run` and a limit for servers would keep today's behavior where it
+   is safe.
+2. *Recycling stores at safe points*, such as an HTTP session between
+   requests once over budget. Only valid where the host already promises
+   no state survives (disposable workers); a script's globals live in its
+   store, so the CLI has no safe point.
+3. *Not compiling one-shot code*: an interpreter for eval code that runs
+   once, compiling a source only when it is evaluated again. This removes
+   both the compile latency and the retention for most eval code, at the
+   cost of a second execution engine.
+4. *Smaller units*: the type pruning above, and fewer trampolines, cut the
+   constant but not the growth.
+
+Indirect eval (`(0, eval)(src)`, `globalThis.eval(src)`, an alias) is the
+global `eval`, a native that returns a non-string argument unchanged and
+otherwise compiles the source as an eval unit. The translator's eval mode
+performs EvalDeclarationInstantiation for the global environment: sloppy var
+and function bindings are validated as for scripts and created as deletable
+global properties (the runtime build patches `fs_declare_binding` to add
+`$fs_eval_configurable` to their attributes, set only while those bindings
+are declared); lexical declarations live in a new environment; strict eval
+code declares everything there. The completion value follows UpdateEmpty:
+expression statements set it, `if`, loops, `switch` and `try` reset it to
+undefined, and a normally completing `finally` keeps the try's value.
+`new eval()` is an ordinary construction (TypeError), no longer rejected as
+direct eval. Known gaps: functions declared by sloppy eval close over the
+global scope rather than the eval's lexical environment, and redeclaring an
+existing configurable global function keeps its old attributes.
+
+Measured on `built-ins/eval`, `built-ins/Function`, `language/eval-code` and
+the 99 `resizableArrayBufferUtils.js` dependents under `built-ins/TypedArray`
+(1,565 variants, shipping configuration), with no regressions:
+
+| Selection | Before | Dynamic functions | And indirect eval |
+| --- | ---: | ---: | ---: |
+| `built-ins/Function` | 392 / 893 | 641 | 642 |
+| TypedArray `resizableArrayBufferUtils.js` dependents | 2 / 198 | 196 | 196 |
+| `built-ins/eval` | 0 / 20 | 0 | 18 |
+| `language/eval-code/indirect` | 10 / 118 | 10 | 108 |
+| `language/eval-code/direct` | 0 / 336 | 0 | 0 |
+| Total | 404 / 1,565 | 847 | 964 |
+
+The stratified sample gained 12 passes (472 to 484) in both configurations.
+The remaining `built-ins/Function` failures are mostly regular-expression
+literals (142), `$262.createRealm` (28) and restricted `arguments`/`caller`
+(19); nearly all of `language/eval-code/direct` is direct eval.
+
+## Direct eval
+
+Units lower `eval(...)` calls (whole modules still reject them, so their
+output is unchanged). The call evaluates the callee and arguments, then calls
+`$fs_direct_eval` with the current `$scope`, the variable environment (saved
+in a local by functions that contain a direct eval; the parameter scope while
+lowering parameters; the global scope at top level), `this` and flags for
+strictness, function context and non-arrow parameter lists. If the callee is
+not the `eval` the runtime installed, the call is ordinary. Otherwise the
+runtime passes the context through globals that the unit copies when it
+starts, so nested direct evals work. The unit is parsed as direct eval code
+(strict when the caller is) and performs EvalDeclarationInstantiation: a var
+or function name declared by a let, const or class between the call and the
+variable environment is a SyntaxError (catch parameters may be shadowed), as
+is a sloppy eval in a non-arrow parameter list declaring `arguments`; var and
+function bindings go to the variable environment and lexical ones to a new
+environment under the caller's. The binding optimizer treats a function that
+calls `$fs_direct_eval`, and with it every enclosing function, as opaque, so
+their bindings stay in `Scope` storage; no other function is affected.
+
+The call site also passes `new.target` when the function has its own (an
+arrow containing a direct eval captures it, as it captures `this`) and flags
+for a derived constructor and a class field initializer; the runtime adds
+whether a home object is current. The unit's `init` has `$this` and
+`$new_target` locals, so `new.target` and super property accesses lower as
+in a function. PerformEval's early errors follow the context: `new.target`
+outside a function, a super property outside a method, a super call outside
+a derived constructor, `arguments` in a field initializer and an undeclared
+private name are SyntaxErrors. Field initializers see an undefined
+`new.target`, as static ones already did.
+
+With direct eval, the eval targets reached 1,229 of 1,565 passes
+(`language/eval-code/direct` 255 of 336; most of the rest are async
+generators, which the runtime does not support). The other 1,313 Test262
+files that call `eval` or `Function` (1,982 variants, outside staging) went
+from 233 to 1,402 passes with no regressions, most in `language/statements`
+(85 to 400), `language/expressions` (48 to 340) and `annexB/language` (8 to
+251). The stratified sample went from 472 to 505 passes in both
+configurations. The caller's function context took the eval targets to
+1,249 and the other files to 1,506; fixing computed super reads in
+expressions (`10 + super[k]` left an extra value and failed validation) and
+`new.target` in field initializers took `language/expressions/super`,
+`new.target` and the class directories plus those files from 1,724 to 1,756
+of 2,200, with no regressions.
+
 ## Compiling more code into a running instance
 
 The same mechanism is the foundation for code that appears at run time:
 
-- **Indirect eval and `Function()`.** A host import receives the source,
-  compiles it as a unit against R and the instance's link state (its data
-  end, code-table lengths and registered name tables, which the host tracks
-  per store), instantiates it in the same store with the same R instance, and
-  calls its entry with the global scope. The unit registry generalizes from one
-  unit to a short list of name tables searched in order. Each evaluated unit
-  is a separate Wasmtime module; repeated identical sources can share one.
-- **Direct eval.** The unit's entry also receives the caller's `$Scope`,
-  `this` and `new.target`, and its code resolves names dynamically, which the
-  translator already supports. The caller must keep eval-visible bindings
-  addressable rather than in Wasm locals (`docs/direct-eval-design.md`).
+- **Indirect eval and `Function()`.** Implemented as described in "Dynamic
+  units" above: one linked-unit name table that grows, rather than a list.
+- **Direct eval** (`eval(src)` where `eval` is the intrinsic). Implemented
+  in units as below, except that eval code containing a `super()` call or a
+  private name is refused with a TypeError (it needs the caller's
+  constructor state or private environment), var bindings it creates in a
+  function are not deletable, and functions it declares close over the
+  variable environment rather than its own lexical one. The design:
+  1. *Call site.* A call whose callee is the identifier `eval` (also
+     parenthesized) evaluates the callee and arguments as usual, then calls
+     the runtime with the callee, the arguments, the current `$scope` (the
+     lexical environment), the function's variable-environment scope, `this`,
+     `new.target` and static flags: caller strictness, and whether the code
+     is in a function, a method, a derived constructor, a class field
+     initializer or a parameter list (these decide the early errors for
+     `new.target`, `super` and `arguments`). If the callee is not the
+     intrinsic `eval`, which the runtime records when it installs it, the
+     call is ordinary.
+  2. *Addressable bindings.* Eval code resolves the caller's names through
+     the scope chain, so a function that contains a direct eval, and every
+     function lexically enclosing one, keeps its bindings in `Scope`
+     storage: the binding optimizer treats them as opaque, and they
+     materialize `arguments` when they have one. Other functions keep every
+     optimization. The unoptimized configuration needs no change.
+  3. *The unit.* Its entry takes the two scopes, `this` and `new.target`.
+     `init` starts with the lexical environment `new_scope(scope)`. Sloppy var
+     and function declarations are hoisted into the variable environment
+     (strict ones stay in the new environment), after the
+     EvalDeclarationInstantiation checks: no var may collide with a lexical
+     declaration between the two scopes (SyntaxError), and global ones use
+     the script validations. Var bindings that sloppy direct eval creates in
+     a function are deletable, which needs a scope-entry flag. `this` and
+     `new.target` at the unit's top level read unit globals the entry sets;
+     functions declared by the eval close over its lexical environment.
+  4. *Strictness.* Eval code is strict if the caller is or its own directive
+     prologue says so; a strict caller's eval is parsed in strict mode
+     rather than by prefixing a directive, which would change the completion
+     value.
+  5. *Private names.* Code in a class body can name its private fields; until
+     the private environment is passed too, such sources are refused
+     (TypeError) instead of resolved wrongly.
+  6. *Cost.* Each distinct source compiles a unit (about 5 ms, "Cost of a
+     dynamic unit"); the store's reuse map serves repeated evaluations, and
+     literal sources compile nothing.
 - **Modules.** Each module record compiles to a unit; the host links the
   graph, instantiating units in dependency order, with environment records
   passed or registered at run time.
@@ -230,6 +495,103 @@ The same mechanism is the foundation for code that appears at run time:
   Function objects hold a code index into their own realm's table, so a call
   across realms must dispatch through the callee's realm (for example, a realm
   reference beside the index) before this can work.
+
+## Speed of linked output
+
+The same workload compiled whole and with `--link runtime`, run by one
+binary on two pinned CPUs of a shared host (Zoo scores, higher is better):
+
+| Workload | Whole | Linked | Linked / whole |
+| --- | ---: | ---: | ---: |
+| richards (15 interleaved pairs) | 337 | 342 | +3.2% (median of pair ratios) |
+| splay (15 interleaved pairs) | 1,361 | 1,311 | −3.7% |
+| deltablue (7 rotated runs) | 330 | 334 | +1.2% |
+
+Same-configuration runs spread by ±10% or more, so none of these is
+distinguishable from zero. The earlier −9% (richards) and −12% (splay) were
+medians of three unpaired runs on a busier host and did not reproduce.
+With Wasmtime's inlining disabled, whole richards scored 349 (−15.5%) and
+deltablue 295 (−10.6%), while splay did not move; linked output lost about
+as much (338 and 304). So inlining matters, and linked output keeps
+most of it, presumably because what gets inlined in these workloads is
+mostly runtime helpers calling runtime helpers, which stay inside R.
+
+What linked output gives up, where a program would feel it:
+
+- *Calls into the runtime are imports.* An imported call loads the callee's
+  context and code pointer and calls indirectly, where a whole module calls
+  directly; and Wasmtime cannot inline a runtime helper into program code.
+  Code dominated by tiny helper calls from the program's own functions
+  (small arithmetic or property helpers in a hot loop) pays most.
+- *Runtime globals are imported*, one more load per access.
+- *Program-wide passes stop at the unit boundary*: the runtime keeps every
+  function and export rather than what one program needs, and its
+  configuration is folded at R build time rather than per program.
+
+`run` itself (compile and execute in one process; `--link runtime` now
+makes it link a script too) on one CPU of a shared host, three runs, warm
+runtime cache, user-space instructions from `perf stat`:
+
+| Workload | Whole: instructions, wall, peak RSS | Linked: instructions, wall, peak RSS |
+| --- | ---: | ---: |
+| `print(1)` | 40.9 G, 6.07 s, 1,050 MiB | 0.24 G, 0.09 s, 78 MiB |
+| richards | 70.3 G, 8.36 s, 1,206 MiB | 38.1 G, 2.27 s, 83 MiB |
+| deltablue | 76.5 G, 8.01 s, 1,235 MiB | 27.5 G, 2.39 s, 104 MiB |
+| crypto | 207.5 G, 19.4 s, 1,307 MiB | 167.8 G, 12.9 s, 166 MiB |
+| raytrace | 93.0 G, 11.2 s, 1,237 MiB | 51.4 G, 4.51 s, 122 MiB |
+| navier-stokes | 88.7 G, 10.0 s, 1,222 MiB | 46.6 G, 3.67 s, 120 MiB |
+| splay | 70.3 G, 10.1 s, 1,181 MiB | 29.9 G, 3.87 s, 709 MiB |
+
+A whole `run` spends about 40 G instructions and 1 GB of memory before the
+program starts, almost all of it Cranelift compiling the runtime's ~2,500
+functions; a linked one loads the runtime's cached native code. Splay's
+linked peak is its own heap.
+
+Startup goes the other way: `compile --link runtime` takes 0.02 s instead of
+0.65–0.9 s, and running the result 0.02 s instead of 2–3 s, because R's
+native code is cached. A linked module is not self-contained, though: it
+runs only with the executable (and runtime cache) that produced it.
+
+Recommendation: have `run file.js`, which compiles and runs in one process,
+link by default, which also gives it `eval` and `Function`; keep `compile`
+emitting whole modules, which are what gets deployed and run elsewhere,
+until a static linker can merge a unit into R's Wasm. That linker would also
+remove the import costs above, since calls into R become internal again.
+
+## Eval and Function in whole-module output
+
+A whole module is closed: its passes see the whole program, so they drop or
+specialize runtime code it does not use, fold configuration, number function
+tables exactly and lay out data (and with it every property key) for that
+program alone; nothing is exported. A dynamic unit needs the opposite: it is
+compiled against a known layout and imports everything it touches. Making
+whole output support `eval` and `Function` would need:
+
+1. *A layout description in the output*, like R's manifest (types, the
+   canonical names and their offsets, data end, table lengths, function name
+   counters, template sites), as a custom section, because the layout depends
+   on that program's passes.
+2. *Exports of every function, global, table, memory and tag a unit may
+   import*, with growable tables and mutable globals where units write them.
+   R exports all of them; a whole module would export about as many, so
+   dead-code elimination of the runtime would effectively stop.
+3. *Open-world passes*: function-table lowering continuing indices at run
+   time, the same scalar call ABI for units, the binding optimizer's opaque
+   treatment (already per eval caller), and the dynamic support (compiler
+   global, arena, Bloom filter, literal entry) installed as in R's build.
+4. *A host with the compiler*: `run` could provide it; plain Wasmtime or
+   another embedder would get the EvalError path.
+
+Whether a program needs this cannot be decided statically: `Function` is
+reachable as `(function () {}).constructor` and through every function
+prototype, so it would have to be opt-in (`compile --dynamic`) or triggered
+by a conservative scan, and either way programs that never evaluate code
+would pay for the exports unless they are left out. Items 1 to 3 are what a
+statically linked unit (S merged into R, R's exports and manifest kept)
+already has, so the static linker above is the practical route: one module,
+direct calls from the program into the runtime, and dynamic units link
+against it as they link against R today. Programs compiled without it keep
+today's byte-identical output.
 
 ## Stages
 
@@ -241,9 +603,10 @@ The same mechanism is the foundation for code that appears at run time:
    `call_arguments::lower` take the runtime tables' entries or length; string
    pools are named by value; numeric analysis sees frozen signatures. The
    executor in the shipping configuration; `compile --link runtime`. Done.
-4. The CLI cache in a private user directory. Done. Remaining: a static
-   linker for `compile`; the `http` runtime variant; more than one unit per
-   store (the registry above) for eval, `Function()` and modules.
+4. The CLI cache in a private user directory. Done.
+5. Dynamic units for `Function()` and its siblings, indirect and direct
+   eval. Done. Remaining: a static linker for `compile`; the `http` runtime
+   variant; modules; realms.
 
 Each stage keeps every Test262 status, both `js_regressions` configurations
 and the performance gate.

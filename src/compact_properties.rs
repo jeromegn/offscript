@@ -56,10 +56,10 @@ fn cloned_name_tables_share_immutable_entries_but_keep_private_storage() {
         (func (export "setup")
             call $create_interner global.set $names_a
             global.get $names_a ref.as_non_null
-            i32.const 97 i32.const 98 array.new_fixed $I32Array 2 call $create_string_from_array
+            i32.const 97 i32.const 98 array.new_fixed $StringBytes 2 call $create_string_from_array
             call $get_or_create_interned_string i32.const -2 i32.ne if unreachable end
             global.get $names_a ref.as_non_null
-            i32.const 99 i32.const 100 array.new_fixed $I32Array 2 call $create_string_from_array
+            i32.const 99 i32.const 100 array.new_fixed $StringBytes 2 call $create_string_from_array
             call $get_or_create_interned_string i32.const -3 i32.ne if unreachable end)
         (func (export "copy")
             global.get $names_a call $clone_interner global.set $names_b)

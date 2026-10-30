@@ -149,7 +149,7 @@ pub(super) fn install(module: &mut WatModule) {
             end
             br $octets
         end end
-        local.get $out local.get $length struct.new $String
+        local.get $out local.get $length call $fs_string_from_prefix
     "#,
     );
     // Input has already been percent-decoded and ASCII-lowercased. IPv6 stays

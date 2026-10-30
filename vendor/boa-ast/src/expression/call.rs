@@ -178,6 +178,7 @@ impl VisitWith for SuperCall {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportCall {
     arg: Box<Expression>,
+    options: Option<Box<Expression>>,
 }
 
 impl ImportCall {
@@ -188,20 +189,46 @@ impl ImportCall {
     {
         Self {
             arg: Box::new(arg.into()),
+            options: None,
         }
     }
 
-    /// Retrieves the single argument of the import call.
+    /// Creates an `ImportCall` with the options argument (import attributes).
+    pub fn with_options<A, O>(arg: A, options: O) -> Self
+    where
+        A: Into<Expression>,
+        O: Into<Expression>,
+    {
+        Self {
+            arg: Box::new(arg.into()),
+            options: Some(Box::new(options.into())),
+        }
+    }
+
+    /// Retrieves the specifier argument of the import call.
     #[must_use]
     pub const fn argument(&self) -> &Expression {
         &self.arg
+    }
+
+    /// Retrieves the options argument of the import call, if any.
+    #[must_use]
+    pub fn options(&self) -> Option<&Expression> {
+        self.options.as_deref()
     }
 }
 
 impl ToInternedString for ImportCall {
     #[inline]
     fn to_interned_string(&self, interner: &Interner) -> String {
-        format!("import({})", self.arg.to_interned_string(interner))
+        match &self.options {
+            Some(options) => format!(
+                "import({}, {})",
+                self.arg.to_interned_string(interner),
+                options.to_interned_string(interner)
+            ),
+            None => format!("import({})", self.arg.to_interned_string(interner)),
+        }
     }
 }
 
@@ -217,13 +244,21 @@ impl VisitWith for ImportCall {
     where
         V: Visitor<'a>,
     {
-        visitor.visit_expression(&self.arg)
+        try_break!(visitor.visit_expression(&self.arg));
+        if let Some(options) = &self.options {
+            try_break!(visitor.visit_expression(options));
+        }
+        ControlFlow::Continue(())
     }
 
     fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {
-        visitor.visit_expression_mut(&mut self.arg)
+        try_break!(visitor.visit_expression_mut(&mut self.arg));
+        if let Some(options) = &mut self.options {
+            try_break!(visitor.visit_expression_mut(options));
+        }
+        ControlFlow::Continue(())
     }
 }

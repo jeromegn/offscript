@@ -493,3 +493,27 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod string_memory_probe {
+    /// Live GC heap after running `FERROSCRIPT_PROBE_JS` (shipping options)
+    /// and collecting, minus the same for an empty program: the program's
+    /// retained data, independent of compile-time and Wasmtime memory.
+    #[test]
+    #[ignore = "manual live-memory profile; set FERROSCRIPT_PROBE_JS"]
+    fn measure() {
+        let path = std::env::var("FERROSCRIPT_PROBE_JS").expect("FERROSCRIPT_PROBE_JS");
+        let source = std::fs::read_to_string(&path).unwrap();
+        let live = |source: &str| {
+            let artifact = crate::compile_javascript(source).unwrap();
+            let engine = crate::host::engine(false).unwrap();
+            let module = wasmtime::Module::new(&engine, &artifact.wasm).unwrap();
+            let (mut store, _instance) = crate::host::initialize(&engine, &module, false).unwrap();
+            store.gc(None).unwrap();
+            store.gc_heap_allocated_bytes()
+        };
+        let base = live("");
+        let bytes = live(&source);
+        println!("string-memory-probe {path}: live={} bytes over an empty program", bytes - base);
+    }
+}

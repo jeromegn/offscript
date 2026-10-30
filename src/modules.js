@@ -1,0 +1,500 @@
+// Source Text Module Records (ECMA-262 16.2.1.6) for separately compiled
+// module units; see docs/modules.md. Lowered into the runtime unit only.
+//
+// A module unit's top-level code calls __fsModuleRegister with its static
+// record fields as JSON and a wrapper: the module body as a generator (an
+// async generator with top-level await). Calling the wrapper performs
+// InitializeEnvironment's declarations without running the body, and hands
+// the new environment to the runtime; the first next() is ExecuteModule.
+//
+// JSON fields: k host key; r requested specifiers; i import entries
+// [request, importName or null for a namespace, localKey]; l local exports
+// [exportName, localKey]; x indirect exports [exportName, request,
+// importName or null for `export * as`]; s star exports [request]; t whether
+// the body has top-level await; d whether `export default` names a hoisted
+// anonymous function, whose name becomes "default".
+var __fsModuleParse = JSON.parse;
+var __fsModuleMap = __fsObjectCreate(null);
+var __fsModuleAsyncOrder = 0;
+var __fsModuleResult = null;
+var __fsGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((function* () {})())).next;
+var __fsModuleSyntaxError = SyntaxError;
+var __fsModuleDefineProperty = Object.defineProperty;
+var __fsModuleAmbiguous = {};
+
+// HostGetImportMetaProperties: the CLI gives file modules their `file:`
+// URL; Test262 gives nothing.
+var __fsModuleFileUrls = false;
+var __fsModuleUrlBase = '';
+// Keys are absolute paths, or (in a bundle) paths relative to `base`.
+function __fsModuleSetFileUrls(base) {
+  __fsModuleFileUrls = true;
+  if (base !== undefined) __fsModuleUrlBase = base;
+}
+function __fsModulePush(list, value) {
+  __es.define_array_data_property(list, list.length, value);
+}
+
+function __fsModulePop(list) {
+  var value = list[list.length - 1];
+  list.length = list.length - 1;
+  return value;
+}
+
+function __fsModuleRegister(info, wrapper) {
+  var d = __fsModuleParse(info);
+  var m = __fsObjectCreate(null);
+  m.key = d.k; m.requests = d.r; m.imports = d.i; m.local = d.l; m.indirect = d.x;
+  m.star = d.s; m.tla = d.t; m.status = 0; m.loaded = __fsObjectCreate(null);
+  m.dfsIndex = -1; m.dfsAncestor = -1; m.cycleRoot = null; m.asyncEvaluation = false;
+  m.asyncOrder = 0; m.pending = 0; m.asyncParents = []; m.error = undefined;
+  m.hasError = false; m.capability = null; m.namespace = null;
+  // InitializeEnvironment's declarations: the wrapper's prologue creates the
+  // environment and the hoisted functions, then stops.
+  m.generator = wrapper();
+  m.env = __fsModuleNative(0);
+  if (d.m) __fsModuleNative(2, m.env, d.m, __fsModuleMeta(m.key));
+  if (d.q) __fsModuleNative(2, m.env, d.q, m.key);
+  if (d.d) {
+    __fsModuleDefineProperty(__fsModuleNative(3, m.env, d.d), 'name', {value: 'default', configurable: true});
+  }
+  __fsModuleMap[m.key] = m;
+  return m;
+}
+
+// Status: 0 new, 1 unlinked, 2 linking, 3 linked, 4 evaluating,
+// 5 evaluating-async, 6 evaluated.
+function __fsModuleLoad(m) {
+  var requests = m.requests;
+  for (var i = 0; i < requests.length; i++) {
+    var specifier = requests[i];
+    if (specifier in m.loaded) continue;
+    var loaded = __fsModuleCompile(7, m.key, specifier);
+    if (typeof loaded === 'string') loaded = __fsModuleMap[loaded];
+    m.loaded[specifier] = loaded;
+    if (loaded.status === 0) {
+      loaded.status = 1;
+      __fsModuleLoad(loaded);
+    }
+  }
+}
+
+function __fsModuleImported(m, request) {
+  return m.loaded[m.requests[request]];
+}
+
+function __fsModuleResolve(m, name, set) {
+  for (var i = 0; i < set.length; i += 2) {
+    if (set[i] === m && set[i + 1] === name) return null;
+  }
+  __fsModulePush(set, m); __fsModulePush(set, name);
+  var local = m.local;
+  for (i = 0; i < local.length; i++) {
+    if (local[i][0] === name) return [m, local[i][1]];
+  }
+  var indirect = m.indirect;
+  for (i = 0; i < indirect.length; i++) {
+    var e = indirect[i];
+    if (e[0] === name) {
+      var imported = __fsModuleImported(m, e[1]);
+      if (e[2] === null) return [imported, null];
+      return __fsModuleResolve(imported, e[2], set);
+    }
+  }
+  if (name === 'default') return null;
+  var star = null, stars = m.star;
+  for (i = 0; i < stars.length; i++) {
+    var resolution = __fsModuleResolve(__fsModuleImported(m, stars[i]), name, set);
+    if (resolution === __fsModuleAmbiguous) return resolution;
+    if (resolution !== null) {
+      if (star === null) star = resolution;
+      else if (resolution[0] !== star[0] || resolution[1] !== star[1]) return __fsModuleAmbiguous;
+    }
+  }
+  return star;
+}
+
+function __fsModuleExportedNames(m, seen) {
+  for (var i = 0; i < seen.length; i++) if (seen[i] === m) return [];
+  __fsModulePush(seen, m);
+  var names = [];
+  for (i = 0; i < m.local.length; i++) __fsModulePush(names, m.local[i][0]);
+  for (i = 0; i < m.indirect.length; i++) __fsModulePush(names, m.indirect[i][0]);
+  for (i = 0; i < m.star.length; i++) {
+    var starNames = __fsModuleExportedNames(__fsModuleImported(m, m.star[i]), seen);
+    for (var j = 0; j < starNames.length; j++) {
+      var n = starNames[j];
+      if (n === 'default') continue;
+      var found = false;
+      for (var k = 0; k < names.length; k++) if (names[k] === n) { found = true; break; }
+      if (!found) __fsModulePush(names, n);
+    }
+  }
+  return names;
+}
+
+function __fsModuleUnresolvable(name) {
+  throw new __fsModuleSyntaxError("The requested module does not provide an export named '" + name + "'");
+}
+
+function __fsModuleInitialize(m) {
+  for (var i = 0; i < m.indirect.length; i++) {
+    var e = m.indirect[i];
+    if (e[2] === null) continue;
+    var resolution = __fsModuleResolve(m, e[0], []);
+    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(e[0]);
+  }
+  for (i = 0; i < m.imports.length; i++) {
+    var entry = m.imports[i], imported = __fsModuleImported(m, entry[0]);
+    if (entry[1] === null) {
+      __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(imported));
+      continue;
+    }
+    resolution = __fsModuleResolve(imported, entry[1], []);
+    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(entry[1]);
+    if (resolution[1] === null) __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(resolution[0]));
+    else __fsModuleNative(1, m.env, entry[2], resolution[0].env, resolution[1]);
+  }
+}
+
+function __fsModuleLinkInner(m, stack, index) {
+  if (m.status >= 2) return index;
+  m.status = 2; m.dfsIndex = index; m.dfsAncestor = index; index++;
+  __fsModulePush(stack, m);
+  for (var i = 0; i < m.requests.length; i++) {
+    var required = __fsModuleImported(m, i);
+    index = __fsModuleLinkInner(required, stack, index);
+    if (required.status === 2 && required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
+  }
+  __fsModuleInitialize(m);
+  if (m.dfsAncestor === m.dfsIndex) {
+    while (true) {
+      var done = __fsModulePop(stack);
+      done.status = 3;
+      if (done === m) break;
+    }
+  }
+  return index;
+}
+
+function __fsModuleLink(m) {
+  var stack = [];
+  try {
+    __fsModuleLinkInner(m, stack, 0);
+  } catch (error) {
+    for (var i = 0; i < stack.length; i++) stack[i].status = 1;
+    throw error;
+  }
+}
+
+function __fsModuleExecute(m) {
+  __es.call1(__fsGeneratorNext, m.generator, undefined);
+}
+
+function __fsModuleEvaluateInner(m, stack, index) {
+  if (m.status >= 5) {
+    if (m.hasError) throw m.error;
+    return index;
+  }
+  if (m.status === 4) return index;
+  m.status = 4; m.dfsIndex = index; m.dfsAncestor = index; m.pending = 0; index++;
+  __fsModulePush(stack, m);
+  for (var i = 0; i < m.requests.length; i++) {
+    var required = __fsModuleImported(m, i);
+    index = __fsModuleEvaluateInner(required, stack, index);
+    if (required.status === 4) {
+      if (required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
+    } else {
+      required = required.cycleRoot;
+      if (required.hasError) throw required.error;
+    }
+    if (required.asyncEvaluation) {
+      m.pending++;
+      __fsModulePush(required.asyncParents, m);
+    }
+  }
+  if (m.pending > 0 || m.tla) {
+    m.asyncEvaluation = true;
+    m.asyncOrder = ++__fsModuleAsyncOrder;
+    if (m.pending === 0) __fsModuleExecuteAsync(m);
+  } else {
+    __fsModuleExecute(m);
+  }
+  if (m.dfsAncestor === m.dfsIndex) {
+    while (true) {
+      var done = __fsModulePop(stack);
+      done.status = done.asyncEvaluation ? 5 : 6;
+      done.cycleRoot = m;
+      if (done === m) break;
+    }
+  }
+  return index;
+}
+
+function __fsModuleEvaluate(m) {
+  if (m.status >= 5) m = m.cycleRoot;
+  if (m.capability !== null) return m.capability;
+  var stack = [], promise = __fsNewPromise();
+  m.capability = promise;
+  try {
+    __fsModuleEvaluateInner(m, stack, 0);
+  } catch (error) {
+    for (var i = 0; i < stack.length; i++) {
+      stack[i].status = 6; stack[i].error = error; stack[i].hasError = true;
+    }
+    __fsSettle(promise, 2, error);
+    return promise;
+  }
+  if (!m.asyncEvaluation) __fsSettle(promise, 1, undefined);
+  return promise;
+}
+
+// Test262 and CLI entry: load and link the entry module (errors here are the
+// resolution phase), then evaluate it.
+function __fsModuleLinkEntry(path, source) {
+  var m = __fsModuleCompile(6, path, source);
+  m.status = 1;
+  __fsModuleLoad(m);
+  __fsModuleLink(m);
+  __fsModuleResult = m;
+}
+
+function __fsModuleEvaluateEntry() {
+  __fsModuleResult = __fsModuleEvaluate(__fsModuleResult);
+}
+
+function __fsModuleCheck() {
+  var p = __fsModuleResult;
+  if (p !== null && p._state === 2) throw p._value;
+}
+
+//#section meta
+var __fsModuleEncodeURI = encodeURI;
+var __fsModuleSplit = String.prototype.split;
+var __fsModuleJoin = Array.prototype.join;
+function __fsModuleEscape(text, character, escape) {
+  return __es.call1(__fsModuleJoin, __es.call1(__fsModuleSplit, text, character), escape);
+}
+function __fsModuleMeta(key) {
+  var meta = __fsObjectCreate(null);
+  if (__fsModuleFileUrls && key.indexOf(':') < 0) {
+    var path = key.charAt(0) === '/' ? key : __fsModuleUrlBase + key;
+    meta.url = 'file://' + __fsModuleEscape(__fsModuleEscape(__fsModuleEncodeURI(path), '#', '%23'), '?', '%3F');
+  }
+  return meta;
+}
+
+//#section namespace
+function __fsModuleNamespace(m) {
+  if (m.namespace !== null) return m.namespace;
+  var names = __fsModuleExportedNames(m, []), exports = [];
+  for (var i = 0; i < names.length; i++) {
+    var resolution = __fsModuleResolve(m, names[i], []);
+    if (resolution !== null && resolution !== __fsModuleAmbiguous) {
+      __fsModulePush(exports, names[i]);
+      __fsModulePush(exports, resolution);
+    }
+  }
+  m.namespace = __fsModuleNamespaceCreate(exports);
+  return m.namespace;
+}
+
+var __fsModuleProxy = Proxy;
+var __fsModulePreventExtensions = Object.preventExtensions;
+var __fsModuleToStringTag = Symbol.toStringTag;
+var __fsModuleSort = Array.prototype.sort;
+
+function __fsModuleBinding(exports, key) {
+  if (typeof key !== 'string') return null;
+  for (var i = 0; i < exports.length; i += 2) if (exports[i] === key) return exports[i + 1];
+  return null;
+}
+
+function __fsModuleBindingValue(resolution) {
+  if (resolution[1] === null) return __fsModuleNamespace(resolution[0]);
+  return __fsModuleNative(3, resolution[0].env, resolution[1]);
+}
+
+// 10.4.6: the export names in code unit order, data properties that are
+// writable, enumerable and not configurable, read live; no prototype; never
+// extensible; @@toStringTag "Module".
+function __fsModuleNamespaceCreate(exports) {
+  var names = [];
+  for (var i = 0; i < exports.length; i += 2) __fsModulePush(names, exports[i]);
+  __es.call1(__fsModuleSort, names, function (a, b) { return a < b ? -1 : a > b ? 1 : 0; });
+  var target = __fsObjectCreate(null);
+  for (i = 0; i < names.length; i++) {
+    __fsModuleDefineProperty(target, names[i], {value: undefined, writable: true, enumerable: true, configurable: false});
+  }
+  __fsModuleDefineProperty(target, __fsModuleToStringTag, {value: 'Module', writable: false, enumerable: false, configurable: false});
+  __fsModulePreventExtensions(target);
+  var handler = __fsObjectCreate(null);
+  handler.get = function (t, key, receiver) {
+    var resolution = __fsModuleBinding(exports, key);
+    if (resolution === null) return typeof key === 'symbol' ? t[key] : undefined;
+    return __fsModuleBindingValue(resolution);
+  };
+  handler.set = function () { return false; };
+  handler.has = function (t, key) {
+    if (typeof key === 'symbol') return key in t;
+    return __fsModuleBinding(exports, key) !== null;
+  };
+  handler.deleteProperty = function (t, key) {
+    if (typeof key === 'symbol') return delete t[key];
+    return __fsModuleBinding(exports, key) === null;
+  };
+  handler.getOwnPropertyDescriptor = function (t, key) {
+    if (typeof key === 'symbol') return __fsModuleOwnDescriptor(t, key);
+    var resolution = __fsModuleBinding(exports, key);
+    if (resolution === null) return undefined;
+    return {value: __fsModuleBindingValue(resolution), writable: true, enumerable: true, configurable: false};
+  };
+  handler.defineProperty = function (t, key, desc) {
+    if (typeof key === 'symbol') return __fsModuleDefineOrdinary(t, key, desc);
+    var resolution = __fsModuleBinding(exports, key);
+    if (resolution === null) return false;
+    if ('configurable' in desc && desc.configurable) return false;
+    if ('enumerable' in desc && !desc.enumerable) return false;
+    if ('get' in desc || 'set' in desc) return false;
+    if ('writable' in desc && !desc.writable) return false;
+    if ('value' in desc) return __fsModuleSameValue(desc.value, __fsModuleBindingValue(resolution));
+    return true;
+  };
+  handler.ownKeys = function () {
+    var keys = [];
+    for (var i = 0; i < names.length; i++) __fsModulePush(keys, names[i]);
+    __fsModulePush(keys, __fsModuleToStringTag);
+    return keys;
+  };
+  handler.getPrototypeOf = function () { return null; };
+  handler.setPrototypeOf = function (t, proto) { return proto === null; };
+  handler.isExtensible = function () { return false; };
+  handler.preventExtensions = function () { return true; };
+  return new __fsModuleProxy(target, handler);
+}
+
+var __fsModuleOwnDescriptorIntrinsic = Object.getOwnPropertyDescriptor;
+function __fsModuleOwnDescriptor(t, key) { return __fsModuleOwnDescriptorIntrinsic(t, key); }
+var __fsModuleReflectDefine = Reflect.defineProperty;
+function __fsModuleDefineOrdinary(t, key, desc) { return __fsModuleReflectDefine(t, key, desc); }
+var __fsModuleObjectIs = Object.is;
+function __fsModuleSameValue(a, b) { return __fsModuleObjectIs(a, b); }
+
+//#section async
+var __fsAsyncGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})())).next;
+function __fsModuleExecuteAsync(m) {
+  var promise = __es.call1(__fsAsyncGeneratorNext, m.generator, undefined);
+  __fsAsyncAwait(promise, function () { __fsModuleAsyncFulfilled(m); },
+                 function (error) { __fsModuleAsyncRejected(m, error); });
+}
+
+function __fsModuleGather(m, list) {
+  var parents = m.asyncParents;
+  for (var i = 0; i < parents.length; i++) {
+    var parent = parents[i], present = false;
+    for (var j = 0; j < list.length; j++) if (list[j] === parent) { present = true; break; }
+    if (present || parent.cycleRoot.hasError) continue;
+    parent.pending--;
+    if (parent.pending === 0) {
+      __fsModulePush(list, parent);
+      if (!parent.tla) __fsModuleGather(parent, list);
+    }
+  }
+}
+
+function __fsModuleAsyncFulfilled(m) {
+  if (m.status === 6) return;
+  m.asyncEvaluation = false;
+  m.status = 6;
+  if (m.capability !== null) __fsSettle(m.capability, 1, undefined);
+  var list = [];
+  __fsModuleGather(m, list);
+  // In the order the modules became async-evaluating.
+  for (var i = 1; i < list.length; i++) {
+    var item = list[i], j = i - 1;
+    while (j >= 0 && list[j].asyncOrder > item.asyncOrder) { list[j + 1] = list[j]; j--; }
+    list[j + 1] = item;
+  }
+  for (i = 0; i < list.length; i++) {
+    var next = list[i];
+    if (next.status === 6) continue;
+    if (next.tla) { __fsModuleExecuteAsync(next); continue; }
+    try {
+      __fsModuleExecute(next);
+    } catch (error) {
+      __fsModuleAsyncRejected(next, error);
+      continue;
+    }
+    next.asyncEvaluation = false;
+    next.status = 6;
+    if (next.capability !== null) __fsSettle(next.capability, 1, undefined);
+  }
+}
+
+function __fsModuleAsyncRejected(m, error) {
+  if (m.status === 6) return;
+  m.error = error; m.hasError = true; m.status = 6;
+  var parents = m.asyncParents;
+  for (var i = 0; i < parents.length; i++) __fsModuleAsyncRejected(parents[i], error);
+  if (m.capability !== null) __fsSettle(m.capability, 2, error);
+}
+
+//#section import
+// import() (16.2.1.11 EvaluateImportCall, ContinueDynamicImport). Scripts
+// pass an undefined referrer and resolve against the host's script key.
+var __fsModuleScriptReferrer = undefined;
+var __fsModuleTypeError = TypeError;
+function __fsModuleSetReferrer(key) { __fsModuleScriptReferrer = key; }
+
+var __fsModuleKeys = Object.keys;
+
+// The import attributes of import()'s options: only `type` is supported, as
+// "json" (1) or "text" (2); the result is the load kind's flags.
+function __fsModuleAttributes(options) {
+  if (options === undefined) return 0;
+  if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+    throw new __fsModuleTypeError('import() options must be an object');
+  }
+  var attributes = options.with;
+  if (attributes === undefined) return 0;
+  if (attributes === null || (typeof attributes !== 'object' && typeof attributes !== 'function')) {
+    throw new __fsModuleTypeError('import() options.with must be an object');
+  }
+  var keys = __fsModuleKeys(attributes), type = undefined, unsupported = false;
+  for (var i = 0; i < keys.length; i++) {
+    var value = attributes[keys[i]];
+    if (typeof value !== 'string') throw new __fsModuleTypeError('Import attribute values must be strings');
+    if (keys[i] === 'type') type = value; else unsupported = true;
+  }
+  if (unsupported) throw new __fsModuleSyntaxError('Unsupported import attribute');
+  if (type === undefined) return 0;
+  if (type === 'json') return 1;
+  if (type === 'text') return 2;
+  throw new __fsModuleTypeError('Unsupported module type ' + type);
+}
+
+function __fsModuleImport(referrer, specifier, options) {
+  var promise = __fsNewPromise();
+  try {
+    var text = `${specifier}`;
+    var flags = __fsModuleAttributes(options);
+    var key = referrer === undefined ? __fsModuleScriptReferrer : referrer;
+    if (key === undefined) throw new __fsModuleTypeError('Cannot resolve ' + text + ' without a referrer');
+    var m = __fsModuleCompile(7 | (flags << 8), key, text);
+    if (typeof m === 'string') m = __fsModuleMap[m];
+    if (m.status === 0) {
+      m.status = 1;
+      __fsModuleLoad(m);
+    }
+    if (m.status === 1) __fsModuleLink(m);
+    var evaluation = __fsModuleEvaluate(m);
+    __fsAsyncAwait(evaluation, function () {
+      var namespace;
+      try { namespace = __fsModuleNamespace(m); } catch (error) { __fsSettle(promise, 2, error); return; }
+      __fsAdopt(promise, namespace);
+    }, function (error) { __fsSettle(promise, 2, error); });
+  } catch (error) {
+    __fsSettle(promise, 2, error);
+  }
+  return promise;
+}

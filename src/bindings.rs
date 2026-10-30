@@ -191,8 +191,14 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
                 return;
             }
             // Predeclared parameters are root bindings that read the sentinel
-            // before initialization; keep their checked scope access.
-            if name == "$fs_predeclare_parameter" || name == "$fs_predeclare_global_lexical" {
+            // before initialization; keep their checked scope access. Direct
+            // eval code resolves this function's bindings, and its
+            // ancestors', through the scope chain: keep them all in Scopes.
+            if name == "$fs_predeclare_parameter"
+                || name == "$fs_predeclare_global_lexical"
+                || name == "$fs_direct_eval"
+                || name == "$fs_module_environment"
+            {
                 info.eligible = false;
                 info.opaque = true;
                 return;

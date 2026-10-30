@@ -11,14 +11,15 @@ use std::{
 const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 
 Usage:
-  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--regexp-engine auto|always|never]
+  ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--link whole|runtime] [--module]
+                    [--regexp-engine auto|always|never] [--normalizer auto|always|never]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
-                      [--regexp-engine auto|always|never]
+                      [--regexp-engine auto|always|never] [--normalizer auto|always|never]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
 
-INPUT is a .ts, .js or .wasm file. Use --lang ts|js for other source extensions.
+INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
 TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
 and emits JavaScript for the generic Wasm backend; it never falls back silently.
 JavaScript uses the generic backend. JavaScript and --mode js TypeScript support
@@ -26,10 +27,16 @@ static relative imports of local .ts/.js files. Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
 (JavaScript scripts only); run links it, but other Ferroscript builds cannot.
-Run accepts source directly or a previously compiled Ferroscript core Wasm file.
+Run accepts source directly or a previously compiled Ferroscript core Wasm file;
+run --link runtime compiles a script as such a unit instead of a whole module.
+A .mjs input, or any JavaScript input with --module, is an ES module: run loads
+its graph (relative paths and file: URLs) with native module records as linked
+units; compile does not bundle module graphs yet.
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
+--normalizer works the same for the Unicode normalizer behind
+String.prototype.normalize and localeCompare.
 
 HTTP: serve and --runtime http require a build with --features http.
 TypeScript HTTP applications require --mode js. Default listen: 127.0.0.1:8000.
@@ -74,7 +81,13 @@ struct Options {
     runtime: Runtime,
     /// Emit a unit linked against the separately compiled runtime.
     link_runtime: bool,
+    /// The input is an ES module (`.mjs` or `--module`): a module graph with
+    /// the native module records (docs/modules.md).
+    module: bool,
+    /// --link was given; `run` of a module links unless it says whole.
+    link_explicit: bool,
     regexp_engine: Option<ferroscript::RegExpEngine>,
+    normalizer: Option<ferroscript::Normalizer>,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -100,7 +113,10 @@ impl Options {
                 Runtime::Script
             },
             link_runtime: false,
+            module: false,
+            link_explicit: false,
             regexp_engine: None,
+            normalizer: None,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -141,7 +157,9 @@ impl Options {
                         _ => bail!("--runtime must be script or http"),
                     }
                 }
-                "--link" if command == "compile" => {
+                "--module" if command == "compile" || command == "run" => result.module = true,
+                "--link" if command == "compile" || command == "run" => {
+                    result.link_explicit = true;
                     result.link_runtime = match value()?.as_str() {
                         "whole" => false,
                         "runtime" => true,
@@ -153,6 +171,13 @@ impl Options {
                         value()?
                             .parse()
                             .context("--regexp-engine must be auto, always or never")?,
+                    );
+                }
+                "--normalizer" if command == "compile" || command == "run" => {
+                    result.normalizer = Some(
+                        value()?
+                            .parse()
+                            .context("--normalizer must be auto, always or never")?,
                     );
                 }
                 "--gc-heap-mib" if command != "compile" => {
@@ -216,8 +241,11 @@ impl Options {
                 "input is already Wasm; use run or serve"
             );
             ensure!(
-                result.mode.is_none() && result.language.is_none() && result.regexp_engine.is_none(),
-                "--mode, --lang and --regexp-engine apply only to source files"
+                result.mode.is_none()
+                    && result.language.is_none()
+                    && result.regexp_engine.is_none()
+                    && result.normalizer.is_none(),
+                "--mode, --lang, --regexp-engine and --normalizer apply only to source files"
             );
         }
         Ok(result)
@@ -239,7 +267,7 @@ impl Options {
             .and_then(|s| s.to_str())
         {
             Some("ts") => Ok(Language::Ts),
-            Some("js") => Ok(Language::Js),
+            Some("js" | "mjs") => Ok(Language::Js),
             _ => bail!("cannot infer source language; use --lang ts or --lang js"),
         }
     }
@@ -264,10 +292,33 @@ impl Options {
             "--link runtime supports JavaScript-mode scripts; native and HTTP programs link whole"
         );
         ensure!(
-            self.regexp_engine.is_none()
+            (self.regexp_engine.is_none() && self.normalizer.is_none())
                 || (mode == Mode::Js && self.runtime == Runtime::Script && !self.link_runtime),
-            "--regexp-engine applies to JavaScript-mode scripts linked whole"
+            "--regexp-engine and --normalizer apply to JavaScript-mode scripts linked whole"
         );
+        if self.is_module() {
+            ensure!(
+                language == Language::Js && mode == Mode::Js && self.runtime == Runtime::Script,
+                "modules are JavaScript scripts for the script runtime"
+            );
+            // run links units that load the graph from the file system,
+            // unless --link whole; compile bundles the graph into one module.
+            let run = output.is_none();
+            if run && !(self.link_explicit && !self.link_runtime) {
+                return ferroscript::units::compile_module_entry(path);
+            }
+            if self.link_runtime {
+                return ferroscript::module_bundle::compile_linked(path);
+            }
+            return ferroscript::module_bundle::compile(
+                path,
+                ferroscript::JavascriptOptions {
+                    regexp_engine: self.regexp_engine.unwrap_or_default(),
+                    normalizer: self.normalizer.unwrap_or_default(),
+                    ..Default::default()
+                },
+            );
+        }
         if mode == Mode::Native {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
@@ -308,9 +359,18 @@ impl Options {
             &javascript,
             ferroscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
+                normalizer: self.normalizer.unwrap_or_default(),
                 ..Default::default()
             },
         )
+    }
+    fn is_module(&self) -> bool {
+        self.module
+            || self
+                .input
+                .as_ref()
+                .and_then(|p| p.extension())
+                .is_some_and(|s| s == "mjs")
     }
     fn wasm(&self) -> Result<Vec<u8>> {
         if self.is_wasm() {

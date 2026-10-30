@@ -29,7 +29,7 @@ use crate::{
             },
             AssignmentExpression,
         },
-        AllowAwait, AllowYield, Cursor, ParseResult, TokenParser,
+        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
     },
     source::ReadChar,
     Error,
@@ -152,19 +152,31 @@ where
 
             let arg = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
                 .parse(cursor, interner)?;
+            // `import ( AssignmentExpression [, AssignmentExpression] [,] )`
+            let mut options = None;
+            if cursor.next_if(Punctuator::Comma, interner)?.is_some()
+                && cursor.peek(0, interner).or_abrupt()?.kind()
+                    != &TokenKind::Punctuator(Punctuator::CloseParen)
+            {
+                options = Some(
+                    AssignmentExpression::new(true, self.allow_yield, self.allow_await)
+                        .parse(cursor, interner)?,
+                );
+                cursor.next_if(Punctuator::Comma, interner)?;
+            }
 
             cursor.expect(
                 TokenKind::Punctuator(Punctuator::CloseParen),
                 "import call",
                 interner,
             )?;
+            let call = match options {
+                Some(options) => ImportCall::with_options(arg, options),
+                None => ImportCall::new(arg),
+            };
 
-            CallExpressionTail::new(
-                self.allow_yield,
-                self.allow_await,
-                ImportCall::new(arg).into(),
-            )
-            .parse(cursor, interner)?
+            CallExpressionTail::new(self.allow_yield, self.allow_await, call.into())
+                .parse(cursor, interner)?
         } else {
             let mut member = MemberExpression::new(self.allow_yield, self.allow_await)
                 .parse(cursor, interner)?;

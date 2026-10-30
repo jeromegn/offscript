@@ -82,9 +82,12 @@ fn visit(
 }
 
 /// Lower a whole module. For a script unit (docs/runtime-split.md),
-/// `runtime` lists the runtime table's entries: those keep their indices, and
-/// the unit's own functions follow them, in a table the unit appends.
-pub(crate) fn lower(module: &mut WatModule, runtime: Option<&[String]>) -> Result<Stats> {
+/// `runtime` lists the runtime table's entries, which keep their indices, and
+/// the table's current length: the unit's own functions follow, in a table
+/// the unit appends.
+pub(crate) fn lower(module: &mut WatModule, runtime: Option<(&[String], usize)>) -> Result<Stats> {
+    let base = runtime.map(|(_, base)| base);
+    let runtime = runtime.map(|(entries, _)| entries);
     ensure!(
         module.function_tables.is_empty(),
         "existing function table before code lowering"
@@ -259,7 +262,8 @@ pub(crate) fn lower(module: &mut WatModule, runtime: Option<&[String]>) -> Resul
     } else {
         ensure!(!referenced.is_empty(), "no JS code references");
     }
-    let base = indices.len();
+    let base = base.unwrap_or(indices.len());
+    ensure!(base >= indices.len(), "unit table base precedes runtime entries");
     for (index, name) in referenced.iter().enumerate() {
         indices.insert(name.clone(), i32::try_from(base + index)?);
         table.push(name.clone());

@@ -280,3 +280,15 @@ minutes:
   `unsupported-compiler` (as units) fail at run time as whole modules.
   Neither is a pass, and omitting the engine cannot make a test pass, so a
   second run with `always` was not needed to attribute them.
+
+## The same analysis decides the Unicode normalizer
+
+`src/feature_use.rs` runs the analysis for a second feature, `Feature::Normalizer`
+(docs/string-normalize.md). Its entry points are `normalize` and
+`localeCompare` instead of `RegExp`, `match`, `matchAll`, `search` and
+regular expression literals; the reflection, computed-key and dynamic-code
+rules are shared, so a program that needs one engine only because of an
+unprovable key needs both. `JavascriptOptions::normalizer`, `--normalizer`,
+`FERROSCRIPT_NORMALIZER_REASONS` and the `;; Unicode normalizer:` WAT header
+mirror the RegExp ones, and a runtime for script units, the REPL and any
+module that can compile source at run time always link both engines.

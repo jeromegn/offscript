@@ -33,6 +33,7 @@ fn options() -> crate::JavascriptOptions {
         optimize_properties: false,
         // Later cells share the first cell's engine and are not known yet.
         regexp_engine: crate::RegExpEngine::Always,
+        normalizer: crate::Normalizer::Always,
     }
 }
 
@@ -142,11 +143,14 @@ impl Repl {
                     }
                 } else if trim.starts_with("(memory $memory ") {
                     lines.push("(import \"repl\" \"memory\" (memory $memory 1))".into());
-                } else if trim.starts_with("(memory $fs_regex_memory ") {
-                    // Every cell matches with the first cell's engine.
+                } else if let Some(engine) = crate::regex_engine::ENGINES
+                    .iter()
+                    .find(|engine| trim.starts_with(&format!("(memory ${} ", engine.memory_name)))
+                {
+                    // Every cell matches and normalizes with the first cell's engines.
                     lines.push(format!(
-                        "(import \"repl\" \"{}\" (memory $fs_regex_memory 0))",
-                        crate::regex_engine::MEMORY_EXPORT
+                        "(import \"repl\" \"{}\" (memory ${} 0))",
+                        engine.memory_export, engine.memory_name
                     ));
                 } else if let Some((name, ty)) = tags
                     .iter()
@@ -233,9 +237,7 @@ impl Repl {
     }
     fn capture(&mut self, instance: &Instance) {
         for export in instance.exports(&mut self.store) {
-            if export.name() == "memory"
-                || export.name().starts_with(crate::regex_engine::FUNCTION_PREFIX)
-            {
+            if export.name() == "memory" || crate::regex_engine::is_engine_export(export.name()) {
                 self.shared.insert(export.name().into(), export.into_extern());
             } else if let Some(name) = export.name().strip_prefix("repl:") {
                 self.shared.insert(name.into(), export.into_extern());
@@ -418,7 +420,7 @@ fn compile_cell(
                     .exports
                     .iter()
                     .filter(|(name, kind, _)| {
-                        kind == "func" && name.starts_with(crate::regex_engine::FUNCTION_PREFIX)
+                        kind == "func" && crate::regex_engine::is_engine_export(name)
                     })
                     .map(|(name, _, internal)| (name.clone(), internal.clone()))
                     .collect();

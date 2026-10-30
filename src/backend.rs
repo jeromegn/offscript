@@ -186,28 +186,29 @@ fn compiles_dynamically(module: &tarnik_ast::WatModule) -> bool {
         || module.get_function(DYNAMIC_COMPILE_FUNCTION).is_some()
 }
 
-/// Whether the regex engine is linked: as the analysis decided unless the
+/// Whether an embedded engine is linked: as the analysis decided unless the
 /// options override it. A runtime that script units link against always
 /// carries it, since the units are not known yet, and so does any module
 /// that can compile source at run time; omitting it there on request is an
 /// error.
-fn link_regexp_engine(
-    translator: &WasmTranslator,
+fn link_engine(
+    name: &str,
+    may_use: bool,
+    choice: crate::EngineLinking,
     module: &tarnik_ast::WatModule,
-    options: crate::JavascriptOptions,
     partition: &Partition<'_>,
 ) -> Result<bool> {
     if matches!(partition, Partition::Runtime(_)) {
         return Ok(true);
     }
     let dynamic = compiles_dynamically(module);
-    Ok(match options.regexp_engine {
-        crate::RegExpEngine::Auto => dynamic || translator.may_use_regexp,
-        crate::RegExpEngine::Always => true,
-        crate::RegExpEngine::Never => {
+    Ok(match choice {
+        crate::EngineLinking::Auto => dynamic || may_use,
+        crate::EngineLinking::Always => true,
+        crate::EngineLinking::Never => {
             ensure!(
                 !dynamic,
-                "the RegExp engine cannot be omitted from a program that compiles source at run time"
+                "the {name} cannot be omitted from a program that compiles source at run time"
             );
             false
         }
@@ -236,6 +237,20 @@ pub(crate) fn start_scripts_with_hook(
     forwarding: bool,
     scalar_arguments: bool,
     legacy_timers: bool,
+    before_script: impl FnMut(&mut WasmTranslator, usize),
+) -> Result<WasmTranslator> {
+    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, before_script)
+}
+
+/// `start_scripts_with_hook`, also lowering the async generator driver when
+/// `async_iteration` is set: the separately compiled runtime carries it for
+/// every unit, whether or not its own preludes use async iteration.
+pub(crate) fn start_scripts_with_driver(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    async_iteration: bool,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
     let mut interner = Interner::default();
@@ -255,9 +270,8 @@ pub(crate) fn start_scripts_with_hook(
     // The async generator driver is runtime code only scripts with async
     // iteration need. Lower it right after prepend.js, before any caller
     // script, without renumbering the caller's script indices.
-    let async_iteration = scripts
-        .iter()
-        .any(crate::syntax_support::uses_async_iteration)
+    let async_iteration = (async_iteration
+        || scripts.iter().any(crate::syntax_support::uses_async_iteration))
         .then(|| {
             Parser::new(Source::from_bytes(crate::ecmascript::ASYNC_ITERATION_SOURCE))
                 .parse_script(&Scope::default(), &mut interner)
@@ -270,19 +284,27 @@ pub(crate) fn start_scripts_with_hook(
         .filter(|(source, _)| !is_runtime_source(source))
         .map(|(_, script)| script)
         .collect();
-    // FERROSCRIPT_REGEXP_REASONS=1 reports why the engine is needed.
-    let may_use_regexp = if std::env::var_os("FERROSCRIPT_REGEXP_REASONS").is_some() {
-        let analysis = crate::feature_use::analyze(&program, &interner);
+    // FERROSCRIPT_REGEXP_REASONS=1 and FERROSCRIPT_NORMALIZER_REASONS=1 report
+    // why an engine is needed.
+    let decide = |feature: crate::feature_use::Feature, variable: &str, label: &str| {
+        if std::env::var_os(variable).is_none() {
+            return crate::feature_use::may_use(&program, &interner, feature);
+        }
+        let analysis = crate::feature_use::analyze(&program, &interner, feature);
         let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
         eprintln!(
-            "ferroscript: RegExp use: {}{}",
+            "ferroscript: {label} use: {}{}",
             if reasons.is_empty() { "none".into() } else { reasons.join(", ") },
             if analysis.keys.is_empty() { String::new() } else { format!("; keys: {}", analysis.keys.join(" | ")) }
         );
         !reasons.is_empty()
-    } else {
-        crate::feature_use::may_use_regexp(&program, &interner)
     };
+    let may_use_regexp = decide(crate::feature_use::Feature::RegExp, "FERROSCRIPT_REGEXP_REASONS", "RegExp");
+    let may_use_normalizer = decide(
+        crate::feature_use::Feature::Normalizer,
+        "FERROSCRIPT_NORMALIZER_REASONS",
+        "normalizer",
+    );
     // A whole module's init runs the preludes and then the program. Realm
     // creation (src/realms.rs) runs init again for the preludes alone, so
     // mark where the program starts.
@@ -292,6 +314,7 @@ pub(crate) fn start_scripts_with_hook(
     .then_some(preludes.len() + 1);
     let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
     translator.may_use_regexp = may_use_regexp;
+    translator.may_use_normalizer = may_use_normalizer;
     translator.optimize_argument_forwarding = forwarding;
     // Forwarding is enabled only together with the binding optimizer, which
     // keeps the renamed lexical bindings in Wasm locals.
@@ -339,6 +362,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
             optimize_call_arguments: false,
             optimize_properties: false,
             regexp_engine: crate::RegExpEngine::Auto,
+            normalizer: crate::Normalizer::Auto,
         },
     )
 }
@@ -550,6 +574,9 @@ pub(crate) fn finish_with_partition(
         .get_mut("$fs_compact_properties_enabled")
         .unwrap()
         .init = vec![W::I32Const(i32::from(options.optimize_properties))];
+    if let Partition::Runtime(_) = partition {
+        crate::dynamic::reserve(&mut module)?;
+    }
     crate::lookups::reserve_scratch(&mut module)?;
     if let Partition::Runtime(_) = partition {
         // Each unit registers its own names when it starts.
@@ -568,14 +595,29 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
-    let regexp_engine = link_regexp_engine(&translator, &module, options, &partition)?;
-    if !regexp_engine {
-        // Without the engine's placeholder memory and stub exports,
-        // regex_engine::link returns the module unchanged; the stubs throw
-        // an internal error if a RegExp is created anyway.
-        module
-            .exports
-            .retain(|(name, _, _)| !name.starts_with(crate::regex_engine::FUNCTION_PREFIX));
+    let regexp_engine = link_engine(
+        "RegExp engine",
+        translator.may_use_regexp,
+        options.regexp_engine,
+        &module,
+        &partition,
+    )?;
+    let normalizer = link_engine(
+        "Unicode normalizer",
+        translator.may_use_normalizer,
+        options.normalizer,
+        &module,
+        &partition,
+    )?;
+    // Without an engine's placeholder memory and stub exports,
+    // regex_engine::link returns the module unchanged; the stubs throw an
+    // internal error if the engine is entered anyway.
+    for (linked, spec) in [(regexp_engine, &crate::regex_engine::REGEX), (normalizer, &crate::regex_engine::NORMALIZER)] {
+        if !linked {
+            module
+                .exports
+                .retain(|(name, _, _)| !name.starts_with(spec.function_prefix));
+        }
     }
     if let Partition::Runtime(state) = &mut partition {
         state.counters = translator.function_name_counters.clone();
@@ -594,6 +636,14 @@ pub(crate) fn finish_with_partition(
     wat.insert_str(
         0,
         &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
+    );
+    wat.insert_str(
+        0,
+        &format!(
+            ";; Unicode normalizer: {} ({:?})\n",
+            if normalizer { "linked" } else { "omitted" },
+            options.normalizer
+        ),
     );
     wat.insert_str(
         0,
@@ -630,7 +680,7 @@ pub(crate) fn finish_with_partition(
     if let Some(stats) = call_argument_stats {
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
     }
-    let wasm = crate::regex_engine::link(wat::parse_str(&wat)?)?;
+    let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
     Ok(crate::Artifact {
         legacy_wat,
         wat,

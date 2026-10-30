@@ -29,6 +29,16 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_regex_subject_text",
     "$fs_test_thrown",
     "$fs_benchmark_state",
+    // Registers of dynamic code and modules (src/dynamic.rs) that hand a
+    // value from one runtime function to the next within one operation.
+    // Each realm's %eval% ($fs_intrinsic_eval) stays per realm.
+    "$fs_dynamic_value",
+    "$fs_dynamic_flags",
+    "$fs_direct_eval_scope",
+    "$fs_direct_eval_var_scope",
+    "$fs_direct_eval_this",
+    "$fs_direct_eval_new_target",
+    "$fs_module_environment",
 ];
 
 /// Agent-wide prefixes: the well-known symbols, and per-site caches that
@@ -142,7 +152,33 @@ const TEST262_HOOK: &str = "fs_test_create_realm_install";
 /// realm creation runs `init` again with `$fs_realm_preludes_only` set.
 pub(crate) fn program_start() -> Vec<tarnik_ast::WatInstruction> {
     use tarnik_ast::WatInstruction as W;
-    vec![W::global_get(PRELUDES_ONLY), W::r#if(vec![W::r#return()], None)]
+    vec![
+        W::call("$fs_register_js_intrinsics"),
+        W::global_get(PRELUDES_ONLY),
+        W::r#if(vec![W::r#return()], None),
+    ]
+}
+
+/// The global names of the constructors the preludes implement in
+/// JavaScript, registered in this order in every realm.
+const JS_INTRINSICS: &[&str] =
+    &["Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "Date", "Promise"];
+
+/// `fs_register_js_intrinsics`: register each prelude constructor, read from
+/// the running realm's global object. Only names the module already has are
+/// used: a new name would move every later name's data offset, which the
+/// lookup caches hash.
+fn register_js_intrinsics(module: &mut WatModule) -> Result<()> {
+    let mut body = String::new();
+    for name in JS_INTRINSICS {
+        let bytes: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let Some(offset) = module.data_offsets.get(&bytes) else { continue };
+        body.push_str(&format!(
+            "global.get $global_this i32.const {offset} call $get_property_value \
+             call $fs_register_js_intrinsic "
+        ));
+    }
+    replace(module, raw("fs_register_js_intrinsics", &[], None, &[], &body))
 }
 
 fn has_program_start(module: &WatModule) -> bool {
@@ -162,6 +198,7 @@ fn has_program_start(module: &WatModule) -> bool {
 /// Whole modules get this only when a host hook can create a realm, so
 /// ordinary programs keep the stubs and their size.
 pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
+    register_js_intrinsics(module)?;
     let prelude = if runtime {
         module.get_function("init").context("runtime init")?;
         "call $init".to_string()
@@ -204,12 +241,23 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     module.add_type(RECORD, T::Struct(fields));
     let record = [("$record", T::Ref(RECORD.into(), Nullable::False))];
     let open = format!("local.get $realm struct.get $Realm $values ref.cast (ref {RECORD}) local.set $record ");
+    // A switch saves only the globals that can change after the realm's
+    // creation, which saved them all.
+    let volatile = volatile_globals(module, values.iter().chain(&scalars));
+    if std::env::var_os("FERROSCRIPT_REALMS_DEBUG").is_some() {
+        eprintln!("ferroscript: globals saved on a realm switch {volatile:?}");
+    }
+    let mut save_all = open.clone();
     let mut save = open.clone();
     let mut load = open;
     let mut reset = String::new();
     for global in values.iter().chain(&scalars) {
         let name = &global.name;
-        save.push_str(&format!("local.get $record global.get {name} struct.set {RECORD} {name} "));
+        let copy = format!("local.get $record global.get {name} struct.set {RECORD} {name} ");
+        save_all.push_str(&copy);
+        if volatile.contains(name) {
+            save.push_str(&copy);
+        }
         let non_null = match &global.ty {
             T::Ref(_, Nullable::False) => "ref.as_non_null ",
             _ => "",
@@ -246,6 +294,7 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     load.push_str(invalidate);
     reset.push_str(invalidate);
     replace(module, raw("fs_realm_save", &realm, None, &record, &save))?;
+    replace(module, raw("fs_realm_save_all", &realm, None, &record, &save_all))?;
     replace(module, raw("fs_realm_load", &realm, None, &record, &load))?;
     replace(module, raw("fs_realm_reset", &[], None, &[], &reset))?;
     replace(
@@ -297,6 +346,144 @@ fn single_realm(module: &mut WatModule) -> Result<()> {
     }
     ensure!(removed > 0, "the realm checks of the runtime changed");
     Ok(())
+}
+
+/// Per-realm globals that unit code writes: the Test262 hook's capture of
+/// `Test262Error.prototype` (src/conformance.rs). A test keeps units' writes
+/// to per-realm globals within this list.
+const UNIT_WRITTEN: &[&str] = &["$fs_test_test262_error_prototype"];
+
+/// The per-realm globals that code other than realm creation writes. A
+/// global written only by functions that run only while a realm is created
+/// (called, directly or not, only from `install_globals`, and never
+/// referenced, exported or in a table) keeps its value from the realm's
+/// full save. Raw instruction text is scanned too.
+fn volatile_globals<'a>(
+    module: &WatModule,
+    globals: impl Iterator<Item = &'a Global>,
+) -> std::collections::BTreeSet<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    use tarnik_ast::WatInstruction as W;
+    #[derive(Default)]
+    struct Facts {
+        calls: BTreeSet<String>,
+        taken: BTreeSet<String>,
+        writes: BTreeSet<String>,
+    }
+    fn words(text: &str, facts: &mut Facts) {
+        let mut tokens = text.split_whitespace();
+        while let Some(token) = tokens.next() {
+            let target = match token {
+                "call" | "return_call" => &mut facts.calls,
+                "ref.func" => &mut facts.taken,
+                "global.set" => &mut facts.writes,
+                _ => continue,
+            };
+            if let Some(name) = tokens.next() {
+                target.insert(name.trim_matches(|c| c == '(' || c == ')').to_owned());
+            }
+        }
+    }
+    fn walk(body: &[W], facts: &mut Facts) {
+        for instruction in body {
+            match instruction {
+                W::Call(name) | W::ReturnCall(name) => {
+                    facts.calls.insert(name.clone());
+                }
+                W::RefFunc(name) => {
+                    facts.taken.insert(name.clone());
+                }
+                W::GlobalSet(name) => {
+                    facts.writes.insert(name.clone());
+                }
+                W::Identifier(text) => words(text, facts),
+                W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                    walk(&instructions.borrow(), facts)
+                }
+                W::If { then, r#else } => {
+                    walk(&then.borrow(), facts);
+                    if let Some(other) = r#else {
+                        walk(&other.borrow(), facts);
+                    }
+                }
+                W::Try { try_block, catches, catch_all } => {
+                    walk(&try_block.borrow(), facts);
+                    for (_, catch) in catches {
+                        walk(&catch.borrow(), facts);
+                    }
+                    if let Some(all) = catch_all {
+                        walk(&all.borrow(), facts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut facts = BTreeMap::<String, Facts>::new();
+    let mut taken = BTreeSet::<String>::new();
+    for function in module.functions() {
+        let mut found = Facts::default();
+        walk(&function.body.borrow(), &mut found);
+        taken.extend(found.taken.iter().cloned());
+        facts.insert(format!("${}", function.name), found);
+    }
+    for (_, kind, name) in &module.exports {
+        if kind == "func" {
+            taken.insert(name.clone());
+        }
+    }
+    for table in module.function_tables.values() {
+        taken.extend(table.functions.iter().cloned());
+    }
+    let mut callers = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (caller, found) in &facts {
+        for callee in &found.calls {
+            callers.entry(callee.as_str()).or_default().insert(caller.as_str());
+        }
+    }
+    // Functions reachable from install_globals, then pruned to those that
+    // nothing else reaches.
+    let root = "$install_globals";
+    let mut creation = BTreeSet::from([root]);
+    let mut pending = vec![root];
+    while let Some(name) = pending.pop() {
+        for callee in facts.get(name).map(|found| &found.calls).into_iter().flatten() {
+            if facts.contains_key(callee) && creation.insert(callee.as_str()) {
+                pending.push(callee.as_str());
+            }
+        }
+    }
+    loop {
+        let outside: Vec<&str> = creation
+            .iter()
+            .copied()
+            .filter(|name| {
+                *name != root
+                    && (taken.contains(*name)
+                        || callers.get(name).into_iter().flatten().any(|caller| !creation.contains(caller)))
+            })
+            .collect();
+        if outside.is_empty() {
+            break;
+        }
+        for name in outside {
+            creation.remove(name);
+        }
+    }
+    let realm_copies = ["$fs_realm_load", "$fs_realm_reset", "$fs_realm_save", "$fs_realm_save_all"];
+    let mut volatile = BTreeSet::new();
+    for global in globals {
+        let name = global.name.as_str();
+        let written_later = facts.iter().any(|(function, found)| {
+            found.writes.contains(name)
+                && !creation.contains(function.as_str())
+                && !realm_copies.contains(&function.as_str())
+        });
+        if written_later || UNIT_WRITTEN.contains(&name) {
+            volatile.insert(name.to_owned());
+        }
+    }
+    volatile
 }
 
 /// Remove `if fs_realm_count != 0 { ... }` (without else) from a body.
@@ -366,12 +553,88 @@ pub(crate) fn instrument_test262(module: &mut WatModule) -> Result<()> {
         W::i32_const(1),
         W::call("$declare_variable"),
     ]);
+    if module.get_function(crate::backend::DYNAMIC_COMPILE_FUNCTION).is_some() {
+        install_eval_script(module, &mut install);
+    }
     module.add_function(install);
     module
         .get_function_mut("install_globals")
         .context("global initializer")?
         .add_instruction(W::call("$fs_test_create_realm_install"));
     Ok(())
+}
+
+/// `__fs_test262_eval_script(probe, source)`: ScriptEvaluation of `source`
+/// as a script unit (`DynamicKind::Script`) in the realm of `probe`, a
+/// function of that realm; the result is the script's completion value.
+/// Only a runtime that compiles code at run time has it.
+fn install_eval_script(module: &mut WatModule, install: &mut WatFunction) {
+    use tarnik_ast::WatInstruction as W;
+    let (name, _) = module.add_data(
+        "__fs_test262_eval_script".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+    );
+    let realm = T::Ref("$Realm".into(), Nullable::True);
+    let mut eval = WatFunction::new("fs_test_eval_script");
+    eval.add_param("$scope", &T::Ref("$Scope".into(), Nullable::False));
+    eval.add_param("$this", &T::Anyref);
+    eval.add_param("$arguments", &T::Ref("$JSArgs".into(), Nullable::False));
+    eval.add_param("$meta", &T::Anyref);
+    eval.add_result(T::Anyref);
+    eval.add_local_exact("$previous", realm);
+    eval.add_local_exact("$result", T::Anyref);
+    eval.add_local_exact("$error", T::Anyref);
+    let script = crate::units::DynamicKind::Script as i32;
+    eval.add_instructions(vec![
+        W::local_get("$arguments"),
+        W::i32_const(1),
+        W::call("$get_arguments_element"),
+        W::call("$ToString"),
+        W::local_set("$result"),
+        W::local_get("$arguments"),
+        W::i32_const(0),
+        W::call("$get_arguments_element"),
+        W::call("$fs_realm_enter_probe"),
+        W::local_set("$previous"),
+        W::r#try(
+            vec![
+                W::i32_const(script),
+                W::i32_const(-1),
+                W::i32_const(0),
+                W::call("$new_static_string"),
+                W::local_get("$result"),
+                W::call(format!("${}", crate::backend::DYNAMIC_COMPILE_FUNCTION)),
+                W::local_set("$result"),
+            ],
+            vec![(
+                "$JSException".into(),
+                vec![
+                    W::local_set("$error"),
+                    W::local_get("$previous"),
+                    W::call("$fs_realm_restore"),
+                    W::local_get("$error"),
+                    W::throw("$JSException"),
+                ],
+            )],
+            None,
+        ),
+        W::local_get("$previous"),
+        W::call("$fs_realm_restore"),
+        W::local_get("$result"),
+    ]);
+    module.add_function(eval);
+    let scope = || T::Ref("$Scope".into(), Nullable::False);
+    install.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(scope()),
+        W::i32_const(name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(scope()),
+        W::ref_func("$fs_test_eval_script"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(1),
+        W::call("$declare_variable"),
+    ]);
 }
 
 #[cfg(test)]
@@ -404,12 +667,46 @@ mod tests {
         print('realms ok');
     "#;
 
+    /// Needs code compiled at run time, which only units have.
+    const DYNAMIC: &str = r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        var realm = $262.createRealm();
+        var other = realm.global;
+        check(realm.evalScript('var x = 1; x + 1;') === 2, 'the completion value');
+        check(other.x === 1 && typeof x === 'undefined', 'a script runs in its realm');
+        check(realm.evalScript('(function () { return []; })')() instanceof other.Array, 'its functions');
+        var C = new other.Function();
+        C.prototype = null;
+        check(Object.getPrototypeOf(Reflect.construct(Map, [], C)) === other.Map.prototype, 'Map default');
+        check(Object.getPrototypeOf(Reflect.construct(Date, [0], C)) === other.Date.prototype, 'Date default');
+        check(Object.getPrototypeOf(Reflect.construct(Function, [], C)) === other.Function.prototype,
+              'dynamic function default');
+        var local = function () {};
+        local.prototype = null;
+        check(Object.getPrototypeOf(Reflect.construct(Set, [], local)) === Set.prototype, 'one realm');
+        var generator = other.eval('(0, function* () {})');
+        check(Object.getPrototypeOf(generator.prototype) ===
+              Object.getPrototypeOf(other.eval('(function* () {})').prototype), 'lazy prototype objects');
+        var thrower = Object.getOwnPropertyDescriptor(new other.Function('"use strict"; return arguments;')(),
+                                                      'callee').get;
+        var error;
+        try { thrower(); } catch (e) { error = e; }
+        check(error instanceof other.TypeError, 'the %ThrowTypeError% of the arguments object\'s realm');
+        print('realms ok');
+    "#;
+
     fn request() -> crate::conformance::Request {
+        request_for(REALMS)
+    }
+
+    fn request_for(source: &str) -> crate::conformance::Request {
         crate::conformance::Request {
-            source: REALMS.into(),
+            source: source.into(),
             harness: include_str!("../scripts/test262-bootstrap.js").into(),
             strict: false,
             raw: false,
+            module: false,
+            path: String::new(),
         }
     }
 
@@ -430,6 +727,14 @@ mod tests {
         assert_passes(&units[0]);
         let whole = crate::conformance::compile_batch(&requests).unwrap();
         assert_passes(&crate::conformance::execute_batch(&whole.wasm, 1).unwrap()[0]);
+    }
+
+    #[test]
+    fn scripts_and_constructors_of_other_realms() {
+        let units = crate::conformance::execute_units(&[request_for(DYNAMIC)])
+            .unwrap()
+            .expect("compiles as a unit");
+        assert_passes(&units[0]);
     }
 
     #[test]
