@@ -243,9 +243,19 @@ are byte-identical to before.
   to one map for strings that were not names. A dynamic unit adds names after
   maps may already hold such a string under a local key, which would then be
   found under two keys. The runtime therefore records every string a map
-  interns locally in an 8 KiB Bloom filter, and a unit whose new names may
-  have been interned that way is refused (TypeError, "not supported") rather
-  than compiled wrong.
+  interns locally in an 8 KiB Bloom filter. Every string of a unit's data is
+  one of its names, string literals included, but a name the unit's code only
+  turns into string values (`units::value_names`: each `i32.const OFFSET` is
+  followed by `i32.const LENGTH` and `struct.new $StaticString` or
+  `call $new_static_string`) need not be canonical: such a string that may
+  have been interned stays out of the name tables, so a lookup with it takes
+  the string path and finds the map's own key. Octane's code-load evaluates
+  jQuery, whose `class2type["[object " + name + "]"]` interns
+  `"[object Function]"`, then the Closure Library, which compares with that
+  literal. A unit that uses such a string as a property key or binding name
+  (`o.dynKey` after `o["dyn" + "Key"] = 1`) is still refused (TypeError,
+  "not supported") rather than compiled wrong; making those work needs the
+  map lookups to fall back to a map's local key for names registered late.
 - **Compilation.** A process-wide compiler thread with the compiler's stack
   keeps its runtime between requests. A unit's view of the runtime holds
   function signatures and the few bodies the passes read (`READ_BODIES`);
