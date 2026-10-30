@@ -113,7 +113,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let binding = module.get_function("fs_declare_binding").context("declare binding")?;
     let mut patched = crate::call_arguments::detach(&binding.body.borrow());
     let sites = add_eval_configurable(&mut patched);
-    ensure!(sites == 2, "global binding properties changed ({sites} sites)");
+    // Two sites define a new global binding, and two redefine an existing
+    // configurable global property as a function (CreateGlobalFunctionBinding).
+    ensure!(sites == 4, "global binding properties changed ({sites} sites)");
     module.get_function_mut("fs_declare_binding").unwrap().set_body(patched);
     let scope = T::r#ref("$Scope");
     let js = [
