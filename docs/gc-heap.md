@@ -176,10 +176,12 @@ the live set, which a copying heap otherwise keeps at its peak.
 
 ## Results
 
-Trunk `3662c9d` against this branch, `bench/gc/run.py --zoo`, 8 MiB initial
-heap (the gate's configuration). Instructions in millions; collections,
-copied MB, collector ms and heap capacity MiB as trunk / branch; the branch's
-GC heap resident MiB at exit.
+Measured first against trunk `3662c9d` (with only the diagnostics added, so
+that it reports its collections), `bench/gc/run.py --zoo`, 8 MiB initial heap
+(the gate's configuration). Instructions in millions; collections, copied MB,
+collector ms and heap capacity MiB as trunk / branch; the branch's GC heap
+resident MiB at exit. The instruction counts after rebasing onto `80848807`
+follow below.
 
 | Workload | Trunk | Branch | Change | Collections | Copied MB | Collector ms | Capacity | Resident |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -208,21 +210,57 @@ crypto -6.3%, raytrace -4.0%; lazy builtin metadata -0.5% to -1% at 8 MiB and
 -4% to -5% at 2 MiB (closures, iterators); proportional growth as in its
 table.
 
+### After rebasing, and in the release profile
+
+Trunk `80848807` against this branch rebased onto it, instructions in
+millions (`bench/gc/run.py`, 8 MiB, warm native-code cache), in the test262
+profile that the gate measures and in the release profile that ships
+(`cargo build --release`: thin LTO, no debug assertions or overflow checks,
+for every crate including Wasmtime):
+
+| Workload | test262 trunk | test262 branch | Change | release trunk | release branch | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| splay | 4,504 | 1,877 | -58.3% | 3,056 | 1,870 | -38.8% |
+| tree | 17,279 | 10,129 | -41.4% | 11,661 | 9,867 | -15.4% |
+| map_set | 27,375 | 19,360 | -29.3% | 21,845 | 19,187 | -12.2% |
+| object_arrays | 18,124 | 13,311 | -26.6% | 13,801 | 13,056 | -5.4% |
+| objects | 6,066 | 5,078 | -16.3% | 5,306 | 5,034 | -5.1% |
+| json | 60,620 | 54,317 | -10.4% | 55,558 | 53,872 | -3.0% |
+| iterators | 8,166 | 7,475 | -8.5% | 7,635 | 7,444 | -2.5% |
+| strings | 2,590 | 2,402 | -7.3% | 2,438 | 2,382 | -2.3% |
+| closures | 2,797 | 2,588 | -7.5% | 2,640 | 2,578 | -2.3% |
+| numbers | 3,858 | 3,634 | -5.8% | 3,689 | 3,623 | -1.8% |
+
+The test262 profile overstated the old collector's cost: its debug assertions
+checked every reference against both spaces, and trunk's splay costs 4,504 M
+instructions there against 3,056 M in release. The new loop has few
+assertions, so the branch is nearly the same in both profiles (splay 1,877 M
+and 1,870 M). In the shipping build the collector work saves 39% of splay,
+12% to 15% of the large-heap microbenchmarks, and 2% to 5% of those with small
+live sets; the gate's percentages, measured in the test262 profile, are larger
+than what ships.
+
 ### Gate and checks
 
-`scripts/perf-gate.py` (perfgate-tool, CPUs 26 and 27, one score repetition)
-against the trunk CLI: instructions splay -58.4%, navier-stokes -16.8%,
-crypto -6.6%, raytrace -3.7%, deltablue -0.8%, richards -0.4%; scores
-splay +46%, raytrace +79%, navier-stokes +56%, richards +17%, deltablue
-+2.5%, crypto -7.8% (one timed run on a loaded host); compile instructions
-+0.0% to +0.1%; outputs +260 bytes (+0.0%). The gate test set (plus
-`gc_growth`) passes, and `js_regressions` in both compiler configurations.
-The stratified Test262 sample (559 variants) and
-built-ins/Function, Math, Boolean, ArrayBuffer, DataView, SharedArrayBuffer,
-TypedArrayConstructors, Reflect, String/prototype, FinalizationRegistry,
-WeakMap, WeakRef and Object/{getOwnPropertyNames, getOwnPropertyDescriptor,
-freeze, isFrozen} (8,597 variants), both in the shipping configuration: no
-variant regressed against the trunk statuses.
+After the rebase, trunk's `scripts/perf-gate.py` (warm native-code cache, CPUs
+26 and 27, one score repetition) against the trunk `80848807` CLI, with
+positive warm setup counts for both: instructions splay -58.3%,
+navier-stokes -17.0%, crypto -7.1%, raytrace -4.3%, deltablue -1.0%,
+richards -0.3%; scores splay +61%, navier-stokes +15%, raytrace +5.4%,
+deltablue +3.9%, richards -1.1%, crypto -12.6%; compile instructions
+-0.0% to +0.1%; outputs +270 bytes (+0.0%); `string-append.scaling` 4.01.
+The crypto score was one timed run on a loaded host: run alternately six
+times each on one CPU, the branch scored 698 to 969 (best 969) and trunk 640
+to 897 (best 897). Before the rebase, against `3662c9d`, the gate measured the
+same within a point (splay -58.4%, navier-stokes -16.8%, crypto -6.6%).
+
+The gate test set plus `gc_growth` passes, with `js_regressions` in both
+compiler configurations (342 runs). The stratified Test262 sample (559
+variants) and built-ins/Function, Math, Boolean, ArrayBuffer, DataView,
+SharedArrayBuffer, TypedArrayConstructors, Reflect, String/prototype,
+FinalizationRegistry, WeakMap, WeakRef and Object/{getOwnPropertyNames,
+getOwnPropertyDescriptor, freeze, isFrozen} (8,597 variants), both in the
+shipping configuration: no variant regressed against the trunk statuses.
 
 ## Allocation: what the profiles show
 
@@ -276,5 +314,6 @@ argument arrays to the call lane. Measured here for them and for later work:
   heap that grew is about six times its live set at the moment of growth, and
   it never shrinks; only `reclaim_gc_heap_pages` returns its pages.
 - The test262 profile, which the gate measures, keeps debug assertions and
-  overflow checks in Wasmtime; the shipping (release) build's collector is
-  faster than these counts show, and the counts include them.
+  overflow checks in every crate, Wasmtime included, so its counts for
+  host-side work (the collector, growth, host calls) differ from the release
+  build's; the table above gives both.
