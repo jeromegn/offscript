@@ -70,7 +70,8 @@ def test262(selection, output):
 
 # Timed scores swing tens of percent on this shared, busy host while the
 # instruction counts barely move, so scores are reported, not gated.
-SCORES = ['--score-budget', os.environ.get('FERROSCRIPT_MERGE_SCORE_BUDGET', '10'),
+SCORE_BUDGET = os.environ.get('FERROSCRIPT_MERGE_SCORE_BUDGET', '10')
+SCORES = ['--score-budget', SCORE_BUDGET, '--identical-score-budget', SCORE_BUDGET,
           '--repetitions', os.environ.get('FERROSCRIPT_MERGE_SCORE_REPETITIONS', '1')]
 
 
