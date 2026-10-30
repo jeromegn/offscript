@@ -107,6 +107,22 @@ unwrap and close steps are reaction kind 6, not two closures per step.
 `globalThis`, and replacing those names has no effect
 (`tests/js/async_generator_internals.js`).
 
+## queueMicrotask
+
+`queueMicrotask(callback)` (HTML 8.7, "microtask queuing") is a global with
+the WebIDL operation's attributes (writable, enumerable, configurable; length
+1; no [[Construct]]). A non-callable argument throws a TypeError. The callback
+is queued as job kind 5 in the same ring as promise jobs, so all microtasks
+run in one FIFO order, and is called with no arguments and an undefined
+receiver. An exception it throws is reported, as HTML's "report the
+exception" requires, instead of propagating: `Uncaught ` and the value's
+string form are written to stderr (descriptor 2; harnesses that capture
+output see it in the captured stream), and the checkpoint continues with the
+next job. Reporting is the only behavior that differs from a promise job,
+whose handler exceptions reject the derived promise. There is no `error`
+event, since the script host has no event target. The callback's request
+owner is recorded as for any other job.
+
 ## Promise protector
 
 Some fast paths skip property reads that the specification performs. They

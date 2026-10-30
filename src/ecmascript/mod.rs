@@ -270,6 +270,12 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_promise_protect ref.null any",
         ),
+        // Installed as the global queueMicrotask.
+        (
+            "queue_microtask",
+            vec![T::Anyref],
+            "local.get $a0 call $fs_queue_microtask ref.null any",
+        ),
         // The Promise constructor's body after its argument checks.
         (
             "promise_construct",

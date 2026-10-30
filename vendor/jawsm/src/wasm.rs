@@ -794,7 +794,7 @@ pub fn generate_module() -> WatModule {
         // The microtask queue: a ring of five-slot entries
         // [tag, a, b, c, owner]. The tag's low three bits are the job kind
         // (0 await resume, 1 promise reaction, 2 call a(b), 3 thenable job,
-        // 4 async generator await)
+        // 4 async generator await, 5 queueMicrotask callback)
         // and bit 3 marks a rejection. Capacity is a power of two; a drained
         // queue keeps at most 256 entries of storage.
         static mut fs_jobs: AnyrefArray = [];
@@ -11679,8 +11679,10 @@ pub fn generate_module() -> WatModule {
                     call_function(a, null, create_arguments_1(b), null);
                 } else if kind == 3 {
                     fs_promise_thenable_job(a as Object, b, c);
-                } else {
+                } else if kind == 4 {
                     fs_ag_settled(a as AsyncGenerator, rejected, b);
+                } else {
+                    fs_microtask_run(a);
                 }
             }
             fs_jobs_head = 0;
@@ -11688,6 +11690,37 @@ pub fn generate_module() -> WatModule {
                 fs_jobs = [];
                 fs_jobs_mask = -1;
             }
+        }
+
+        // queueMicrotask(callback) (HTML 8.7): runs callback with no arguments
+        // as a microtask, in order with promise jobs.
+        fn fs_queue_microtask(callback: anyref) {
+            if !ref_test!(callback, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("queueMicrotask requires a function")));
+            }
+            fs_job_enqueue(5, callback, null, null, fs_job_owner_get());
+        }
+
+        // An exception from the callback is reported, and the checkpoint
+        // continues with the next job.
+        fn fs_microtask_run(callback: anyref) {
+            try {
+                call_function(callback, null, create_arguments_0(), null);
+            } catch(JSException, error: anyref) {
+                fs_report_exception(error);
+            }
+        }
+
+        // Report the exception: "Uncaught " and the value's string form, on
+        // stderr. A value whose conversion throws is reported generically.
+        fn fs_report_exception(error: anyref) {
+            let text: anyref = null;
+            try {
+                text = ToString(error);
+            } catch(JSException, ignored: anyref) {
+                text = new_static_string(data!("exception"), 9);
+            }
+            fs_write_values(2, create_arguments_2(new_static_string(data!("Uncaught"), 8), text));
         }
 
         // An await continuation. Exceptions cannot escape a compiled
@@ -27271,7 +27304,17 @@ pub fn generate_module() -> WatModule {
             log(args);
         }
 
+        // The HTTP runtime replaces this body (src/http/codecs.rs), which
+        // uses the len and i locals.
         fn log(arguments: JSArgs) {
+            let len: i32 = len!(arguments);
+            let mut i: i32 = 0;
+            fs_write_values(1, arguments);
+        }
+
+        // Writes the values separated by spaces and a newline to a WASI
+        // descriptor: 1 stdout, 2 stderr.
+        fn fs_write_values(fd: i32, arguments: JSArgs) {
             let len: i32 = len!(arguments);
             let mut iovectors_offset: i32 = free_memory_offset;
             let original_offset: i32 = free_memory_offset;
@@ -27345,8 +27388,7 @@ pub fn generate_module() -> WatModule {
             memory[iovectors_offset] = data!("\n");
             memory[iovectors_offset + 4] = 1;
 
-            // Write to stdout
-            write(1, original_offset, len * 2, 50);
+            write(fd, original_offset, len * 2, 50);
 
             free_memory_offset = original_offset;
         }

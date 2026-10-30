@@ -326,5 +326,14 @@ Object.defineProperty(Promise.prototype, Symbol.toStringTag, {value: 'Promise', 
 function __fsAsyncAwait(value, fulfilled, rejected) {
   __es.promise_await_callbacks(value, fulfilled, rejected);
 }
+// queueMicrotask (HTML 8.7) shares the microtask queue with promise jobs;
+// an exception thrown by its callback is reported and the drain continues.
+(function () {
+  var queueMicrotask = __es.queue_microtask;
+  __es.promise_static_builtin(queueMicrotask);
+  Object.defineProperty(queueMicrotask, 'length', {value: 1, configurable: true});
+  Object.defineProperty(queueMicrotask, 'name', {value: 'queueMicrotask', configurable: true});
+  Object.defineProperty(globalThis, 'queueMicrotask', {writable: true, enumerable: true, configurable: true, value: queueMicrotask});
+})();
 // Pin the protector's cells now that the intrinsics are complete.
 __es.promise_protect(__fsThen, __fsSpeciesGetter, __fsThenSlow);
