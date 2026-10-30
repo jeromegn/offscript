@@ -691,6 +691,58 @@ pub(crate) fn enable(store: &mut Store<Host>, instance: &Instance) -> Result<()>
     Ok(())
 }
 
+/// The strings of the runtime's shared-memory block, by `fs_shared_text`
+/// index (property names, results and error texts). They are added when the
+/// module is finished, after every prelude and program string: placing them
+/// in the `wasm!` data would move the offsets of all later names, which the
+/// lookup caches hash (docs/atomics.md, "Data layout").
+const TEXTS: &[&str] = &[
+    "SharedArrayBuffer requires new",
+    "Invalid maximum byte length",
+    "Array buffer allocation failed",
+    "SharedArrayBuffer is not growable",
+    "Invalid SharedArrayBuffer length",
+    "Invalid SharedArrayBuffer species",
+    "Invalid SharedArrayBuffer species result",
+    "SharedArrayBuffer",
+    "growable",
+    "get growable",
+    "grow",
+    "Invalid TypedArray offset",
+    "Invalid TypedArray length",
+    "TypedArray is out of bounds",
+    "Cannot mix BigInt and other types",
+    "Source is too large",
+    "DataView is out of bounds",
+    "Invalid DataView access",
+    "Invalid DataView offset",
+    "Invalid DataView length",
+    "Atomics needs an integer typed array",
+    "Atomics needs an Int32Array or BigInt64Array",
+    "Invalid atomic access index",
+    "Cannot convert value to a BigInt",
+    "Atomics.pause needs an integral Number",
+    "Atomics.wait needs a SharedArrayBuffer",
+    "not-equal",
+    "timed-out",
+    "ok",
+    "Atomics.wait cannot block this agent",
+    "async",
+    "and",
+    "compareExchange",
+    "exchange",
+    "isLockFree",
+    "load",
+    "notify",
+    "or",
+    "pause",
+    "store",
+    "wait",
+    "waitAsync",
+    "xor",
+    "Atomics",
+];
+
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
@@ -752,6 +804,26 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         );
         module.add_export(export, "global", name.to_string());
     }
+    let offsets: Vec<String> = TEXTS
+        .iter()
+        .map(|text| format!("i32.const {}", module.add_data(utf16(text)).0))
+        .collect();
+    module.globals.insert(
+        "$fs_shared_texts".into(),
+        tarnik_ast::Global {
+            name: "$fs_shared_texts".into(),
+            ty: T::Ref("$I32Array".into(), Nullable::False),
+            mutable: false,
+            init: vec![W::Identifier(format!("{} array.new_fixed $I32Array {}", offsets.join(" "), TEXTS.len()))],
+        },
+    );
+    replace(
+        module,
+        "fs_shared_text",
+        &[("$index", T::I32)],
+        Some(T::I32),
+        "global.get $fs_shared_texts local.get $index array.get $I32Array",
+    )?;
     let (error, _) = module.add_data(utf16("TypeError"));
     let text = "SharedArrayBuffer is not supported by this host";
     let (message, _) = module.add_data(utf16(text));

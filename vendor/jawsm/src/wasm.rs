@@ -28675,8 +28675,8 @@ pub fn generate_module() -> WatModule {
 
         // SharedArrayBuffer and Atomics (docs/atomics.md). Their data lives in
         // a shared linear memory that only the accessor module addresses;
-        // src/shared_memory.rs replaces the four call stubs below. This block
-        // stays last so that its data follows all earlier runtime data.
+        // src/shared_memory.rs replaces the call stubs below. New strings of
+        // this block come from fs_shared_text, not data!.
         struct SharedArrayBufferRecord {
             // The block's externref: the host frees the block when every
             // agent's handle is gone.
@@ -28702,6 +28702,10 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_op(code: i32, address: i32, a: i64, b: i64) -> i64 { return 0 as i64; }
         fn fs_shared_copy(direction: i32, bytes: ArrayBufferBytes, offset: i32, address: i32, length: i32) { return; }
         fn fs_shared_host_ready() -> i32 { return 0; }
+        // The data offset of text `index` of shared_memory::TEXTS, which the
+        // installer adds after all other data, so that this block moves no
+        // name of the preludes or the program (lookup caches hash offsets).
+        fn fs_shared_text(index: i32) -> i32 { return 0; }
 
         fn fs_arraybuffer_record_slow(value: anyref) -> ArrayBufferRecord {
             if ref_test!(value, Object) {
@@ -28744,7 +28748,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn SharedArrayBuffer_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
-            if !is_new_target(meta) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer requires new"), 30); }
+            if !is_new_target(meta) { fs_shared_throw(data!("TypeError"), fs_shared_text(0), 30); }
             let length: f64 = fs_binary_index_value(first_argument_or_null(arguments));
             let maximum: f64 = -1 as f64;
             if len!(arguments) > 1 {
@@ -28754,17 +28758,17 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(requested, null) { maximum = fs_binary_index_value(requested); }
                 }
             }
-            if maximum >= 0.0 && length > maximum { fs_shared_throw(data!("RangeError"), data!("Invalid maximum byte length"), 27); }
+            if maximum >= 0.0 && length > maximum { fs_shared_throw(data!("RangeError"), fs_shared_text(1), 27); }
             // AllocateSharedArrayBuffer reads the prototype before it creates
             // the data block, which fails beyond this runtime's limit.
             let prototype: anyref = fs_binary_prototype(meta, global_sharedarraybuffer_prototype);
             let capacity: f64 = length;
             if maximum >= 0.0 { capacity = maximum; }
-            if capacity > 2147483647.0 { fs_shared_throw(data!("RangeError"), data!("Array buffer allocation failed"), 30); }
+            if capacity > 2147483647.0 { fs_shared_throw(data!("RangeError"), fs_shared_text(2), 30); }
             let limit: i32 = -1;
             if maximum >= 0.0 { limit = maximum as i32; }
             let handle: anyref = fs_shared_alloc_call(length as i32, limit);
-            if ref_test!(handle, null) { fs_shared_throw(data!("RangeError"), data!("Array buffer allocation failed"), 30); }
+            if ref_test!(handle, null) { fs_shared_throw(data!("RangeError"), fs_shared_text(2), 30); }
             return fs_shared_wrap(handle, prototype);
         }
         fn SharedArrayBuffer_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -28782,15 +28786,15 @@ pub fn generate_module() -> WatModule {
         fn SharedArrayBuffer_grow(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let record: SharedArrayBufferRecord = fs_shared_record(this);
-            if record.growable == 0 { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer is not growable"), 33); }
+            if record.growable == 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(3), 33); }
             let requested: f64 = fs_binary_index_value(first_argument_or_null(arguments));
-            if requested > record.max_byte_length as f64 { fs_shared_throw(data!("RangeError"), data!("Invalid SharedArrayBuffer length"), 32); }
+            if requested > record.max_byte_length as f64 { fs_shared_throw(data!("RangeError"), fs_shared_text(4), 32); }
             let target: i64 = requested as i64;
             // A compare-exchange loop orders racing grows; the block already
             // holds the maximum, zeroed.
             let current: i64 = fs_shared_op(10, record.base - 16, 0 as i64, 0 as i64);
             while target != current {
-                if target < current { fs_shared_throw(data!("RangeError"), data!("Invalid SharedArrayBuffer length"), 32); }
+                if target < current { fs_shared_throw(data!("RangeError"), fs_shared_text(4), 32); }
                 let seen: i64 = fs_shared_op(42, record.base - 16, current, target);
                 if seen == current { return null; }
                 current = seen;
@@ -28801,10 +28805,10 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_species(object: anyref) -> anyref {
             let constructor: anyref = get_property_value(object, data!("constructor"));
             if ref_test!(constructor, null) { return fs_sharedarraybuffer_constructor; }
-            if !is_object(constructor) { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species"), 33); }
+            if !is_object(constructor) { fs_shared_throw(data!("TypeError"), fs_shared_text(5), 33); }
             let species: anyref = get_property_value_sym(constructor, symbol_species as Symbol);
             if is_null_or_undefined(species) { return fs_sharedarraybuffer_constructor; }
-            if fs_is_constructor(species) == 0 { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species"), 33); }
+            if fs_is_constructor(species) == 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(5), 33); }
             return species;
         }
         fn SharedArrayBuffer_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -28819,10 +28823,10 @@ pub fn generate_module() -> WatModule {
             let count: i32 = last - first;
             if count < 0 { count = 0; }
             let result: anyref = fs_array_from_construct(fs_shared_species(this), create_arguments_1(new_number(count as f64)));
-            if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
+            if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
             let target: SharedArrayBufferRecord = fs_shared_record(result);
-            if target.base == record.base { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
-            if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), data!("Invalid SharedArrayBuffer species result"), 40); }
+            if target.base == record.base { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
+            if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), fs_shared_text(6), 40); }
             if count > 0 { fs_shared_op(44, target.base, (record.base + first) as i64, count as i64); }
             return result;
         }
@@ -28830,7 +28834,7 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_install() {
             fs_shared_detached = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 0, detached: 2 };
             fs_shared_detached_growable = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 1, detached: 2 };
-            let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_constructor, null), data!("SharedArrayBuffer"), 1);
+            let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_constructor, null), fs_shared_text(7), 1);
             fs_sharedarraybuffer_constructor = constructor;
             constructor.builtin = 1;
             let prototype: Object = create_object();
@@ -28838,17 +28842,17 @@ pub fn generate_module() -> WatModule {
             set_property(constructor, data!("prototype"), create_bare_property(prototype));
             set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             fs_binary_getter(prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_byteLength, null), data!("get byteLength"), 0));
-            fs_binary_getter(prototype, data!("growable"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_growable, null), data!("get growable"), 0));
+            fs_binary_getter(prototype, fs_shared_text(8), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_growable, null), fs_shared_text(9), 0));
             fs_binary_getter(prototype, data!("maxByteLength"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_maxByteLength, null), data!("get maxByteLength"), 0));
-            set_property(prototype, data!("grow"), Property { value: fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_grow, null), data!("grow"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(prototype, fs_shared_text(10), Property { value: fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_grow, null), fs_shared_text(10), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             set_property(prototype, data!("slice"), Property { value: fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_slice, null), data!("slice"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
-            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("SharedArrayBuffer"), 17), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_shared_text(7), 17), flags: PROPERTY_CONFIGURABLE, key: 0 });
             let species: Function = fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0);
             set_property_sym(constructor, symbol_species as Symbol, Property {
                 value: AccessorMethod { get: species, set: null },
                 flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
             });
-            declare_variable(global_scope as Scope, data!("SharedArrayBuffer"), constructor, VARIABLE_VAR);
+            declare_variable(global_scope as Scope, fs_shared_text(7), constructor, VARIABLE_VAR);
         }
 
         // ----- Typed arrays and DataViews over a SharedArrayBuffer -----
@@ -28931,30 +28935,30 @@ pub fn generate_module() -> WatModule {
             let record: SharedArrayBufferRecord = buffer.value as SharedArrayBufferRecord;
             let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
             let mask: i32 = element_size - 1;
-            if offset & mask != 0 { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
+            if offset & mask != 0 { fs_shared_throw(data!("RangeError"), fs_shared_text(11), 25); }
             let explicit: i32 = 0;
             let byte_length: i32 = 0;
             if len!(arguments) > 2 {
                 if !ref_test!(arguments[2], null) { explicit = 1; byte_length = fs_typedarray_byte_length(fs_binary_to_index(arguments[2]), element_size); }
             }
             let size: i32 = fs_shared_byte_length(record);
-            if offset > size { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
-            if explicit && byte_length > size - offset { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray length"), 25); }
+            if offset > size { fs_shared_throw(data!("RangeError"), fs_shared_text(11), 25); }
+            if explicit && byte_length > size - offset { fs_shared_throw(data!("RangeError"), fs_shared_text(12), 25); }
             let tracking: i32 = 0;
             if !explicit {
                 byte_length = size - offset;
                 tracking = record.growable;
-                if tracking == 0 && byte_length & mask != 0 { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray length"), 25); }
+                if tracking == 0 && byte_length & mask != 0 { fs_shared_throw(data!("RangeError"), fs_shared_text(12), 25); }
             }
             return fs_uint8array_wrap(buffer, offset, byte_length, tracking | kind, prototype);
         }
         // `new TA(sharedView)`: a copy in a new ArrayBuffer.
         fn fs_shared_view_copy(source: Uint8ArrayRecord, kind: i32, element_size: i32, prototype: anyref) -> Object {
             let count: i32 = fs_shared_view_length(source);
-            if count < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if count < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let byte_length: i32 = fs_typedarray_byte_length(count, element_size);
             let buffer: Object = fs_uint8array_new_buffer(byte_length);
-            if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), data!("Cannot mix BigInt and other types"), 33); }
+            if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), fs_shared_text(14), 33); }
             let result: Object = fs_uint8array_wrap(buffer, 0, byte_length, kind, prototype);
             if kind & 768 != 0 || (source.length_tracking & 1014) == (kind & 1014) {
                 fs_shared_copy(0, fs_arraybuffer_record(buffer).bytes, 0, fs_shared_address(source, 0), byte_length);
@@ -28969,13 +28973,13 @@ pub fn generate_module() -> WatModule {
         // shared: SetTypedArrayFromTypedArray.
         fn fs_shared_set_from_typedarray(target: Uint8ArrayRecord, target_offset: Number, source: Uint8ArrayRecord) {
             let target_length: i32 = fs_typedarray_live_length(target);
-            if target_length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if target_length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let source_length: i32 = fs_typedarray_live_length(source);
-            if source_length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
-            if is_infinity(target_offset) { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
-            if target_offset.value + (source_length as f64) > target_length as f64 { fs_shared_throw(data!("RangeError"), data!("Source is too large"), 19); }
+            if source_length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
+            if is_infinity(target_offset) { fs_shared_throw(data!("RangeError"), fs_shared_text(11), 25); }
+            if target_offset.value + (source_length as f64) > target_length as f64 { fs_shared_throw(data!("RangeError"), fs_shared_text(15), 19); }
             let target_is_bigint: i32 = target.length_tracking & 768 != 0;
-            if target_is_bigint != (source.length_tracking & 768 != 0) { fs_shared_throw(data!("TypeError"), data!("Cannot mix BigInt and other types"), 33); }
+            if target_is_bigint != (source.length_tracking & 768 != 0) { fs_shared_throw(data!("TypeError"), fs_shared_text(14), 33); }
             let offset: i32 = target_offset.value as i32;
             if source_length == 0 { return; }
             let size: i32 = fs_uint8array_element_size(source);
@@ -29006,7 +29010,7 @@ pub fn generate_module() -> WatModule {
         // shared, after the species result was created.
         fn fs_shared_slice_copy(source: Uint8ArrayRecord, target: Uint8ArrayRecord, result: anyref, begin: i32, end: i32) -> anyref {
             let live: i32 = fs_typedarray_live_length(source);
-            if live < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if live < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             if end > live { end = live; }
             let count: i32 = end - begin;
             let i: i32 = 0;
@@ -29033,7 +29037,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_shared_fill(view: Uint8ArrayRecord, start: i32, end: i32, bits: i64) -> anyref {
             let length: i32 = fs_shared_view_length(view);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             if end > length { end = length; }
             let index: i32 = start;
             while index < end { fs_shared_store_bits(view, index, bits); index += 1; }
@@ -29043,7 +29047,7 @@ pub fn generate_module() -> WatModule {
         // %ArrayIteratorPrototype%.next for a typed array over shared memory.
         fn fs_shared_iterator_next(iterator: Uint8ArrayIteratorRecord, view: Uint8ArrayRecord) -> anyref {
             let length: i32 = fs_shared_view_length(view);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let index: i32 = iterator.next_index;
             if index >= length {
                 iterator.target = null;
@@ -29061,7 +29065,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_shared_to_reversed(source: Uint8ArrayRecord) -> anyref {
             let length: i32 = fs_shared_view_length(source);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let kind: i32 = source.length_tracking & 1022;
             let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
             let result: Object = fs_uint8array_wrap(fs_uint8array_new_buffer(byte_length), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
@@ -29072,7 +29076,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_shared_reverse(view: Uint8ArrayRecord, this: anyref) -> anyref {
             let length: i32 = fs_shared_view_length(view);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let lower: i32 = 0;
             let upper: i32 = length - 1;
             while lower < upper {
@@ -29090,9 +29094,9 @@ pub fn generate_module() -> WatModule {
         static SHARED_DATAVIEW: i32 = -1073741824;
         fn fs_shared_dataview_length(view: DataViewRecord) -> i32 {
             let size: i32 = fs_shared_byte_length(fs_shared_record(view.buffer));
-            if view.byte_offset > size { fs_shared_throw(data!("TypeError"), data!("DataView is out of bounds"), 25); }
+            if view.byte_offset > size { fs_shared_throw(data!("TypeError"), fs_shared_text(16), 25); }
             if view.length_tracking & 1 != 0 { return size - view.byte_offset; }
-            if view.byte_length > size - view.byte_offset { fs_shared_throw(data!("TypeError"), data!("DataView is out of bounds"), 25); }
+            if view.byte_length > size - view.byte_offset { fs_shared_throw(data!("TypeError"), fs_shared_text(16), 25); }
             return view.byte_length;
         }
         // GetViewByteLength for any DataView.
@@ -29102,7 +29106,7 @@ pub fn generate_module() -> WatModule {
             return length;
         }
         fn fs_shared_dataview_address(view: DataViewRecord, index: i32, width: i32) -> i32 {
-            if index > fs_shared_dataview_length(view) - width { fs_shared_throw(data!("RangeError"), data!("Invalid DataView access"), 23); }
+            if index > fs_shared_dataview_length(view) - width { fs_shared_throw(data!("RangeError"), fs_shared_text(17), 23); }
             return fs_shared_record(view.buffer).base + view.byte_offset + index;
         }
         // Reverse the low `width` bytes.
@@ -29137,13 +29141,13 @@ pub fn generate_module() -> WatModule {
         fn fs_shared_dataview_create(buffer: anyref, offset: i32, requested: anyref, meta: anyref) -> anyref {
             let record: SharedArrayBufferRecord = fs_shared_record(buffer);
             let length: i32 = fs_shared_byte_length(record);
-            if offset > length { fs_shared_throw(data!("RangeError"), data!("Invalid DataView offset"), 23); }
+            if offset > length { fs_shared_throw(data!("RangeError"), fs_shared_text(18), 23); }
             let view_length: i32 = length - offset;
             let tracking: i32 = record.growable;
             if !ref_test!(requested, null) {
                 view_length = fs_binary_to_index(requested);
                 tracking = 0;
-                if view_length > length - offset { fs_shared_throw(data!("RangeError"), data!("Invalid DataView length"), 23); }
+                if view_length > length - offset { fs_shared_throw(data!("RangeError"), fs_shared_text(19), 23); }
             }
             let result: Object = create_object();
             result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
@@ -29155,14 +29159,14 @@ pub fn generate_module() -> WatModule {
         // ----- Atomics -----
         // ValidateIntegerTypedArray (waitable: Int32Array or BigInt64Array).
         fn fs_atomics_view(value: anyref, waitable: i32) -> Uint8ArrayRecord {
-            if !fs_is_uint8array(value) { fs_shared_throw(data!("TypeError"), data!("Atomics needs an integer typed array"), 36); }
+            if !fs_is_uint8array(value) { fs_shared_throw(data!("TypeError"), fs_shared_text(20), 36); }
             let view: Uint8ArrayRecord = fs_uint8array_record(value);
-            if fs_typedarray_live_length(view) < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if fs_typedarray_live_length(view) < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
             let kind: i32 = view.length_tracking & 1022;
             if waitable {
-                if kind != 34 && kind != 258 { fs_shared_throw(data!("TypeError"), data!("Atomics needs an Int32Array or BigInt64Array"), 44); }
+                if kind != 34 && kind != 258 { fs_shared_throw(data!("TypeError"), fs_shared_text(21), 44); }
             } else if kind & 196 != 0 {
-                fs_shared_throw(data!("TypeError"), data!("Atomics needs an integer typed array"), 36);
+                fs_shared_throw(data!("TypeError"), fs_shared_text(20), 36);
             }
             return view;
         }
@@ -29170,14 +29174,14 @@ pub fn generate_module() -> WatModule {
         fn fs_atomics_index(view: Uint8ArrayRecord, value: anyref) -> i32 {
             let length: i32 = fs_typedarray_live_length(view);
             let index: f64 = fs_binary_index_value(value);
-            if index >= length as f64 { fs_shared_throw(data!("RangeError"), data!("Invalid atomic access index"), 27); }
+            if index >= length as f64 { fs_shared_throw(data!("RangeError"), fs_shared_text(22), 27); }
             return index as i32;
         }
         // RevalidateAtomicAccess, after the value conversions.
         fn fs_atomics_revalidate(view: Uint8ArrayRecord, index: i32) {
             let length: i32 = fs_typedarray_live_length(view);
-            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
-            if index >= length { fs_shared_throw(data!("RangeError"), data!("Invalid atomic access index"), 27); }
+            if length < 0 { fs_shared_throw(data!("TypeError"), fs_shared_text(13), 27); }
+            if index >= length { fs_shared_throw(data!("RangeError"), fs_shared_text(22), 27); }
         }
         // ToBigInt (ToPrimitive first), or ToIntegerOrInfinity as a Number.
         fn fs_atomics_operand(view: Uint8ArrayRecord, value: anyref) -> anyref {
@@ -29185,7 +29189,7 @@ pub fn generate_module() -> WatModule {
             let primitive: anyref = ToPrimitive(value, TO_PRIMITIVE_NUMBER);
             if is_boolean(primitive) { return fs_bigint_from_64_bits(is_true(primitive) as i64, 0); }
             if ref_test!(primitive, BigInt) { return primitive; }
-            if !ref_test!(primitive, String) && !ref_test!(primitive, StaticString) { fs_shared_throw(data!("TypeError"), data!("Cannot convert value to a BigInt"), 31); }
+            if !ref_test!(primitive, String) && !ref_test!(primitive, StaticString) { fs_shared_throw(data!("TypeError"), fs_shared_text(23), 31); }
             return ToBigInt(primitive);
         }
         // An operand's element bits (NumericToRawBytes keeps the low ones).
@@ -29293,7 +29297,7 @@ pub fn generate_module() -> WatModule {
                     let number: f64 = (count as Number).value;
                     integral = number == trunc!(number);
                 }
-                if !integral { fs_shared_throw(data!("TypeError"), data!("Atomics.pause needs an integral Number"), 38); }
+                if !integral { fs_shared_throw(data!("TypeError"), fs_shared_text(24), 38); }
             }
             return null;
         }
@@ -29302,7 +29306,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_atomics_expected: i64 = 0;
         fn fs_atomics_wait_address(target: anyref, position: anyref, value: anyref) -> i32 {
             let view: Uint8ArrayRecord = fs_atomics_view(target, 1);
-            if !fs_is_shared_buffer(view.buffer) { fs_shared_throw(data!("TypeError"), data!("Atomics.wait needs a SharedArrayBuffer"), 38); }
+            if !fs_is_shared_buffer(view.buffer) { fs_shared_throw(data!("TypeError"), fs_shared_text(25), 38); }
             let index: i32 = fs_atomics_index(view, position);
             if view.length_tracking & 768 != 0 { fs_atomics_expected = fs_dataview_bigint_bits(value); }
             else { fs_atomics_expected = ToInt32(value) as i64; }
@@ -29316,9 +29320,9 @@ pub fn generate_module() -> WatModule {
             return timeout;
         }
         fn fs_atomics_wait_result(code: i64) -> anyref {
-            if code == (1 as i64) { return new_static_string(data!("not-equal"), 9); }
-            if code == (2 as i64) { return new_static_string(data!("timed-out"), 9); }
-            return new_static_string(data!("ok"), 2);
+            if code == (1 as i64) { return new_static_string(fs_shared_text(26), 9); }
+            if code == (2 as i64) { return new_static_string(fs_shared_text(27), 9); }
+            return new_static_string(fs_shared_text(28), 2);
         }
         fn Atomics_wait(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
@@ -29329,7 +29333,7 @@ pub fn generate_module() -> WatModule {
             if ref_test!(first_argument_or_null(arguments), Object) { wide = ((first_argument_or_null(arguments) as Object).value as Uint8ArrayRecord).length_tracking & 768 != 0; }
             // The host answers -1 when this agent cannot block ([[CanBlock]]).
             let code: i64 = fs_shared_host_call(2 + wide, null, address as i64, expected, timeout);
-            if code < (0 as i64) { fs_shared_throw(data!("TypeError"), data!("Atomics.wait cannot block this agent"), 36); }
+            if code < (0 as i64) { fs_shared_throw(data!("TypeError"), fs_shared_text(29), 36); }
             return fs_atomics_wait_result(code);
         }
         fn Atomics_notify(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -29375,7 +29379,7 @@ pub fn generate_module() -> WatModule {
             let code: i64 = fs_shared_host_call(5 + wide, null, (address as i64) | ((slot as i64) << (32 as i64)), expected, timeout);
             let result: Object = create_object();
             if code == (1 as i64) || code == (2 as i64) {
-                fs_define_literal_named(result, data!("async"), new_boolean(0));
+                fs_define_literal_named(result, fs_shared_text(30), new_boolean(0));
                 fs_define_literal_named(result, data!("value"), fs_atomics_wait_result(code));
                 return result;
             }
@@ -29383,7 +29387,7 @@ pub fn generate_module() -> WatModule {
             let promises: AnyrefArray = fs_atomics_promises as AnyrefArray;
             promises[slot] = promise;
             fs_atomics_waiters += 1;
-            fs_define_literal_named(result, data!("async"), new_boolean(1));
+            fs_define_literal_named(result, fs_shared_text(30), new_boolean(1));
             fs_define_literal_named(result, data!("value"), promise);
             return result;
         }
@@ -29422,21 +29426,21 @@ pub fn generate_module() -> WatModule {
         fn fs_atomics_install() {
             let atomics: Object = create_object();
             fs_atomics_method(atomics, data!("add"), new_function(global_scope as Scope, Atomics_add, null), 3);
-            fs_atomics_method(atomics, data!("and"), new_function(global_scope as Scope, Atomics_and, null), 3);
-            fs_atomics_method(atomics, data!("compareExchange"), new_function(global_scope as Scope, Atomics_compareExchange, null), 4);
-            fs_atomics_method(atomics, data!("exchange"), new_function(global_scope as Scope, Atomics_exchange, null), 3);
-            fs_atomics_method(atomics, data!("isLockFree"), new_function(global_scope as Scope, Atomics_isLockFree, null), 1);
-            fs_atomics_method(atomics, data!("load"), new_function(global_scope as Scope, Atomics_load, null), 2);
-            fs_atomics_method(atomics, data!("notify"), new_function(global_scope as Scope, Atomics_notify, null), 3);
-            fs_atomics_method(atomics, data!("or"), new_function(global_scope as Scope, Atomics_or, null), 3);
-            fs_atomics_method(atomics, data!("pause"), new_function(global_scope as Scope, Atomics_pause, null), 0);
-            fs_atomics_method(atomics, data!("store"), new_function(global_scope as Scope, Atomics_store, null), 3);
+            fs_atomics_method(atomics, fs_shared_text(31), new_function(global_scope as Scope, Atomics_and, null), 3);
+            fs_atomics_method(atomics, fs_shared_text(32), new_function(global_scope as Scope, Atomics_compareExchange, null), 4);
+            fs_atomics_method(atomics, fs_shared_text(33), new_function(global_scope as Scope, Atomics_exchange, null), 3);
+            fs_atomics_method(atomics, fs_shared_text(34), new_function(global_scope as Scope, Atomics_isLockFree, null), 1);
+            fs_atomics_method(atomics, fs_shared_text(35), new_function(global_scope as Scope, Atomics_load, null), 2);
+            fs_atomics_method(atomics, fs_shared_text(36), new_function(global_scope as Scope, Atomics_notify, null), 3);
+            fs_atomics_method(atomics, fs_shared_text(37), new_function(global_scope as Scope, Atomics_or, null), 3);
+            fs_atomics_method(atomics, fs_shared_text(38), new_function(global_scope as Scope, Atomics_pause, null), 0);
+            fs_atomics_method(atomics, fs_shared_text(39), new_function(global_scope as Scope, Atomics_store, null), 3);
             fs_atomics_method(atomics, data!("sub"), new_function(global_scope as Scope, Atomics_sub, null), 3);
-            fs_atomics_method(atomics, data!("wait"), new_function(global_scope as Scope, Atomics_wait, null), 4);
-            fs_atomics_method(atomics, data!("waitAsync"), new_function(global_scope as Scope, Atomics_waitAsync, null), 4);
-            fs_atomics_method(atomics, data!("xor"), new_function(global_scope as Scope, Atomics_xor, null), 3);
-            set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("Atomics"), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
-            declare_variable(global_scope as Scope, data!("Atomics"), atomics, VARIABLE_VAR);
+            fs_atomics_method(atomics, fs_shared_text(40), new_function(global_scope as Scope, Atomics_wait, null), 4);
+            fs_atomics_method(atomics, fs_shared_text(41), new_function(global_scope as Scope, Atomics_waitAsync, null), 4);
+            fs_atomics_method(atomics, fs_shared_text(42), new_function(global_scope as Scope, Atomics_xor, null), 3);
+            set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_shared_text(43), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, fs_shared_text(43), atomics, VARIABLE_VAR);
         }
     }
 }
