@@ -899,6 +899,46 @@ fn fnv(units: impl Iterator<Item = u16>) -> u32 {
     units.fold(0x811c_9dc5_u32, |hash, unit| (hash ^ u32::from(unit)).wrapping_mul(16_777_619))
 }
 
+/// The names a unit can make canonical, given the runtime's filter of
+/// strings that property maps interned under map-local keys (at `filter` in
+/// `data`): `None` for all of them, which is the usual case; otherwise all
+/// but the string values whose text a map may hold. Such a value stays a
+/// plain string: a lookup with it finds no canonical name and takes the
+/// string path, which finds the map's own key. Which names are only values
+/// is read from the unit's `wasm` (`units::value_names`) when a name hits
+/// the filter; a unit linked from the cache has no Wasm, so none is. A key
+/// or binding name that a map may hold is refused, returning its text: the
+/// map would keep the other key.
+fn interned_names(
+    data: &[u8],
+    filter: usize,
+    names: &[(u32, Vec<u8>)],
+    wasm: &[u8],
+) -> std::result::Result<Option<Vec<(u32, Vec<u8>)>>, String> {
+    let units = |bytes: &[u8]| bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>();
+    let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
+    let mut kept: Option<Vec<(u32, Vec<u8>)>> = None;
+    let mut values: Option<Vec<u32>> = None;
+    for (index, (offset, bytes)) in names.iter().enumerate() {
+        let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+        if !(set(hash & 0xffff) && set(hash >> 16)) {
+            if let Some(kept) = &mut kept {
+                kept.push((*offset, bytes.clone()));
+            }
+            continue;
+        }
+        let values = values.get_or_insert_with(|| {
+            let offsets: Vec<u32> = names.iter().map(|(offset, _)| *offset).collect();
+            crate::units::value_names(wasm, &offsets)
+        });
+        if values.binary_search(offset).is_err() {
+            return Err(String::from_utf16_lossy(&units(bytes)));
+        }
+        kept.get_or_insert_with(|| names[..index].to_vec());
+    }
+    Ok(kept)
+}
+
 /// Per-store link state for dynamic units, kept in the host's store data.
 pub(crate) struct State {
     runtime: wasmtime::Instance,
@@ -1160,7 +1200,7 @@ fn compile(
             data_start,
             table_length,
         };
-        let unit = match compiler(variant, options, request)? {
+        let unit = match crate::timings::time("dynamic unit", || compiler(variant, options, request))? {
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
@@ -1184,18 +1224,15 @@ fn compile(
     };
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(caller, runtime, "fs_interned_filter")? as usize;
-    {
-        let data = memory.data(&*caller);
-        for (_, bytes) in &unit.names {
-            let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-            let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
-            if set(hash & 0xffff) && set(hash >> 16) {
-                crate::units::report(&anyhow::anyhow!("dynamic name was interned by a map"));
-                return Err(Failure::Report(UNSUPPORTED));
-            }
+    let names = match interned_names(memory.data(&*caller), filter, &unit.names, &unit.wasm) {
+        Ok(names) => names,
+        Err(name) => {
+            crate::units::report(&anyhow::anyhow!("dynamic name {name:?} may have been interned by a map"));
+            return Err(Failure::Report(UNSUPPORTED));
         }
-    }
-    let module = wasmtime::Module::new(caller.engine(), &unit.wasm).map_err(convert)?;
+    };
+    let module = crate::timings::time("dynamic unit: Wasmtime compile", || wasmtime::Module::new(caller.engine(), &unit.wasm))
+        .map_err(convert)?;
     let data_start = {
         let state = caller.data_mut().dynamic.as_mut().unwrap();
         let start = state.arena.0;
@@ -1205,7 +1242,7 @@ fn compile(
     memory
         .write(&mut *caller, data_start as usize, &unit.data)
         .map_err(|error| Failure::Trap(error.into()))?;
-    register_names(caller, runtime, memory, &unit.names)?;
+    register_names(caller, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
     let mut imports = Vec::new();
     for import in module.imports() {
         imports.push(
@@ -1214,7 +1251,8 @@ fn compile(
                 .with_context(|| format!("runtime lacks {}", import.name()))?,
         );
     }
-    let instance = wasmtime::Instance::new(&mut *caller, &module, &imports).map_err(convert)?;
+    let instance = crate::timings::time("dynamic unit: instantiate", || wasmtime::Instance::new(&mut *caller, &module, &imports))
+        .map_err(convert)?;
     let entry = instance
         .get_func(&mut *caller, "ferroscript.dynamic")
         .context("dynamic entry")
@@ -1314,14 +1352,8 @@ pub fn link_script_unit(
     );
     // A string a map interned under its own key cannot become canonical.
     let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
-    {
-        let data = memory.data(&*store);
-        for (_, bytes) in &unit.names {
-            let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-            let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
-            ensure!(!(set(hash & 0xffff) && set(hash >> 16)), "a unit's name was interned by a map");
-        }
-    }
+    let names = interned_names(memory.data(&*store), filter, &unit.names, &unit.wasm)
+        .map_err(|name| anyhow::anyhow!("a unit's name {name:?} may have been interned by a map"))?;
     let mut imports = Vec::new();
     for import in module.imports() {
         imports.push(
@@ -1342,7 +1374,7 @@ pub fn link_script_unit(
         let state = context.data_mut().dynamic.as_mut().unwrap();
         state.arena = ((data_start + unit.data.len() as u32 + 3) & !3, end);
     }
-    register_names(store, runtime, memory, &unit.names)?;
+    register_names(store, runtime, memory, names.as_deref().unwrap_or(&unit.names))?;
     let instance =
         wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
     // Its functions join the code tables now, before the next unit links.

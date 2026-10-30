@@ -774,6 +774,11 @@ pub fn generate_module() -> WatModule {
         // TODO; allow to insert valus from outside the macro, for now it's fine to just use
         // something big enough to allow small scripts to run
         static mut free_memory_offset: i32 = 30000;
+        // fs_write_values stages at most this much text, and this many
+        // iovecs, in the scratch area at a time (lookups::reserve_scratch
+        // gives it 35,536 bytes).
+        static FS_WRITE_BUDGET: i32 = 8192;
+        static FS_WRITE_IOVECS: i32 = 64;
         static mut data_offsets_offset: i32 = 0;
         // Ferroscript replaces these constants when lookup acceleration is on.
         // Slot caches contain indices only: every hit rechecks the live entry.
@@ -16329,7 +16334,7 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:fs_regex_input")]
         fn fs_regex_engine_input(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_subject")]
-        fn fs_regex_engine_subject(units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        fn fs_regex_engine_subject(slot: i32, units: i32) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output")]
         fn fs_regex_engine_output() -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_output_length")]
@@ -16343,7 +16348,7 @@ pub fn generate_module() -> WatModule {
         #[export("fs-regex:fs_regex_group_names")]
         fn fs_regex_engine_group_names(handle: i64) -> i32 { fs_regex_engine_missing(); return 0; }
         #[export("fs-regex:fs_regex_exec")]
-        fn fs_regex_engine_exec(handle: i64, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
+        fn fs_regex_engine_exec(handle: i64, slot: i32, base: i32, units: i32, start: i32, sticky: i32) -> i32 { fs_regex_engine_missing(); return 0; }
 
         // Stubs for the Unicode normalizer's exports (crates/normalizer). The
         // linker replaces each body with a call into the normalizer. A program
@@ -16571,12 +16576,27 @@ pub fn generate_module() -> WatModule {
         static mut fs_regexp_constructor: anyref = null;
         static mut fs_regexp_exec: anyref = null;
         static mut fs_regexp_string_iterator_prototype: anyref = null;
-        // The subject string last copied into the engine. Matching the same
-        // string again, as global matching, replace and split do, skips the
-        // copy. Literal subjects are identified by their static offset.
+        // What the engine's two subject buffers hold: the String copied
+        // into each (null for a literal), its flat units (null for a
+        // literal), the index of its first unit there (a literal's byte
+        // offset) and its length (-1: nothing). A subject that one holds,
+        // as the same string or as a slice of the same units, is matched
+        // there without a copy: a global or sticky loop, replace and split
+        // over one string, a tokenizer that matches its source between
+        // matches against short strings (the other buffer), or one that
+        // consumes its input with slice() or substring().
         static mut fs_regex_subject_text: anyref = null;
-        static mut fs_regex_subject_offset: i32 = -2;
+        static mut fs_regex_subject_data: anyref = null;
+        static mut fs_regex_subject_start: i32 = 0;
         static mut fs_regex_subject_units: i32 = -1;
+        static mut fs_regex_subject_text_1: anyref = null;
+        static mut fs_regex_subject_data_1: anyref = null;
+        static mut fs_regex_subject_start_1: i32 = 0;
+        static mut fs_regex_subject_units_1: i32 = -1;
+        // The buffer of the subject loaded last, which the next run matches,
+        // and the index of the subject's first unit in it.
+        static mut fs_regex_subject_slot: i32 = 0;
+        static mut fs_regex_subject_base: i32 = 0;
         static mut fs_regex_captures_pointer: i32 = 0;
 
         fn fs_regexp_record_of(value: anyref) -> anyref {
@@ -16587,15 +16607,22 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Copy `bytes` of the runtime's memory to the engine's. Its body
+        // becomes one memory.copy (src/ecmascript/strings.rs).
+        fn fs_regex_copy_memory(to: i32, from: i32, bytes: i32) {
+            let i: i32 = 0;
+            while i < bytes {
+                fs_regex_memory::<u16>[to + i] = memory::<u16>[from + i];
+                i += 2;
+            }
+        }
+
         fn fs_regex_write_units(text: anyref, pointer: i32, length: i32) {
             let i: i32 = 0;
             if ref_test!(text, StaticString) {
-                let literal: StaticString = text as StaticString;
-                let offset: i32 = literal.offset;
-                while i < length {
-                    fs_regex_memory::<u16>[pointer + i * 2] = memory::<u16>[offset + i * 2];
-                    i += 1;
-                }
+                // One memory.copy (src/ecmascript/strings.rs). The empty
+                // literal's offset is not an address.
+                if length != 0 { fs_regex_copy_memory(pointer, (text as StaticString).offset, length * 2); }
                 return;
             }
             // One store per unit: Wasm cannot copy a GC array to memory.
@@ -16638,24 +16665,89 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
+        // Where a buffer holding `held_units` units of `held_data` from
+        // `held_start` has the `length` units of `data` from `start`, or -1.
+        // A null `data` is a literal at byte offset `start`.
+        fn fs_regex_subject_range(data: anyref, start: i32, length: i32, held_data: anyref, held_start: i32, held_units: i32) -> i32 {
+            if held_units < length { return -1; }
+            let delta: i32 = start - held_start;
+            if ref_test!(data, null) {
+                if !ref_test!(held_data, null) { return -1; }
+                if delta < 0 || (delta & 1) != 0 || (delta >> 1) + length > held_units { return -1; }
+                return delta >> 1;
+            }
+            if delta < 0 || delta + length > held_units { return -1; }
+            if ref_test!(data, StringBytes) {
+                if !ref_test!(held_data, StringBytes) { return -1; }
+                let bytes: StringBytes = data as StringBytes;
+                let held_bytes: StringBytes = held_data as StringBytes;
+                if bytes == held_bytes { return delta; }
+                return -1;
+            }
+            if !ref_test!(held_data, StringChars) { return -1; }
+            let chars: StringChars = data as StringChars;
+            let held_chars: StringChars = held_data as StringChars;
+            if chars == held_chars { return delta; }
+            return -1;
+        }
+
+        // Make `text` the subject of the next run (fs_regex_subject_slot and
+        // _base); returns its length. A subject neither buffer holds is
+        // copied into the one not used last.
         fn fs_regex_load_subject(text: anyref) -> i32 {
             let length: i32 = fs_regex_string_length(text);
+            let data: anyref = null;
+            let start: i32 = 0;
             if ref_test!(text, StaticString) {
-                let literal: StaticString = text as StaticString;
-                if fs_regex_subject_units == length && fs_regex_subject_offset == literal.offset { return length; }
-                fs_regex_subject_text = null;
-                fs_regex_subject_offset = literal.offset;
+                start = (text as StaticString).offset;
             } else {
-                if fs_regex_subject_units == length && ref_test!(fs_regex_subject_text, String) {
-                    let previous: String = fs_regex_subject_text as String;
-                    let current: String = text as String;
-                    if previous == current { return length; }
+                let string: String = text as String;
+                if ref_test!(fs_regex_subject_text, String) {
+                    if string == (fs_regex_subject_text as String) {
+                        fs_regex_subject_slot = 0;
+                        fs_regex_subject_base = 0;
+                        return length;
+                    }
                 }
-                fs_regex_subject_text = text;
-                fs_regex_subject_offset = -2;
+                if ref_test!(fs_regex_subject_text_1, String) {
+                    if string == (fs_regex_subject_text_1 as String) {
+                        fs_regex_subject_slot = 1;
+                        fs_regex_subject_base = 0;
+                        return length;
+                    }
+                }
+                data = fs_string_flat(string);
+                start = string.info & FS_STRING_START;
             }
-            fs_regex_subject_units = length;
-            fs_regex_write_units(text, fs_regex_engine_subject(length), length);
+            let base: i32 = fs_regex_subject_range(data, start, length, fs_regex_subject_data, fs_regex_subject_start, fs_regex_subject_units);
+            if base >= 0 {
+                fs_regex_subject_slot = 0;
+                fs_regex_subject_base = base;
+                return length;
+            }
+            base = fs_regex_subject_range(data, start, length, fs_regex_subject_data_1, fs_regex_subject_start_1, fs_regex_subject_units_1);
+            if base >= 0 {
+                fs_regex_subject_slot = 1;
+                fs_regex_subject_base = base;
+                return length;
+            }
+            let held: anyref = null;
+            if !ref_test!(data, null) { held = text; }
+            let slot: i32 = 1 - fs_regex_subject_slot;
+            if slot == 0 {
+                fs_regex_subject_text = held;
+                fs_regex_subject_data = data;
+                fs_regex_subject_start = start;
+                fs_regex_subject_units = length;
+            } else {
+                fs_regex_subject_text_1 = held;
+                fs_regex_subject_data_1 = data;
+                fs_regex_subject_start_1 = start;
+                fs_regex_subject_units_1 = length;
+            }
+            fs_regex_subject_slot = slot;
+            fs_regex_subject_base = 0;
+            fs_regex_write_units(text, fs_regex_engine_subject(slot, length), length);
             return length;
         }
 
@@ -17102,10 +17194,10 @@ pub fn generate_module() -> WatModule {
         // from the record's retained source.
         fn fs_regex_run(record: RegExpRecord, text: anyref, start: i32, sticky: i32) -> i32 {
             let units: i32 = fs_regex_load_subject(text);
-            let found: i32 = fs_regex_engine_exec(record.handle, units, start, sticky);
+            let found: i32 = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             if found < 0 {
                 record.handle = fs_regex_compile_pattern(record.source, record.bits);
-                found = fs_regex_engine_exec(record.handle, units, start, sticky);
+                found = fs_regex_engine_exec(record.handle, fs_regex_subject_slot, fs_regex_subject_base, units, start, sticky);
             }
             if found > 0 { fs_regex_captures_pointer = fs_regex_engine_captures(); }
             return found;
@@ -33054,82 +33146,151 @@ pub fn generate_module() -> WatModule {
         // Writes the values separated by spaces and a newline to a WASI
         // descriptor: 1 stdout, 2 stderr.
         fn fs_write_values(fd: i32, arguments: JSArgs) {
+            // The text is staged as UTF-8 in the scratch area at
+            // free_memory_offset, after room for FS_WRITE_IOVECS iovecs, and
+            // written with one call when it fits, the usual case. A batch is
+            // written whenever its iovecs or FS_WRITE_BUDGET bytes of staged
+            // text are used up, and a longer string goes in pieces, so output
+            // of any length and any number of arguments stays in the scratch
+            // area.
             let len: i32 = len!(arguments);
-            let mut iovectors_offset: i32 = free_memory_offset;
-            let original_offset: i32 = free_memory_offset;
-            let mut offset: i32 = free_memory_offset + (len * 16);
-            let mut handled: i32;
-            let mut current: anyref;
-            let mut val: i32;
-            let mut num_val: f64;
-            let mut written_length: i32;
-            let mut number: Number;
-            let mut static_str: StaticString;
-            let mut str: String;
-            let mut str_len: i32 = 0;
-            let mut str_utf8_len: i32 = 0;
-            let mut j: i32;
-
+            let base: i32 = free_memory_offset;
+            // ToString of an object can run code that writes too: convert
+            // objects (and BigInts) before staging anything, as QuickJS does,
+            // so that such output comes first and starts at the same place.
+            let mut values: JSArgs = arguments;
             let mut i: i32 = 0;
             while i < len {
-                current = arguments[i];
-                handled = 0;
-
-                if ref_test!(current, BigInt) {
-                    current = BigIntToString(current as BigInt, 10);
-                    current = add_strings(current as String, create_string_from_array("n"));
-                }
-
-                if ref_test!(current, StaticString) {
-                    static_str = current as StaticString;
-                    str_utf8_len = utf16le_to_utf8(static_str.offset, static_str.length * 2, offset + static_str.length * 2);
-                    memory[iovectors_offset] = offset + static_str.length * 2;
-                    memory[iovectors_offset + 4] = str_utf8_len;
-                    // we wrote to memory, now we have to advance the offset
-                    offset += static_str.length * 2 + str_utf8_len;
-                    free_memory_offset = offset;
-                    iovectors_offset += 8;
-                    handled = 1;
-                } else {
-                    str = ToString(current);
-                    str_len = str.length;
-
-                    if fs_text_kind(str) == 0 {
-                        // ASCII units are already UTF-8.
-                        fs_string_store_bytes(str, offset);
-                        memory[iovectors_offset] = offset;
-                        memory[iovectors_offset + 4] = str_len;
-                        offset += str_len;
-                    } else {
-                        fs_string_store_utf16(str, offset);
-                        str_utf8_len = utf16le_to_utf8(offset, str_len * 2, offset + str_len * 2);
-                        memory[iovectors_offset] = offset + str_len * 2;
-                        memory[iovectors_offset + 4] = str_utf8_len;
-                        offset += str_len * 2 + str_utf8_len;
+                let value: anyref = arguments[i];
+                if is_object(value) || ref_test!(value, BigInt) {
+                    if values == arguments {
+                        values = [null; len];
+                        array_copy(JSArgs, JSArgs, values, 0, arguments, 0, len);
                     }
-                    free_memory_offset = offset;
-
-                    iovectors_offset += 8;
-                    handled = 1;
+                    if ref_test!(value, BigInt) {
+                        values[i] = add_strings(BigIntToString(value as BigInt, 10), create_string_from_array("n"));
+                    } else {
+                        values[i] = ToString(value);
+                    }
                 }
-
-                // Add space between arguments (except for last one)
-                if i < len - 1 {
-                    memory[iovectors_offset] = data!(" ");
-                    memory[iovectors_offset + 4] = 1;
-                    iovectors_offset += 8;
-                }
-
                 i += 1;
             }
+            let data: i32 = base + FS_WRITE_IOVECS * 8;
+            let limit: i32 = data + FS_WRITE_BUDGET;
+            let mut count: i32 = 0;
+            let mut at: i32 = data;
+            i = 0;
+            while i < len {
+                let mut current: anyref = values[i];
+                // Primitives' ToString runs no code; a number's may use the
+                // scratch area after what is staged.
+                free_memory_offset = at;
+                if !ref_test!(current, StaticString) { current = ToString(current); }
+                let length: i32 = fs_regex_string_length(current);
+                let ascii: i32 = 0;
+                if ref_test!(current, String) { ascii = fs_text_kind(current) == 0; }
+                let start: i32 = 0;
+                while start < length {
+                    // Bytes per unit: ASCII 1, a literal's UTF-8 3, otherwise
+                    // its UTF-16 staging 2 plus UTF-8 3.
+                    let per_unit: i32 = 5;
+                    if ascii { per_unit = 1; }
+                    if ref_test!(current, StaticString) { per_unit = 3; }
+                    if count == FS_WRITE_IOVECS {
+                        fs_write_iovecs(fd, base, count);
+                        count = 0;
+                        at = data;
+                    }
+                    let piece: i32 = length - start;
+                    if piece > (limit - at) / per_unit {
+                        // Write what is staged, then as much as a batch holds.
+                        if at != data {
+                            fs_write_iovecs(fd, base, count);
+                            count = 0;
+                            at = data;
+                        }
+                        if piece > (limit - at) / per_unit { piece = (limit - at) / per_unit; }
+                    }
+                    // A piece does not end between the units of a surrogate pair.
+                    if start + piece < length && !ascii {
+                        let last: i32 = fs_regex_string_code(current, start + piece - 1);
+                        if last >= 55296 && last <= 56319 { piece -= 1; }
+                    }
+                    if ascii {
+                        fs_string_store_bytes_range(current as String, start, piece, at);
+                        memory[base + count * 8] = at;
+                        memory[base + count * 8 + 4] = piece;
+                        at += piece;
+                    } else if ref_test!(current, StaticString) {
+                        let literal: StaticString = current as StaticString;
+                        let static_utf8: i32 = utf16le_to_utf8(literal.offset + start * 2, piece * 2, at);
+                        memory[base + count * 8] = at;
+                        memory[base + count * 8 + 4] = static_utf8;
+                        at += static_utf8;
+                    } else {
+                        fs_string_store_utf16_range(current as String, start, piece, at);
+                        let utf8: i32 = utf16le_to_utf8(at, piece * 2, at + piece * 2);
+                        memory[base + count * 8] = at + piece * 2;
+                        memory[base + count * 8 + 4] = utf8;
+                        at += piece * 2 + utf8;
+                    }
+                    count += 1;
+                    start += piece;
+                }
+                // A space between arguments; the newline after the last.
+                if count == FS_WRITE_IOVECS {
+                    fs_write_iovecs(fd, base, count);
+                    count = 0;
+                    at = data;
+                }
+                if i < len - 1 { memory[base + count * 8] = data!(" "); }
+                else { memory[base + count * 8] = data!("\n"); }
+                memory[base + count * 8 + 4] = 1;
+                count += 1;
+                i += 1;
+            }
+            if len == 0 {
+                memory[base] = data!("\n");
+                memory[base + 4] = 1;
+                count = 1;
+            }
+            fs_write_iovecs(fd, base, count);
+            free_memory_offset = base;
+        }
 
-            // Add newline at the end
-            memory[iovectors_offset] = data!("\n");
-            memory[iovectors_offset + 4] = 1;
+        fn fs_write_iovecs(fd: i32, iovecs: i32, count: i32) {
+            if count > 0 { write(fd, iovecs, count, 50); }
+        }
 
-            write(fd, original_offset, len * 2, 50);
+        // The `count` code units of `text` from `start`, as bytes of an ASCII
+        // string or as UTF-16, at `offset`.
+        fn fs_string_store_bytes_range(text: String, start: i32, count: i32, offset: i32) {
+            let bytes: StringBytes = fs_string_flat(text) as StringBytes;
+            let from: i32 = (text.info & FS_STRING_START) + start;
+            let i: i32 = 0;
+            while i < count {
+                memory::<i8>[offset + i] = bytes[from + i];
+                i += 1;
+            }
+        }
 
-            free_memory_offset = original_offset;
+        fn fs_string_store_utf16_range(text: String, start: i32, count: i32, offset: i32) {
+            let data: anyref = fs_string_flat(text);
+            let from: i32 = (text.info & FS_STRING_START) + start;
+            let i: i32 = 0;
+            if ref_test!(data, StringBytes) {
+                let bytes: StringBytes = data as StringBytes;
+                while i < count {
+                    memory::<u16>[offset + i * 2] = bytes[from + i];
+                    i += 1;
+                }
+                return;
+            }
+            let chars: StringChars = data as StringChars;
+            while i < count {
+                memory::<u16>[offset + i * 2] = chars[from + i];
+                i += 1;
+            }
         }
 
         fn add_pollable(pollable: Pollable) -> i32 {

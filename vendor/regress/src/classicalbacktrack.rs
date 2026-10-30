@@ -6,7 +6,6 @@ use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
-#[cfg(not(feature = "utf16"))]
 use crate::insn::StartPredicate;
 use crate::insn::{CompiledRegex, Insn, LoopFields};
 use crate::matchers;
@@ -1023,6 +1022,10 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
         let Some(mut pos) = inp.try_move_right(inp.left_end(), start) else {
             return false;
         };
+        // A pattern anchored at the input's start (`^` without `m` heading
+        // every alternative) can only match at the start: trying the first
+        // position is enough, rather than failing at every later one.
+        let anchored = matches!(self.matcher.re.start_pred, StartPredicate::StartAnchored);
         loop {
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
                 out[0] = inp.pos_to_offset(pos) as i32;
@@ -1042,7 +1045,7 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 }
                 return true;
             }
-            if sticky {
+            if sticky || anchored {
                 return false;
             }
             let Some(next) = inp.next_right_pos(pos) else {

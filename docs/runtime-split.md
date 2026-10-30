@@ -243,9 +243,49 @@ are byte-identical to before.
   to one map for strings that were not names. A dynamic unit adds names after
   maps may already hold such a string under a local key, which would then be
   found under two keys. The runtime therefore records every string a map
-  interns locally in an 8 KiB Bloom filter, and a unit whose new names may
-  have been interned that way is refused (TypeError, "not supported") rather
-  than compiled wrong.
+  interns locally in an 8 KiB Bloom filter, and the host checks a unit's
+  names against it when it links the unit (`dynamic::interned_names`):
+  - Every string of a unit's data is one of its names, string literals
+    included. One that the unit's code only turns into string values
+    (`units::value_names`, read from its encoded Wasm only once a name hits
+    the filter: each `i32.const OFFSET` is followed by `i32.const LENGTH` and
+    `struct.new $StaticString` or a call of the imported
+    `new_static_string`) stays out of the name tables: a lookup with it takes
+    the string path and finds the map's own key. Octane's code-load evaluates
+    jQuery, whose `class2type["[object " + name + "]"]` interns
+    `"[object Function]"`, then the Closure Library, which compares with that
+    literal (`bench/repros/make-code-load-repro.py`, order b). A script unit
+    linked from the cache has no Wasm to read, so a hit there is a key.
+  - A unit that uses such a string as a property key or binding name is
+    still refused (TypeError, "Dynamic compilation of this source is not
+    supported"; `FERROSCRIPT_UNITS_DEBUG=1` names the string) rather than
+    compiled wrong. This breaks a common page pattern: an earlier script
+    creates keys at run time (`var config = JSON.parse('{"apiKey": 7}')`,
+    `o["dyn" + "Key"] = 1`, `globalThis[name] = v`) and an inline script or
+    eval code names them (`config.apiKey`, `o.dynKey`, `name`):
+    `ferroscript run data.js --inline inline.js`. External scripts of a page
+    are linked before any runs, so only inline scripts and eval reach it.
+
+  The object-model lane plans an agent-wide table of names first seen at run
+  time, which would give such a unit the existing name's identity. Branch
+  `agent/realworld-bugs-late-names` (commit "Find keys created at run time
+  from later dynamic units") has a working alternative and its tests, for
+  reference: the host registers such names as canonical *late names* in a
+  table (`fs_late_names`, in `UNIT_NAMES` so whole modules fold the checks
+  away), and a lookup by a canonical key that misses in an entry map
+  (`propertymap_get`, the global object's index) looks the key up in that
+  table and the map's interner, then re-keys the local entry in place
+  through a new record, so later writes and deletes take their usual
+  paths. Measured on the six Zoo workloads: no change; app-objects +0.016%
+  of instructions. Checking every insertion in `propertymap_set` instead
+  cost app-objects 0.36% (its dictionaries insert about two million keys
+  per iteration), and without any insertion handling `defineProperty` (also
+  through a Proxy) duplicated keys. Its tests,
+  `units::tests::dynamic_units_find_keys_maps_created_at_run_time` (reads,
+  writes, `in`, descriptors, delete, prototypes, globals, `with`, spread,
+  Proxy targets, for-in) and `tests/cli.rs`
+  `inline_scripts_read_keys_created_at_run_time`, match QuickJS-NG and
+  apply to any fix.
 - **Compilation.** A process-wide compiler thread with the compiler's stack
   keeps its runtime between requests. A unit's view of the runtime holds
   function signatures and the few bodies the passes read (`READ_BODIES`);

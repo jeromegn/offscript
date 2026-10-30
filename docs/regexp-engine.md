@@ -65,12 +65,42 @@ dependent on the Ferroscript host.
 ## How strings cross
 
 Strings are GC arrays of UTF-16 code units (`$String`) or code units in the
-runtime's linear memory (`$StaticString`). Both are copied into the engine's
-buffers with one store per unit (`fs_regex_write_units`): patterns into the
-input buffer when compiling, subjects into the subject buffer. The runtime
-remembers the last subject (by reference, or by static offset) and skips the
-copy when the same string is matched again, so global `exec` loops, `replace`,
-`split` and `matchAll` copy each subject once. The engine writes capture
+runtime's linear memory (`$StaticString`). They are copied into the engine's
+buffers (`fs_regex_write_units`): patterns into the input buffer when
+compiling, subjects into one of two subject buffers. A literal takes one
+`memory.copy` between the memories; a GC string takes one store per unit,
+since Wasm cannot copy a GC array to memory. The runtime remembers what each
+subject buffer holds: the string (by reference), its flat units and the
+range copied (a literal by static offset). A subject that one holds, the same
+string or a slice of the same units, is matched there without a copy:
+`fs_regex_exec` takes the buffer and the subject's first unit in it, and the
+match sees only the slice, so anchors, word boundaries and lookbehind stop at
+its ends. A subject neither holds is copied into the buffer not used last.
+So global `exec` loops, `replace`, `split` and `matchAll` copy each subject
+once; a tokenizer that matches its source with `lastIndex` between matches
+against short strings keeps the source in one buffer (postcss tests
+`css.charAt(next)` between `RE_WORD_END.test(css)` calls, and copied its
+281 KB input once per word: 48% of its samples); and a lexer that consumes
+its input with `slice()` or `substring()` (marked) matches every remaining
+slice in place.
+
+Matching tries every start position from `lastIndex` unless the regex is
+sticky, or anchored: regress computes that a pattern can only match at the
+input's start (`^` without `m` heading every alternative), but its UTF-16
+executor disabled every start predicate, including that one, so a failing
+`/^rule/` scanned the whole remaining input. `exec_into` now tries one
+position for it. marked's lexer runs a list of anchored rules on the
+remaining source per token: 90% fewer instructions per iteration.
+
+| Workload, instructions per iteration | trunk 4c95a3f8 | two buffers, slices, anchored |
+| --- | ---: | ---: |
+| `tooling-postcss` | 27.7 G | 10.5 G (-62%) |
+| `tooling-marked` | 32.9 G | 3.26 G (-90%) |
+| `octane-regexp` | 6.11 G | 6.12 G (+0.2%) |
+
+(`scripts/bench.py run` on the benchmark lane's workloads, `test262`-profile
+CLI. The rebuilt engine's code differs from the checked-in build in layout,
+since the build embeds its path; `octane-regexp`'s 0.2% is within that.) The engine writes capture
 offsets as code-unit indices into a buffer that the runtime reads to build the
 match array with substrings of the original string; no text is copied back.
 Group names are converted once per compiled pattern.

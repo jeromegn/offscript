@@ -68,7 +68,7 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
         .with_context(|| format!("reading {}", path.display()))?;
     let source =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let ast = parse(&path.to_string_lossy(), &source, language)?;
+    let ast = parse_entry(&path.to_string_lossy(), &source, language)?;
     // A classic script stays a script (bundle_file), keeping its global
     // declarations, sloppy mode and `this`.
     if !tsrs_ast::is_external_module(ast) {
@@ -165,7 +165,40 @@ struct Graph {
 }
 
 fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
-    let file = tsrs_parser::parse_source_file_owned(
+    let file = parse_unchecked(path, source, language);
+    diagnostics(file.diagnostics(), &[])?;
+    if language == Language::JavaScript {
+        diagnostics(file.js_diagnostics(), &[])?;
+    }
+    Ok(file)
+}
+
+/// The entry file, which may be a classic script. TypeScript parses every
+/// file as strict code, so it rejects what Annex B allows in sloppy scripts:
+/// legacy octal escapes and literals, `\8` and `\9`, decimals with leading
+/// zeros, HTML-like comments. A JavaScript script that TypeScript rejects
+/// but the script parser accepts compiles as it is, which is what a
+/// classic script does anyway (`build`); modules keep TypeScript's errors.
+fn parse_entry(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
+    let file = parse_unchecked(path, source, language);
+    if language == Language::JavaScript
+        && !(file.diagnostics().is_empty() && file.js_diagnostics().is_empty())
+        && !tsrs_ast::is_external_module(file)
+        && boa_parser::Parser::new(boa_parser::Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::default(), &mut boa_interner::Interner::default())
+            .is_ok()
+    {
+        return Ok(file);
+    }
+    diagnostics(file.diagnostics(), &[])?;
+    if language == Language::JavaScript {
+        diagnostics(file.js_diagnostics(), &[])?;
+    }
+    Ok(file)
+}
+
+fn parse_unchecked(path: &str, source: &str, language: Language) -> P<SourceFile> {
+    tsrs_parser::parse_source_file_owned(
         SourceFileParseOptions {
             file_name: path.into(),
             ..Default::default()
@@ -176,12 +209,7 @@ fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> 
         } else {
             ScriptKind::JS
         },
-    );
-    diagnostics(file.diagnostics(), &[])?;
-    if language == Language::JavaScript {
-        diagnostics(file.js_diagnostics(), &[])?;
-    }
-    Ok(file)
+    )
 }
 
 #[derive(Clone, Copy, Default)]
@@ -665,7 +693,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     let path = canonical.as_path();
     let source =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let ast = parse(&path.to_string_lossy(), &source, language)?;
+    let ast = parse_entry(&path.to_string_lossy(), &source, language)?;
     // Graph::load rejects import() in modules; a classic script is compiled
     // as it is, so it is checked here.
     let module = tsrs_ast::is_external_module(ast);
@@ -904,5 +932,51 @@ mod native_emission {
             ], "main.ts").as_deref(),
             Some("3\n")
         );
+    }
+}
+
+#[cfg(test)]
+mod sloppy_scripts {
+    use super::{Language, bundle_file, bundle_native};
+
+    /// The entry, written to its own directory; the bundle's JavaScript or
+    /// the front end's error, from both bundlers (which must agree).
+    fn bundle(name: &str, source: &str) -> Result<String, String> {
+        let root = std::env::temp_dir().join(format!("ferroscript-sloppy-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join(name);
+        std::fs::write(&path, source).unwrap();
+        let native = bundle_native(&path, Language::JavaScript).map_err(|error| format!("{error:#}"));
+        let result = bundle_file(&path, Language::JavaScript, false)
+            .map(|bundle| bundle.javascript)
+            .map_err(|error| format!("{error:#}"));
+        let _ = std::fs::remove_dir_all(&root);
+        // A classic script stays a script for the module records' bundler.
+        assert_eq!(native.as_ref().err(), result.as_ref().err(), "{name}");
+        assert!(native.is_err() || native.unwrap().is_none(), "{name}: a script, not a module graph");
+        result
+    }
+
+    /// TypeScript parses every file as strict code. Annex B lets sloppy
+    /// scripts use legacy octal escapes and literals, `\8` and `\9`,
+    /// leading-zero decimals and HTML-like comments (Octane's earley-boyer
+    /// has 80 escapes such as "\034"); strict code and modules may not.
+    #[test]
+    fn javascript_scripts_keep_annex_b_syntax_that_typescript_rejects() {
+        let source = "var s = \"\\034\\0\\101\\8\\9\"; <!-- a comment\nvar n = 0777 + 08 + 019;\nprint(s.length + ' ' + n);\n";
+        assert_eq!(bundle("sloppy.js", source).as_deref(), Ok(source));
+        let artifact = crate::compile_javascript(source).unwrap();
+        assert_eq!(crate::execute_javascript(&artifact.wasm).unwrap(), "5 538\n");
+        for (name, strict) in [
+            ("strict.js", "'use strict'; print('\\01');"),
+            ("strict-function.js", "function f() { 'use strict'; return 010; } print(f());"),
+            ("strict-eight.js", "'use strict'; print('\\8');"),
+            ("template.js", "print(`\\01`);"),
+            ("module.js", "export {}; print('\\01');"),
+            ("types.js", "var x: number = 1; print('\\01');"),
+        ] {
+            let error = bundle(name, strict).unwrap_err();
+            assert!(error.contains("rejected the module graph"), "{name}: {error}");
+        }
     }
 }
