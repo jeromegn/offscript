@@ -94,3 +94,61 @@ specification.
   and promise internals rather than duplicating them in Wasm.
 - `%AsyncGeneratorFunction%` is an intrinsic stub like `%GeneratorFunction%`;
   dynamic source compilation remains unsupported.
+
+## Results
+
+Measured on the lane's 4,378 failing files (8,673 variants), all of which
+failed before this branch:
+
+| Configuration | Passing variants |
+| --- | ---: |
+| unoptimized (`agent-test262.sh`) | 8,635 |
+| shipping (`FERROSCRIPT_AGENT_TEST_OPTIMIZED=1`) | 8,635 |
+
+No variant that passed at the trunk stopped passing in either run. Fixing the
+coroutine lowering for async generator bodies also fixed synchronous
+generators: `language/{statements,expressions}/generators`,
+`built-ins/GeneratorPrototype` and `language/expressions/yield` went from
+1,247 to 1,271 of 1,301 passing variants (trunk `eadd5e2`, which has since
+fixed some of the same cases independently, passes 1,267).
+
+The coroutine fixes, in the order they landed: continuations resume inside
+catch arms instead of re-entering the protected body; non-nullable scope
+locals are seeded before a suspension can snapshot them; empty blocks split;
+split functions get unique names and keep the branch targets visible where
+they were split; code copied into a continuation no longer shares nested
+blocks with the original; and operands live beneath a splitting construct
+are spilled into locals, with exact operand shapes saved at suspensions.
+
+Remaining lane failures need work outside this lane: the dynamic
+`AsyncGeneratorFunction` constructor (`Function`/`eval` source compilation,
+11 files), `Function` in `language/comments/hashbang`, `import.meta` early
+errors, the name of
+an arrow used as a destructuring default (also failing in `for-of`), and the
+immutable function-name binding of named function expressions in sloppy mode
+(also failing for ordinary and generator expressions).
+
+### Cost
+
+- The minimal program grew by about 1,180 bytes (+0.09%: 1,303,623 to
+  1,304,798 bytes against trunk `7abb055`, 1,306,387 to 1,307,564 against
+  `e5f9c2e`): the async iterator protocol helpers and three intrinsic
+  objects; the removed legacy async generator code offsets part of it. A
+  script with async generator syntax or `for await` additionally carries the
+  guest driver, about 25 KB of Wasm.
+- The driver is not part of the separately compiled runtime
+  (`docs/runtime-split.md`), so a Test262 case with async iteration is a
+  split error and compiles as a whole module, as all such cases did before.
+  Moving the driver into the runtime would let them link as units, at the
+  cost of carrying it in every runtime.
+- Throughput is dominated by the shared guest promise runtime. A 10,000-item
+  probe took about 12 µs per item for an async generator consumed by
+  `for await`, and about 11.5 µs per item for `for await` over an array,
+  compared with about 4.7 µs per `await` in an async function; each item
+  needs two to three promise reactions. Replacing the AsyncFromSyncIterator's
+  per-step unwrap closure with shared functions measured about 7% slower (the
+  global lookups cost more than the closure) and was not kept.
+- Per generator, the driver keeps one queue array (cleared and truncated as
+  requests complete) and one pair of settlement callbacks. The coroutine
+  state record holds every local of the body while suspended, as for
+  synchronous generators.
