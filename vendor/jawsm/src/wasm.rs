@@ -816,6 +816,32 @@ pub fn generate_module() -> WatModule {
                return cell;
            }
 
+           // The cell of a derived constructor that arrow functions may bind
+           // through super(): [0] this, [1] new.target, [2] set once this is
+           // bound, [3] the running constructor, [4] the receiver it was
+           // entered with, [5] its call metadata.
+           fn fs_create_derived_super_cell(receiver: anyref, new_target: anyref, meta: anyref) -> JSArgs {
+               let mut cell: JSArgs = [null; 6];
+               cell[1] = new_target;
+               cell[3] = fs_current_constructor(meta);
+               cell[4] = receiver;
+               cell[5] = meta;
+               return cell;
+           }
+
+           // The constructor's view of the cell after code that may have run
+           // an arrow function's super().
+           fn fs_derived_cell_this(cell: JSArgs, current: anyref) -> anyref {
+               if ref_test!(cell[2], null) { return current; }
+               return cell[0];
+           }
+
+           fn fs_derived_cell_initialized(cell: JSArgs, current: i32) -> i32 {
+               if current != 0 { return 1; }
+               if ref_test!(cell[2], null) { return 0; }
+               return 1;
+           }
+
            fn fs_create_lexical_arrow_context(receiver: anyref, new_target: anyref) -> JSArgs {
                let mut cell: JSArgs = [null; 3];
                cell[0] = receiver;

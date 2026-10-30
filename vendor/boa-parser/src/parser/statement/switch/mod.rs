@@ -181,10 +181,11 @@ where
                         item,
                         ast::StatementListItem::Declaration(ast::Declaration::Lexical(
                             ast::declaration::LexicalDeclaration::Using(_)
+                                | ast::declaration::LexicalDeclaration::AwaitUsing(_)
                         ))
                     )) {
                         return Err(Error::general(
-                            "using declarations are not allowed directly in a CaseClause",
+                            "using and await using declarations are not allowed directly in a CaseClause",
                             token.span().start(),
                         ));
                     }
@@ -217,10 +218,11 @@ where
                         item,
                         ast::StatementListItem::Declaration(ast::Declaration::Lexical(
                             ast::declaration::LexicalDeclaration::Using(_)
+                                | ast::declaration::LexicalDeclaration::AwaitUsing(_)
                         ))
                     )) {
                         return Err(Error::general(
-                            "using declarations are not allowed directly in a DefaultClause",
+                            "using and await using declarations are not allowed directly in a DefaultClause",
                             token.span().start(),
                         ));
                     }

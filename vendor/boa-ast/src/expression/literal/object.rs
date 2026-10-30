@@ -43,6 +43,10 @@ use core::ops::ControlFlow;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectLiteral {
     properties: Box<[PropertyDefinition]>,
+    /// A comma followed a final spread property. Valid in an object literal,
+    /// but a rest element of a destructuring pattern cannot be followed by one.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    spread_trailing_comma: bool,
 }
 
 impl ObjectLiteral {
@@ -53,9 +57,20 @@ impl ObjectLiteral {
         &self.properties
     }
 
+    /// Records that a comma follows the final spread property.
+    #[inline]
+    #[must_use]
+    pub const fn with_spread_trailing_comma(mut self) -> Self {
+        self.spread_trailing_comma = true;
+        self
+    }
+
     /// Converts the object literal into an [`ObjectPattern`].
     #[must_use]
     pub fn to_pattern(&self, strict: bool) -> Option<ObjectPattern> {
+        if self.spread_trailing_comma {
+            return None;
+        }
         let mut bindings = Vec::new();
         for (i, property) in self.properties.iter().enumerate() {
             match property {
@@ -250,6 +265,7 @@ where
     fn from(props: T) -> Self {
         Self {
             properties: props.into(),
+            spread_trailing_comma: false,
         }
     }
 }

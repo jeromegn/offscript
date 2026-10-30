@@ -116,21 +116,42 @@ fn expand_derived_field_markers(instructions: &mut InstructionsList, initializat
     }
 }
 
-fn validate_derived_constructor_returns(instructions: &mut InstructionsList) {
+/// Read the this binding back from the constructor's cell, where an arrow
+/// function's super() call stores it.
+fn derived_cell_refresh() -> InstructionsList {
+    vec![
+        W::local_get("$__fs_derived_this_cell"),
+        W::ref_cast(WasmType::r#ref("$JSArgs")),
+        W::local_get("$this"),
+        W::call("$fs_derived_cell_this"),
+        W::local_set("$this"),
+        W::local_get("$__fs_derived_this_cell"),
+        W::ref_cast(WasmType::r#ref("$JSArgs")),
+        W::local_get("$__fs_derived_this_initialized"),
+        W::call("$fs_derived_cell_initialized"),
+        W::local_set("$__fs_derived_this_initialized"),
+    ]
+}
+
+fn validate_derived_constructor_returns(instructions: &mut InstructionsList, super_cell: bool) {
     let mut index = 0;
     while index < instructions.len() {
         match instructions[index].clone() {
             W::Return => {
-                let check = vec![
-                    W::local_set("$__fs_derived_return_value"),
+                let mut check = vec![W::local_set("$__fs_derived_return_value")];
+                if super_cell {
+                    check.extend(derived_cell_refresh());
+                }
+                check.extend([
                     W::local_get("$__fs_derived_return_value"),
                     W::local_get("$this"),
                     W::local_get("$__fs_derived_this_initialized"),
                     W::call("$fs_derived_constructor_return"),
                     W::Return,
-                ];
+                ]);
+                let length = check.len();
                 instructions.splice(index..=index, check);
-                index += 6;
+                index += length;
             }
             W::Block {
                 instructions: nested,
@@ -140,13 +161,13 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList) {
                 instructions: nested,
                 ..
             } => {
-                validate_derived_constructor_returns(&mut nested.borrow_mut());
+                validate_derived_constructor_returns(&mut nested.borrow_mut(), super_cell);
                 index += 1;
             }
             W::If { then, r#else } => {
-                validate_derived_constructor_returns(&mut then.borrow_mut());
+                validate_derived_constructor_returns(&mut then.borrow_mut(), super_cell);
                 if let Some(otherwise) = r#else {
-                    validate_derived_constructor_returns(&mut otherwise.borrow_mut());
+                    validate_derived_constructor_returns(&mut otherwise.borrow_mut(), super_cell);
                 }
                 index += 1;
             }
@@ -155,12 +176,12 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList) {
                 catches,
                 catch_all,
             } => {
-                validate_derived_constructor_returns(&mut try_block.borrow_mut());
+                validate_derived_constructor_returns(&mut try_block.borrow_mut(), super_cell);
                 for (_, block) in catches {
-                    validate_derived_constructor_returns(&mut block.borrow_mut());
+                    validate_derived_constructor_returns(&mut block.borrow_mut(), super_cell);
                 }
                 if let Some(block) = catch_all {
-                    validate_derived_constructor_returns(&mut block.borrow_mut());
+                    validate_derived_constructor_returns(&mut block.borrow_mut(), super_cell);
                 }
                 index += 1;
             }
@@ -468,14 +489,30 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
     }
 
     fn visit_for_loop(&mut self, loop_node: &'ast ForLoop) -> ControlFlow<Self::BreakTy> {
-        if matches!(
-            loop_node.init(),
-            Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(initializer))
-                if initializer.declaration().is_using() || initializer.declaration().is_await_using()
-        ) {
-            return ControlFlow::Break(());
-        }
-        if let Some(initializer) = loop_node.init() {
+        // A using declaration in the head owns a resource stack for the whole
+        // loop, in any scope where the declaration itself is supported.
+        if let Some(boa_ast::statement::iteration::ForLoopInitializer::Lexical(initializer)) = loop_node.init() {
+            let declaration = initializer.declaration();
+            let malformed = (declaration.is_using() || declaration.is_await_using())
+                && declaration.variable_list().as_ref().iter().any(|variable| {
+                    variable.init().is_none()
+                        || !matches!(variable.binding(), boa_ast::declaration::Binding::Identifier(_))
+                });
+            if malformed || (declaration.is_await_using() && !self.async_scope) {
+                return ControlFlow::Break(());
+            }
+            if declaration.is_using() || declaration.is_await_using() {
+                // The loop owns the declaration; only its initializers can
+                // contain nested declarations.
+                for variable in declaration.variable_list().as_ref() {
+                    if let Some(init) = variable.init() {
+                        init.visit_with(self)?;
+                    }
+                }
+            } else {
+                declaration.visit_with(self)?;
+            }
+        } else if let Some(initializer) = loop_node.init() {
             initializer.visit_with(self)?;
         }
         if let Some(condition) = loop_node.condition() {
@@ -526,6 +563,40 @@ impl<'ast> Visitor<'ast> for ResourceDeclarationDetector {
         loop_node.target().visit_with(self)?;
         loop_node.body().visit_with(self)
     }
+}
+
+/// Finds a super() call made from an arrow function inside a constructor.
+struct ArrowSuperCallDetector {
+    arrow_depth: usize,
+}
+
+impl<'ast> Visitor<'ast> for ArrowSuperCallDetector {
+    type BreakTy = ();
+
+    fn visit_arrow_function(&mut self, function: &'ast ArrowFunction) -> ControlFlow<()> {
+        self.arrow_depth += 1;
+        let result = function.visit_with(self);
+        self.arrow_depth -= 1;
+        result
+    }
+    fn visit_async_arrow_function(&mut self, function: &'ast AsyncArrowFunction) -> ControlFlow<()> {
+        self.arrow_depth += 1;
+        let result = function.visit_with(self);
+        self.arrow_depth -= 1;
+        result
+    }
+    fn visit_super_call(&mut self, call: &'ast boa_ast::expression::SuperCall) -> ControlFlow<()> {
+        if self.arrow_depth > 0 {
+            return ControlFlow::Break(());
+        }
+        call.visit_with(self)
+    }
+}
+
+fn constructor_calls_super_from_arrow(constructor: &FunctionExpression) -> bool {
+    let mut detector = ArrowSuperCallDetector { arrow_depth: 0 };
+    constructor.parameters().visit_with(&mut detector).is_break()
+        || constructor.body().visit_with(&mut detector).is_break()
 }
 
 fn has_unsupported_resource_declaration(script: &boa_ast::Script) -> bool {
@@ -1171,6 +1242,9 @@ pub struct WasmTranslator {
     /// `this` in static field/block initializers is the class constructor,
     /// including when those expressions are translated in the top-level init.
     in_static_initialization: bool,
+    /// Depth of `function_stack` where the current static initialization is
+    /// inlined; `new.target` is undefined directly in that frame.
+    static_initialization_frame: usize,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1203,6 +1277,10 @@ pub struct WasmTranslator {
     /// constructor. Nested ordinary functions get their own empty frame.
     pending_derived_constructor: bool,
     derived_constructor_frames: Vec<bool>,
+    /// Derived constructors whose this binding lives in a shared cell
+    /// because an arrow function inside them calls super().
+    derived_super_cell_frames: Vec<bool>,
+    pending_derived_super_cell: bool,
     /// Lexical arrows with a derived-this or new.target capture share a
     /// context cell. Ordinary functions deliberately start a new context.
     pending_derived_arrow_context: bool,
@@ -1247,6 +1325,7 @@ impl WasmTranslator {
             forwarded_functions: Vec::new(),
             strict: false,
             in_static_initialization: false,
+            static_initialization_frame: 0,
             tagged_template_namespace: "module".to_owned(),
             tagged_template_source: 0,
             tagged_template_sites: HashMap::new(),
@@ -1261,6 +1340,8 @@ impl WasmTranslator {
             tail_call_barrier_depth: 0,
             pending_derived_constructor: false,
             derived_constructor_frames: Vec::new(),
+            derived_super_cell_frames: Vec::new(),
+            pending_derived_super_cell: false,
             pending_derived_arrow_context: false,
             derived_lexical_context_frames: Vec::new(),
         }
@@ -1513,6 +1594,19 @@ impl WasmTranslator {
         self.function_stack.last_mut().unwrap()
     }
 
+    /// The value of `new.target` where the lowered code runs: undefined
+    /// directly in a static initializer (a function-like context of its own,
+    /// possibly inlined into `init`, which has no such local).
+    fn new_target_value(&mut self) -> W {
+        let in_static_initializer = self.in_static_initialization
+            && self.static_initialization_frame == self.function_stack.len();
+        if in_static_initializer || !self.current_function().locals.contains_key("$new_target") {
+            W::ref_null_any()
+        } else {
+            W::local_get("$new_target")
+        }
+    }
+
     fn uses_derived_lexical_this_cell(&self) -> bool {
         self.derived_lexical_context_frames
             .last()
@@ -1532,10 +1626,16 @@ impl WasmTranslator {
             .copied()
             .unwrap_or(false)
         {
-            vec![
+            let mut guard = if self.derived_super_cell_frames.last().copied().unwrap_or(false) {
+                derived_cell_refresh()
+            } else {
+                Vec::new()
+            };
+            guard.extend([
                 W::local_get("$__fs_derived_this_initialized"),
                 W::call("$fs_require_derived_this"),
-            ]
+            ]);
+            guard
         } else {
             Vec::new()
         }
@@ -2641,6 +2741,8 @@ impl WasmTranslator {
         self.enter_function(wat_function);
         let is_derived_constructor = std::mem::take(&mut self.pending_derived_constructor);
         let is_derived_arrow_context = std::mem::take(&mut self.pending_derived_arrow_context);
+        let super_cell = std::mem::take(&mut self.pending_derived_super_cell) && is_derived_constructor;
+        self.derived_super_cell_frames.push(super_cell);
         self.derived_constructor_frames.push(is_derived_constructor);
         self.derived_lexical_context_frames
             .push(is_derived_constructor || is_derived_arrow_context);
@@ -2768,6 +2870,18 @@ impl WasmTranslator {
                         W::local_set("$new_target"),
                     ]),
                 ),
+            ]);
+        }
+        if super_cell {
+            // An arrow function may call super() later, from outside this
+            // frame: the cell carries what that call needs and receives the
+            // binding, which this frame reads back wherever it uses `this`.
+            self.current_function().add_instructions(vec![
+                W::local_get("$this"),
+                W::local_get("$new_target"),
+                W::local_get("$meta"),
+                W::call("$fs_create_derived_super_cell"),
+                W::local_set("$__fs_derived_this_cell"),
             ]);
         }
         // Arrows receive a JSArgs frame for formal binding but inherit the
@@ -2992,7 +3106,7 @@ impl WasmTranslator {
         if is_derived_constructor {
         self.current_function()
             .add_instructions(vec![W::ref_null_any(), W::r#return()]);
-            validate_derived_constructor_returns(&mut self.current_function().body.borrow_mut());
+            validate_derived_constructor_returns(&mut self.current_function().body.borrow_mut(), super_cell);
         } else {
             self.current_function()
                 .add_instructions(vec![W::ref_null_any(), W::r#return()]);
@@ -3000,6 +3114,7 @@ impl WasmTranslator {
 
         self.suspending_function_stack.pop();
         self.derived_constructor_frames.pop();
+        self.derived_super_cell_frames.pop();
         self.derived_lexical_context_frames.pop();
         self.async_function_scopes.pop();
         self.suspendable_function_scopes.pop();
@@ -3253,14 +3368,128 @@ impl WasmTranslator {
         instructions
     }
 
-    fn translate_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
+    /// super() inside an arrow function of a derived constructor. The
+    /// constructor's frame is out of reach, so the call works on the shared
+    /// cell the constructor created: [0] this, [1] new.target, [2] set once
+    /// this is bound, [3] the running constructor, [4] the receiver the
+    /// constructor was entered with and [5] its call metadata. The constructor
+    /// reads the binding back from the cell (see `derived_cell_refresh`).
+    fn translate_arrow_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
         assert!(
-            self.derived_constructor_frames
-                .last()
-                .copied()
-                .unwrap_or(false),
-            "unsupported super() outside an explicit derived constructor"
+            self.uses_derived_lexical_this_cell(),
+            "unsupported super() outside a derived constructor or its arrow functions"
         );
+        let cell = self.current_function().add_local(
+            "$derived_super_cell",
+            WasmType::Ref("$JSArgs".into(), Nullable::True),
+        );
+        let super_constructor = self
+            .current_function()
+            .add_local("$derived_super_constructor", WasmType::Anyref);
+        let arguments = self.current_function().add_local(
+            "$derived_super_arguments",
+            WasmType::Ref("$JSArgs".into(), Nullable::True),
+        );
+        let argument_temp = self
+            .current_function()
+            .add_local("$derived_super_argument", WasmType::Anyref);
+        let receiver = self
+            .current_function()
+            .add_local("$derived_super_receiver", WasmType::Anyref);
+        let slot = |index: i32| {
+            vec![
+                W::local_get(&cell),
+                W::i32_const(index),
+                W::array_get("$JSArgs"),
+            ]
+        };
+        let mut instructions = vec![
+            W::local_get("$this"),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::local_set(&cell),
+            ..slot(3),
+            W::call("$get_own_prototype"),
+            W::local_set(&super_constructor),
+        ];
+        if call.arguments().iter().any(|arg| matches!(arg, Expression::Spread(_))) {
+            instructions.extend(self.translate_spread_arguments(call.arguments(), &arguments));
+        } else {
+            instructions.extend(vec![
+                W::ref_null_any(),
+                W::i32_const(call.arguments().len() as i32),
+                W::array_new("$JSArgs"),
+                W::local_set(&arguments),
+            ]);
+            for (index, argument) in call.arguments().iter().enumerate() {
+                instructions.extend(self.translate_expression(argument, true));
+                instructions.extend(vec![
+                    W::local_set(&argument_temp),
+                    W::local_get(&arguments),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(index as i32),
+                    W::local_get(&argument_temp),
+                    W::array_set("$JSArgs"),
+                ]);
+            }
+        }
+        instructions.extend(vec![
+            W::local_get(&super_constructor),
+            W::call("$fs_require_constructor"),
+            W::local_set(&super_constructor),
+            ..slot(4),
+            ..slot(1),
+            W::local_get(&super_constructor),
+            W::call("$fs_prepare_derived_super_receiver"),
+            W::local_set(&receiver),
+            ..slot(5),
+            W::local_get(&super_constructor),
+            W::ref_cast(WasmType::r#ref("$Function")),
+            W::local_get(&receiver),
+            W::local_get(&arguments),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::call("$fs_call_super"),
+            W::local_set(&argument_temp),
+            W::ref_null(WasmType::ref_null("$JSArgs")),
+            W::local_set(&arguments),
+            W::ref_null_any(),
+            W::local_set(&super_constructor),
+            // BindThisValue is checked only after argument evaluation and the
+            // superclass call, so those effects/errors keep specification order.
+            ..slot(2),
+            W::RefTest(WasmType::NullRef),
+            W::r#if(vec![], Some(vec![W::call("$fs_derived_super_twice_error")])),
+            W::local_get(&argument_temp),
+            W::local_get(&receiver),
+            W::call("$fs_super_constructor_result"),
+            W::local_set(&receiver),
+            W::ref_null_any(),
+            W::local_set(&argument_temp),
+            W::local_get(&cell),
+            W::i32_const(0),
+            W::local_get(&receiver),
+            W::array_set("$JSArgs"),
+            W::local_get(&cell),
+            W::i32_const(2),
+            W::global_get("$global_this"),
+            W::array_set("$JSArgs"),
+            W::local_get(&receiver),
+            W::ref_null_any(),
+            W::local_set(&receiver),
+            W::ref_null(WasmType::ref_null("$JSArgs")),
+            W::local_set(&cell),
+        ]);
+        instructions
+    }
+
+    fn translate_super_call(&mut self, call: &boa_ast::expression::SuperCall) -> InstructionsList {
+        if !self
+            .derived_constructor_frames
+            .last()
+            .copied()
+            .unwrap_or(false)
+        {
+            return self.translate_arrow_super_call(call);
+        }
         let initialized = "$__fs_derived_this_initialized";
         let super_constructor = self
             .current_function()
@@ -3329,6 +3558,13 @@ impl WasmTranslator {
             W::local_set(&super_constructor),
             W::ref_null_any(),
             W::local_set(&argument_temp),
+        ]);
+        if self.derived_super_cell_frames.last().copied().unwrap_or(false) {
+            // An arrow function may have bound this while the arguments or the
+            // superclass constructor ran.
+            instructions.extend(derived_cell_refresh());
+        }
+        instructions.extend([
             // BindThisValue is checked only after argument evaluation and the
             // superclass call, so those effects/errors keep specification order.
             W::local_get(initialized),
@@ -4172,7 +4408,7 @@ impl WasmTranslator {
         } else if captures_new_target {
             vec![
                 self.lexical_arrow_captured_this(),
-                W::local_get("$new_target"),
+                self.new_target_value(),
                 W::call("$fs_create_lexical_arrow_context"),
                 W::call("$bind_derived_this_cell"),
             ]
@@ -4229,11 +4465,9 @@ impl WasmTranslator {
                     .copied()
                     .unwrap_or(false) =>
             {
-                vec![
-                    W::local_get("$__fs_derived_this_initialized"),
-                    W::call("$fs_require_derived_this"),
-                    W::local_get("$this"),
-                ]
+                let mut instructions = self.derived_this_access_guard();
+                instructions.push(W::local_get("$this"));
+                instructions
             }
             Expression::This
                 if self
@@ -4321,7 +4555,7 @@ impl WasmTranslator {
             },
             Expression::NewTarget => {
                 if will_use_return {
-                    vec![W::local_get("$new_target")]
+                    vec![self.new_target_value()]
                 } else {
                     vec![]
                 }
@@ -4384,6 +4618,21 @@ impl WasmTranslator {
                         instructions.push(W::call("$fs_get_computed_call_property"));
                     }
                 }
+            }
+            Expression::PropertyAccess(PropertyAccess::Private(access)) => {
+                let (depth, slot) = self
+                    .resolve_private_name(access.field().description())
+                    .expect("private access has a lexically validated declaration");
+                instructions.extend(self.translate_expression(access.target(), true));
+                instructions.push(W::local_tee(&receiver));
+                instructions.extend(self.private_environment_instructions(depth));
+                instructions.extend([W::i32_const(slot), W::call("$fs_get_private_field")]);
+            }
+            Expression::PropertyAccess(super_access @ PropertyAccess::Super(_)) => {
+                // super.method?.() calls the method with the current this.
+                instructions.extend(self.derived_this_access_value());
+                instructions.push(W::local_set(&receiver));
+                instructions.extend(self.translate_property_access(super_access, None));
             }
             Expression::Optional(inner) => instructions.extend(self.translate_optional(inner, Some(&receiver), false)),
             _ => instructions.extend(self.translate_expression(target, true)),
@@ -4462,7 +4711,14 @@ impl WasmTranslator {
                         W::ref_null_any(), W::local_set(&receiver),
                     ]);
                 }
-                OptionalOperationKind::PrivatePropertyAccess { .. } => unreachable!("private optional chains are rejected before lowering"),
+                OptionalOperationKind::PrivatePropertyAccess { field } => {
+                    let (depth, slot) = self
+                        .resolve_private_name(field.description())
+                        .expect("private access has a lexically validated declaration");
+                    step.extend([W::local_get(&value), W::local_tee(&receiver)]);
+                    step.extend(self.private_environment_instructions(depth));
+                    step.extend([W::i32_const(slot), W::call("$fs_get_private_field"), W::local_set(&value)]);
+                }
             }
             if operation.shorted() {
                 let short_value = if deleting { vec![W::i32_const(1), W::ref_i31()] } else { vec![W::ref_null_any()] };
@@ -4563,6 +4819,8 @@ impl WasmTranslator {
         let (mut constructor_instructions, constructor_function_name) =
             if let Some(constructor) = constructor {
                 self.pending_derived_constructor = super_ref.is_some();
+                self.pending_derived_super_cell =
+                    super_ref.is_some() && constructor_calls_super_from_arrow(constructor);
                 let mut function_instructions = self.translate_function_generic(
                     name,
                     constructor.parameters(),
@@ -5046,6 +5304,9 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    // Evaluate the initializer before pushing any operand of the
+                    // defining call: its protected region may be split at a
+                    // suspension point, which does not preserve the operand stack.
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -5056,7 +5317,6 @@ impl WasmTranslator {
                             vec![..assign, W::local_set(&field_value)],
                             vec![W::local_get(&original_this), W::local_set("$this")],
                         ),
-                        W::local_get(&field_value),
                     ];
 
                     let computed_key = match class_field_definition.name() {
@@ -5078,10 +5338,11 @@ impl WasmTranslator {
                         PropertyName::Literal(sym) => {
                             let offset = self.add_symbol(sym.to_owned());
                             vec![
+                                ..assign,
                                 W::local_get(&constructor_local),
                                 W::ref_cast(WasmType::r#ref("$Function")),
                                 W::i32_const(offset),
-                                ..assign,
+                                W::local_get(&field_value),
                                 W::call("$fs_define_class_static_field"),
                             ]
                         }
@@ -5090,10 +5351,11 @@ impl WasmTranslator {
                             finally::lower(
                                 self.current_function(),
                                 vec![
+                                    ..assign,
                                     W::local_get(&constructor_local),
                                     W::ref_cast(WasmType::r#ref("$Function")),
                                     W::local_get(key),
-                                    ..assign,
+                                    W::local_get(&field_value),
                                     W::call("$fs_define_class_static_field_str"),
                                 ],
                                 vec![W::ref_null_any(), W::local_set(key)],
@@ -5131,18 +5393,18 @@ impl WasmTranslator {
                             vec![..assign, W::local_set(&field_value)],
                             vec![W::local_get(&original_this), W::local_set("$this")],
                         ),
-                        W::local_get(&field_value),
                     ];
 
                     let (_, slot) = self
                         .resolve_private_name(private_name.description())
                         .expect("private static field declaration is in the current class environment");
                     let mut instructions = vec![
+                        ..assign,
                         W::local_get(&constructor_local),
                         W::ref_cast(WasmType::r#ref("$Function")),
                         ..self.private_environment_instructions(0),
                         W::i32_const(slot),
-                        ..assign,
+                        W::local_get(&field_value),
                         W::call("$fs_define_private_field"),
                     ];
 
@@ -5163,12 +5425,15 @@ impl WasmTranslator {
                     }
 
                     let previous_static_initialization = self.in_static_initialization;
+                    let previous_static_frame = self.static_initialization_frame;
                     self.in_static_initialization = true;
+                    self.static_initialization_frame = self.function_stack.len();
                     let mut statements = vec![];
                     for stmt in static_block_body.statements().statements() {
                         statements.append(&mut self.translate_statement_list_item(stmt));
                     }
                     self.in_static_initialization = previous_static_initialization;
+                    self.static_initialization_frame = previous_static_frame;
 
                     let statements = finally::lower(
                         self.current_function(),
@@ -6302,7 +6567,7 @@ impl WasmTranslator {
         } else if captures_new_target {
             vec![
                 self.lexical_arrow_captured_this(),
-                W::local_get("$new_target"),
+                self.new_target_value(),
                 W::call("$fs_create_lexical_arrow_context"),
                 W::call("$bind_derived_this_cell"),
             ]
@@ -6524,6 +6789,10 @@ impl WasmTranslator {
                         W::i32_const(slot),
                         W::local_get(value),
                         W::call("$fs_set_private_field"),
+                        // The setter returns the stored value; the assigned
+                        // value is kept in `value`, so nothing may stay on
+                        // the stack (it breaks conditional `if` bodies).
+                        W::Drop,
                     ],
                 )
             }
@@ -6721,9 +6990,12 @@ impl WasmTranslator {
         expression: &Expression,
     ) -> InstructionsList {
         let previous = self.in_static_initialization;
+        let previous_frame = self.static_initialization_frame;
         self.in_static_initialization = true;
+        self.static_initialization_frame = self.function_stack.len();
         let result = self.translate_expression(expression, true);
         self.in_static_initialization = previous;
+        self.static_initialization_frame = previous_frame;
         result
     }
 
@@ -6801,7 +7073,15 @@ impl WasmTranslator {
                 // A SuperReference is never deletable. Evaluate the computed
                 // property expression as part of evaluating the reference,
                 // but do not convert it to a property key or read the base.
+                // Evaluating the reference first reads the `this` binding,
+                // which throws in a derived constructor before super() returns.
                 let mut instructions = Vec::new();
+                if self.derived_constructor_frames.last().copied().unwrap_or(false)
+                    || self.uses_derived_lexical_this_cell()
+                {
+                    instructions.extend(self.derived_this_access_value());
+                    instructions.push(W::Drop);
+                }
                 if let PropertyAccessField::Expr(expression) = access.field() {
                     instructions.extend(self.translate_expression(expression, true));
                     instructions.push(W::Drop);
@@ -7605,7 +7885,14 @@ impl WasmTranslator {
         let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
         let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
         let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
-        let kind = if declaration.is_const() { VarType::Const } else { VarType::Let };
+        // using and await using declarations are immutable bindings that own
+        // a resource stack for the whole loop.
+        let is_resource = declaration.is_using() || declaration.is_await_using();
+        let async_resources = declaration.is_await_using()
+            && self.async_function_scopes.last().copied().unwrap_or(false);
+        let resource_stack = is_resource
+            .then(|| self.current_function().add_local("$for_head_resources", WasmType::Anyref));
+        let kind = if declaration.is_const() || is_resource { VarType::Const } else { VarType::Let };
         let mut predeclared = vec![];
         let mut offsets = vec![];
         for name in boa_ast::operations::bound_names(declaration) {
@@ -7617,7 +7904,19 @@ impl WasmTranslator {
             ]);
         }
         let mut next_iteration = vec![];
-        if !declaration.is_const() {
+        if let Some(resource_stack) = &resource_stack {
+            predeclared.extend([
+                W::call(if async_resources {
+                    "$fs_async_resource_scope_create"
+                } else {
+                    "$fs_create_disposable_resources"
+                }),
+                W::local_set(resource_stack),
+            ]);
+            self.resource_stack_locals.push(resource_stack.clone());
+            self.resource_stack_async.push(async_resources);
+        }
+        if !declaration.is_const() && !is_resource {
             next_iteration.extend([
                 W::local_get("$scope"), W::local_set(&previous),
                 W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
@@ -7651,6 +7950,10 @@ impl WasmTranslator {
         );
         let body = self.translate_statement(for_loop.body());
         self.end_iteration_body(label_start);
+        if resource_stack.is_some() {
+            self.resource_stack_locals.pop();
+            self.resource_stack_async.pop();
+        }
         let evaluation = vec![
             W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
             ..predeclared, ..initializer, ..next_iteration.clone(),
@@ -7667,8 +7970,32 @@ impl WasmTranslator {
             W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous),
         ];
         self.annex_b_lexical_scopes.pop();
-        vec![W::local_get("$scope"), W::local_set(&outer),
-            ..finally::lower(self.current_function(), evaluation, cleanup)]
+        let evaluation = if let Some(resource_stack) = resource_stack {
+            // The loop ends, or the head or body completes abruptly: dispose
+            // the head's resources with that completion, then restore scope.
+            finally::lower_with_completion_and_value(
+                self.current_function(),
+                evaluation,
+                |function, kind, value| {
+                    let disposal = if async_resources {
+                        lower_async_resource_scope_disposal(function, &resource_stack, kind, value)
+                    } else {
+                        vec![
+                            W::local_get(&resource_stack),
+                            W::local_get(kind),
+                            W::local_get(value),
+                            W::call("$fs_dispose_resources"),
+                        ]
+                    };
+                    let mut cleanup = cleanup;
+                    cleanup.extend([W::ref_null_any(), W::local_set(&resource_stack)]);
+                    finally::lower(function, disposal, cleanup)
+                },
+            )
+        } else {
+            finally::lower(self.current_function(), evaluation, cleanup)
+        };
+        vec![W::local_get("$scope"), W::local_set(&outer), ..evaluation]
     }
 
     fn translate_for_loop(&mut self, for_loop: &ForLoop) -> InstructionsList {
