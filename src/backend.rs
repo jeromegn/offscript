@@ -426,6 +426,8 @@ fn start_scripts_options(
     // Forwarding is enabled only together with the binding optimizer, which
     // keeps the renamed lexical bindings in Wasm locals.
     translator.localize_lexicals = forwarding;
+    // ecmascript::install selects native async lowering for these programs.
+    translator.native_async_locals = forwarding;
     translator.optimize_scalar_arguments = scalar_arguments;
     if scalar_arguments {
         crate::call_arguments::install_stub(&mut translator.module);

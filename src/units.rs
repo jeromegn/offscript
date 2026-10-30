@@ -289,6 +289,8 @@ fn unit_baseline(
     translator.optimize_argument_forwarding = forwarding;
     // As in `backend::start_scripts_with_hook`.
     translator.localize_lexicals = forwarding;
+    // ecmascript::install selects native async lowering for these programs.
+    translator.native_async_locals = forwarding;
     translator.optimize_scalar_arguments = scalar;
     translator.legacy_timers = true;
     install(&mut translator, variant)?;

@@ -1387,6 +1387,10 @@ pub struct WasmTranslator {
     /// and lower their blocks and loops without environments. Requires the
     /// binding optimizer, which keeps them in Wasm locals.
     pub localize_lexicals: bool,
+    /// Async functions are lowered by the native coroutine split, which
+    /// keeps their Wasm locals in the frame across awaits, so their lexical
+    /// bindings may be renamed too.
+    pub native_async_locals: bool,
     /// Renamed binding key -> original key, for the binding optimizer and
     /// error messages.
     pub localized_lexicals: std::collections::BTreeMap<i32, i32>,
@@ -1556,6 +1560,7 @@ impl WasmTranslator {
             strict_hinted_functions: HashSet::new(),
             optimize_argument_forwarding: false,
             localize_lexicals: false,
+            native_async_locals: false,
             localized_lexicals: Default::default(),
             lexical_frames: Vec::new(),
             lexical_functions: Vec::new(),
@@ -1610,6 +1615,7 @@ impl WasmTranslator {
         unit.legacy_timers = self.legacy_timers;
         unit.optimize_argument_forwarding = self.optimize_argument_forwarding;
         unit.localize_lexicals = self.localize_lexicals;
+        unit.native_async_locals = self.native_async_locals;
         unit.optimize_scalar_arguments = self.optimize_scalar_arguments;
         unit.function_name_counters = self.function_name_counters.clone();
         unit.functions = self.functions.clone();
@@ -1982,7 +1988,8 @@ impl WasmTranslator {
     /// Whether the lexical bindings with these names, all declared in
     /// `scope`, may be renamed to keys no other code uses: none may be
     /// `arguments` or escape according to Boa's scope analysis (no closure,
-    /// direct eval or `with` reaches it), and the function must not suspend.
+    /// direct eval or `with` reaches it), and the function must allow it
+    /// (see translate_function_body).
     /// Every other lexical scope translated inside the function pushes a
     /// frame mapping its names to themselves, so references always resolve
     /// to the innermost binding of a name.
@@ -1991,7 +1998,6 @@ impl WasmTranslator {
         // may be the object environment itself.
         if !self.localize_lexicals || names.is_empty() || self.with_depth > 0
             || !self.lexical_functions.last().is_some_and(|function| function.allow_renames)
-            || self.suspendable_function_scopes.last().copied().unwrap_or(false)
         {
             return false;
         }
@@ -3400,8 +3406,18 @@ impl WasmTranslator {
         );
         // A direct eval anywhere inside, even in a nested function, can name
         // this function's bindings; Boa's escape analysis misses the latter.
+        // Generators keep their environments across suspension; native
+        // async lowering keeps an async function's Wasm locals in its frame.
+        let suspends = async_boundary
+            || generator_boundary
+            || self.async_generator_functions.contains(&function_name);
+        let frame_locals = async_boundary
+            && !generator_boundary
+            && !self.async_generator_functions.contains(&function_name)
+            && self.native_async_locals;
         self.enter_lexical_function(
-            !contains_eval_identifier_for_arguments_mapping(params)
+            (!suspends || frame_locals)
+                && !contains_eval_identifier_for_arguments_mapping(params)
                 && !contains_eval_identifier_for_arguments_mapping(body),
         );
         let self_tail_target = if ordinary
