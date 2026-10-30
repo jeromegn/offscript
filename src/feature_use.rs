@@ -90,6 +90,10 @@ pub(crate) const TRIGGERS: &[&str] = &[
 ];
 /// Prefix of the preludes' global helpers.
 const INTERNAL_PREFIX: &str = "__fs";
+/// Internal globals audited as harmless: the Test262 executor's
+/// [[IsHTMLDDA]] object (src/conformance.rs), which its bootstrap reads, is a
+/// function that returns null or undefined.
+const HARMLESS_INTERNALS: &[&str] = &["__fs_test262_html_dda"];
 /// Names that are harmless in some shapes only; see [`Class`].
 const CONDITIONAL: &[&str] = &["Reflect", "getOwnPropertyDescriptor", "stringify", "constructor"];
 
@@ -160,7 +164,7 @@ enum Class {
 }
 
 fn classify(name: &str) -> Class {
-    if name.starts_with(INTERNAL_PREFIX) {
+    if name.starts_with(INTERNAL_PREFIX) && !HARMLESS_INTERNALS.contains(&name) {
         return Class::Trigger(INTERNAL_PREFIX);
     }
     if let Some(trigger) = TRIGGERS.iter().find(|trigger| **trigger == name) {
@@ -1507,6 +1511,12 @@ mod tests {
         included("var k = '__fsQueue';", Reason::Name("__fs"));
         included("JAWSM.ToString(1);", Reason::Name("JAWSM"));
         included("__es.call0(f);", Reason::Name("__es"));
+    }
+
+    /// Every Test262 case starts with the runner's bootstrap.
+    #[test]
+    fn the_test262_bootstrap_cannot_reach_regexp() {
+        omitted(include_str!("../scripts/test262-bootstrap.js"));
     }
 
     #[test]
