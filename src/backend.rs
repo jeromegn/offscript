@@ -867,81 +867,95 @@ pub(crate) fn finish_with_partition(
         state.template_source = translator.tagged_template_source;
         state.template_sites = translator.tagged_template_site_count;
     }
-    let legacy_wat = time("print WAT", || module.to_string());
-    crate::timings::size("WAT", legacy_wat.len());
+    // Encoded from the syntax trees, unless that fails (`encode`) or text
+    // is wanted anyway.
+    let encoded = if crate::encode::enabled() {
+        match time("encode module", || crate::encode::module(&module)) {
+            Ok(wasm) => Some(wasm),
+            Err(error) => {
+                crate::encode::report(&error);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let text = encoded.is_none() || crate::wat_text() || crate::encode::check();
+    let (legacy_wat, mut wat) = if text {
+        let legacy_wat = time("print WAT", || module.to_string());
+        crate::timings::size("WAT", legacy_wat.len());
+        let wat = time("exception modernization", || crate::exceptions::modernize(&legacy_wat))?;
+        (legacy_wat, wat)
+    } else {
+        (String::new(), String::new())
+    };
     time("drop module", || drop(module));
-    let mut wat = time("exception modernization", || crate::exceptions::modernize(&legacy_wat))?;
-    wat.insert_str(
-        0,
-        &format!(
-            ";; JS argument forwarding: {} functions\n",
-            translator.forwarded_functions.len()
-        ),
-    );
-    wat.insert_str(
-        0,
-        &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
-    );
-    wat.insert_str(0, &format!(";; Temporal: {}\n", if temporal { "linked" } else { "omitted" }));
-    // Only linked modules say so: the WAT of a program without Intl stays
-    // as it was.
-    if intl {
-        wat.insert_str(0, ";; Intl: linked\n");
-    }
-    wat.insert_str(
-        0,
-        &format!(
-            ";; Unicode normalizer: {} ({:?})\n",
-            if normalizer { "linked" } else { "omitted" },
-            options.normalizer
-        ),
-    );
-    wat.insert_str(
-        0,
-        &format!(
+    if text {
+        // Lines in the order they precede the module.
+        let mut header = Vec::new();
+        if let Some(Some(stats)) = typed_call_stats {
+            header.push(format!(";; JS typed calls: {stats:?}\n"));
+        }
+        if split_stats.chunks + split_stats.kept_inline != 0 {
+            header.push(format!(";; Function splitting: {split_stats:?}\n"));
+        }
+        header.push(format!(";; Late cleanup: {cleanup_stats:?}\n"));
+        if let Some(stats) = call_argument_stats {
+            header.push(format!(";; JS scalar argument ABI: {stats:?}\n"));
+        }
+        if let Some(stats) = function_table_stats {
+            header.push(format!(";; JS function table: {stats:?}\n"));
+        }
+        if let Some(sites) = empty_arguments {
+            header.push(format!(";; JS shared empty argument buffers: {sites} sites\n"));
+        }
+        if let Some(stats) = constant_stats {
+            header.push(format!(
+                ";; JS constant numbers: {} constants, {} sites\n",
+                stats.constants, stats.sites
+            ));
+        }
+        if let Some(stats) = number_stats {
+            header.push(format!(";; JS numeric locals: {stats:?}\n"));
+        }
+        if let Some(stats) = construction_stats.filter(|stats| stats.constructors + stats.sites != 0) {
+            header.push(format!(";; JS class construction: {stats:?}\n"));
+        }
+        if let Some(stats) = binding_stats {
+            header.push(format!(";; JS binding pass: {stats:?}\n"));
+        }
+        header.push(format!(
             ";; RegExp engine: {} ({:?})\n",
             if regexp_engine { "linked" } else { "omitted" },
             options.regexp_engine
-        ),
-    );
-    if let Some(stats) = binding_stats {
-        wat.insert_str(0, &format!(";; JS binding pass: {stats:?}\n"));
+        ));
+        header.push(format!(
+            ";; Unicode normalizer: {} ({:?})\n",
+            if normalizer { "linked" } else { "omitted" },
+            options.normalizer
+        ));
+        // Only linked modules say so: the WAT of a program without Intl
+        // stays as it was.
+        if intl {
+            header.push(";; Intl: linked\n".into());
+        }
+        header.push(format!(";; Temporal: {}\n", if temporal { "linked" } else { "omitted" }));
+        header.push(format!(";; Numeric helper inlining: {numeric_stats:?}\n"));
+        header.push(format!(
+            ";; JS argument forwarding: {} functions\n",
+            translator.forwarded_functions.len()
+        ));
+        wat.insert_str(0, &header.concat());
     }
-    if let Some(stats) = construction_stats.filter(|stats| stats.constructors + stats.sites != 0) {
-        wat.insert_str(0, &format!(";; JS class construction: {stats:?}\n"));
-    }
-    if let Some(stats) = number_stats {
-        wat.insert_str(0, &format!(";; JS numeric locals: {stats:?}\n"));
-    }
-    if let Some(stats) = constant_stats {
-        wat.insert_str(
-            0,
-            &format!(
-                ";; JS constant numbers: {} constants, {} sites\n",
-                stats.constants, stats.sites
-            ),
-        );
-    }
-    if let Some(sites) = empty_arguments {
-        wat.insert_str(
-            0,
-            &format!(";; JS shared empty argument buffers: {sites} sites\n"),
-        );
-    }
-    if let Some(stats) = function_table_stats {
-        wat.insert_str(0, &format!(";; JS function table: {stats:?}\n"));
-    }
-    if let Some(stats) = call_argument_stats {
-        wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
-    }
-    wat.insert_str(0, &format!(";; Late cleanup: {cleanup_stats:?}\n"));
-    if split_stats.chunks + split_stats.kept_inline != 0 {
-        wat.insert_str(0, &format!(";; Function splitting: {split_stats:?}\n"));
-    }
-    if let Some(Some(stats)) = typed_call_stats {
-        wat.insert_str(0, &format!(";; JS typed calls: {stats:?}\n"));
-    }
-    let wasm = time("WAT to Wasm", || wat::parse_str(&wat))?;
+    let wasm = match encoded {
+        Some(wasm) => {
+            if crate::encode::check() {
+                crate::encode::compare(&wasm, &wat::parse_str(&wat)?)?;
+            }
+            wasm
+        }
+        None => time("WAT to Wasm", || wat::parse_str(&wat))?,
+    };
     let wasm = time("link engines and prune names", || {
         crate::regex_engine::link(wasm).and_then(crate::wasm_names::prune)
     })?;

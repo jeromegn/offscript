@@ -1335,7 +1335,6 @@ pub struct WasmTranslator {
     pub interner: Interner,
     pub functions: HashMap<String, String>,
     pub init_code: Vec<String>,
-    pub string_offsets: HashMap<Vec<u8>, i32>,
     pub data_offset: i32,
     pub identifiers_map: HashMap<i32, i32>,
     pub current_block_number: u32,
@@ -1519,12 +1518,6 @@ impl WasmTranslator {
     pub fn new(interner: Interner, module: WatModule) -> Self {
         let function = WatFunction::new("init".to_string());
         let data_offset = module.data_offset as i32 + 4;
-        let string_offsets = module
-            .data
-            .clone()
-            .into_iter()
-            .map(|(o, s)| (s, o as i32))
-            .collect();
         let source_table = SourceTable::new(module.function_keys().len());
         Self {
             module,
@@ -1533,7 +1526,6 @@ impl WasmTranslator {
             interner,
             functions: HashMap::new(),
             init_code: Vec::new(),
-            string_offsets,
             data_offset: data_offset + 4,
             identifiers_map: HashMap::new(),
             current_block_number: 0,

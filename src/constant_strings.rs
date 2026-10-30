@@ -4,46 +4,61 @@
 use anyhow::{Result, ensure};
 use std::collections::BTreeMap;
 use tarnik_ast::{
-    Global, WasmType as T, WatInstruction as W, WatModule, cursor::InstructionsCursor,
+    Global, InstructionsListWrapped, WasmType as T, WatInstruction as W, WatModule,
+    rewrite::{nested_lists, rewrite_list},
 };
 const MAX_CONSTANTS: usize = 512;
 /// The ASCII flag of a flat String's `info` (vendor/jawsm/src/wasm.rs).
 const STRING_ASCII: i32 = 1 << 29;
+/// Count or pool `i32.const offset; i32.const length; call $new_static_string`
+/// sites in `list` and the lists nested in it.
 fn visit(
-    cursor: &mut InstructionsCursor<'_>,
+    module: &WatModule,
+    list: &InstructionsListWrapped,
     counts: &mut BTreeMap<(i32, i32), usize>,
     pool: Option<&BTreeMap<(i32, i32), String>>,
 ) {
-    while let Some(instruction) = cursor.next() {
-        let at = cursor.current_position();
-        if instruction == W::call("$new_static_string") && at >= 2 {
-            let pair = {
-                let list = cursor.current_instructions_list();
-                let list = list.borrow();
-                match (&list[at - 2], &list[at - 1]) {
-                    (W::I32Const(a), W::I32Const(b)) => Some((*a, *b)),
-                    _ => None,
+    let site = |instruction: &W| matches!(instruction, W::Call(name) if name == "$new_static_string");
+    // Counting, or a list without sites, reads the list as it is.
+    if pool.is_none() || !list.borrow().iter().any(site) {
+        let nested: Vec<_> = {
+            let list = list.borrow();
+            if pool.is_none() {
+                for at in 2..list.len() {
+                    if let (W::I32Const(a), W::I32Const(b), true) = (&list[at - 2], &list[at - 1], site(&list[at])) {
+                        *counts.entry((*a, *b)).or_default() += 1;
+                    }
                 }
+            }
+            list.iter().flat_map(nested_lists).collect()
+        };
+        for nested in &nested {
+            visit(module, nested, &mut *counts, pool);
+        }
+        return;
+    }
+    rewrite_list(module, list, &mut |rewriter, instruction| {
+        if matches!(&instruction, W::Call(name) if name == "$new_static_string") {
+            let pair = match rewriter.output() {
+                [.., W::I32Const(a), W::I32Const(b)] => Some((*a, *b)),
+                _ => None,
             };
             if let Some(pair) = pair {
                 if let Some(pool) = pool {
                     if let Some(name) = pool.get(&pair) {
-                        cursor.replace_range(at - 2, at, vec![W::global_get(name)]);
-                        cursor.set_position(at - 2);
+                        rewriter.replace_tail(2, [W::global_get(name)]);
+                        return None;
                     }
                 } else {
                     *counts.entry(pair).or_default() += 1;
                 }
             }
         }
-        if instruction.is_block_type() {
-            let mut arms = cursor.enter_block().unwrap();
-            while arms.next(cursor) {
-                visit(cursor, counts, pool);
-            }
-            cursor.exit_block();
+        for nested in nested_lists(&instruction) {
+            visit(module, &nested, &mut *counts, pool);
         }
-    }
+        Some(instruction)
+    });
 }
 pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     ensure!(
@@ -66,12 +81,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     );
     let keys = module.function_keys();
     let mut counts = BTreeMap::new();
-    {
-        let mut cursor = module.cursor();
-        for key in &keys {
-            cursor.set_current_function_by_key(*key)?;
-            visit(&mut cursor, &mut counts, None);
-        }
+    for key in &keys {
+        let body = module.get_function_by_key_unchecked(*key).body.clone();
+        visit(module, &body, &mut counts, None);
     }
     let mut selected: Vec<_> = counts.iter().map(|(pair, count)| (*pair, *count)).collect();
     selected.sort_by_key(|(pair, count)| (std::cmp::Reverse(*count), *pair));
@@ -95,12 +107,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         );
         pool.insert((offset, length), name);
     }
-    {
-        let mut cursor = module.cursor();
-        for key in keys {
-            cursor.set_current_function_by_key(key)?;
-            visit(&mut cursor, &mut counts, Some(&pool));
-        }
+    for key in keys {
+        let body = module.get_function_by_key_unchecked(key).body.clone();
+        visit(module, &body, &mut counts, Some(&pool));
     }
     // Use the dynamic primitive representation for indexed ASCII characters:
     // charCodeAt/to_string can then read them without allocating a converted

@@ -105,9 +105,11 @@ R is built by the existing pipeline with an empty program and these changes:
    offset. Property keys are canonical data offsets: one string must never
    have two.
 4. Lower the unit's scripts and run the passes (table below).
-5. Emit: R's types verbatim, then the unit's new types; imports for the R
-   functions, globals, tags and tables the unit references; the unit's own
-   definitions. A definition whose name R already has is dropped in favor of
+5. Emit: the R types the unit names (with the types they name, each R's
+   whole recursion group, verbatim and in R's order), then the unit's new
+   types; imports for the R functions, globals, tags and tables the unit
+   references; the unit's own definitions (encoded from their syntax trees,
+   docs/compiler-throughput.md). A definition whose name R already has is dropped in favor of
    the import only if its printed text hashes to R's (deterministic helpers,
    pooled constants keyed by value); any other collision is an error.
 
@@ -318,14 +320,16 @@ remove, in expected order of benefit:
 
 - Prune each unit's type section to the rec groups its code and imports
   reach (it now carries all of the runtime's): less of the 0.65 ms of type
-  processing and of the 16 KiB of type metadata each unit keeps.
+  processing and of the 16 KiB of type metadata each unit keeps. (Done:
+  docs/compiler-throughput.md.)
 - Fork the next runtime view on the compiler thread while the host runs
   Wasmtime: 1.2 ms off each evaluation's latency, not its CPU time.
 - A layered module in `tarnik-ast` whose frozen functions are shared rather
   than copied would remove the fork altogether; it touches every function
-  lookup.
+  lookup. (Functions are now shared copy-on-write, which removed most of
+  the fork: docs/compiler-throughput.md.)
 - Emitting binary Wasm directly instead of WAT would save at most the
-  0.6 ms of printing and parsing.
+  0.6 ms of printing and parsing. (Done: docs/compiler-throughput.md.)
 
 ### Retention
 

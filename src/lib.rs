@@ -24,6 +24,7 @@ pub mod module_bundle;
 mod ecmascript;
 mod element_reads;
 mod empty_arguments;
+mod encode;
 mod exceptions;
 mod feature_use;
 mod frontend;
@@ -90,9 +91,24 @@ pub use type_hints::TypeHints;
 use anyhow::{Context, Result};
 
 pub struct Artifact {
+    /// The module as WAT, and as WAT with legacy exception handling
+    /// rewritten. Empty when compiles skip the text (`set_wat_text`).
     pub legacy_wat: String,
     pub wat: String,
     pub wasm: Vec<u8>,
+}
+
+static WAT_TEXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether compiles also return the module's WAT text in `Artifact`. On by
+/// default; hosts that only need Wasm (the CLI's compile, run and Test262
+/// commands) turn it off, so modules are encoded without printing their code.
+pub fn set_wat_text(enabled: bool) {
+    WAT_TEXT.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn wat_text() -> bool {
+    WAT_TEXT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Compile a classic JavaScript script through the generic JAWSM compiler.

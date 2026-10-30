@@ -1,5 +1,6 @@
 use tarnik_ast::{
-    cursor::InstructionsCursor, InstructionsList, WasmType, WatFunction, WatInstruction, WatModule,
+    rewrite::{nested_lists, rewrite_list},
+    InstructionsList, InstructionsListWrapped, WasmType, WatFunction, WatInstruction, WatModule,
 };
 
 use crate::{VarType, VAR_WITHOUT_INITIALIZER};
@@ -75,13 +76,12 @@ impl<'a> HoistingTransformer<'a> {
 
     fn _transform(&mut self) {
         let keys = self.module.function_keys();
-        let mut cursor = self.module.cursor();
         for key in keys {
-            cursor.set_current_function_by_key(key).unwrap();
-            let declarations = gather_declarations(&mut cursor);
+            let body = self.module.get_function_by_key_unchecked(key).body.clone();
+            let declarations = gather_declarations(self.module, &body);
             if !declarations.is_empty() {
                 let (mut variables, functions) = partition_declarations(declarations);
-                let mut body = cursor.current_function().body.borrow_mut();
+                let mut body = body.borrow_mut();
                 let scope = body.iter().position(|i| *i == WatInstruction::local_set("$scope"))
                     .expect("hoisted declarations need a function scope") + 1;
                 if let Some(arguments) = body.iter().position(|i| *i == WatInstruction::call("$arguments_declared")) {
@@ -136,103 +136,108 @@ fn partition_declarations(declarations: Vec<InstructionsList>) -> (InstructionsL
     (variables, functions)
 }
 
-fn gather_declarations(cursor: &mut InstructionsCursor) -> Vec<InstructionsList> {
-    let mut result = Vec::new();
-    while let Some(instr) = cursor.next() {
-        if let WatInstruction::Block { label, instructions, .. } = &instr {
-            // A class static block is its own var scope: its declarations are
-            // hoisted to the start of the block, which already holds the block's
-            // scope, rather than to the enclosing function's scope.
-            if label == "$fs_static_block_boundary" {
-                let mut arms = cursor.enter_block().unwrap();
-                let mut declarations = Vec::new();
-                while arms.next(cursor) { declarations.append(&mut gather_declarations(cursor)); }
-                cursor.exit_block();
-                let (mut variables, functions) = partition_declarations(declarations);
-                variables.extend(functions);
-                let mut block = instructions.borrow_mut();
-                block.splice(0..0, variables);
-                continue;
-            }
-            if label == "$fs_script_boundary" {
-                // Script entry owns its var/function declarations. Process the
-                // block separately, retaining the caller's phase hook and the
-                // initial strict-mode assignment before instantiation.
-                let mut arms = cursor.enter_block().unwrap();
-                let mut declarations = Vec::new();
-                while arms.next(cursor) { declarations.append(&mut gather_declarations(cursor)); }
-                cursor.exit_block();
-                let (mut variables, functions) = partition_declarations(declarations);
-                variables.extend(functions);
-                let mut block = instructions.borrow_mut();
-                let insertion = block.iter()
-                    .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
-                    .map_or(2, |index| index + 1);
-                block.splice(insertion..insertion, variables);
-                continue;
-            }
+/// Declarations in a block-type instruction's lists: moved to `result`, or,
+/// for a class static block or a script's entry, to the block's start.
+fn gather_block(module: &WatModule, instr: &WatInstruction, result: &mut Vec<InstructionsList>) {
+    if let WatInstruction::Block { label, instructions, .. } = instr {
+        // A class static block is its own var scope: its declarations are
+        // hoisted to the start of the block, which already holds the block's
+        // scope, rather than to the enclosing function's scope.
+        if label == "$fs_static_block_boundary" {
+            let declarations = gather_declarations(module, instructions);
+            let (mut variables, functions) = partition_declarations(declarations);
+            variables.extend(functions);
+            instructions.borrow_mut().splice(0..0, variables);
+            return;
         }
-        if instr.is_block_type() {
-            let mut iterator = cursor.enter_block().unwrap();
-            while iterator.next(cursor) {
-                result.append(&mut gather_declarations(cursor));
-            }
-            cursor.exit_block();
-        } else {
-            match instr {
-                WatInstruction::Call(name) if name == "$declare_variable" => {
-                    let arguments = cursor.get_call_arguments();
-
-                    if let Some(args) = arguments {
-                        // Some generated `$declare_variable` calls are not source
-                        // variable declarations (for example, calls produced by
-                        // special lowering paths). Only rewrite the canonical
-                        // four-argument form with an explicit variable kind.
-                        if let Some(WatInstruction::I32Const(var_type)) =
-                            args.get(3).and_then(|argument| argument.first()).cloned()
-                        {
-                            if var_type == VarType::Var.to_i32() || var_type == VAR_WITHOUT_INITIALIZER {
-                                // it's a variable. First, let's change the instruction to assign
-                                // variable
-                                let new_instructions = if var_type == VAR_WITHOUT_INITIALIZER {
-                                    vec![WatInstruction::Nop]
-                                } else { [
-                                    &args[0],
-                                    &args[1],
-                                    &args[2],
-                                    vec![WatInstruction::call("$assign_variable")].as_slice(),
-                                ]
-                                .concat() };
-
-                                let _ =
-                                    cursor.replace_current_call_with_arguments(new_instructions);
-
-                                // then push the declaration to the list of declarations
-                                result.push(
-                                    [
-                                        &args[0],
-                                        &args[1],
-                                        vec![WatInstruction::ref_null_any()].as_slice(),
-                                        &[WatInstruction::I32Const(VarType::Var.to_i32())],
-                                        vec![WatInstruction::call("$declare_variable")].as_slice(),
-                                    ]
-                                    .concat(),
-                                );
-                            } else if var_type == VarType::Function.to_i32() {
-                                // it's a function declaration, we need to get it to the beginning
-                                // of the current function, so just remove it from here and add to
-                                // the rest of hoisted declarations
-                                let old = cursor.replace_current_call_with_arguments(Vec::new());
-
-                                result.push(old.unwrap());
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
+        if label == "$fs_script_boundary" {
+            // Script entry owns its var/function declarations. Process the
+            // block separately, retaining the caller's phase hook and the
+            // initial strict-mode assignment before instantiation.
+            let declarations = gather_declarations(module, instructions);
+            let (mut variables, functions) = partition_declarations(declarations);
+            variables.extend(functions);
+            let mut block = instructions.borrow_mut();
+            let insertion = block.iter()
+                .position(|i| *i == WatInstruction::call("$fs_script_lexicals_instantiated"))
+                .map_or(2, |index| index + 1);
+            block.splice(insertion..insertion, variables);
+            return;
         }
     }
+    for nested in nested_lists(instr) {
+        result.append(&mut gather_declarations(module, &nested));
+    }
+}
+
+/// Rewrite `list` and the lists nested in it, moving declarations out (into
+/// the result) as described above. A list with declarations is rebuilt once
+/// (`tarnik_ast::rewrite`), so removing many from a long list does not move
+/// the rest of it each time; a list without stays as it is.
+fn gather_declarations(module: &WatModule, list: &InstructionsListWrapped) -> Vec<InstructionsList> {
+    let mut result = Vec::new();
+    let declares = |instr: &WatInstruction| matches!(instr, WatInstruction::Call(name) if name == "$declare_variable");
+    if !list.borrow().iter().any(declares) {
+        let blocks: Vec<_> = list.borrow().iter().filter(|instr| instr.is_block_type()).cloned().collect();
+        for block in &blocks {
+            gather_block(module, block, &mut result);
+        }
+        return result;
+    }
+    rewrite_list(module, list, &mut |rewriter, instr| {
+        if instr.is_block_type() {
+            gather_block(module, &instr, &mut result);
+            return Some(instr);
+        }
+        if matches!(&instr, WatInstruction::Call(name) if name == "$declare_variable") {
+            let args = rewriter.arguments(&instr);
+            // Some generated `$declare_variable` calls are not source
+            // variable declarations (for example, calls produced by
+            // special lowering paths). Only rewrite the canonical
+            // four-argument form with an explicit variable kind.
+            if let Some(WatInstruction::I32Const(var_type)) =
+                args.get(3).and_then(|argument| argument.first()).cloned()
+            {
+                if var_type == VarType::Var.to_i32() || var_type == VAR_WITHOUT_INITIALIZER {
+                    // it's a variable. First, let's change the instruction to assign
+                    // variable
+                    let new_instructions = if var_type == VAR_WITHOUT_INITIALIZER {
+                        vec![WatInstruction::Nop]
+                    } else { [
+                        &args[0],
+                        &args[1],
+                        &args[2],
+                        vec![WatInstruction::call("$assign_variable")].as_slice(),
+                    ]
+                    .concat() };
+
+                    let replaced = rewriter.replace_call_with_arguments(&instr, new_instructions);
+
+                    // then push the declaration to the list of declarations
+                    result.push(
+                        [
+                            &args[0],
+                            &args[1],
+                            vec![WatInstruction::ref_null_any()].as_slice(),
+                            &[WatInstruction::I32Const(VarType::Var.to_i32())],
+                            vec![WatInstruction::call("$declare_variable")].as_slice(),
+                        ]
+                        .concat(),
+                    );
+                    return if replaced.is_some() { None } else { Some(instr) };
+                } else if var_type == VarType::Function.to_i32() {
+                    // it's a function declaration, we need to get it to the beginning
+                    // of the current function, so just remove it from here and add to
+                    // the rest of hoisted declarations
+                    let old = rewriter.replace_call_with_arguments(&instr, Vec::new());
+
+                    result.push(old.unwrap());
+                    return None;
+                }
+            }
+        }
+        Some(instr)
+    });
 
     result
 }

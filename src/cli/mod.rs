@@ -561,6 +561,11 @@ pub fn run() -> Result<()> {
     if command == "compare" {
         return comparison::run(args);
     }
+    // These commands need only Wasm: modules are encoded without printing
+    // their code (the REPL and servers read the text).
+    if matches!(command.as_str(), "compile" | "run" | "test262") {
+        ferroscript::set_wat_text(false);
+    }
     if command == "test262" {
         let operation = args.next().context("expected test262 compile|run|preflight|batch")?;
         let input = args.next().context("expected test262 input file")?;

@@ -64,9 +64,14 @@ pub(crate) struct Stats {
     pub skipped_scope_reads: usize,
 }
 
-fn walk(cursor: &mut InstructionsCursor<'_>, visit: &mut impl FnMut(&mut InstructionsCursor<'_>)) {
+/// Visit every instruction with the cursor at it; `visit` also gets the
+/// instruction, as it was before `visit` ran.
+fn walk(
+    cursor: &mut InstructionsCursor<'_>,
+    visit: &mut impl FnMut(&mut InstructionsCursor<'_>, &W),
+) {
     while let Some(instruction) = cursor.next() {
-        visit(cursor);
+        visit(cursor, &instruction);
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
@@ -94,9 +99,8 @@ fn identifier(args: &[InstructionsList]) -> Option<i32> {
 fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     let mut snapshots = BTreeSet::new();
     let mut invalid = BTreeSet::new();
-    walk(cursor, &mut |cursor| {
-        let instruction = cursor.current_instruction().unwrap();
-        let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = &instruction else {
+    walk(cursor, &mut |cursor, instruction| {
+        let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = instruction else {
             return;
         };
         if !name.starts_with("$try_scope-")
@@ -136,8 +140,8 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     snapshots.difference(&invalid).cloned().collect()
 }
 
-fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
-    match cursor.current_instruction().unwrap() {
+fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Function) {
+    match instruction {
         W::LocalGet(name) if name == "$scope" => {
             info.scope_gets += 1;
             let list = cursor.current_instructions_list();
@@ -489,7 +493,7 @@ pub(crate) fn optimize(
                 scope_snapshots,
                 ..Function::default()
             };
-            walk(&mut cursor, &mut |cursor| analyze(cursor, &mut info));
+            walk(&mut cursor, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
             if info.scope_gets != info.known_scope_gets || info.scope_sets != info.known_scope_sets
             {
                 info.eligible = false;
@@ -651,18 +655,37 @@ pub(crate) fn optimize(
             function.add_local_exact(cell(*id), WasmType::r#ref("$Scope"));
         }
         function.body.borrow_mut().drain(..3); // Original function scope setup.
-        let mut cursor = module.cursor();
-        cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
-                return;
+        let body = function.body.clone();
+        // Rewritten into a new list, so each site costs its own length; lists
+        // without a call this rewrites stay as they are.
+        let rewritten = |instruction: &W| {
+            matches!(instruction, W::Call(target) if matches!(
+                target.as_str(),
+                "$new_scope"
+                    | "$extract_parent_scope"
+                    | "$declare_arguments"
+                    | "$get_variable"
+                    | "$get_variable_for_typeof"
+                    | "$assign_variable"
+                    | "$declare_variable"
+                    | "$fs_resolve_binding"
+                    | "$fs_get_binding_reference"
+                    | "$fs_put_binding_reference"
+            ))
+        };
+        tarnik_ast::rewrite::rewrite_where(module, &body, &rewritten, &mut |rewriter, instruction| {
+            let W::Call(target) = &instruction else {
+                return Some(instruction);
             };
             if matches!(target.as_str(), "$new_scope" | "$extract_parent_scope") {
-                cursor.replace_current(vec![W::Nop]); // Identity on the parent scope.
-                return;
+                rewriter.extend([W::Nop]); // Identity on the parent scope.
+                return None;
             }
+            let replace = |rewriter: &mut tarnik_ast::rewrite::Rewriter<'_>, code| {
+                rewriter.replace_call_with_arguments(&instruction, code).is_none().then(|| instruction.clone())
+            };
             if target == "$declare_arguments" {
-                let call_args = cursor.get_call_arguments().unwrap();
+                let call_args = rewriter.arguments(&instruction);
                 let code = if info.needs_arguments {
                     let id = arguments_id.unwrap();
                     let mut code = Vec::new();
@@ -681,8 +704,7 @@ pub(crate) fn optimize(
                 } else {
                     vec![W::Nop]
                 };
-                cursor.replace_current_call_with_arguments(code);
-                return;
+                return replace(rewriter, code);
             }
             if !matches!(
                 target.as_str(),
@@ -694,9 +716,9 @@ pub(crate) fn optimize(
                     | "$fs_get_binding_reference"
                     | "$fs_put_binding_reference"
             ) {
-                return;
+                return Some(instruction);
             }
-            let args = cursor.get_call_arguments().unwrap();
+            let args = rewriter.arguments(&instruction);
             let id = identifier(&args).unwrap();
             if !cells.contains(&id) && !locals.contains(&id) {
                 // Globals or a reference crossing an unoptimized scope. A read
@@ -709,20 +731,17 @@ pub(crate) fn optimize(
                     let mut code = owner_load("$parentScope", depth);
                     code.extend(args[1].clone());
                     code.push(W::call(target.clone()));
-                    cursor.replace_current_call_with_arguments(code);
                     stats.skipped_scope_reads += 1;
+                    return replace(rewriter, code);
                 }
-                return;
+                return Some(instruction);
             }
             // A function-level var/parameter binding cannot be deleted or
             // shadowed while an assignment evaluates its right-hand side, so
             // its resolved reference is the binding itself: reads and writes
             // through the reference become the same local or cell accesses.
             if target == "$fs_resolve_binding" {
-                cursor.replace_current_call_with_arguments(vec![W::ref_null(WasmType::ref_null(
-                    "$Scope",
-                ))]);
-                return;
+                return replace(rewriter, vec![W::ref_null(WasmType::ref_null("$Scope"))]);
             }
             let read = matches!(
                 target.as_str(),
@@ -747,9 +766,9 @@ pub(crate) fn optimize(
                 code.push(W::local_set(local(id)));
                 code
             };
-            cursor.replace_current_call_with_arguments(code);
+            replace(rewriter, code)
         });
-        let function = cursor.current_function_mut();
+        let function = module.get_function_mut(name).unwrap();
         clean_scopes(&function.body);
         function.prepend_instructions(prologue);
         stats.functions += 1;
@@ -828,8 +847,8 @@ fn cache_fallback_bindings(
         function.prepend_instructions(prologue);
         let mut cursor = module.cursor();
         cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
+        walk(&mut cursor, &mut |cursor, instruction| {
+            let W::Call(target) = instruction else {
                 return;
             };
             if target == "$declare_arguments" || target == "$declare_variable" {

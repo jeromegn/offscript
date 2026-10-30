@@ -14,6 +14,31 @@ slotmap::new_key_type! {
 pub type InstructionsList = Vec<WatInstruction>;
 pub type InstructionsListWrapped = Rc<RefCell<InstructionsList>>;
 
+thread_local! {
+    static BODY_FILTER: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `build` with `wasm!`-generated functions getting their locals and
+/// bodies only when `keep` accepts their name; the others keep their
+/// signatures with empty bodies. For callers that need a module's
+/// interface rather than its code.
+pub fn with_body_filter<T>(keep: fn(&str) -> bool, build: impl FnOnce() -> T) -> T {
+    struct Reset(Option<fn(&str) -> bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BODY_FILTER.with(|filter| filter.set(self.0));
+        }
+    }
+    let _reset = Reset(BODY_FILTER.with(|filter| filter.replace(Some(keep))));
+    build()
+}
+
+/// Whether a `wasm!`-generated function gets its body (`with_body_filter`).
+#[doc(hidden)]
+pub fn keep_body(name: &str) -> bool {
+    BODY_FILTER.with(|filter| filter.get().is_none_or(|keep| keep(name)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Nullable {
     True,
@@ -1207,9 +1232,7 @@ impl WatFunction {
     }
 
     pub fn prepend_instructions(&mut self, instructions: InstructionsList) {
-        for instruction in instructions.into_iter().rev() {
-            self.body.borrow_mut().insert(0, instruction);
-        }
+        self.body.borrow_mut().splice(0..0, instructions);
     }
 
     pub fn has_results(&self) -> bool {
@@ -1226,6 +1249,7 @@ impl WatFunction {
 }
 
 pub mod cursor;
+pub mod rewrite;
 pub mod test_helpers;
 pub mod wat_converter;
 
@@ -1303,7 +1327,9 @@ pub struct WatModule {
     pub tags: IndexMap<String, String>,
     pub types: Vec<TypeDefinition>,
     pub imports: Vec<(String, String, WasmType)>,
-    functions: SlotMap<FunctionKey, WatFunction>,
+    /// Shared between clones until one changes a function (copy on
+    /// write): a unit forked from a runtime's view copies no function.
+    functions: SlotMap<FunctionKey, Rc<WatFunction>>,
     function_keys: Vec<FunctionKey>,
     /// Name (without `$`) to key. Functions are renamed only before insertion
     /// or by `WatFunction::replace` with a function of the same name.
@@ -1354,7 +1380,7 @@ impl WatModule {
 
     pub fn add_function(&mut self, function: WatFunction) -> FunctionKey {
         let name = function.name.clone();
-        let key = self.functions.insert(function);
+        let key = self.functions.insert(Rc::new(function));
         self.function_keys.push(key);
         // A defined function shadows a frozen one of the same name.
         match self.function_names.get(&name) {
@@ -1378,7 +1404,7 @@ impl WatModule {
         for key in keys {
             if let Some(function) = functions.remove(key) {
                 if keep(&function) {
-                    self.add_function(function);
+                    self.add_function(Rc::try_unwrap(function).unwrap_or_else(|shared| (*shared).clone()));
                 }
             }
         }
@@ -1390,29 +1416,29 @@ impl WatModule {
         self.functions
             .iter_mut()
             .filter(|(key, _)| !frozen.contains(key))
-            .map(|(_, f)| f)
+            .map(|(_, f)| Rc::make_mut(f))
             .collect()
     }
 
     /// Functions this module defines, excluding frozen ones.
     pub fn functions(&self) -> Vec<&WatFunction> {
         if self.frozen == 0 {
-            return self.functions.values().collect();
+            return self.functions.values().map(|f| &**f).collect();
         }
         self.function_keys[self.frozen..]
             .iter()
-            .map(|key| &self.functions[*key])
+            .map(|key| &*self.functions[*key])
             .collect()
     }
 
     /// Every function, including frozen ones, in insertion order.
     pub fn all_functions(&self) -> Vec<&WatFunction> {
-        self.functions.values().collect()
+        self.functions.values().map(|f| &**f).collect()
     }
 
     /// Every function, including frozen ones.
     pub fn all_functions_mut(&mut self) -> Vec<&mut WatFunction> {
-        self.functions.values_mut().collect()
+        self.functions.values_mut().map(Rc::make_mut).collect()
     }
 
     /// Rename a function, keeping the name index current.
@@ -1421,7 +1447,7 @@ impl WatModule {
             .get_function_key_any(from)
             .ok_or_else(|| anyhow::anyhow!("Could not find function {from}"))?;
         let to = to.strip_prefix('$').unwrap_or(to).to_string();
-        self.functions[key].name = to.clone();
+        Rc::make_mut(&mut self.functions[key]).name = to.clone();
         self.function_names.remove(from.strip_prefix('$').unwrap_or(from));
         self.function_names.insert(to, key);
         Ok(())
@@ -1444,7 +1470,7 @@ impl WatModule {
 
     pub fn get_function_by_key_unchecked_mut(&mut self, key: FunctionKey) -> &mut WatFunction {
         match self.functions.get_mut(key) {
-            Some(r) => r,
+            Some(r) => Rc::make_mut(r),
             None => panic!("invalid SlotMap key used"),
         }
     }
@@ -1472,13 +1498,13 @@ impl WatModule {
 
     /// Any function by name, including frozen ones.
     pub fn get_function(&self, name: &str) -> Option<&WatFunction> {
-        self.get_function_key_any(name).map(|key| &self.functions[key])
+        self.get_function_key_any(name).map(|key| &*self.functions[key])
     }
 
     /// Any function by name, including frozen ones.
     pub fn get_function_mut(&mut self, name: &str) -> Option<&mut WatFunction> {
         let key = self.get_function_key_any(name)?;
-        self.functions.get_mut(key)
+        self.functions.get_mut(key).map(Rc::make_mut)
     }
 
     pub fn add_type(&mut self, name: impl Into<String>, ty: WasmType) {
@@ -1705,7 +1731,7 @@ const DATA_GAP_FILL: usize = 8;
 /// correct when no segment overlaps another, since a gap's zeros would then
 /// overwrite an earlier segment's bytes, so with any overlap the segments are
 /// kept as they are.
-fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borrow::Cow<'_, [u8]>)> {
+pub fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borrow::Cow<'_, [u8]>)> {
     use std::borrow::Cow;
     let mut order: Vec<&(usize, Vec<u8>)> = data.iter().filter(|(_, bytes)| !bytes.is_empty()).collect();
     order.sort_by_key(|(offset, _)| *offset);

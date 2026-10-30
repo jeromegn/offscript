@@ -1,7 +1,9 @@
 # Names in the emitted Wasm
 
-Ferroscript writes its module as text and encodes it with `wat`, which turns
-every `$identifier` into the `name` custom section. Most of those names are
+Ferroscript wrote its module as text and encoded it with `wat`, which turns
+every `$identifier` into the `name` custom section. (Modules are now encoded
+from their syntax trees through `wast`, with the same names after pruning:
+docs/compiler-throughput.md.) Most of those names are
 machine-generated and nothing reads them: the exception adapter
 (`src/exceptions.rs`) labels every `block`, `if` and `try` `$fs_control_N` so
 it can rewrite branch depths, Tarnik and JAWSM name locals `$temp-N`,
