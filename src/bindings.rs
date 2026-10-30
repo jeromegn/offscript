@@ -64,9 +64,14 @@ pub(crate) struct Stats {
     pub skipped_scope_reads: usize,
 }
 
-fn walk(cursor: &mut InstructionsCursor<'_>, visit: &mut impl FnMut(&mut InstructionsCursor<'_>)) {
+/// Visit every instruction with the cursor at it; `visit` also gets the
+/// instruction, as it was before `visit` ran.
+fn walk(
+    cursor: &mut InstructionsCursor<'_>,
+    visit: &mut impl FnMut(&mut InstructionsCursor<'_>, &W),
+) {
     while let Some(instruction) = cursor.next() {
-        visit(cursor);
+        visit(cursor, &instruction);
         if instruction.is_block_type() {
             let mut arms = cursor.enter_block().unwrap();
             while arms.next(cursor) {
@@ -94,9 +99,8 @@ fn identifier(args: &[InstructionsList]) -> Option<i32> {
 fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     let mut snapshots = BTreeSet::new();
     let mut invalid = BTreeSet::new();
-    walk(cursor, &mut |cursor| {
-        let instruction = cursor.current_instruction().unwrap();
-        let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = &instruction else {
+    walk(cursor, &mut |cursor, instruction| {
+        let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = instruction else {
             return;
         };
         if !name.starts_with("$try_scope-")
@@ -136,8 +140,8 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
     snapshots.difference(&invalid).cloned().collect()
 }
 
-fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
-    match cursor.current_instruction().unwrap() {
+fn analyze(cursor: &mut InstructionsCursor<'_>, instruction: &W, info: &mut Function) {
+    match instruction {
         W::LocalGet(name) if name == "$scope" => {
             info.scope_gets += 1;
             let list = cursor.current_instructions_list();
@@ -489,7 +493,7 @@ pub(crate) fn optimize(
                 scope_snapshots,
                 ..Function::default()
             };
-            walk(&mut cursor, &mut |cursor| analyze(cursor, &mut info));
+            walk(&mut cursor, &mut |cursor, instruction| analyze(cursor, instruction, &mut info));
             if info.scope_gets != info.known_scope_gets || info.scope_sets != info.known_scope_sets
             {
                 info.eligible = false;
@@ -827,8 +831,8 @@ fn cache_fallback_bindings(
         function.prepend_instructions(prologue);
         let mut cursor = module.cursor();
         cursor.set_current_function(name).unwrap();
-        walk(&mut cursor, &mut |cursor| {
-            let Some(W::Call(target)) = cursor.current_instruction() else {
+        walk(&mut cursor, &mut |cursor, instruction| {
+            let W::Call(target) = instruction else {
                 return;
             };
             if target == "$declare_arguments" || target == "$declare_variable" {

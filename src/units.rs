@@ -1445,6 +1445,26 @@ fn function_names(function: &WatFunction, out: &mut BTreeSet<String>) {
     names_in_list(&function.body.borrow(), out);
 }
 
+/// Which of the runtime's types (`Manifest::types`) to define in a unit
+/// whose text names `named`: those named, and the types their definitions
+/// name, transitively.
+fn used_types(manifest: &Manifest, named: &mut BTreeSet<String>) -> Vec<bool> {
+    let mut used = vec![false; manifest.types.len()];
+    loop {
+        let mut added = false;
+        for (index, (names, text)) in manifest.types.iter().enumerate() {
+            if !used[index] && names.iter().any(|name| named.contains(name)) {
+                used[index] = true;
+                added = true;
+                identifiers(text, named);
+            }
+        }
+        if !added {
+            return used;
+        }
+    }
+}
+
 /// The unit's module text: its runtime imports, the runtime's types and its
 /// own, data, declarations, globals, functions and element segments.
 /// Without `text`, only the declarations (the module without functions and
@@ -1603,10 +1623,20 @@ fn print_unit<'m>(
             );
         }
     }
+    // The runtime's types this unit names, with the types they name, in the
+    // runtime's order; each a whole recursion group, as the runtime defines
+    // it, so each stays canonically the runtime's.
+    let mut named = referenced.clone();
+    for text in [&imports, &body, &code, &elements] {
+        identifiers(text, &mut named);
+    }
+    let used_types = used_types(manifest, &mut named);
     let mut head = String::from("(module\n");
     head.push_str(&imports);
-    for (_, text) in &manifest.types {
-        head.push_str(text);
+    for (index, (_, text)) in manifest.types.iter().enumerate() {
+        if used_types[index] {
+            head.push_str(text);
+        }
     }
     head.push_str(&body);
     let mut declare = String::new();
