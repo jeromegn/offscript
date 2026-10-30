@@ -1,4 +1,6 @@
 var __fsOwner = 0, __fsJobs = [], __fsJobIndex = 0;
+// FinalizationRegistry cleanup jobs (src/collections.js): set by the first register.
+var __fsFinalizing = false, __fsFinalizationPoll = null;
 var __fsObjectCreate = Object.create;
 // Flat records avoid an Array/property map for each microtask. Reactions use
 // a shared runner instead of allocating a new closure around each record.
@@ -9,7 +11,10 @@ function __fsDrain() {
   var turns = 0;
   while (true) {
     __es.await_jobs();
-    if (__fsJobIndex === __fsJobs.length) break;
+    if (__fsJobIndex === __fsJobs.length) {
+      if (__fsFinalizing && __fsFinalizationPoll()) continue;
+      break;
+    }
     if (++turns > 100000) throw new Error('Microtask budget exceeded');
     var at = __fsJobIndex, owner = __fsJobs[at], fn = __fsJobs[at + 1], value = __fsJobs[at + 2];
     __fsJobIndex += 3;

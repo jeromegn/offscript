@@ -26,6 +26,8 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_property_shape_hints",
     "$fs_empty_function_name",
     "$fs_error_data_marker",
+    "$fs_weak_generations",
+    "$fs_weak_free",
     "$fs_regex_subject_text",
     "$fs_test_thrown",
     "$fs_benchmark_state",
@@ -695,9 +697,26 @@ mod tests {
         print('realms ok');
     "#;
 
-    fn request() -> crate::conformance::Request {
-        request_for(REALMS)
-    }
+    // Weak collections of several realms share one slot pool and one key table.
+    const WEAK: &str = r#"
+        function check(condition, message) { if (!condition) throw new Error(message); }
+        var other = $262.createRealm().global;
+        var key = {}, array = [], mine = new WeakMap(), theirs = new other.WeakMap(), set = new other.WeakSet();
+        mine.set(key, 'a'); theirs.set(key, 'b'); set.add(key); theirs.set(array, 'c');
+        check(mine.get(key) === 'a' && theirs.get(key) === 'b' && set.has(key), 'collections of two realms share a key');
+        check(WeakMap.prototype.get.call(theirs, key) === 'b', 'a method accepts another realm\'s collection');
+        check(other.WeakSet.prototype.has.call(set, key), 'and the reverse');
+        check(mine.get(array) === undefined && theirs.get(array) === 'c', 'keys stay distinct');
+        for (var round = 0; round < 8; round++) {
+          for (var i = 0; i < 200; i++) { new other.WeakSet([key, array]); new WeakMap([[key, i]]); }
+          JAWSM.collectGarbage();
+          check(mine.get(key) === 'a' && theirs.get(key) === 'b' && set.has(key), 'entries survive purges across realms ' + round);
+        }
+        var late = new other.WeakSet();
+        late.add(key);
+        check(late.has(key) && !new WeakSet().has(key), 'a collection created after the churn');
+        print('realms ok');
+    "#;
 
     fn request_for(source: &str) -> crate::conformance::Request {
         crate::conformance::Request {
@@ -708,6 +727,10 @@ mod tests {
             module: false,
             path: String::new(),
         }
+    }
+
+    fn request() -> crate::conformance::Request {
+        request_for(REALMS)
     }
 
     fn assert_passes(outcome: &crate::conformance::Outcome) {
@@ -738,6 +761,17 @@ mod tests {
     }
 
     #[test]
+    fn weak_collections_of_several_realms() {
+        let requests = [request_for(WEAK)];
+        let units = crate::conformance::execute_units(&requests)
+            .unwrap()
+            .expect("compiles as a unit");
+        assert_passes(&units[0]);
+        let whole = crate::conformance::compile_batch(&requests).unwrap();
+        assert_passes(&crate::conformance::execute_batch(&whole.wasm, 1).unwrap()[0]);
+    }
+
+    #[test]
     fn classification_separates_intrinsics_from_agent_state() {
         let module = jawsm::wasm::generate_module();
         let classes = super::classify(&module);
@@ -753,7 +787,15 @@ mod tests {
         ] {
             assert!(values.contains(&intrinsic), "{intrinsic} must be per-realm");
         }
-        for shared in ["$symbols", "$symbol_iterator", "$thenables", "$current_function", "$fs_realm"] {
+        for shared in [
+            "$symbols",
+            "$symbol_iterator",
+            "$thenables",
+            "$current_function",
+            "$fs_realm",
+            "$fs_weak_generations",
+            "$fs_weak_free",
+        ] {
             assert!(!values.contains(&shared), "{shared} must be agent-wide");
         }
         assert_eq!(scalars.len(), super::REALM_SCALARS.len());

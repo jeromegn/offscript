@@ -530,6 +530,47 @@ fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
 
 pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
+        "ferroscript:weak",
+        "sentinel",
+        |mut caller: Caller<'_, crate::host::Host>,
+         kind: i32,
+         id: f64,
+         order: f64|
+         -> wasmtime::Result<Option<wasmtime::Rooted<wasmtime::AnyRef>>> {
+            caller.data_mut().import_calls += 1;
+            let sentinel = crate::host::Sentinel {
+                kind,
+                id: id as u64,
+                order: order as u64,
+                deaths: caller.data().weak.clone(),
+            };
+            let extern_ref = wasmtime::ExternRef::new(&mut caller, sentinel)?;
+            Ok(Some(wasmtime::AnyRef::convert_extern(&mut caller, extern_ref)?))
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:weak",
+        "pop_slot",
+        |caller: Caller<'_, crate::host::Host>| -> i32 {
+            caller.data().weak.pop_slot().map_or(-1, |slot| slot as i32)
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:weak",
+        "pop_cell",
+        |caller: Caller<'_, crate::host::Host>, kind: i32| -> f64 {
+            caller.data().weak.pop_cell(kind).map_or(-1.0, |cell| cell as f64)
+        },
+    )?;
+    linker.func_wrap(
+        "ferroscript:weak",
+        "collect",
+        |mut caller: Caller<'_, crate::host::Host>| -> wasmtime::Result<()> {
+            caller.data_mut().import_calls += 1;
+            caller.gc(None)
+        },
+    )?;
+    linker.func_wrap(
         "ferroscript:js",
         "random",
         |mut caller: Caller<'_, crate::host::Host>| {
