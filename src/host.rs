@@ -201,27 +201,31 @@ pub enum PageScript<'a> {
     Inline(&'a str),
 }
 
-/// Runs a page: its external scripts compiled as one page unit (mapped
-/// from the private cache when it has them, by the scripts' hashes), and
-/// `order` interleaving them with inline scripts compiled at load. Each
-/// script's uncaught exception is reported and the next still runs.
+/// Runs a page (docs/lazy-compilation.md, "Linked script units"). A
+/// bootstrap page unit starts the runtime; then every external script is
+/// linked as its own script unit, before any runs, largest first, each
+/// mapped from the private cache when it holds the unit for the same link
+/// chain (the scripts linked before it, in that order) and otherwise
+/// compiled against the store; then the scripts run in document order, with
+/// inline ones compiled when their turn comes. Each script's uncaught
+/// exception, or an external script's SyntaxError, is reported and the next
+/// still runs.
 pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let js = crate::JavascriptOptions::default();
         let engine = run_engine(&options)?;
-        let module = match crate::units::cached_program_module(&engine, external, js) {
+        let bootstrap = match crate::units::cached_program_module(&engine, &[], js) {
             Some(module) => module,
             None => {
-                let wasm = crate::units::compile_program_cached(external, js)
+                let wasm = crate::units::compile_program_cached(&[], js)
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?
                     .wasm;
-                crate::load_timings::mark("ferroscript");
-                crate::units::cached_module_for(&engine, &wasm, Some((external, js)))
+                crate::units::cached_module_for(&engine, &wasm, Some((&[], js)))
                     .map_err(|error| wasmtime::format_err!("{error:#}"))?
             }
         };
-        crate::load_timings::mark("program native");
-        let id = crate::units::runtime_id(&module).context("a page unit links against the runtime")?;
+        crate::load_timings::mark("bootstrap native");
+        let id = crate::units::runtime_id(&bootstrap).context("a page unit links against the runtime")?;
         let runtime_module = crate::units::script_runtime_module(&engine, &id)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::load_timings::mark("runtime native");
@@ -230,7 +234,7 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
             store.set_fuel(fuel)?;
         }
         let linker = linker(&engine)?;
-        let (runtime, page) = crate::units::instantiate(&mut store, &linker, &runtime_module, &module)?;
+        let (runtime, page) = crate::units::instantiate(&mut store, &linker, &runtime_module, &bootstrap)?;
         crate::shared_memory::enable(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
         crate::dynamic::enable(&mut store, runtime, crate::units::Variant::Script, js)
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
@@ -239,12 +243,39 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         }
         page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
         crate::load_timings::mark("instantiate");
-        let script = page.get_typed_func::<i32, i32>(&mut store, crate::units::PAGE_SCRIPT)?;
+        // The link order fixes where each script's unit lands, so linking the
+        // largest (the most likely to be shared between pages) first keeps
+        // its unit independent of the page's other scripts.
+        let mut link_order: Vec<usize> = (0..external.len()).collect();
+        link_order.sort_by_key(|&index| (std::cmp::Reverse(external[index].len()), index));
+        let mut chain = crate::units::link_chain_seed(&id, js).unwrap_or_default();
+        let mut entries: Vec<Option<std::result::Result<wasmtime::Func, String>>> = vec![None; external.len()];
+        let mut failures = 0;
+        for index in link_order {
+            let next = crate::units::link_chain_next(&chain, external[index]);
+            entries[index] = Some(match crate::units::linked_script(&mut store, &next, external[index]) {
+                Ok(entry) => {
+                    chain = next;
+                    Ok(entry)
+                }
+                // Reported when the script's turn comes.
+                Err(error) => Err(format!("{error:#}")),
+            });
+        }
+        crate::load_timings::mark("link scripts");
+        let linked = page.get_typed_func::<Option<wasmtime::Func>, i32>(&mut store, crate::units::PAGE_LINKED)?;
         for item in order {
             match item {
-                PageScript::External(index) => {
-                    script.call(&mut store, i32::try_from(*index)?)?;
-                }
+                PageScript::External(index) => match entries.get(*index).cloned().flatten() {
+                    Some(Ok(entry)) => {
+                        linked.call(&mut store, Some(entry))?;
+                    }
+                    Some(Err(error)) => {
+                        failures += 1;
+                        guest_print(&mut store, &format!("error encountered {error}\n"))?;
+                    }
+                    None => bail!("no external script {index}"),
+                },
                 PageScript::Inline(source) => {
                     crate::units::run_inline_script(&mut store, &runtime, &page, source)?;
                 }
@@ -253,14 +284,27 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
         crate::load_timings::mark("scripts");
         page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
         crate::load_timings::mark("event loop");
-        let Some(wasmtime::Extern::Global(failures)) = page.get_export(&mut store, crate::units::PAGE_FAILURES) else {
+        let Some(wasmtime::Extern::Global(counted)) = page.get_export(&mut store, crate::units::PAGE_FAILURES) else {
             bail!("expected a page unit");
         };
-        let failures = failures.get(&mut store).i32().unwrap_or(0);
+        failures += counted.get(&mut store).i32().unwrap_or(0);
         ensure!(failures == 0, "{failures} of the page's scripts threw an uncaught exception");
         Ok(String::from_utf8(store.into_data().stdout)?)
     })()
     .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+/// Output as the guest's would be: streamed, or kept with the store's.
+fn guest_print(store: &mut Store<Host>, text: &str) -> Result<()> {
+    if store.data().stream_output {
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        output.write_all(text.as_bytes())?;
+        output.flush()?;
+    } else {
+        store.data_mut().stdout.extend(text.as_bytes());
+    }
+    Ok(())
 }
 
 fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {

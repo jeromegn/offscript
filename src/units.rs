@@ -399,11 +399,16 @@ pub const PAGE_SCRIPT: &str = "ferroscript.page.script";
 pub const PAGE_FINISH: &str = "ferroscript.page.finish";
 pub const PAGE_SCRIPTS: &str = "ferroscript.page.scripts";
 pub const PAGE_FAILURES: &str = "ferroscript.page.failures";
-/// `PAGE_INLINE(length) -> i32` runs an inline script whose `length` UTF-16
-/// code units the host wrote at the runtime's `free_memory_offset`: it is
-/// compiled now, against the running store, as a dynamic unit (not cached),
-/// then a microtask checkpoint runs; reported and counted as `PAGE_SCRIPT`.
+/// `PAGE_INLINE(offset, length) -> i32` runs an inline script whose `length`
+/// UTF-16 code units the host wrote at `offset` (memory it grew for them,
+/// past every unit's data): it is compiled now, against the running store,
+/// as a dynamic unit (not cached), then a microtask checkpoint runs; reported
+/// and counted as `PAGE_SCRIPT`.
 pub const PAGE_INLINE: &str = "ferroscript.page.inline";
+/// `PAGE_LINKED(entry) -> i32` runs a linked script unit's entry
+/// (`dynamic::link_script_unit`), then a checkpoint; reported and counted as
+/// `PAGE_SCRIPT`.
+pub const PAGE_LINKED: &str = "ferroscript.page.linked";
 
 /// Runs `source` as an inline script of the page whose unit is `page`,
 /// between its scripts (`PAGE_INLINE`). Returns whether it threw.
@@ -416,20 +421,13 @@ pub(crate) fn run_inline_script(
     let memory = runtime
         .get_memory(&mut *store, "memory")
         .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
-    let Some(wasmtime::Extern::Global(free)) = runtime.get_export(&mut *store, "global/free_memory_offset") else {
-        wasmtime::bail!("runtime scratch offset");
-    };
-    let at = free.get(&mut *store).i32().unwrap_or(0) as usize;
     let units: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let end = at + units.len();
-    let size = memory.data_size(&*store);
-    if end > size {
-        memory.grow(&mut *store, (end - size).div_ceil(65_536) as u64)?;
-    }
-    memory.data_mut(&mut *store)[at..end].copy_from_slice(&units);
-    let inline = page.get_typed_func::<i32, i32>(&mut *store, PAGE_INLINE)?;
+    let at = memory.data_size(&*store);
+    memory.grow(&mut *store, (units.len() as u64).div_ceil(65_536).max(1))?;
+    memory.data_mut(&mut *store)[at..at + units.len()].copy_from_slice(&units);
+    let inline = page.get_typed_func::<(i32, i32), i32>(&mut *store, PAGE_INLINE)?;
     let length = i32::try_from(units.len() / 2).map_err(|_| wasmtime::format_err!("inline script too long"))?;
-    Ok(inline.call(&mut *store, length)? != 0)
+    Ok(inline.call(&mut *store, (i32::try_from(at)?, length))? != 0)
 }
 
 /// Export every function, global, tag and table under a namespaced name and
@@ -888,10 +886,12 @@ fn finish_unit(
          i32.const {data_start} i32.const 0 i32.const {length} memory.init {UNIT_DATA}
          data.drop {UNIT_DATA}
          i32.const {scratch} global.set $free_memory_offset
+         i32.const {scratch_end} global.set $fs_scratch_end
          i32.const {data_start} global.set $fs_unit_data_start
          i32.const {names_offset} global.set $fs_unit_names
         ",
         length = bytes.len(),
+        scratch_end = scratch + SCRATCH_BYTES,
     );
     if let Some((offset, size)) = index {
         let _ = write!(
@@ -995,7 +995,12 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
     function.add_param("$k", &T::I32);
     let body = crate::call_arguments::detach(&function.body.borrow());
     function.set_body(body);
-    let mut dispatch = String::from(" local.get $k i32.const -1 i32.eq if call $fs_page_inline_run end");
+    let mut dispatch = String::from(
+        " local.get $k i32.const -1 i32.eq if call $fs_page_inline_run end
+          local.get $k i32.const -2 i32.eq if
+            global.get $fs_page_entry ref.cast (ref $fs_dynamic_entry_type) call_ref $fs_dynamic_entry_type drop
+          end",
+    );
     for k in 0..=scripts {
         let _ = write!(dispatch, " local.get $k i32.const {k} i32.eq if call ${prefix}{k} end");
     }
@@ -1039,12 +1044,29 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
     crate::ecmascript::raw(module, "fs_page_start", &[], None, &[], "call $fs_runtime_start");
     crate::ecmascript::raw(
         module,
-        "fs_page_inline",
-        &[("$length", T::I32)],
+        "fs_page_linked",
+        &[("$entry", T::Ref("func".into(), tarnik_ast::Nullable::True))],
         Some(T::I32),
         &[("$failed", T::I32)],
         &format!(
-            "local.get $length global.set $fs_page_inline_length
+            "local.get $entry global.set $fs_page_entry
+             i32.const -2 call $fs_page_try
+             ref.null func global.set $fs_page_entry
+             i32.const {scripts} call $fs_page_try
+             i32.or local.tee $failed
+             if global.get $fs_page_failures i32.const 1 i32.add global.set $fs_page_failures end
+             local.get $failed"
+        ),
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_page_inline",
+        &[("$offset", T::I32), ("$length", T::I32)],
+        Some(T::I32),
+        &[("$failed", T::I32)],
+        &format!(
+            "local.get $offset global.set $fs_page_inline_offset
+             local.get $length global.set $fs_page_inline_length
              i32.const -1 call $fs_page_try
              i32.const {scripts} call $fs_page_try
              i32.or local.tee $failed
@@ -1052,8 +1074,8 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
              local.get $failed"
         ),
     );
-    // The inline script's text, copied out of scratch memory before the
-    // dynamic compiler reuses it, compiled and run as a script.
+    // The inline script's text, copied into a string, compiled and run as a
+    // script.
     crate::ecmascript::raw(
         module,
         "fs_page_inline_run",
@@ -1061,7 +1083,7 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
         None,
         &[("$units", T::r#ref("$I32Array")), ("$i", T::I32), ("$at", T::I32)],
         &format!(
-            "global.get $free_memory_offset local.set $at
+            "global.get $fs_page_inline_offset local.set $at
              global.get $fs_page_inline_length array.new_default $I32Array local.set $units
              block $done loop $next
                local.get $i global.get $fs_page_inline_length i32.ge_s br_if $done
@@ -1098,12 +1120,22 @@ fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -
         ("$fs_page_failures", true, 0),
         ("$fs_page_scripts", false, scripts as i32),
         ("$fs_page_inline_length", true, 0),
+        ("$fs_page_inline_offset", true, 0),
     ] {
         module.globals.insert(
             name.to_owned(),
             tarnik_ast::Global { name: name.to_owned(), ty: T::I32, mutable, init: vec![W::i32_const(value)] },
         );
     }
+    module.globals.insert(
+        "$fs_page_entry".to_owned(),
+        tarnik_ast::Global {
+            name: "$fs_page_entry".to_owned(),
+            ty: T::Ref("func".into(), tarnik_ast::Nullable::True),
+            mutable: true,
+            init: vec![W::Identifier("ref.null func".into())],
+        },
+    );
     Ok(())
 }
 
@@ -1298,6 +1330,7 @@ fn print_unit(
                     (PAGE_SCRIPT, "func $fs_page_script"),
                     (PAGE_FINISH, "func $fs_page_finish"),
                     (PAGE_INLINE, "func $fs_page_inline"),
+                    (PAGE_LINKED, "func $fs_page_linked"),
                     (PAGE_SCRIPTS, "global $fs_page_scripts"),
                     (PAGE_FAILURES, "global $fs_page_failures"),
                 ] {
@@ -1311,7 +1344,10 @@ fn print_unit(
                 }
             }
         }
-        None => wat.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n"),
+        None => {
+            wat.push_str("(export \"ferroscript.dynamic\" (func $fs_dynamic_run))\n");
+            wat.push_str("(export \"ferroscript.dynamic.link\" (func $fs_dynamic_link))\n");
+        }
     }
     wat.push_str(")\n");
     Ok(wat)
@@ -1539,7 +1575,7 @@ impl Runtime {
         // CreateDynamicFunction's source text names the function
         // `anonymous`, but the parsed function must not bind that name.
         let shown = match request.kind {
-            DynamicKind::Eval | DynamicKind::ScopedFunction => None,
+            DynamicKind::Eval | DynamicKind::Script | DynamicKind::ScopedFunction => None,
             kind => {
                 let prefix = kind.prefix();
                 Some(format!("({prefix} anonymous({}\n) {{\n{}\n}})", request.parameters, request.body))
@@ -1676,6 +1712,15 @@ fn compile_dynamic_unit(
         "$fs_unit_linked".into(),
         Global { name: "$fs_unit_linked".into(), ty: T::I32, mutable: true, init: vec![W::i32_const(0)] },
     );
+    // A host that links a unit now and runs it later (a page's script units,
+    // dynamic::link_script_unit) links its tables first, so the next unit it
+    // compiles sees their length.
+    let mut link_only = WatFunction::new("fs_dynamic_link");
+    link_only.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $fs_unit_linked i32.eqz
+         if {link} i32.const 1 global.set $fs_unit_linked end"
+    ))));
+    module.add_function(link_only);
     let mut entry = WatFunction::new("fs_dynamic_run");
     entry.add_result(T::Anyref);
     entry.add_local_exact("$strict", T::I32);
@@ -2106,10 +2151,66 @@ pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOption
     Ok(artifact)
 }
 
+/// The seed of a page's link chain (`linked_script`): this build, its
+/// options and runtime, and the bootstrap page unit every page starts with.
+pub fn link_chain_seed(runtime_id: &str, options: crate::JavascriptOptions) -> Option<String> {
+    let (_, current) = unit_tokens()?;
+    Some(sha256(format!("ferroscript link chain\0{current}\0{:03x}\0{runtime_id}", option_bits(options)).as_bytes()))
+}
+
+/// The next link in a page's chain: the store's link state after linking
+/// `source` follows from the state before it (`chain`) and `source`.
+pub fn link_chain_next(chain: &str, source: &str) -> String {
+    sha256(format!("{chain}\0{}", sha256(source.as_bytes())).as_bytes())
+}
+
+/// The entry of `source` linked into `store` as a script unit
+/// (`dynamic::link_script_unit`), whose link state is `chain` (the link
+/// chain before it plus `source`, `link_chain_next`). Its native code and
+/// link record are mapped from the private cache when this build stored them
+/// for the same chain and engine, and otherwise compiled against the store's
+/// state and stored.
+pub fn linked_script(
+    store: &mut wasmtime::Store<crate::host::Host>,
+    chain: &str,
+    source: &str,
+) -> Result<wasmtime::Func> {
+    let engine = store.engine().clone();
+    let files = FileStore::open();
+    let names = unit_tokens().map(|(_, current)| {
+        (
+            format!("unit-v{VERSION}{current}-c{chain}.link"),
+            format!("unit-v{VERSION}{current}-c{chain}-{:016x}.cwasm", engine_hash(&engine)),
+        )
+    });
+    if let (Some(files), Some((link, native))) = (&files, &names) {
+        let record = files.read(link, NATIVE_LIMIT).and_then(|bytes| crate::dynamic::decode_script_unit(&bytes));
+        if let (Some(record), Some(module)) = (record, map_native(&engine, files, native)) {
+            match crate::dynamic::link_script_unit(store, &record, &module) {
+                Ok(entry) => {
+                    crate::script_sources::register(source);
+                    crate::load_timings::note("script unit: mapped from the cache");
+                    return Ok(entry);
+                }
+                Err(error) => report(&error.context("cached script unit")),
+            }
+        }
+    }
+    let unit = crate::dynamic::compile_script_unit(store, source)?;
+    let module = wasmtime::Module::new(&engine, &unit.wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    if let (Some(files), Some((link, native))) = (&files, &names) {
+        if let Ok(bytes) = module.serialize() {
+            if (bytes.len() as u64) <= NATIVE_LIMIT && files.write(native, &bytes).is_ok() {
+                let _ = files.write(link, &crate::dynamic::encode_script_unit(&unit));
+            }
+        }
+    }
+    crate::dynamic::link_script_unit(store, &unit, &module)
+}
+
 /// Compile a page's scripts, in document order, as one page unit
 /// (`Runtime::compile_page`) against the ordinary runtime.
 pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    ensure!(!scripts.is_empty(), "a page has at least one script");
     on_compiler_thread(|| runtime(Variant::Script, options)?.compile_page(scripts))
 }
 

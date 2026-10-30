@@ -44,9 +44,10 @@ The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
 native code, so an unchanged program is not compiled again.
 Run with several .js scripts runs them as one page, in order: each declares its
 functions and vars when it runs, an uncaught exception is reported and the next
-script still runs, and microtasks run after each script. The page's external
-scripts are compiled as one unit with an entry per script and cached by their
-hashes; --inline scripts are compiled when their turn comes, not cached.
+script still runs, and microtasks run after each script. Each external script
+is its own cached unit, linked (largest first) before any script runs, so a
+page reuses the units of scripts it shares with pages seen before; --inline
+scripts are compiled when their turn comes, not cached.
 A .mjs input, or any JavaScript input with --module, is an ES module loaded
 without the TypeScript front end: run loads its graph (relative paths and file:
 URLs, JSON modules) from the file system as linked units; compile bundles it.

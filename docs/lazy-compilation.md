@@ -1,12 +1,13 @@
 # Compiled-code cache and lazy compilation
 
-Status: the cache and page units (one unit per page, an entry per script,
-inline scripts compiled at load) are implemented for the CLI and for
-hosts; relocatable units and lazy compilation are designs. Lazy compilation
-is measured by simulation, not implemented. Order agreed: page units,
-then relocatable units, then lazy stubs and batches (after the big-scripts
-lane's giant-function splitting, since both act on `base.js`'s 1.24 MB
-top-level wrapper).
+Status: the cache, page units (one unit per page, an entry per script,
+inline scripts compiled at load) and linked script units (one cached unit
+per external script, reused across pages) are implemented for the CLI and
+for hosts; full relocation and lazy compilation are designs. Lazy
+compilation is measured by simulation, not implemented. Order agreed: page
+units, then per-script units, then lazy stubs and batches (after the
+big-scripts lane's giant-function splitting, since both act on `base.js`'s
+1.24 MB top-level wrapper).
 
 ## Deployment model
 
@@ -302,17 +303,96 @@ order, interleaved with inline scripts compiled at load.
    anonymous memory (195 MiB peak) against 16 MiB before them. So on a
    cached visit, inline scripts are now the load-time cost, both in latency
    and in memory.
-2. **Relocatable units**, needed for sharing one cached script across pages
-   and for compiling a big script in parts: a unit's data base and table
-   base become imported globals (`global.get $base + offset` where it now
-   uses a constant), and the names it introduces become imported `i32`
-   globals that the host resolves at link time to their canonical offsets
-   (an existing offset, or one in this unit's data), since property keys
-   must be canonical. Names the runtime already has stay constants. Costs:
-   one global read where a constant was, and up to tens of thousands of
-   imports for a large script (`base.js` has 22,628 distinct
-   identifier-like tokens, an upper bound on its new names), resolved by
-   hash lookups at instantiation.
+2. **Linked script units** (implemented; what `run_page` and the CLI now
+   use): every external script is its own unit, cached on its own, so a
+   script shared by many pages is compiled once and a changed script does
+   not invalidate the page's other scripts. See below.
+
+### Linked script units
+
+A unit's code embeds three facts about the store it links into: where its
+data lies (string literals, function descriptors, per-site caches), where
+its functions start in the code tables, and the offsets of the names it
+uses, which are property keys and must be canonical (one string, one
+offset, store-wide). Dynamic units are compiled against a running store's
+values of all three. A linked script unit is a dynamic unit of the Script
+kind (ScriptEvaluation: the script's own global declaration instantiation),
+compiled the same way, whose native code and link record (its data, its new
+names and the three values it was compiled for) are cached. It can link
+into any store in the same link state, and a store reaches the same state
+by linking the same scripts in the same order after the same bootstrap.
+
+A page then runs as (`host::run_page`):
+
+1. Instantiate the runtime and a bootstrap page unit (a page unit without
+   scripts: `PAGE_START`, `PAGE_LINKED`, `PAGE_INLINE`, `PAGE_FINISH`).
+2. Link every external script before any runs, largest first: for each, the
+   link chain is the SHA-256 of the previous chain and the script's hash,
+   seeded by the build, options and runtime. The cache entry for that chain
+   (`unit-…-c<chain>.cwasm` and `.link`) is mapped and linked
+   (`dynamic::link_script_unit`: check the store's state, place the data at
+   the end of memory, make the names canonical, instantiate, join the code
+   tables); on a miss, or if the state does not match, the script is
+   compiled against the store (`dynamic::compile_script_unit`) and stored.
+   A SyntaxError is kept and reported at the script's turn.
+3. Run the scripts in document order: an external one through
+   `PAGE_LINKED(entry)`, an inline one compiled at its turn through
+   `PAGE_INLINE`. Then the event loop.
+
+Linking before running keeps each link state a function of the scripts
+alone: an inline script, compiled at load, comes after every external one
+and changes nothing they depend on, and no script has run yet, so no map
+has interned one of their names under a local key (the condition that
+makes a dynamic unit's names unlinkable). Data placed at the end of memory,
+which grows by the unit's pages, makes the placement independent of the
+data's size.
+
+The link order is the reuse policy. A unit can be reused wherever the
+scripts linked before it are the same: linking the largest script first
+makes the biggest compile (`base.js`) independent of every other script on
+the page, so every YouTube video page reuses it; a changed script
+invalidates itself and the scripts linked after it, which are smaller.
+Running order is unaffected.
+
+This is not full relocation: a unit is cached for one link prefix, not for
+any position. Full relocation would make the three facts link-time values,
+reading them from imported globals, but the translator and its passes emit
+them as constants in many forms (plain offsets, `(key << 5) | flags`
+packed binding metadata, descriptor word addresses in `Function.builtin`,
+offsets inside the units' name tables), so every emission site would have to
+mark them. It remains the way to share a unit between pages whose larger
+scripts differ.
+
+The YouTube watch page again (shim, `scheduler.js`, `network.js`,
+`spf.js` and `base.js` external; `inline0.js`–`inline2.js` inline), on
+trunk `3662c9d` (giant-function splitting and Wasmtime's inliner patch,
+which brought the compile peak down from about 11 to about 2 GiB):
+
+| Visit | Total from process start | Linking | Anonymous memory after |
+| --- | ---: | ---: | ---: |
+| first (compiles all five units) | 87.4 s, 2.13 GiB peak | 78.1 s | 243 MiB |
+| cached | 0.90–0.96 s | 69–71 ms | 103–106 MiB |
+| cached, external scripts only | 0.27 s | 119 ms | 26 MiB |
+| another page sharing `base.js` (shim, `base.js`, `webcomponents-sd.js`) | 2.09 s | 1.97 s: `base.js` mapped, two scripts compiled | 100 MiB |
+| `network.js` changed | 1.10 s | 0.99 s: `base.js` and `spf.js` mapped, three scripts compiled | 63 MiB |
+
+(One series on a loaded host; the earlier series on the same machine had
+the cached visit at 0.65 s.) As before, the inline scripts compiled at load
+are most of a cached visit; without them the five cached units link in
+about 70–120 ms (Wasmtime maps each unit's native code and instantiates
+it; `base.js`'s is the largest) and the page's scripts run in about
+0.1 s.
+
+Two fixes came with it: a script unit's functions report their source text
+again (Script-kind units showed CreateDynamicFunction's
+`function anonymous(...)` wrapper, which also broke `toString` of functions
+created by `$262.evalScript`), dynamic units export their table link
+(`ferroscript.dynamic.link`) so a host can link a unit and run it later,
+and a dynamic source that does not fit in the runtime's 35 KB scratch area
+(an eval string, an inline script) is staged at the end of memory rather
+than over whatever lies above the scratch area, which is where units' data
+now goes (`$fs_scratch_end`, set by a program unit when it links). An
+inline script's text is likewise written by the host at the end of memory.
 
 ## Lazy compilation
 
@@ -412,14 +492,13 @@ not cached, which trades the visit's latency for its memory.
 
 ## Next steps
 
-1. Page units: done (above).
-2. Relocatable units, so a script shared by many pages (`base.js` on every
-   video page) is cached once and one changed script does not invalidate a
-   page's whole unit.
+1. Page units and linked script units: done (above).
+2. Full relocation, if pages whose largest scripts differ should share
+   units.
 3. Inline scripts at load: they now dominate a cached visit (0.6 s and
    about 100 MiB for YouTube's three). Faster compilation of straight-line
    top-level code and data literals, and releasing the run-time compiler's
    memory after load, are the levers.
 4. After the big-scripts lane's giant-function splitting: the stub, the
    free-variable capture analysis and batch compilation, then cached
-   batches on relocatable units.
+   batches, linked like script units.

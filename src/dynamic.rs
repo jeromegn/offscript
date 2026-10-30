@@ -135,6 +135,10 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::Identifier("ref.null func".into()),
     );
     global(module, "$fs_dynamic_error", T::I32, true, W::I32Const(0));
+    // The end of the scratch area at `free_memory_offset`, which a program
+    // unit sets when it links (0: unknown). Units' data and the dynamic arena
+    // lie above it, so larger staging goes to the end of memory.
+    global(module, "$fs_scratch_end", T::I32, true, W::I32Const(0));
     // A literal's value, which the host computes without compiling a unit;
     // fs_dynamic_literal hands it over as an entry would.
     global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
@@ -199,7 +203,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     let unsupported = throw(module, "TypeError", "Dynamic compilation of this source is not supported");
     let not_found = throw(module, "TypeError", "Cannot load the requested module");
     // Compile `body` (with `parameters` for a function kind) through the host
-    // and run the resulting unit; its completion value is the result.
+    // and run the resulting unit; its completion value is the result. A
+    // source that does not fit in the scratch area is staged at the end of
+    // memory instead: units' data and the dynamic arena lie above it.
     crate::ecmascript::raw(
         module,
         crate::backend::DYNAMIC_COMPILE_FUNCTION,
@@ -219,10 +225,21 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $parameters call $fs_dynamic_length local.set $plen
              local.get $body call $fs_dynamic_length local.set $blen
              global.get $free_memory_offset local.set $at
+             global.get $fs_scratch_end i32.eqz
              local.get $at local.get $plen local.get $blen i32.add i32.const 1 i32.shl i32.add
-             i32.const 65535 i32.add i32.const 16 i32.shr_u memory.size i32.sub local.tee $pages
-             i32.const 0 i32.gt_s
-             if local.get $pages memory.grow i32.const -1 i32.eq if unreachable end end
+             global.get $fs_scratch_end i32.le_u i32.or
+             if
+               local.get $at local.get $plen local.get $blen i32.add i32.const 1 i32.shl i32.add
+               i32.const 65535 i32.add i32.const 16 i32.shr_u memory.size i32.sub local.tee $pages
+               i32.const 0 i32.gt_s
+               if local.get $pages memory.grow i32.const -1 i32.eq if unreachable end end
+             else
+               memory.size local.set $pages
+               local.get $plen local.get $blen i32.add i32.const 1 i32.shl
+               i32.const 65535 i32.add i32.const 16 i32.shr_u
+               memory.grow i32.const -1 i32.eq if unreachable end
+               local.get $pages i32.const 16 i32.shl local.set $at
+             end
              local.get $parameters local.get $at call $fs_dynamic_store
              local.get $body local.get $at local.get $plen i32.const 1 i32.shl i32.add call $fs_dynamic_store
              local.get $kind local.get $at local.get $plen local.get $blen
@@ -984,7 +1001,7 @@ fn read_u32(memory: &[u8], at: usize) -> Result<u32> {
 }
 
 fn global_i32(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     name: &str,
 ) -> Result<i32> {
@@ -997,7 +1014,7 @@ fn global_i32(
 }
 
 fn set_global_i32(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     name: &str,
     value: u32,
@@ -1190,6 +1207,175 @@ fn compile(
         state.linked.insert(key, entry);
     }
     Ok(entry)
+}
+
+/// A script compiled to be linked into a store at the link state the store
+/// had when it was compiled (docs/lazy-compilation.md, "Linked script
+/// units"): its data goes at `data_start`, its functions after the code
+/// tables' `table_length` entries, and it may name the `names` canonical
+/// names linked before it. Its code embeds all three, so it links only into
+/// a store in that state; its native code can be cached for any such store.
+pub struct ScriptUnit {
+    pub wasm: Vec<u8>,
+    pub data: Vec<u8>,
+    pub names: Vec<(u32, Vec<u8>)>,
+    pub data_start: u32,
+    pub table_length: u32,
+    pub names_before: u32,
+}
+
+/// The parts of a store's link state a script unit depends on. Its data
+/// goes at the end of memory, which memory grows by when it is linked, so
+/// the placement does not depend on the data's size.
+fn link_state(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+) -> Result<(wasmtime::Instance, wasmtime::Memory, Vec<(u32, Vec<u8>)>, u32, u32)> {
+    let runtime = store.as_context().data().dynamic.as_ref().context("dynamic state")?.runtime;
+    let memory = runtime.get_memory(&mut *store, "memory").context("runtime memory")?;
+    let names = link_names(store, runtime, memory)?;
+    let table_length = runtime
+        .get_table(&mut *store, "table/fs_js_code_table")
+        .map_or(0, |table| table.size(&*store) as u32);
+    let data_start = u32::try_from(memory.data_size(&*store))?;
+    Ok((runtime, memory, names, data_start, table_length))
+}
+
+/// Compile `source` as a script (`DynamicKind::Script`) for the store's
+/// current link state, without linking or running it.
+pub fn compile_script_unit(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    source: &str,
+) -> Result<ScriptUnit> {
+    let (variant, options) = {
+        let state = store.as_context().data().dynamic.as_ref().context("dynamic state")?;
+        (state.variant, state.options)
+    };
+    {
+        let (_, _, names, data_start, table_length) = link_state(store)?;
+        let names_before = names.len() as u32;
+        let request = DynamicRequest {
+            kind: DynamicKind::Script,
+            strict_caller: false,
+            in_function: false,
+            in_parameters: false,
+            in_derived_constructor: false,
+            in_field_initializer: false,
+            has_new_target: false,
+            in_method: false,
+            in_class: false,
+            in_with: false,
+            parameters: String::new(),
+            body: source.to_owned(),
+            names,
+            data_start,
+            table_length: table_length as usize,
+        };
+        let unit = match compiler(variant, options, request)? {
+            Ok(unit) => unit,
+            Err(DynamicError::Syntax(message)) => bail!("SyntaxError: {message}"),
+            Err(DynamicError::Unsupported(message)) => bail!("unsupported: {message}"),
+        };
+        Ok(ScriptUnit { wasm: unit.wasm, data: unit.data, names: unit.names, data_start, table_length, names_before })
+    }
+}
+
+/// Link a script unit compiled for this store's current link state (now or
+/// in an earlier store, its native code `module` mapped from a cache): place
+/// its data, make its names canonical and instantiate it. Returns its entry,
+/// which runs the script and returns its completion value. Fails, leaving
+/// the store unchanged, if the store is not in the state it was compiled for.
+pub fn link_script_unit(
+    store: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
+    unit: &ScriptUnit,
+    module: &wasmtime::Module,
+) -> Result<wasmtime::Func> {
+    let (runtime, memory, names, data_start, table_length) = link_state(store)?;
+    ensure!(
+        data_start == unit.data_start && table_length == unit.table_length && names.len() as u32 == unit.names_before,
+        "the store is not in the link state the unit was compiled for"
+    );
+    // A string a map interned under its own key cannot become canonical.
+    let filter = global_i32(store, runtime, "fs_interned_filter")? as usize;
+    {
+        let data = memory.data(&*store);
+        for (_, bytes) in &unit.names {
+            let hash = fnv(bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
+            let set = |bit: u32| data[filter + (bit as usize >> 3)] & (1 << (bit & 7)) != 0;
+            ensure!(!(set(hash & 0xffff) && set(hash >> 16)), "a unit's name was interned by a map");
+        }
+    }
+    let mut imports = Vec::new();
+    for import in module.imports() {
+        imports.push(
+            runtime
+                .get_export(&mut *store, import.name())
+                .with_context(|| format!("runtime lacks {}", import.name()))?,
+        );
+    }
+    let pages = (unit.data.len() as u64).div_ceil(65_536).max(1);
+    memory.grow(&mut *store, pages).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    memory
+        .write(&mut *store, data_start as usize, &unit.data)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    {
+        // The rest of the new pages is arena for later units' tables and data.
+        let end = data_start + u32::try_from(pages * 65_536)?;
+        let mut context = store.as_context_mut();
+        let state = context.data_mut().dynamic.as_mut().unwrap();
+        state.arena = ((data_start + unit.data.len() as u32 + 3) & !3, end);
+    }
+    register_names(store, runtime, memory, &unit.names)?;
+    let instance =
+        wasmtime::Instance::new(&mut *store, module, &imports).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    // Its functions join the code tables now, before the next unit links.
+    instance
+        .get_typed_func::<(), ()>(&mut *store, "ferroscript.dynamic.link")
+        .and_then(|link| link.call(&mut *store, ()))
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    instance
+        .get_func(&mut *store, "ferroscript.dynamic")
+        .context("script unit entry")
+}
+
+/// A script unit's link record for the cache: everything but its Wasm.
+pub fn encode_script_unit(unit: &ScriptUnit) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + unit.data.len());
+    out.extend(b"fslink1\0");
+    for value in [unit.data_start, unit.table_length, unit.names_before, unit.names.len() as u32] {
+        out.extend(value.to_le_bytes());
+    }
+    for (offset, name) in &unit.names {
+        out.extend(offset.to_le_bytes());
+        out.extend((name.len() as u32).to_le_bytes());
+        out.extend(name);
+    }
+    out.extend((unit.data.len() as u32).to_le_bytes());
+    out.extend(&unit.data);
+    out
+}
+
+/// The inverse of `encode_script_unit`, with an empty `wasm`.
+pub fn decode_script_unit(bytes: &[u8]) -> Option<ScriptUnit> {
+    let mut at = 8;
+    let mut word = |at: &mut usize| -> Option<u32> {
+        let value = u32::from_le_bytes(bytes.get(*at..*at + 4)?.try_into().ok()?);
+        *at += 4;
+        Some(value)
+    };
+    if bytes.get(..8)? != b"fslink1\0" {
+        return None;
+    }
+    let (data_start, table_length, names_before, count) = (word(&mut at)?, word(&mut at)?, word(&mut at)?, word(&mut at)?);
+    let mut names = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let offset = word(&mut at)?;
+        let length = word(&mut at)? as usize;
+        names.push((offset, bytes.get(at..at + length)?.to_vec()));
+        at += length;
+    }
+    let length = word(&mut at)? as usize;
+    let data = bytes.get(at..at + length)?.to_vec();
+    (at + length == bytes.len()).then_some(ScriptUnit { wasm: Vec::new(), data, names, data_start, table_length, names_before })
 }
 
 /// The host key of the module `specifier` names from the module keyed
@@ -1427,11 +1613,11 @@ fn literal_entry(
 
 /// Make sure the arena has `bytes` free, growing memory for a new region.
 fn arena(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
-    let (start, end) = caller.data().dynamic.as_ref().unwrap().arena;
+    let (start, end) = caller.as_context().data().dynamic.as_ref().unwrap().arena;
     if (end - start) as usize >= bytes {
         return Ok(start);
     }
@@ -1441,25 +1627,25 @@ fn arena(
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     let start = u32::try_from(previous * 65_536)?;
     let end = u32::try_from((previous + pages) * 65_536)?;
-    caller.data_mut().dynamic.as_mut().unwrap().arena = (start, end);
+    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().arena = (start, end);
     Ok(start)
 }
 
 /// Allocate arena space that is not handed to a unit.
 fn allocate(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     memory: wasmtime::Memory,
     bytes: usize,
 ) -> Result<u32> {
     let start = arena(caller, memory, bytes)?;
-    caller.data_mut().dynamic.as_mut().unwrap().arena.0 += (bytes as u32 + 3) & !3;
+    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().arena.0 += (bytes as u32 + 3) & !3;
     Ok(start)
 }
 
 /// The names a program and its earlier dynamic units made canonical: those
 /// in the runtime's linked-unit name table.
 fn link_names(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
 ) -> Result<Vec<(u32, Vec<u8>)>> {
@@ -1486,7 +1672,7 @@ fn link_names(
 /// move to the arena on first use, then grow geometrically, so the total
 /// space stays proportional to the number of names.
 fn register_names(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     runtime: wasmtime::Instance,
     memory: wasmtime::Memory,
     names: &[(u32, Vec<u8>)],
@@ -1501,13 +1687,13 @@ fn register_names(
         set_global_i32(caller, runtime, "fs_unit_data_start", names[0].0)?;
     }
     // The ordered table: count, then (offset, length) pairs by offset.
-    let capacity = caller.data().dynamic.as_ref().unwrap().table_capacity as usize;
+    let capacity = caller.as_context().data().dynamic.as_ref().unwrap().table_capacity as usize;
     let table = if table != 0 && capacity >= count {
         table
     } else {
         let capacity = (count * 2).max(64);
         let table = allocate(caller, memory, 4 + capacity * 8)? as usize;
-        caller.data_mut().dynamic.as_mut().unwrap().table_capacity = capacity as u32;
+        caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().table_capacity = capacity as u32;
         let mut bytes = Vec::with_capacity(existing.len() * 8);
         for (offset, name) in &existing {
             bytes.extend(offset.to_le_bytes());
@@ -1538,7 +1724,7 @@ fn register_names(
     if size == 0 {
         return Ok(());
     }
-    let state_count = caller.data().dynamic.as_ref().unwrap().index_count as usize;
+    let state_count = caller.as_context().data().dynamic.as_ref().unwrap().index_count as usize;
     let (index, size) = if state_count != 0 && (count * 2) <= size {
         (global_i32(caller, runtime, "fs_unit_index_offset")? as usize, size)
     } else {
@@ -1550,18 +1736,18 @@ fn register_names(
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
         set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
-        caller.data_mut().dynamic.as_mut().unwrap().index_count = 0;
+        caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().index_count = 0;
         insert(caller, memory, index, slots, &existing[..first])?;
         (index, slots)
     };
     insert(caller, memory, index, size, names)?;
-    caller.data_mut().dynamic.as_mut().unwrap().index_count = count as u32;
+    caller.as_context_mut().data_mut().dynamic.as_mut().unwrap().index_count = count as u32;
     Ok(())
 }
 
 /// Insert names into a linear-probing index laid out as `lookups::string_index`.
 fn insert(
-    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    caller: &mut impl wasmtime::AsContextMut<Data = crate::host::Host>,
     memory: wasmtime::Memory,
     index: usize,
     size: usize,
