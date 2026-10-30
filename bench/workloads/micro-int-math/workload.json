@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Integer and float arithmetic in a function-local loop: %, |0, >>>, Math.floor, xorshift",
+  "iterations": 150,
+  "iterations_quick": 15,
+  "parts": [
+    "bench.js"
+  ]
+}

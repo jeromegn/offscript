@@ -1,0 +1,7 @@
+{
+  "group": "micro",
+  "description": "Array.prototype.push and pop on dense arrays, the commonest array built-ins",
+  "iterations": 100,
+  "iterations_quick": 10,
+  "parts": ["bench.js"]
+}

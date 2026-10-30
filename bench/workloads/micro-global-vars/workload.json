@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Top-level (global) var loop: counters, arrays and objects held in global variables, as in an inline page script",
+  "iterations": 300,
+  "iterations_quick": 30,
+  "parts": [
+    "bench.js"
+  ]
+}

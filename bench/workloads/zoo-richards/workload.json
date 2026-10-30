@@ -1,0 +1,13 @@
+{
+  "group": "zoo",
+  "description": "Octane richards from vendor/javascript-zoo/bench, one run() per iteration",
+  "iterations": 300,
+  "parts": [
+    {
+      "file": "@root/vendor/javascript-zoo/bench/richards.js",
+      "cut": "BenchmarkSuite.RunSuites("
+    },
+    "@lib/octane-suite.js"
+  ],
+  "iterations_quick": 40
+}

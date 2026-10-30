@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Property access: monomorphic and polymorphic gets and sets, prototype chain reads, computed keys",
+  "iterations": 200,
+  "iterations_quick": 20,
+  "parts": [
+    "bench.js"
+  ]
+}

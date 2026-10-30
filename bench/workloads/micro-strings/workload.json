@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Strings: += building, charCodeAt/charAt scans, slice/indexOf, join, comparison",
+  "iterations": 150,
+  "iterations_quick": 15,
+  "parts": [
+    "bench.js"
+  ]
+}

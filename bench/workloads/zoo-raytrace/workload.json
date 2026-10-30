@@ -1,0 +1,13 @@
+{
+  "group": "zoo",
+  "description": "Octane raytrace from vendor/javascript-zoo/bench, one run() per iteration",
+  "iterations": 30,
+  "parts": [
+    {
+      "file": "@root/vendor/javascript-zoo/bench/raytrace.js",
+      "cut": "BenchmarkSuite.RunSuites("
+    },
+    "@lib/octane-suite.js"
+  ],
+  "iterations_quick": 5
+}
