@@ -800,7 +800,7 @@ fn finish_unit(
     )?;
     let wat = crate::exceptions::modernize(&wat)?;
     dump("unit", &wat);
-    let wasm = wat::parse_str(&wat)?;
+    let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
     Ok(crate::Artifact {
         legacy_wat: String::new(),
         wat,
@@ -1405,7 +1405,7 @@ fn compile_dynamic_unit(
     let wat = print_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
     let wat = crate::exceptions::modernize(&wat)?;
     dump("unit", &wat);
-    let wasm = wat::parse_str(&wat)?;
+    let wasm = crate::wasm_names::prune(wat::parse_str(&wat)?)?;
     Ok(DynamicUnit { wasm, data, names })
 }
 
@@ -1514,10 +1514,11 @@ fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<St
         let _ = write!(identity, ":{}:{}", metadata.dev(), metadata.ino());
     }
     Some(format!(
-        "runtime-v{VERSION}-{}-{:03x}-{:016x}",
+        "runtime-v{VERSION}-{}-{:03x}-{:016x}{}",
         variant.name(),
         option_bits(options),
-        fnv(identity.as_bytes())
+        fnv(identity.as_bytes()),
+        if crate::wasm_names::keep_all() { "-names" } else { "" }
     ))
 }
 

@@ -52,6 +52,7 @@ mod test262_cache;
 #[cfg(target_os = "linux")]
 mod runtime_cache;
 pub mod units;
+mod wasm_names;
 
 pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
