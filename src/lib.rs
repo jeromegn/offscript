@@ -77,9 +77,11 @@ pub use benchmark::profile_workload;
 pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 pub use deno::{DenoBenchmark, benchmark_deno};
 pub use host::{
-    Execution, MICROTASK_BUDGET_EXPORT, RunOptions, execute, execute_javascript,
-    execute_javascript_module, run_cached_program, run_page, run_program, run_program_for, set_microtask_budget, PageScript,
-    runtime_config,
+    Execution, GUEST_THREAD_STACK_BYTES, MAX_CALL_DEPTH_EXPORT, MICROTASK_BUDGET_EXPORT,
+    RECOMMENDED_STACK_PER_CALL, RunOptions, WASM_STACK_BYTES, execute, execute_javascript,
+    execute_javascript_module, guest_thread_builder, run_cached_program, run_page, run_program,
+    run_program_for, set_max_call_depth, set_microtask_budget, PageScript, runtime_config,
+    with_guest_stack,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};

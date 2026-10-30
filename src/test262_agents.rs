@@ -125,9 +125,8 @@ fn start(caller: &mut Caller<'_, Host>, source: String) -> Result<()> {
     let engine = caller.engine().clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     let agent_hub = hub.clone();
-    let thread = std::thread::Builder::new()
+    let thread = crate::host::guest_thread_builder()
         .name("test262-agent".into())
-        .stack_size(16 * 1024 * 1024)
         .spawn(move || {
             if let Err(error) = run(&engine, agent_hub, mailbox, &source, &sender) {
                 let _ = sender.send(Err(error));

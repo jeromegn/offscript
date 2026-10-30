@@ -825,6 +825,14 @@ pub fn generate_module() -> WatModule {
         // host sets it with the ferroscript.microtask_budget export; this
         // default guards test harnesses against runaway job loops.
         static mut fs_microtask_budget: i32 = 100000;
+        // Recursion guard (docs/stack-overflow.md). fs_call_budget is how many
+        // more JavaScript calls may nest before fs_call_explicit throws a
+        // RangeError; every call takes one and gives it back on every exit,
+        // including exceptions, which fs_call_explicit already handles to
+        // restore the execution context. fs_call_limit is the configured
+        // depth, set with the ferroscript.max_call_depth export.
+        static mut fs_call_budget: i32 = 1000;
+        static mut fs_call_limit: i32 = 1000;
         // Promise protector (docs/async-performance.md): 1 while the pinned
         // Promise.prototype.constructor, Promise.prototype.then and
         // Promise[@@species] cells hold their original values. Cleared
@@ -12459,6 +12467,34 @@ pub fn generate_module() -> WatModule {
                 fs_jobs = [];
                 fs_jobs_mask = -1;
             }
+        }
+
+        // Host API: the deepest nesting of JavaScript calls (every function,
+        // getter, callback and built-in invoked from compiled or runtime code
+        // counts one) before a call throws a RangeError instead of exhausting
+        // Wasmtime's stack; 0 or less removes the limit. Call before the
+        // program runs, or while no call is active. The default of 1,000 fits
+        // the 2 MiB stack of runtime_config(); a host with a smaller stack
+        // should lower it (see docs/stack-overflow.md).
+        #[export("ferroscript.max_call_depth")]
+        fn fs_set_max_call_depth(limit: i32) {
+            let depth: i32 = fs_call_limit - fs_call_budget;
+            let mut next: i32 = limit;
+            if limit <= 0 { next = 2147483647; }
+            fs_call_limit = next;
+            fs_call_budget = next - depth;
+        }
+
+        // Throws the RangeError for a call that would pass the limit.
+        // Building the error calls the RangeError constructor, which is itself
+        // a counted call: lend it a few levels beyond the limit.
+        fn fs_call_depth_exceeded() -> anyref {
+            let exhausted: i32 = fs_call_budget;
+            fs_call_budget = 8;
+            let error: anyref = create_error(data!("RangeError"), create_string_from_array("Maximum call stack size exceeded"));
+            fs_call_budget = exhausted;
+            throw!(JSException, error);
+            return null;
         }
 
         // Host API: the most jobs one microtask checkpoint may run before
@@ -26330,6 +26366,9 @@ pub fn generate_module() -> WatModule {
                     return fs_call_in_function_realm(function, this, arguments, meta);
                 }
             }
+            let previous_budget: i32 = fs_call_budget;
+            if previous_budget <= 0 { return fs_call_depth_exceeded(); }
+            fs_call_budget = previous_budget - 1;
             let previous_function: Nullable<Function> = current_function;
             let previous_home_object: anyref = current_home_object;
             let previous_generator_function: Nullable<Function> = null;
@@ -26363,6 +26402,7 @@ pub fn generate_module() -> WatModule {
             try {
                 result = js_func(function.scope, current_this, arguments, meta);
             } catch(JSException, exception: anyref) {
+                fs_call_budget = previous_budget;
                 global_strict_mode = previous_strict;
                 current_function = previous_function;
                 current_home_object = previous_home_object;
@@ -26371,6 +26411,7 @@ pub fn generate_module() -> WatModule {
                 }
                 throw!(JSException, exception);
             } catch(GeneratorReturn, return_value: anyref) {
+                fs_call_budget = previous_budget;
                 global_strict_mode = previous_strict;
                 current_function = previous_function;
                 current_home_object = previous_home_object;
@@ -26379,6 +26420,7 @@ pub fn generate_module() -> WatModule {
                 }
                 throw!(GeneratorReturn, return_value);
             }
+            fs_call_budget = previous_budget;
             global_strict_mode = previous_strict;
             current_function = previous_function;
             current_home_object = previous_home_object;

@@ -1,6 +1,13 @@
 use anyhow::{Context, Result, ensure};
 
 fn main() -> Result<()> {
+    // The guest runs on the thread that calls into it; the main thread's stack
+    // is the process limit, so use one with the stack Wasmtime's limit assumes
+    // (docs/stack-overflow.md).
+    ferroscript::with_guest_stack(run)
+}
+
+fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let path = args
         .next()

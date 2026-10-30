@@ -168,8 +168,18 @@ mod tests {
     }
 }
 
-#[tokio::main(worker_threads = 2)]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    // Tokio's workers and blocking pool compile modules; give them the stack
+    // Wasmtime's limit assumes instead of 2 MiB (docs/stack-overflow.md).
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(ferroscript::GUEST_THREAD_STACK_BYTES)
+        .enable_all()
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> Result<()> {
     let mut config = ServerConfig {
         metrics_endpoint: true,
         ..Default::default()

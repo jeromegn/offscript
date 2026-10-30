@@ -6,6 +6,13 @@ use serde_json::json;
 use std::{fs, path::PathBuf};
 
 fn main() -> Result<()> {
+    // The guest runs on the thread that calls into it; the main thread's stack
+    // is the process limit, so use one with the stack Wasmtime's limit assumes
+    // (docs/stack-overflow.md).
+    ferroscript::with_guest_stack(run)
+}
+
+fn run() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let input = PathBuf::from(args.next().context("expected module.wasm")?);
     let snapshots = PathBuf::from(args.next().context("expected snapshots.json")?);

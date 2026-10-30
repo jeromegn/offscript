@@ -111,7 +111,10 @@ fn main() {
     let failures = Mutex::new(Vec::new());
     thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| {
+            // Scripts run on these threads, and some recurse until they overflow
+            // the call depth guard: they need the stack Wasmtime's limit assumes,
+            // not the 2 MiB of a default Rust thread (docs/stack-overflow.md).
+            ferroscript::guest_thread_builder().spawn_scoped(scope, || {
                 while let Some((name, path, options)) =
                     cases.get(next.fetch_add(1, Ordering::Relaxed))
                 {
@@ -127,7 +130,7 @@ fn main() {
                         }
                     }
                 }
-            });
+            }).expect("spawning a script thread");
         }
     });
 

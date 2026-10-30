@@ -116,6 +116,10 @@ pub struct RunOptions {
     /// The most jobs one microtask checkpoint may run; see
     /// [`set_microtask_budget`]. `None` keeps the module's default of 100,000.
     pub microtask_budget: Option<u32>,
+    /// The deepest nesting of JavaScript calls before a call throws a
+    /// RangeError; see [`set_max_call_depth`]. `None` keeps the module's
+    /// default.
+    pub max_call_depth: Option<u32>,
 }
 
 /// The microtask budget export of the Ferroscript runtime.
@@ -137,6 +141,31 @@ pub fn set_microtask_budget<T>(
     };
     let budget = i32::try_from(budget).unwrap_or(i32::MAX);
     set.typed::<i32, ()>(&*store)?.call(&mut *store, budget)?;
+    Ok(true)
+}
+
+/// The call depth export of the Ferroscript runtime.
+pub const MAX_CALL_DEPTH_EXPORT: &str = "ferroscript.max_call_depth";
+
+/// Set how deep JavaScript calls may nest (functions, getters, callbacks and
+/// built-ins invoked from compiled or runtime code each count one) before the
+/// next call throws a `RangeError` ("Maximum call stack size exceeded"), which
+/// the program can catch, instead of exhausting Wasmtime's stack and trapping
+/// the instance. 0 removes the limit, leaving only Wasmtime's own. Choose a
+/// limit well below the stack the engine gives the guest: a call can use up to
+/// about 2 KiB of it (docs/stack-overflow.md). Call on the runtime instance
+/// before the program runs, or while no call is active. Returns false if the
+/// module has no such export.
+pub fn set_max_call_depth<T>(
+    store: &mut Store<T>,
+    runtime: &Instance,
+    depth: u32,
+) -> wasmtime::Result<bool> {
+    let Some(set) = runtime.get_func(&mut *store, MAX_CALL_DEPTH_EXPORT) else {
+        return Ok(false);
+    };
+    let depth = i32::try_from(depth).unwrap_or(i32::MAX);
+    set.typed::<i32, ()>(&*store)?.call(&mut *store, depth)?;
     Ok(true)
 }
 
@@ -242,6 +271,9 @@ pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions
             .map_err(|error| wasmtime::format_err!("{error:#}"))?;
         if let Some(budget) = options.microtask_budget {
             set_microtask_budget(&mut store, &runtime, budget)?;
+        }
+        if let Some(depth) = options.max_call_depth {
+            set_max_call_depth(&mut store, &runtime, depth)?;
         }
         page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
         crate::load_timings::mark("instantiate");
@@ -380,6 +412,9 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             if let Some(budget) = options.microtask_budget {
                 set_microtask_budget(&mut store, &runtime, budget)?;
             }
+            if let Some(depth) = options.max_call_depth {
+                set_max_call_depth(&mut store, &runtime, depth)?;
+            }
             let run = instance
                 .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
                 .context("expected a Ferroscript core Wasm artifact")?;
@@ -480,6 +515,53 @@ fn execute_inner(wasm: &[u8]) -> Result<Execution> {
     })
 }
 
+/// The Wasm stack [`runtime_config`] gives the guest. The runtime's default
+/// call depth (1,000 nested calls, `ferroscript.max_call_depth`) is chosen for
+/// it: the deepest recursion that goes through getters, `toString`, Proxy
+/// traps and built-ins measured about 1.2 KiB of stack per counted call, plain
+/// recursion about 0.45 KiB, so at most about 1.2 MiB of these 2 MiB are used
+/// before the guard throws a RangeError (docs/stack-overflow.md). An embedder
+/// that builds its own configuration should keep its depth limit at or below
+/// `max_wasm_stack / RECOMMENDED_STACK_PER_CALL` (see [`set_max_call_depth`]).
+pub const WASM_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+/// Stack to budget for one counted call when choosing a call depth limit.
+pub const RECOMMENDED_STACK_PER_CALL: usize = 2 * 1024;
+
+/// Native stack for every thread of this crate that runs guest code: at least
+/// [`WASM_STACK_BYTES`] plus 2 MiB for the host frames beneath and around the
+/// Wasm stack, and for the compiler that runs on the same threads. Wasmtime
+/// does not look at the native stack: it limits Wasm to `max_wasm_stack` below
+/// the stack pointer where the guest was entered. A thread with less stack
+/// than that does not trap on deep recursion that gets past the call depth
+/// guard; it overflows its native stack and kills the process (SIGSEGV).
+pub const GUEST_THREAD_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+const _: () = assert!(GUEST_THREAD_STACK_BYTES >= WASM_STACK_BYTES + 2 * 1024 * 1024);
+
+/// A thread builder with [`GUEST_THREAD_STACK_BYTES`] of stack, for any thread
+/// that compiles or runs guest code. Rust's default for spawned threads is
+/// 2 MiB.
+pub fn guest_thread_builder() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(GUEST_THREAD_STACK_BYTES)
+}
+
+/// Run `work` on a new thread with [`GUEST_THREAD_STACK_BYTES`] of stack and
+/// return its result, resuming its panic if it had one. For an entry point
+/// that runs guest code on a thread it did not spawn, such as `main`, whose
+/// stack is the process's limit (usually 8 MiB, but whatever `ulimit -s` says),
+/// or a test thread.
+pub fn with_guest_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|scope| {
+        guest_thread_builder()
+            .name("ferroscript-guest".into())
+            .spawn_scoped(scope, work)
+            .expect("spawning the guest thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// Ferroscript's default Wasmtime configuration, without fuel metering.
 ///
 /// The 8 MiB initial GC heap capacity amortizes collection for allocation-heavy
@@ -494,6 +576,9 @@ pub fn runtime_config() -> Config {
         .wasm_exceptions(true)
         .compiler_inlining(INLINING)
         .gc_heap_initial_size(8 * 1024 * 1024)
+        // Four times Wasmtime's default, so that the call depth the runtime
+        // allows (RECOMMENDED_STACK_PER_CALL above) fits with room to spare.
+        .max_wasm_stack(WASM_STACK_BYTES)
         // Lets a SharedArrayBuffer create the cluster's shared memory; no
         // generated code changes (docs/atomics.md).
         .shared_memory(true)
@@ -785,5 +870,154 @@ setTimeout(function () { print(log.join(', ')); }, 1);
                  microtask, then 1, async, timeout\n"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod call_depth_tests {
+    use super::{GUEST_THREAD_STACK_BYTES, RECOMMENDED_STACK_PER_CALL, WASM_STACK_BYTES};
+
+    const RECURSION: &str = r#"
+        var depth = 0;
+        try {
+          (function recurse() { depth++; recurse(); })();
+        } catch (e) {
+          console.log(e.name + ' ' + e.message + ' at ' + depth);
+        }
+    "#;
+
+    /// The smallest stack the host contract allows a thread that runs guest
+    /// code: the Wasm stack plus 2 MiB (docs/stack-overflow.md). Library tests
+    /// run on 2 MiB threads, so recursion goes on a thread of its own.
+    const MINIMUM_THREAD_STACK_BYTES: usize = WASM_STACK_BYTES + 2 * 1024 * 1024;
+
+    fn run(source: &str, depth: Option<u32>) -> anyhow::Result<String> {
+        let artifact = crate::compile_javascript(source).unwrap();
+        std::thread::Builder::new()
+            .name("minimum-guest-stack".into())
+            .stack_size(MINIMUM_THREAD_STACK_BYTES)
+            .spawn(move || {
+                crate::run_program(
+                    &artifact.wasm,
+                    crate::RunOptions {
+                        max_call_depth: depth,
+                        ..Default::default()
+                    },
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn unbounded_recursion_throws_a_catchable_range_error() {
+        assert_eq!(
+            run(RECURSION, None).unwrap(),
+            "RangeError Maximum call stack size exceeded at 1000\n"
+        );
+    }
+
+    #[test]
+    fn hosts_set_the_call_depth() {
+        let at = |limit| format!("RangeError Maximum call stack size exceeded at {limit}\n");
+        assert_eq!(run(RECURSION, Some(50)).unwrap(), at(50));
+        // Deeper than the default, within the 2 MiB Wasm stack.
+        assert_eq!(run(RECURSION, Some(3000)).unwrap(), at(3000));
+    }
+
+    #[test]
+    fn the_default_limit_and_the_thread_stack_fit_the_wasm_stack() {
+        // The deepest recursions through the runtime used about 1.2 KiB of
+        // stack per counted call; the limit keeps them within the Wasm stack,
+        // which the threads this crate spawns exceed by at least 2 MiB.
+        let default_limit = 1000;
+        assert!(default_limit * RECOMMENDED_STACK_PER_CALL <= WASM_STACK_BYTES);
+        assert!(GUEST_THREAD_STACK_BYTES >= MINIMUM_THREAD_STACK_BYTES);
+    }
+
+    #[test]
+    fn no_limit_leaves_only_the_wasm_stack() {
+        // 0 removes the guard: deep but bounded recursion is unaffected.
+        let source = r#"
+            function sum(n) { return n === 0 ? 0 : n + sum(n - 1); }
+            console.log(sum(1500));
+        "#;
+        assert_eq!(run(source, Some(0)).unwrap(), "1125750\n");
+    }
+
+    /// The paths that use the most stack per counted call, at the default
+    /// limit, on a thread with the minimum stack the contract names.
+    #[test]
+    fn recursion_through_the_runtime_throws_on_a_minimum_size_thread() {
+        let source = r#"
+            function overflows(run) {
+              try { run(); } catch (e) { return e instanceof RangeError; }
+              return false;
+            }
+            var results = [
+              overflows(function () { (function f() { f(); })(); }),
+              overflows(function () { var o = { get x() { return this.x; } }; o.x; }),
+              overflows(function () { var o = { toString() { return '' + o; } }; '' + o; }),
+              overflows(function () {
+                var p = new Proxy({}, { set(t, k, v, r) { r[k] = v; return true; } });
+                p.x = 1;
+              }),
+              overflows(function () {
+                var p = new Proxy({}, { defineProperty(t, k, d) { Object.defineProperty(p, k, d); return true; } });
+                Object.defineProperty(p, 'x', { value: 1 });
+              }),
+              overflows(function () { function f() { [2, 1].sort(function () { f(); return 0; }); } f(); }),
+              overflows(function () {
+                var value = 1;
+                for (var i = 0; i < 5000; i++) value = [value];
+                JSON.stringify(value);
+              }),
+            ];
+            console.log(results.join());
+        "#;
+        assert_eq!(
+            run(source, None).unwrap(),
+            "true,true,true,true,true,true,true\n"
+        );
+    }
+
+    /// Past the guard, Wasmtime's own limit is the last defense. On a thread
+    /// with the minimum stack it is still a clean trap, not a native stack
+    /// overflow that would take the whole process down.
+    #[test]
+    fn exhausting_the_wasm_stack_traps_on_a_minimum_size_thread() {
+        let source = "(function recurse() { recurse(); })();";
+        let error = run(source, Some(0)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("call stack exhausted"),
+            "{error:#}"
+        );
+        // The heaviest path, with no guard, on the same thread.
+        let source = r#"
+            var p = new Proxy({}, { set(t, k, v, r) { r[k] = v; return true; } });
+            p.x = 1;
+        "#;
+        let error = run(source, Some(0)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("call stack exhausted"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn with_guest_stack_runs_deep_recursion_from_a_small_thread() {
+        // A default Rust thread has 2 MiB; the entry point moves the guest.
+        let artifact = crate::compile_javascript(RECURSION).unwrap();
+        let output = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                crate::with_guest_stack(|| crate::run_program(&artifact.wasm, Default::default()))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(output, "RangeError Maximum call stack size exceeded at 1000\n");
     }
 }
