@@ -1,0 +1,30 @@
+{
+  "group": "octane",
+  "description": "Octane CodeLoad: indirect eval of the Closure Library base.js and jQuery 1.7.2 sources (cache-busted per run, against a mocked DOM), one run of each per iteration",
+  "notes": "Needs no DOM: Octane mocks the document itself (MockElement). Self-validating (run throws on a wrong salt result). Ferroscript (authoring run): compiles (0.1 s cpu, 67 MiB, 260 KB) but run FAILS inside runJQuery (indirect eval of the jQuery 1.7.2 source): 'dynamic compilation failed: name out of bounds' (backtrace fs_dynamic_compile <- fs_eval_builtin <- fs_scalar_fallback ... runCodeLoadJQuery); the Closure Library eval, which runs first in each iteration, works. QuickJS and V8 take ~7-8 ms per iteration.",
+  "iterations": 200,
+  "iterations_quick": 20,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "code-load.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/code-load.js",
+      "sha256": "32fd38d49bb8794b40e947c70c0c51276bfc2588833a8451a25b1b2bfccad96c",
+      "license": "BSD-3-Clause (Octane); embeds the Closure Library base.js (Apache-2.0) and jQuery 1.7.2 (MIT)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "base.js",
+    "code-load.js",
+    "@lib/octane-suite.js"
+  ]
+}

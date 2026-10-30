@@ -1,0 +1,30 @@
+{
+  "group": "octane",
+  "description": "Octane RegExp: regexp operations logged from 50 popular pages, one run per iteration",
+  "notes": "Self-validating (throws 'Wrong checksum.'). Ferroscript (authoring run): compile 0.4 s cpu, 85 MiB, 402 KB; 8 iterations at 316-330 ms, setup 362 ms; QuickJS 165-185 ms, V8 6-9 ms.",
+  "iterations": 8,
+  "iterations_quick": 2,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "regexp.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/regexp.js",
+      "sha256": "a292d6047900c5296ea9e2628453832cc3bfe397e49fddade8aff7b5876c8263",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "base.js",
+    "regexp.js",
+    "@lib/octane-suite.js"
+  ]
+}

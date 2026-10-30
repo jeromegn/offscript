@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "React-like virtual DOM: createElement trees, component expansion, keyed diff (prefix/suffix/LIS) into a patch list applied to a fake DOM, delegated event dispatch with bubbling, many render cycles",
+  "iterations": 15,
+  "iterations_quick": 5,
+  "parts": [
+    "fakedom.js",
+    "bench.js"
+  ]
+}

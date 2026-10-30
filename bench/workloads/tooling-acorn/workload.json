@@ -1,0 +1,22 @@
+{
+  "group": "tooling",
+  "description": "acorn 8.19.0 parses jQuery 3.7.1 (285 KB of real-world ES5) with locations, ranges, tokens and comments; digest is an FNV hash over the AST",
+  "iterations": 4,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "acorn.js", "url": "https://registry.npmjs.org/acorn/-/acorn-8.19.0.tgz",
+     "sha256": "c6fad21ffa1f2ba20338bf1dde1de911c2093c1aaf7b3af17c477661bd3bfaaf",
+     "extract": "package/dist/acorn.js", "license": "MIT", "version": "8.19.0"},
+    {"name": "jquery.js", "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+     "sha256": "68a9f787516da47c680e09c187bcbac4536b6f85d90eb882844e12919e583f53",
+     "extract": "package/dist/jquery.js", "license": "MIT", "version": "3.7.1"}
+  ],
+  "parts": [
+    {"file": "acorn.js", "wrap": "cjs", "as": "acorn"},
+    "input-begin.js",
+    {"file": "jquery.js", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

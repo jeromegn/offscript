@@ -1,0 +1,32 @@
+{
+  "group": "tooling",
+  "description": "prettier 3.9.10 standalone (babel + estree plugins) formats Backbone 1.6.0 (80 KB); async API; digest is the length and an FNV hash of the formatted text",
+  "notes": "Ferroscript (target/test262/ferroscript of 2026-10-30): compiles (2.9 s CPU, 352 MiB peak, 2.6 MB unit) but the run ends with 'BENCH_ERROR TypeError: Invalid value used as weak collection key'. WeakMap.prototype.set is called with key undefined and value false, from one of prettier's memoising helpers (a comment predicate such as isTypeCastComment, called with an undefined comment). The cause is not isolated; it may be the same bug as in tooling-terser (iterating RegExp match result arrays yields undefined).",
+  "iterations": 3,
+  "iterations_quick": 1,
+  "async": true,
+  "timeout": 300,
+  "fetch": [
+    {"name": "prettier-standalone.js", "url": "https://registry.npmjs.org/prettier/-/prettier-3.9.10.tgz",
+     "sha256": "9dc72045591793dff972432fb78722f7ab91aaa90a7fa8c1261ede55969246b7",
+     "extract": "package/standalone.js", "license": "MIT", "version": "3.9.10"},
+    {"name": "prettier-babel.js", "url": "https://registry.npmjs.org/prettier/-/prettier-3.9.10.tgz",
+     "sha256": "9dc72045591793dff972432fb78722f7ab91aaa90a7fa8c1261ede55969246b7",
+     "extract": "package/plugins/babel.js", "license": "MIT", "version": "3.9.10"},
+    {"name": "prettier-estree.js", "url": "https://registry.npmjs.org/prettier/-/prettier-3.9.10.tgz",
+     "sha256": "9dc72045591793dff972432fb78722f7ab91aaa90a7fa8c1261ede55969246b7",
+     "extract": "package/plugins/estree.js", "license": "MIT", "version": "3.9.10"},
+    {"name": "backbone.js", "url": "https://registry.npmjs.org/backbone/-/backbone-1.6.0.tgz",
+     "sha256": "6e0001cd0ee3ec26622497333c7ca03fb7217241f0dffbc2eea7f3ee33aa7d3c",
+     "extract": "package/backbone.js", "license": "MIT", "version": "1.6.0"}
+  ],
+  "parts": [
+    {"file": "prettier-standalone.js", "wrap": "cjs", "as": "prettier"},
+    {"file": "prettier-babel.js", "wrap": "cjs", "as": "prettierBabel"},
+    {"file": "prettier-estree.js", "wrap": "cjs", "as": "prettierEstree"},
+    "input-begin.js",
+    {"file": "backbone.js", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "group": "octane",
+  "description": "Octane Gameboy emulator: 250,000 emulated instructions of a ROM per iteration (gbemu-part1.js + gbemu-part2.js)",
+  "notes": "Self-validating (checkFinalState compares the emulator state with expectedGameboyStateStr and alert() throws). gbemu-part2.js starts with a file-level \"use strict\"; in one concatenated classic script that directive is inert, so the core runs sloppy on every engine (Octane loads the file as its own strict script). Ferroscript (authoring run): compile 0.8 s cpu, 150 MiB, 853 KB; 4 iterations at 1084-1592 ms; QuickJS 470-630 ms; V8 51-130 ms.",
+  "iterations": 4,
+  "iterations_quick": 1,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "gbemu-part1.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/gbemu-part1.js",
+      "sha256": "67ae8c639b7acc5ebbcf0995c8b68821251a629f72c604e74cae8526c8e85965",
+      "license": "GPL-2.0 (Grant Galitz, JavaScript GameBoy Color Emulator; portions copyright 2013 Google, Inc.)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "gbemu-part2.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/gbemu-part2.js",
+      "sha256": "acd923e085cf70fce8a15b1420d1fa489bd8315e4a8c066775aeaa7104e609d3",
+      "license": "GPL-2.0 (Grant Galitz, JavaScript GameBoy Color Emulator; portions copyright 2013 Google, Inc.)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "base.js",
+    "gbemu-part1.js",
+    "gbemu-part2.js",
+    "@lib/octane-suite.js"
+  ]
+}

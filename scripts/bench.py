@@ -1140,6 +1140,15 @@ def cmd_compare(args):
     print(table(['workload', 'instr/iter', 'time/iter', 'peak RSS', 'compile CPU', 'compiler peak', 'cached start'], rows))
 
 
+def short_symbol(symbol):
+    """Wasmtime's long Rust paths, abbreviated for a table."""
+    for old, new in (('wasmtime::runtime::vm::gc::enabled::copying::', 'copying::'),
+                     ('wasmtime::runtime::vm::gc::gc_runtime::', ''),
+                     ('wasmtime::runtime::vm::', 'vm::'), ('cranelift_codegen::', 'cranelift::')):
+        symbol = symbol.replace(old, new)
+    return symbol
+
+
 def profile_report(data, env, limit):
     """Top symbols of a perf.data file as (percent, dso, symbol) rows."""
     report = subprocess.run(['perf', 'report', '-i', str(data), '--no-children', '-F', 'overhead,dso,sym', '--stdio',
@@ -1149,7 +1158,7 @@ def profile_report(data, env, limit):
     for line in report.splitlines():
         match = re.match(r'\s*([\d.]+)%\s+(.+?)\s+\[[.k]\]\s+(.*?)\s*$', line)
         if match:
-            rows.append((float(match.group(1)), match.group(2).strip(), match.group(3)))
+            rows.append((float(match.group(1)), match.group(2).strip(), short_symbol(match.group(3))))
     return rows
 
 
@@ -1194,7 +1203,7 @@ def cmd_profile(args):
     print(f'## {workload.id}: {iterations} iterations, {args.frequency} Hz, execution only\n')
     print('| % of samples | object | symbol |\n| ---: | --- | --- |')
     for percent, dso, symbol in rows[:args.top]:
-        print(f'| {percent:.2f} | {"Wasm" if dso.startswith("[JIT]") else dso} | `{symbol[:110]}` |')
+        print(f'| {percent:.2f} | {"Wasm" if dso.startswith("[JIT]") else dso} | `{symbol[:120]}` |')
     wasm = sum(p for p, d, _ in rows if d.startswith('[JIT]'))
     print(f'\nWasm code: {wasm:.1f}% of samples; the rest is native code in the host (Wasmtime runtime, libc).')
 

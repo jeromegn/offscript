@@ -1,0 +1,50 @@
+{
+  "group": "octane",
+  "description": "Octane zlib: Emscripten-compiled zlib compressing and decompressing 100 kB of pseudo-random data 60 times (code evaluated from a string)",
+  "notes": "Needs `var read, require;` (shim.js) so the Emscripten probe in zlib-data.js picks the plain-shell branch. zlib-data.js neuters printf; a replace makes printf store the two numbers of its 'sizes: %d,%d' line (input bytes, compressed bytes) and digest.js reports them: 'sizes:100000,25906' on all three engines (Octane's comment says compressed 25906 bytes). The Emscripten code is evaluated from a string at run time (indirect eval), so Ferroscript compiles it dynamically. Argument \"1\" is the smallest non-trivial zlib workload; one iteration is 17-23 s on QuickJS. Ferroscript (authoring run): compile 0.1 s cpu, 70 MiB, 420 KB; 1 iteration 28.4 s (395 G instr), peak RSS 663 MiB; QuickJS 19 s; V8 0.2-0.5 s.",
+  "iterations": 1,
+  "iterations_quick": 1,
+  "timeout": 900,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "zlib.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/zlib.js",
+      "sha256": "d8c4bca32e84b38f573d3ee50a38b194afc9fb4e2f79754d952524bff01a898c",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "zlib-data.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/zlib-data.js",
+      "sha256": "b8d093321289574f36116e933e2b3b211bb98df9fe3e761ffb1be550d0e82aed",
+      "license": "zlib license (Jean-loup Gailly and Mark Adler) compiled via Emscripten (MIT); packaged by the V8 project authors (BSD-3-Clause)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "shim.js",
+    "base.js",
+    "zlib.js",
+    {
+      "file": "zlib-data.js",
+      "replace": [
+        [
+          "_printf:function(a,b){}",
+          "_printf:function(a,b){__zlib_digest=L[b>>2]+\",\"+L[(b>>2)+2]}"
+        ]
+      ]
+    },
+    "@lib/octane-suite.js",
+    "digest.js"
+  ]
+}

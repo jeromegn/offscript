@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "Property-shape churn: many literal shapes, dictionary objects with dynamic keys and delete, Object.keys/for-in/hasOwnProperty, prototype chains, deep clone/merge/equal, accessors and defineProperty, and a Proxy-based reactive store",
+  "iterations": 30,
+  "iterations_quick": 10,
+  "parts": [
+    "bench.js"
+  ],
+  "notes": "Ferroscript digest agrees, about 4-6x slower than QuickJS. The Proxy-based reactive store was moved to app-proxy because it produced wrong results on Ferroscript."
+}

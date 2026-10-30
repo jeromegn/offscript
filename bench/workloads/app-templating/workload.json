@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "String-built HTML: template literals, concatenation, escaping, padStart/toFixed, replace callbacks, and a mustache-like template engine written in JS",
+  "iterations": 30,
+  "iterations_quick": 10,
+  "parts": [
+    "bench.js"
+  ]
+}

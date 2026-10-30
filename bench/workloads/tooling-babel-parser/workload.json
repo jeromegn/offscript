@@ -1,0 +1,22 @@
+{
+  "group": "tooling",
+  "description": "@babel/parser 7.29.12 parses jQuery 3.7.1 (285 KB of real-world ES5) with ranges and tokens; digest is an FNV hash over the AST and token stream",
+  "iterations": 3,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "babel-parser.js", "url": "https://registry.npmjs.org/@babel/parser/-/parser-7.29.12.tgz",
+     "sha256": "4f84186c5cff1f7fe6909f6daa81fe17848526eab62ea0e21b7c9864ccbe8193",
+     "extract": "package/lib/index.js", "license": "MIT", "version": "7.29.12"},
+    {"name": "jquery.js", "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+     "sha256": "68a9f787516da47c680e09c187bcbac4536b6f85d90eb882844e12919e583f53",
+     "extract": "package/dist/jquery.js", "license": "MIT", "version": "3.7.1"}
+  ],
+  "parts": [
+    {"file": "babel-parser.js", "wrap": "cjs", "as": "babelParser"},
+    "input-begin.js",
+    {"file": "jquery.js", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

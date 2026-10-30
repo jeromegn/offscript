@@ -1,0 +1,50 @@
+{
+  "group": "octane",
+  "description": "Octane Typescript: the TypeScript 0.8 compiler type-checking and emitting 1.2 MB of its own source, one compile per iteration",
+  "notes": "shim.js declares `require` so the compiler's I/O host probe (typeof require / ActiveXObject) is the same on every engine. Self-validating (output checksum and 192/193 parse errors). tearDownTypescript nulls compiler_input, so TearDown only runs from check(). Ferroscript (authoring run, one attempt): compile 2.1 s cpu, 307 MiB, 4.1 MB unit; 1 iteration 4.6 s, peak RSS 468 MiB; QuickJS 1.8-2.7 s; V8 0.4-0.8 s.",
+  "iterations": 1,
+  "iterations_quick": 1,
+  "timeout": 900,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "typescript.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/typescript.js",
+      "sha256": "fbc5ec16d9c60b1bdcca7e7b9f66fba2fe46c0e04da64088203052e47922ff21",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "typescript-input.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/typescript-input.js",
+      "sha256": "e23d2fe7b3df9dc069c720ab3fb112006c235d0eb416556ecde7c3a2766a0396",
+      "license": "Apache-2.0 (Microsoft TypeScript sources used as the compiler input)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "typescript-compiler.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/typescript-compiler.js",
+      "sha256": "9e99fe0ddfe48a2462eca622ade1e1ddd13bf49f8e461a6c53463bbbc1d5363a",
+      "license": "Apache-2.0 (Microsoft TypeScript compiler, compiled to JavaScript)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "shim.js",
+    "base.js",
+    "typescript.js",
+    "typescript-input.js",
+    "typescript-compiler.js",
+    "@lib/octane-suite.js"
+  ]
+}

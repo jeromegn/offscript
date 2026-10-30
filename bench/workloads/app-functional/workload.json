@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "Functional-style array pipelines in lodash/Redux fashion: map/filter/reduce/flatMap/sort comparators, closures (memoize, curry, compose), spread and destructuring, Object.entries/fromEntries/assign, optional chaining, default params, tagged templates",
+  "iterations": 40,
+  "iterations_quick": 13,
+  "parts": [
+    "bench.js"
+  ],
+  "notes": "Ferroscript digest agrees but is ~7x slower. Per section (3 iterations summed, ms, Ferro vs QJS): tagged-template/html rendering and string reduce 469 vs 33, multi-key comparator sorts 410 vs 43, closures (curry/memoize/compose) 211 vs 48, flatMap/filter/uniq 155 vs 28, immutable spread updates 34 vs 5."
+}

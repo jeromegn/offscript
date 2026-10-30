@@ -1,0 +1,22 @@
+{
+  "group": "tooling",
+  "description": "source-map 0.6.1 consumes jQuery 3.7.1's real jquery.min.map (135 KB): VLQ-decodes the mappings, walks all of them, rebuilds the map with SourceMapGenerator.fromSourceMap and serializes it, then runs position lookups; digest is an FNV hash of the output and lookups",
+  "iterations": 3,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "source-map.js", "url": "https://registry.npmjs.org/source-map/-/source-map-0.6.1.tgz",
+     "sha256": "bdbca10d17ff5a5802d5acfc7b2f22f9f9bf587632a95650d3c5f513c7092b86",
+     "extract": "package/dist/source-map.js", "license": "BSD-3-Clause", "version": "0.6.1"},
+    {"name": "jquery.min.map", "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+     "sha256": "68a9f787516da47c680e09c187bcbac4536b6f85d90eb882844e12919e583f53",
+     "extract": "package/dist/jquery.min.map", "license": "MIT", "version": "3.7.1"}
+  ],
+  "parts": [
+    {"file": "source-map.js", "wrap": "cjs", "as": "sourceMap"},
+    "map-begin.js",
+    "jquery.min.map",
+    "map-end.js",
+    "bench.js"
+  ]
+}

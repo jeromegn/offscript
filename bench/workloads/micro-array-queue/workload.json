@@ -1,0 +1,7 @@
+{
+  "group": "micro",
+  "description": "Array used as a queue: push then shift, unshift, splice(0, 1) on a few hundred elements",
+  "iterations": 150,
+  "iterations_quick": 15,
+  "parts": ["bench.js"]
+}
