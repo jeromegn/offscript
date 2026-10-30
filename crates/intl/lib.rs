@@ -26,6 +26,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+mod collator;
 mod datetime;
 mod host;
 mod locale;
@@ -162,6 +163,16 @@ impl Args {
     pub(crate) fn string(&self, index: usize) -> String {
         self.text(index).unwrap_or_default()
     }
+
+    /// Operand `index`'s UTF-16 code units, unpaired surrogates included
+    /// (empty for undefined).
+    pub(crate) fn units(&self, index: usize) -> &'static [u16] {
+        let value = self.slot(index);
+        if value.is_nan() {
+            return &[];
+        }
+        TEXTS.get().get(value as usize).map_or(&[], |units| units.as_slice())
+    }
 }
 
 fn write_output(text: &str) {
@@ -178,6 +189,7 @@ pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
         1..=99 => locale::call(op, &args),
         100..=199 => number::call(op, &args),
         200..=299 => datetime::call(op, &args),
+        300..=399 => collator::call(op, &args),
         _ => Err(Error::Type("unknown Intl operation")),
     };
     match result {

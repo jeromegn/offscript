@@ -456,7 +456,7 @@ Branch `agent/intl`. The pieces follow the design below:
 | Host data and locale services | `crates/intl-host` (markers from `scripts/generate-intl-markers.py`) |
 | Runtime half: placeholder memory, stubs, host imports, natives | `src/intl.rs` |
 | JavaScript layer (ECMA-402 order of operations) | `src/intl.js` |
-| Reachability: `Feature::Intl` (`Intl`, `toLocaleString`) | `src/feature_use.rs` |
+| Reachability: `Feature::Intl` (`Intl`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, `localeCompare`) | `src/feature_use.rs` |
 | Linking engines with host imports (shared with the Temporal lane) | `src/regex_engine.rs` |
 
 The engine's imports resolve to the runtime's own `ferroscript:intl`
@@ -624,6 +624,69 @@ The default blob by component (payload and key bytes, 47-tag languages):
 
 Test262 intl402 results are the same with the default set as with every
 locale: 582 of 720 and 330 of 514.
+
+After the Temporal merge (test262/trunk c1b5f83), DateTimeFormat and
+Date pass 348 of 514. 80 of the remaining failures format Temporal
+objects, which DateTimeFormat does not handle yet.
+
+### Step 3: Collator and String.prototype.localeCompare
+
+`crates/intl/collator.rs` compares with ICU4X's collator, directly on the
+UTF-16 code units of both strings, lone surrogates included. ICU4X
+compares canonical decompositions, so canonically equivalent strings still
+compare as 0, as they did with the normalizer.
+
+ECMA-402 options map to ICU4X as follows:
+
+- sensitivity: `base` is primary strength, `accent` secondary, `case`
+  primary with the case level, `variant` tertiary;
+- `ignorePunctuation` is alternate handling `shifted`, with the locale's
+  own default (`true` for Thai);
+- `numeric` and `caseFirst` come from options or `-u-kn`/`-u-kf`, and the
+  collation from `-u-co` (or the `collation` option) when the host has that
+  tailoring.
+
+The JavaScript layer computes the engine operands once per collator. The
+engine caches up to 8 collators by locale and options, most recently used
+last. Payloads stay in the provider's bounded cache, so an evicted collator
+is rebuilt without new host requests.
+
+`localeCompare` creates a collator as ECMA-402 says. With no options and
+the locales undefined or a string, creating one is not observable. The
+layer then reuses the previous such collator, so a sort calling
+`a.localeCompare(b)` resolves its locale once instead of once per
+comparison.
+
+`localeCompare` is now an Intl entry point, and it stays a normalizer
+entry point. A computed key with a known prefix (`'a'['loc' + k]`) does
+not link Intl, but it can still reach the runtime's own `localeCompare`,
+which needs the normalizer. Where Intl is linked, its collator replaces
+that method in every realm, so the normalizer would only be needed for
+`normalize`. Deciding the normalizer after Intl that way would save its
+122.5 KB in programs that call `localeCompare` but not `normalize`. It is
+not done yet.
+
+Gap: ICU4X's compiled data has no `search` collations. `usage: "search"`
+is reported in `resolvedOptions` but compares like `sort`
+(intl402/Collator/usage-de.js). Fixing that needs datagen from the CLDR
+sources.
+
+Test262: intl402/Collator 126 of 130 and String/prototype/localeCompare 20
+of 20. The other failures are `usage-de.js` and `proto-from-ctor-realm.js`,
+which needs the new target's realm when its `prototype` is not an object.
+
+| Measure (whole module) | Before | Collator |
+| --- | ---: | ---: |
+| `src/intl.wasm` | 235,193 | 312,003 |
+| `print((1).toLocaleString())` over `print(1)` (907,498) | +346 KB | +435 KB (1,342,904) |
+| `print('a'.localeCompare('b'))`: links Intl besides the normalizer | 1,029,981 | 1,465,359 |
+| its uncached `run --link whole`: peak RSS, wall time | 1.14 GB, 6.6-6.9 s | 1.41 GB, 8.3-8.6 s |
+
+So a program that calls `localeCompare` grows by 435 KB. Its first
+whole-module run costs about 270 MB and 1.6 s more, almost all of it
+Wasmtime compiling the larger module. Linked units pay nothing extra,
+because the shared runtime always carries Intl. Pruning the engine per
+program (below) is the fix for whole modules.
 
 ## Fetched crates
 

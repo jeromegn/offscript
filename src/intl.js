@@ -47,11 +47,12 @@
     OP_TIME_ZONE_OFFSET = 9;
   var OP_DTF_FORMAT = 200, OP_DTF_FORMAT_PARTS = 201, OP_DTF_DEFAULT_CALENDAR = 202,
     OP_DTF_HOUR_CYCLE = 203;
+  var OP_COLL_COMPARE = 300, OP_COLL_HAS_COLLATION = 301, OP_COLL_DEFAULT_IGNORE_PUNCTUATION = 302;
   var OP_NF_FORMAT = 100, OP_NF_FORMAT_PARTS = 101, OP_NF_FORMAT_RANGE = 102, OP_NF_FORMAT_RANGE_PARTS = 103,
     OP_PR_SELECT = 110, OP_PR_CATEGORIES = 111, OP_PR_SELECT_RANGE = 112;
 
   // ==== Kinds of Intl objects ====
-  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3;
+  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3, COLLATOR = 4;
 
   // ==== Abstract operations of ECMA-262 ====
 
@@ -858,6 +859,137 @@
   ]);
 
 
+
+  // ==== Intl.Collator (10) ====
+
+  // C_ENGINE holds the engine's operands 0 to 5 (crates/intl/collator.rs),
+  // computed once per collator.
+  var C_LOCALE = 0, C_USAGE = 1, C_SENSITIVITY = 2, C_IGNORE_PUNCTUATION = 3, C_COLLATION = 4,
+    C_NUMERIC = 5, C_CASE_FIRST = 6, C_ENGINE = 7, C_BOUND_COMPARE = 8;
+  var SENSITIVITIES = ['base', 'accent', 'case', 'variant'];
+
+  function collatorData(key, locale) {
+    if (key === 'co') {
+      return [null, function (value) { return value !== null && call(OP_COLL_HAS_COLLATION, locale, value); }];
+    }
+    if (key === 'kf') {
+      return ['false', function (value) { return value === 'upper' || value === 'lower' || value === 'false'; }];
+    }
+    return ['false', function (value) { return value === 'true' || value === 'false'; }];
+  }
+
+  // InitializeCollator (10.1.2).
+  function InitializeCollator(object, locales, options) {
+    var requestedLocales = CanonicalizeLocaleList(locales);
+    options = CoerceOptionsToObject(options);
+    var c = [];
+    for (var i = 0; i <= C_BOUND_COMPARE; i++) append(c, undefined);
+    var usage = GetOption(options, 'usage', 'string', ['sort', 'search'], 'sort');
+    c[C_USAGE] = usage;
+    var opt = create(null);
+    GetOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    var collation = GetOption(options, 'collation', 'string', undefined, undefined);
+    if (collation !== undefined && !isUnicodeType(collation)) throw new RangeErrorCtor('Invalid collation');
+    opt.co = collation;
+    var numeric = GetOption(options, 'numeric', 'boolean', undefined, undefined);
+    if (numeric !== undefined) numeric = ToString(numeric);
+    opt.kn = numeric;
+    opt.kf = GetOption(options, 'caseFirst', 'string', ['upper', 'lower', 'false'], undefined);
+    var r = ResolveLocale(requestedLocales, opt, ['co', 'kf', 'kn'], collatorData);
+    c[C_LOCALE] = r.locale;
+    c[C_COLLATION] = r.co === null || r.co === undefined ? 'default' : r.co;
+    c[C_NUMERIC] = r.kn === 'true';
+    c[C_CASE_FIRST] = r.kf;
+    c[C_SENSITIVITY] = GetOption(options, 'sensitivity', 'string', SENSITIVITIES, 'variant');
+    var ignorePunctuation = GetOption(options, 'ignorePunctuation', 'boolean', undefined, undefined);
+    if (ignorePunctuation === undefined) ignorePunctuation = call(OP_COLL_DEFAULT_IGNORE_PUNCTUATION, r.dataLocale);
+    c[C_IGNORE_PUNCTUATION] = ignorePunctuation;
+    c[C_ENGINE] = [c[C_COLLATION] === 'default' ? r.dataLocale : `${r.dataLocale}-u-co-${c[C_COLLATION]}`,
+      usage === 'search' ? 1 : 0, indexIn(SENSITIVITIES, c[C_SENSITIVITY]), ignorePunctuation ? 1 : 0,
+      c[C_NUMERIC] ? 1 : 0, r.kf === 'upper' ? 0 : r.kf === 'lower' ? 1 : 2];
+    return init(object, COLLATOR, c);
+  }
+
+  function collatorSlots(value, name) {
+    var c = slotsOf(value, COLLATOR);
+    if (c === undefined) {
+      throw new TypeErrorCtor(`Method Intl.Collator.prototype.${name} called on incompatible receiver`);
+    }
+    return c;
+  }
+
+  // CompareStrings (10.3.3.1).
+  function CompareStrings(c, x, y) {
+    var e = c[C_ENGINE];
+    return call(OP_COLL_COMPARE, e[0], e[1], e[2], e[3], e[4], e[5], x, y);
+  }
+
+  var Collator = function Collator() {
+    var locales = arguments[0], options = arguments[1];
+    var proto = new.target === undefined ? CollatorPrototype : new.target.prototype;
+    return InitializeCollator(create(isObject(proto) ? proto : CollatorPrototype), locales, options);
+  };
+  var CollatorPrototype = create(ObjectCtor.prototype);
+  constructorFor(Collator, CollatorPrototype, 'Intl.Collator', 0);
+  methods(Collator, ['supportedLocalesOf', ({ supportedLocalesOf(locales) {
+    var options = arguments[1];
+    return SupportedLocales(CanonicalizeLocaleList(locales), options);
+  } }).supportedLocalesOf]);
+
+  getter(CollatorPrototype, 'compare', function () {
+    var c = collatorSlots(this, 'compare');
+    if (c[C_BOUND_COMPARE] === undefined) {
+      c[C_BOUND_COMPARE] = builtin(function (x, y) {
+        return CompareStrings(c, ToString(x), ToString(y));
+      }, '');
+    }
+    return c[C_BOUND_COMPARE];
+  });
+
+  methods(CollatorPrototype, ['resolvedOptions', ({ resolvedOptions() {
+    var c = collatorSlots(this, 'resolvedOptions');
+    var result = {};
+    var add = function (name, value) {
+      if (value !== undefined) {
+        defineProperty(result, name, { value: value, writable: true, enumerable: true, configurable: true });
+      }
+    };
+    add('locale', c[C_LOCALE]);
+    add('usage', c[C_USAGE]);
+    add('sensitivity', c[C_SENSITIVITY]);
+    add('ignorePunctuation', c[C_IGNORE_PUNCTUATION]);
+    add('collation', c[C_COLLATION]);
+    add('numeric', c[C_NUMERIC]);
+    add('caseFirst', c[C_CASE_FIRST]);
+    return result;
+  } }).resolvedOptions]);
+
+  // String.prototype.localeCompare (ECMA-402 19.1.1). Creating the collator
+  // observes nothing when the locales are undefined or a string and there
+  // are no options, so the last such collator is reused: a sort comparing
+  // with localeCompare resolves its locale once.
+  var lastCompareLocales = null, lastCompareSlots;
+  methods(StringPrototype, ['localeCompare', ({ localeCompare(that) {
+    if (this === undefined || this === null) {
+      throw new TypeErrorCtor('String.prototype.localeCompare called on null or undefined');
+    }
+    var s = ToString(this);
+    var t = ToString(that);
+    var locales = arguments[1], options = arguments[2];
+    var c;
+    if (options === undefined && (locales === undefined || typeof locales === 'string')) {
+      if (lastCompareLocales === null || lastCompareLocales[0] !== locales) {
+        lastCompareSlots = slotsOf(InitializeCollator(create(CollatorPrototype), locales, undefined), COLLATOR);
+        lastCompareLocales = [locales];
+      }
+      c = lastCompareSlots;
+    } else {
+      c = slotsOf(InitializeCollator(create(CollatorPrototype), locales, options), COLLATOR);
+    }
+    return CompareStrings(c, s, t);
+  } }).localeCompare]);
+
+
   // ==== Intl.DateTimeFormat (11) ====
 
   var CALENDARS = ['buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory', 'hebrew',
@@ -1254,6 +1386,7 @@
   define(Intl, 'NumberFormat', NumberFormat);
   define(Intl, 'PluralRules', PluralRules);
   define(Intl, 'DateTimeFormat', DateTimeFormat);
+  define(Intl, 'Collator', Collator);
   defineProperty(Intl, toStringTag, { value: 'Intl', writable: false, enumerable: false, configurable: true });
   es.intl_install(Intl);
 })(__es, Object, Symbol, Number.prototype, BigInt.prototype, TypeError, RangeError,
