@@ -727,8 +727,8 @@ fn cache_fallback_bindings(
             continue;
         }
         // Resolved references to these unshadowed function-level bindings
-        // always reach the binding itself, so they become local accesses too.
-        // Cached cells keep the reference helpers.
+        // always reach the binding itself, so they become local accesses too;
+        // references to cached cells become cached accesses.
         let locals: BTreeSet<_> = info
             .root_bindings
             .difference(&info.shadowed)
@@ -738,21 +738,13 @@ fn cache_fallback_bindings(
         let own: BTreeSet<_> = info
             .root_bindings
             .difference(&info.shadowed)
-            .filter(|id| {
-                info.uses.contains(id)
-                    && !locals.contains(id)
-                    && !info.resolved_bindings.contains(id)
-            })
+            .filter(|id| info.uses.contains(id) && !locals.contains(id))
             .copied()
             .collect();
         let outer: BTreeMap<_, _> = info
             .uses
             .iter()
-            .filter(|id| {
-                !info.declarations.contains_key(id)
-                    && !info.shadowed.contains(id)
-                    && !info.resolved_bindings.contains(id)
-            })
+            .filter(|id| !info.declarations.contains_key(id) && !info.shadowed.contains(id))
             .filter_map(|id| outer_slot(name, *id, functions).map(|slot| (*id, slot)))
             .collect();
         let ids: BTreeSet<_> = own.iter().chain(outer.keys()).copied().collect();
@@ -841,17 +833,45 @@ fn cache_fallback_bindings(
                 "$fs_resolve_binding" | "$fs_get_binding_reference" | "$fs_put_binding_reference"
             ) {
                 let args = cursor.get_call_arguments().unwrap();
-                let Some(id) = identifier(&args).filter(|id| locals.contains(id)) else {
+                let Some(id) = identifier(&args) else {
                     return;
                 };
-                let code = match target.as_str() {
-                    "$fs_resolve_binding" => vec![W::ref_null(WasmType::ref_null("$Scope"))],
-                    "$fs_get_binding_reference" => vec![W::local_get(local(id))],
-                    _ => {
-                        let mut code = args[2].clone();
-                        code.push(W::local_set(local(id)));
-                        code
+                let code = if locals.contains(&id) {
+                    match target.as_str() {
+                        "$fs_resolve_binding" => vec![W::ref_null(WasmType::ref_null("$Scope"))],
+                        "$fs_get_binding_reference" => vec![W::local_get(local(id))],
+                        _ => {
+                            let mut code = args[2].clone();
+                            code.push(W::local_set(local(id)));
+                            code
+                        }
                     }
+                } else if ids.contains(&id) {
+                    // A cached binding is an unshadowed function-level var or
+                    // parameter, so its reference always resolves to the cached
+                    // cell; the helpers fall back to the current scope as reads
+                    // and writes do.
+                    let mut code = vec![
+                        W::local_get(cache(id)),
+                        W::local_get(cache_slot(id)),
+                        W::local_get("$scope"),
+                        W::i32_const(id),
+                    ];
+                    match target.as_str() {
+                        "$fs_resolve_binding" => code = vec![W::ref_null(WasmType::ref_null("$Scope"))],
+                        "$fs_get_binding_reference" => {
+                            code.push(W::call("$fs_cached_binding_read"));
+                            stats.cached_reads += 1;
+                        }
+                        _ => {
+                            code.extend(args[2].clone());
+                            code.push(W::call("$fs_cached_binding_write"));
+                            stats.cached_writes += 1;
+                        }
+                    }
+                    code
+                } else {
+                    return;
                 };
                 cursor.replace_current_call_with_arguments(code);
                 return;
