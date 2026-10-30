@@ -520,6 +520,238 @@ function __fsIterator(next) {
       value: IteratorConstructor, writable: true, enumerable: false, configurable: true
     });
   }
+
+  // Iterator.concat, Iterator.zip and Iterator.zipKeyed. Joint iteration keeps
+  // one state object: iterators and their next methods (read once), an open
+  // flag per record, and the number of open records. Closing is
+  // IteratorCloseAll: open records only, in reverse order; the first error of
+  // a normal close is kept and later closes ignore their errors.
+  var reflectOwnKeys = Reflect.ownKeys;
+  var objectCreate = Object.create;
+  function sequenceCloseAll(state, throwing) {
+    var failed = throwing;
+    var error;
+    for (var index = state.iterators.length - 1; index >= 0; index--) {
+      if (!state.open[index]) continue;
+      state.open[index] = false;
+      state.live--;
+      if (failed) {
+        close(state.iterators[index], true);
+      } else {
+        try { close(state.iterators[index], false); }
+        catch (caught) { failed = true; error = caught; }
+      }
+    }
+    if (!throwing && failed) throw error;
+  }
+  // Steps one open record. A failure leaves that record done and closes the others.
+  function zipStep(state, index) {
+    try { return consumerStep(state.iterators[index], state.nexts[index]); }
+    catch (error) {
+      state.open[index] = false;
+      state.live--;
+      sequenceCloseAll(state, true);
+      throw error;
+    }
+  }
+  // One round of zipping: the row of values, or consumerDone. mode: 0 shortest,
+  // 1 longest (finished records contribute their padding), 2 strict (every
+  // record finishes in the same round).
+  function zipRound(state) {
+    var mode = state.mode;
+    var row = [];
+    var sawValue = false;
+    var sawDone = false;
+    for (var index = 0; index < state.iterators.length; index++) {
+      if (!state.open[index]) { row.push(state.padding[index]); continue; }
+      var value = zipStep(state, index);
+      if (value === consumerDone) {
+        state.open[index] = false;
+        state.live--;
+        if (mode === 0) { sequenceCloseAll(state, false); return consumerDone; }
+        if (mode === 2 && sawValue) { sequenceCloseAll(state, true); throw new TypeErrorConstructor('Iterator result is not an object'); }
+        sawDone = true;
+        row.push(state.padding[index]);
+      } else {
+        if (mode === 2 && sawDone) { sequenceCloseAll(state, true); throw new TypeErrorConstructor('Iterator result is not an object'); }
+        sawValue = true;
+        row.push(value);
+      }
+    }
+    return state.live === 0 ? consumerDone : row;
+  }
+  function zipHelper(state) {
+    return consumerHelper(function () {
+      var row = zipRound(state);
+      if (row === consumerDone) return { value: undefined, done: true };
+      var keys = state.keys;
+      if (keys === null) return { value: row, done: false };
+      var object = objectCreate(null);
+      for (var index = 0; index < keys.length; index++) object[keys[index]] = row[index];
+      return { value: object, done: false };
+    }, function () { sequenceCloseAll(state, false); });
+  }
+  // Appends a record for `value` (GetIteratorFlattenable, then next once). A
+  // failure closes the records so far and, when given, the outer iterator.
+  function zipAdd(state, value, outer) {
+    var iterator;
+    var next;
+    try {
+      iterator = consumerFlattenable(value);
+      next = iterator.next;
+    } catch (error) {
+      sequenceCloseAll(state, true);
+      if (outer !== null) close(outer, true);
+      throw error;
+    }
+    state.iterators.push(iterator);
+    state.nexts.push(next);
+    state.open.push(true);
+    state.live++;
+  }
+  function zipCollect(state, iterables, keyed) {
+    if (keyed) {
+      var keys = reflectOwnKeys(iterables);
+      state.keys = [];
+      for (var index = 0; index < keys.length; index++) {
+        var value;
+        try {
+          var descriptor = objectGetOwnPropertyDescriptor(iterables, keys[index]);
+          value = descriptor !== undefined && descriptor.enumerable ? iterables[keys[index]] : undefined;
+        } catch (error) {
+          sequenceCloseAll(state, true);
+          throw error;
+        }
+        if (value === undefined) continue;
+        zipAdd(state, value, null);
+        state.keys.push(keys[index]);
+      }
+      return;
+    }
+    var method = iterables[Symbol.iterator];
+    if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator method is not callable');
+    var outer = call0(method, iterables);
+    if (outer === null || (typeof outer !== 'object' && typeof outer !== 'function')) {
+      throw new TypeErrorConstructor('Iterator is not an object');
+    }
+    var outerNext = outer.next;
+    while (true) {
+      var item;
+      try { item = consumerStep(outer, outerNext); }
+      catch (error) { sequenceCloseAll(state, true); throw error; }
+      if (item === consumerDone) return;
+      zipAdd(state, item, outer);
+    }
+  }
+  // Padding is read after the records are collected. zip takes values from an
+  // iterable padding (closed if not exhausted); zipKeyed reads padding[key].
+  function zipPad(state, option) {
+    var count = state.iterators.length;
+    var padding = [];
+    try {
+      if (state.keys !== null) {
+        for (var index = 0; index < count; index++) {
+          padding.push(option === undefined ? undefined : option[state.keys[index]]);
+        }
+      } else if (option === undefined) {
+        for (var fill = 0; fill < count; fill++) padding.push(undefined);
+      } else {
+        var method = option[Symbol.iterator];
+        if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator method is not callable');
+        var iterator = call0(method, option);
+        if (iterator === null || (typeof iterator !== 'object' && typeof iterator !== 'function')) {
+          throw new TypeErrorConstructor('Iterator is not an object');
+        }
+        var paddingNext = iterator.next;
+        var exhausted = false;
+        for (var position = 0; position < count; position++) {
+          var value;
+          if (exhausted) {
+            value = undefined;
+          } else {
+            value = consumerStep(iterator, paddingNext);
+            if (value === consumerDone) { exhausted = true; value = undefined; }
+          }
+          padding.push(value);
+        }
+        if (!exhausted) close(iterator, false);
+      }
+    } catch (error) {
+      sequenceCloseAll(state, true);
+      throw error;
+    }
+    state.padding = padding;
+  }
+  function zipStart(iterables, options, keyed) {
+    consumerRequireObject(iterables);
+    var mode = 0;
+    var paddingOption;
+    if (options !== undefined) {
+      consumerRequireObject(options);
+      var name = options.mode;
+      mode = name === undefined || name === 'shortest' ? 0 : name === 'longest' ? 1 : name === 'strict' ? 2 : -1;
+      if (mode < 0) throw new TypeErrorConstructor('Iterator method is not callable');
+      if (mode === 1) {
+        paddingOption = options.padding;
+        if (paddingOption !== undefined) consumerRequireObject(paddingOption);
+      }
+    }
+    var state = { iterators: [], nexts: [], open: [], live: 0, mode: mode, padding: [], keys: null };
+    zipCollect(state, iterables, keyed);
+    if (mode === 1) zipPad(state, paddingOption);
+    return zipHelper(state);
+  }
+  var sequencing = ({
+    concat(...items) {
+      var sources = [];
+      var opens = [];
+      for (var index = 0; index < items.length; index++) {
+        var item = items[index];
+        consumerRequireObject(item);
+        var method = item[Symbol.iterator];
+        if (typeof method !== 'function') throw new TypeErrorConstructor('Iterator method is not callable');
+        sources.push(item);
+        opens.push(method);
+      }
+      var position = 0;
+      var current = null;
+      var currentNext;
+      return consumerHelper(function () {
+        while (true) {
+          if (current === null) {
+            if (position === sources.length) return { value: undefined, done: true };
+            var opened = call0(opens[position], sources[position]);
+            position++;
+            if (opened === null || (typeof opened !== 'object' && typeof opened !== 'function')) {
+              throw new TypeErrorConstructor('Iterator is not an object');
+            }
+            current = opened;
+            currentNext = opened.next;
+          }
+          var value = consumerStep(current, currentNext);
+          if (value !== consumerDone) return { value: value, done: false };
+          current = null;
+        }
+      }, function () {
+        if (current !== null) {
+          var inner = current;
+          current = null;
+          close(inner, false);
+        }
+      });
+    },
+    zip(iterables) { 'use strict'; return zipStart(iterables, arguments[1], false); },
+    zipKeyed(iterables) { 'use strict'; return zipStart(iterables, arguments[1], true); }
+  });
+  defineProperty(IteratorConstructor, 'concat', {
+    value: sequencing.concat, writable: true, enumerable: false, configurable: true
+  });
+  defineProperty(IteratorConstructor, 'zip', {
+    value: sequencing.zip, writable: true, enumerable: false, configurable: true
+  });
+  defineProperty(IteratorConstructor, 'zipKeyed', {
+    value: sequencing.zipKeyed, writable: true, enumerable: false, configurable: true
+  });
 })();
 
 // Array.prototype.flat. Keep the recursive walk in the guest runtime so each
