@@ -5,7 +5,7 @@ if (!Object.prototype.hasOwnProperty.call(globalThis, "print")) {
   });
 }
 Object.defineProperty(globalThis, "$262", {
-  value: (function host(global, apply, createRealm, evalScript, htmlDDA) {
+  value: (function host(global, apply, createRealm, evalScript, htmlDDA, agent) {
     // Each realm's $262 uses that realm's ArrayBuffer operations, read before
     // any test code runs there.
     var transfer = global.ArrayBuffer.prototype.transfer;
@@ -28,13 +28,23 @@ Object.defineProperty(globalThis, "$262", {
     // constructor and its script evaluator to these const globals; other
     // executors lack them, and the runner then blocks such tests.
     if (htmlDDA !== undefined) api.IsHTMLDDA = htmlDDA;
+    // Agents are threads of the executor (docs/atomics.md).
+    if (agent !== undefined) {
+      api.agent = {
+        start: function(source) { agent(0, String(source)); },
+        broadcast: function(sab, number) { agent(1, sab, number); },
+        getReport: function() { return agent(2); },
+        sleep: function(ms) { agent(3, ms); },
+        monotonicNow: function() { return agent(4); }
+      };
+    }
     if (evalScript !== undefined) {
       api.evalScript = function(source) { return evalScript(realmFunction, source); };
     }
     if (createRealm !== undefined) {
       api.createRealm = function() {
         var other = createRealm();
-        var otherApi = host(other, apply, createRealm, evalScript, undefined);
+        var otherApi = host(other, apply, createRealm, evalScript, undefined, undefined);
         defineProperty(other, "$262", { value: otherApi, writable: true, configurable: true, enumerable: false });
         return otherApi;
       };
@@ -43,6 +53,7 @@ Object.defineProperty(globalThis, "$262", {
   })(globalThis, Reflect.apply,
      (function() { try { return __fs_test262_create_realm; } catch (error) { return undefined; } })(),
      (function() { try { return __fs_test262_eval_script; } catch (error) { return undefined; } })(),
-     (function() { try { return __fs_test262_html_dda; } catch (error) { return undefined; } })()),
+     (function() { try { return __fs_test262_html_dda; } catch (error) { return undefined; } })(),
+     (function() { try { return __fs_test262_agent; } catch (error) { return undefined; } })()),
   writable: true, configurable: true, enumerable: false
 });

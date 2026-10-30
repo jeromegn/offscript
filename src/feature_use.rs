@@ -130,8 +130,14 @@ const INTERNAL_PREFIX: &str = "__fs";
 /// RegExp a program reaches only through names this analysis sees.
 /// `__fs_test262_eval_script` (src/realms.rs) exists only in a runtime that
 /// compiles code at run time, which links the engine anyway.
-const HARMLESS_INTERNALS: &[&str] =
-    &["__fs_test262_html_dda", "__fs_test262_create_realm", "__fs_test262_eval_script"];
+/// `__fs_test262_agent` (src/test262_agents.rs) returns only strings,
+/// numbers, BigInts and SharedArrayBuffers; agents run in their own stores.
+const HARMLESS_INTERNALS: &[&str] = &[
+    "__fs_test262_html_dda",
+    "__fs_test262_create_realm",
+    "__fs_test262_eval_script",
+    "__fs_test262_agent",
+];
 /// Names that are harmless in some shapes only; see [`Class`].
 const CONDITIONAL: &[&str] = &["Reflect", "getOwnPropertyDescriptor", "stringify", "constructor"];
 

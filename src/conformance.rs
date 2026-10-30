@@ -63,7 +63,7 @@ const MESSAGE_LIMIT: usize = 1024;
 /// The optional optimization passes take a large share of compiling the shared
 /// runtime. Iteration can skip them; results then describe the unoptimized
 /// compiler, and the runner keeps them apart from shipping-configuration runs.
-fn compile_options() -> crate::JavascriptOptions {
+pub(crate) fn compile_options() -> crate::JavascriptOptions {
     if std::env::var_os("FERROSCRIPT_TEST262_UNOPTIMIZED").is_some() {
         crate::JavascriptOptions::UNOPTIMIZED
     } else {
@@ -809,6 +809,7 @@ pub(crate) fn instrument(module: &mut tarnik_ast::WatModule) -> Result<()> {
     );
     install_html_dda(module)?;
     crate::realms::instrument_test262(module)?;
+    crate::test262_agents::instrument(module)?;
     // Print a thrown object's message after any guest output, as the ordinary
     // script entry does; execute_module moves it out of stdout.
     let utf16 = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -1007,6 +1008,8 @@ fn execute_module(
         .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
         .map_err(convert)?;
     let call = run.call(&mut store, ());
+    // Agents of this case (docs/atomics.md) end with it.
+    crate::test262_agents::finish(&mut store);
     let mut integer = |name| -> Result<i32> {
         Ok(instance
             .get_global(&mut store, name)

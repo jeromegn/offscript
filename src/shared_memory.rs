@@ -6,9 +6,10 @@
 //! module; each agent's SharedArrayBuffer object is its own GC wrapper
 //! around a handle to the block.
 
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tarnik_ast::{Nullable, Signature, WasmType as T, WatInstruction as W, WatModule};
@@ -39,11 +40,28 @@ pub(crate) const COPY_EXPORT: &str = "ferroscript.shared.copy";
 /// Operations of the host function (`fs_shared_host_call`).
 pub(crate) const HOST_BASE: i32 = 0;
 pub(crate) const HOST_MAX: i32 = 1;
+/// `wait(address, expected, timeout_ms)` on a 32- or 64-bit cell: 0 "ok", 1
+/// "not-equal", 2 "timed-out", -1 when the agent cannot block.
+pub(crate) const HOST_WAIT32: i32 = 2;
+pub(crate) const HOST_WAIT64: i32 = 3;
+/// `notify(address, count)`: the number of waiters woken.
+pub(crate) const HOST_NOTIFY: i32 = 4;
 
 /// The agents of one program, and the shared memory their blocks live in.
 pub(crate) struct Cluster {
     memory: SharedMemory,
     allocator: Mutex<Allocator>,
+    /// The WaiterLists of every cell, in one critical section: notify must
+    /// keep FIFO order across blocked agents and (later) promise waiters.
+    waiters: Mutex<HashMap<u32, VecDeque<Arc<Waiter>>>>,
+    /// Set when the program that owns the cluster ends: blocked agents stop.
+    closed: AtomicBool,
+}
+
+/// A blocked agent in a WaiterList.
+struct Waiter {
+    notified: AtomicBool,
+    wake: Condvar,
 }
 
 #[derive(Default)]
@@ -98,6 +116,8 @@ impl Cluster {
                 end: FIRST_BLOCK as u64,
                 ..Allocator::default()
             }),
+            waiters: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
         }))
     }
 
@@ -151,6 +171,80 @@ impl Cluster {
             size,
             max: max.map_or(-1, i64::from),
         }))
+    }
+
+    /// DoWait's critical section and suspension for a blocking agent:
+    /// `address` is validated, aligned and inside a live block.
+    fn wait(&self, address: u32, expected: i64, wide: bool, timeout: f64) -> Result<i64> {
+        let mut lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        let current = unsafe {
+            if wide {
+                (*(self.pointer(address) as *const AtomicI64)).load(SeqCst)
+            } else {
+                (*(self.pointer(address) as *const AtomicI32)).load(SeqCst) as i64
+            }
+        };
+        let expected = if wide { expected } else { expected as i32 as i64 };
+        if current != expected {
+            return Ok(1);
+        }
+        let waiter = Arc::new(Waiter {
+            notified: AtomicBool::new(false),
+            wake: Condvar::new(),
+        });
+        lists.entry(address).or_default().push_back(waiter.clone());
+        let deadline = (timeout.is_finite())
+            .then(|| Instant::now().checked_add(Duration::from_secs_f64(timeout / 1000.0)))
+            .flatten();
+        loop {
+            if waiter.notified.load(SeqCst) {
+                return Ok(0);
+            }
+            let closed = self.closed.load(SeqCst);
+            let now = Instant::now();
+            if closed || deadline.is_some_and(|deadline| now >= deadline) {
+                if let Some(list) = lists.get_mut(&address) {
+                    list.retain(|other| !Arc::ptr_eq(other, &waiter));
+                    if list.is_empty() {
+                        lists.remove(&address);
+                    }
+                }
+                anyhow::ensure!(!closed, "the agent cluster ended while this agent waited");
+                return Ok(2);
+            }
+            lists = match deadline {
+                Some(deadline) => waiter.wake.wait_timeout(lists, deadline - now).unwrap_or_else(|e| e.into_inner()).0,
+                None => waiter.wake.wait(lists).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+
+    /// RemoveWaiters and NotifyWaiter for up to `count` waiters on `address`.
+    fn notify(&self, address: u32, count: i64) -> i64 {
+        let mut lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(list) = lists.get_mut(&address) else {
+            return 0;
+        };
+        let mut woken = 0;
+        while woken < count {
+            let Some(waiter) = list.pop_front() else { break };
+            waiter.notified.store(true, SeqCst);
+            waiter.wake.notify_one();
+            woken += 1;
+        }
+        if list.is_empty() {
+            lists.remove(&address);
+        }
+        woken
+    }
+
+    /// End the cluster: every blocked agent wakes and stops.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, SeqCst);
+        let lists = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        for waiter in lists.values().flatten() {
+            waiter.wake.notify_all();
+        }
     }
 
     /// The current byte length word of the block at `start`.
@@ -327,7 +421,7 @@ fn native<T>(result: wasmtime::Result<T>) -> Result<T> {
 }
 
 /// The store's cluster, created on first use.
-fn cluster(caller: &mut Caller<'_, Host>) -> Result<Arc<Cluster>> {
+pub(crate) fn cluster(caller: &mut Caller<'_, Host>) -> Result<Arc<Cluster>> {
     if let Some(cluster) = &caller.data().shared.cluster {
         return Ok(cluster.clone());
     }
@@ -394,11 +488,23 @@ fn alloc(mut caller: Caller<'_, Host>, length: i32, max: i32) -> wasmtime::Resul
     })())
 }
 
-fn host(mut caller: Caller<'_, Host>, op: i32, handle: Option<Rooted<AnyRef>>, _a: i64, _b: i64, _c: f64) -> wasmtime::Result<i64> {
+fn host(mut caller: Caller<'_, Host>, op: i32, handle: Option<Rooted<AnyRef>>, a: i64, b: i64, c: f64) -> wasmtime::Result<i64> {
     caller.data_mut().import_calls += 1;
     wasm((|| match op {
         HOST_BASE => Ok(block(&mut caller, handle)?.base() as i64),
         HOST_MAX => Ok(block(&mut caller, handle)?.max),
+        HOST_WAIT32 | HOST_WAIT64 => {
+            if !caller.data().shared.can_block {
+                return Ok(-1);
+            }
+            // A shared view exists, so this store has its cluster.
+            let cluster = caller.data().shared.cluster.clone().context("no shared memory")?;
+            cluster.wait(a as u32, b, op == HOST_WAIT64, c)
+        }
+        HOST_NOTIFY => {
+            let cluster = caller.data().shared.cluster.clone().context("no shared memory")?;
+            Ok(cluster.notify(a as u32, b))
+        }
         _ => anyhow::bail!("unknown shared memory operation {op}"),
     })())
 }

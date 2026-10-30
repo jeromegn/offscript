@@ -27388,6 +27388,7 @@ pub fn generate_module() -> WatModule {
             setup_disposable_stack();
             fs_setup_binary_globals();
             fs_shared_install();
+            fs_atomics_install();
 
             global_this = create_global_this();
             let scope: Scope = global_scope as Scope;
@@ -27953,6 +27954,223 @@ pub fn generate_module() -> WatModule {
             // A shared buffer only grows, so the checks above still hold.
             result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
             return result;
+        }
+
+        // ----- Atomics -----
+        // ValidateIntegerTypedArray (waitable: Int32Array or BigInt64Array).
+        fn fs_atomics_view(value: anyref, waitable: i32) -> Uint8ArrayRecord {
+            if !fs_is_uint8array(value) { fs_shared_throw(data!("TypeError"), data!("Atomics needs an integer typed array"), 36); }
+            let view: Uint8ArrayRecord = fs_uint8array_record(value);
+            if fs_typedarray_live_length(view) < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            let kind: i32 = view.length_tracking & 1022;
+            if waitable {
+                if kind != 34 && kind != 258 { fs_shared_throw(data!("TypeError"), data!("Atomics needs an Int32Array or BigInt64Array"), 44); }
+            } else if kind & 196 != 0 {
+                fs_shared_throw(data!("TypeError"), data!("Atomics needs an integer typed array"), 36);
+            }
+            return view;
+        }
+        // ValidateAtomicAccess: ToIndex against the length validated above.
+        fn fs_atomics_index(view: Uint8ArrayRecord, value: anyref) -> i32 {
+            let length: i32 = fs_typedarray_live_length(view);
+            let index: f64 = fs_binary_index_value(value);
+            if index >= length as f64 { fs_shared_throw(data!("RangeError"), data!("Invalid atomic access index"), 27); }
+            return index as i32;
+        }
+        // RevalidateAtomicAccess, after the value conversions.
+        fn fs_atomics_revalidate(view: Uint8ArrayRecord, index: i32) {
+            let length: i32 = fs_typedarray_live_length(view);
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if index >= length { fs_shared_throw(data!("RangeError"), data!("Invalid atomic access index"), 27); }
+        }
+        // ToBigInt (ToPrimitive first), or ToIntegerOrInfinity as a Number.
+        fn fs_atomics_operand(view: Uint8ArrayRecord, value: anyref) -> anyref {
+            if view.length_tracking & 768 == 0 { return ToIntegerOrInfinity(value); }
+            let primitive: anyref = ToPrimitive(value, TO_PRIMITIVE_NUMBER);
+            if is_boolean(primitive) { return fs_bigint_from_64_bits(is_true(primitive) as i64, 0); }
+            if ref_test!(primitive, BigInt) { return primitive; }
+            if !ref_test!(primitive, String) && !ref_test!(primitive, StaticString) { fs_shared_throw(data!("TypeError"), data!("Cannot convert value to a BigInt"), 31); }
+            return ToBigInt(primitive);
+        }
+        // An operand's element bits (NumericToRawBytes keeps the low ones).
+        fn fs_atomics_bits(operand: anyref) -> i64 {
+            if ref_test!(operand, BigInt) { return fs_dataview_bigint_bits(operand); }
+            return ToInt32(operand) as i64;
+        }
+        // Operation `op` of fs_shared_op (2 load, 3 store, 4 add, 5 sub, 6 and,
+        // 7 or, 8 xor, 9 exchange, 10 compare-exchange) on view[index];
+        // returns the element's previous value.
+        fn fs_atomics_perform(view: Uint8ArrayRecord, index: i32, op: i32, a: i64, b: i64) -> anyref {
+            let kind: i32 = view.length_tracking;
+            if fs_is_shared_buffer(view.buffer) {
+                return fs_shared_decode(kind, fs_shared_op(op * 4 + fs_shared_width(kind), fs_shared_address(view, index), a, b));
+            }
+            // Only this agent can reach an ordinary buffer.
+            let old: anyref = fs_uint8array_get_index(view, index as f64);
+            if op == 2 { return old; }
+            let bits: i64 = fs_atomics_bits(old);
+            let next: i64 = a;
+            if op == 4 { next = bits + a; }
+            if op == 5 { next = bits - a; }
+            if op == 6 { next = bits & a; }
+            if op == 7 { next = bits | a; }
+            if op == 8 { next = bits ^ a; }
+            if op == 10 {
+                // Compare the element's bytes, as RawBytesToNumeric would.
+                let width: i32 = fs_shared_width(kind);
+                if width < 3 {
+                    let mask: i64 = ((1 as i64) << ((8 << width) as i64)) - (1 as i64);
+                    if (bits & mask) != (a & mask) { return old; }
+                } else if bits != a { return old; }
+                next = b;
+            }
+            if kind & 768 != 0 { fs_uint8array_set_index(view, index as f64, fs_bigint_from_64_bits(next, kind & 2 != 0)); }
+            else { fs_uint8array_set_index(view, index as f64, new_number(next as f64)); }
+            return old;
+        }
+        // AtomicReadModifyWrite and Atomics.load.
+        fn fs_atomics_update(target: anyref, position: anyref, value: anyref, op: i32) -> anyref {
+            let view: Uint8ArrayRecord = fs_atomics_view(target, 0);
+            let index: i32 = fs_atomics_index(view, position);
+            let bits: i64 = 0 as i64;
+            if op != 2 { bits = fs_atomics_bits(fs_atomics_operand(view, value)); }
+            fs_atomics_revalidate(view, index);
+            return fs_atomics_perform(view, index, op, bits, 0 as i64);
+        }
+        fn Atomics_add(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 4);
+        }
+        fn Atomics_sub(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 5);
+        }
+        fn Atomics_and(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 6);
+        }
+        fn Atomics_or(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 7);
+        }
+        fn Atomics_xor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 8);
+        }
+        fn Atomics_exchange(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2), 9);
+        }
+        fn Atomics_load(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return fs_atomics_update(first_argument_or_null(arguments), second_argument_or_null(arguments), null, 2);
+        }
+        fn Atomics_store(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_atomics_view(first_argument_or_null(arguments), 0);
+            let index: i32 = fs_atomics_index(view, second_argument_or_null(arguments));
+            let operand: anyref = fs_atomics_operand(view, get_arguments_element(arguments, 2));
+            fs_atomics_revalidate(view, index);
+            fs_atomics_perform(view, index, 3, fs_atomics_bits(operand), 0 as i64);
+            return operand;
+        }
+        fn Atomics_compareExchange(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_atomics_view(first_argument_or_null(arguments), 0);
+            let index: i32 = fs_atomics_index(view, second_argument_or_null(arguments));
+            let expected: i64 = fs_atomics_bits(fs_atomics_operand(view, get_arguments_element(arguments, 2)));
+            let replacement: i64 = fs_atomics_bits(fs_atomics_operand(view, get_arguments_element(arguments, 3)));
+            fs_atomics_revalidate(view, index);
+            return fs_atomics_perform(view, index, 10, expected, replacement);
+        }
+        fn Atomics_isLockFree(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let size: f64 = ToIntegerOrInfinity(first_argument_or_null(arguments)).value;
+            return new_boolean(size == 1.0 || size == 2.0 || size == 4.0 || size == 8.0);
+        }
+        fn Atomics_pause(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let count: anyref = first_argument_or_null(arguments);
+            if !ref_test!(count, null) {
+                let integral: i32 = 0;
+                if ref_test!(count, Number) {
+                    let number: f64 = (count as Number).value;
+                    integral = number == trunc!(number);
+                }
+                if !integral { fs_shared_throw(data!("TypeError"), data!("Atomics.pause needs an integral Number"), 38); }
+            }
+            return null;
+        }
+        // DoWait's validation: the shared view of a waitable typed array and
+        // the element's address, with its expected bits in fs_atomics_expected.
+        static mut fs_atomics_expected: i64 = 0;
+        fn fs_atomics_wait_address(target: anyref, position: anyref, value: anyref) -> i32 {
+            let view: Uint8ArrayRecord = fs_atomics_view(target, 1);
+            if !fs_is_shared_buffer(view.buffer) { fs_shared_throw(data!("TypeError"), data!("Atomics.wait needs a SharedArrayBuffer"), 38); }
+            let index: i32 = fs_atomics_index(view, position);
+            if view.length_tracking & 768 != 0 { fs_atomics_expected = fs_dataview_bigint_bits(value); }
+            else { fs_atomics_expected = ToInt32(value) as i64; }
+            return fs_shared_address(view, index);
+        }
+        // The timeout in milliseconds; +Infinity waits forever.
+        fn fs_atomics_timeout(value: anyref) -> f64 {
+            let timeout: f64 = ToNumber(value).value;
+            if timeout != timeout { return f64::INFINITY; }
+            if timeout < 0.0 { return 0 as f64; }
+            return timeout;
+        }
+        fn fs_atomics_wait_result(code: i64) -> anyref {
+            if code == (1 as i64) { return new_static_string(data!("not-equal"), 9); }
+            if code == (2 as i64) { return new_static_string(data!("timed-out"), 9); }
+            return new_static_string(data!("ok"), 2);
+        }
+        fn Atomics_wait(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let address: i32 = fs_atomics_wait_address(first_argument_or_null(arguments), second_argument_or_null(arguments), get_arguments_element(arguments, 2));
+            let expected: i64 = fs_atomics_expected;
+            let timeout: f64 = fs_atomics_timeout(get_arguments_element(arguments, 3));
+            let wide: i32 = 0;
+            if ref_test!(first_argument_or_null(arguments), Object) { wide = ((first_argument_or_null(arguments) as Object).value as Uint8ArrayRecord).length_tracking & 768 != 0; }
+            // The host answers -1 when this agent cannot block ([[CanBlock]]).
+            let code: i64 = fs_shared_host_call(2 + wide, null, address as i64, expected, timeout);
+            if code < (0 as i64) { fs_shared_throw(data!("TypeError"), data!("Atomics.wait cannot block this agent"), 36); }
+            return fs_atomics_wait_result(code);
+        }
+        fn Atomics_notify(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let view: Uint8ArrayRecord = fs_atomics_view(first_argument_or_null(arguments), 1);
+            let index: i32 = fs_atomics_index(view, second_argument_or_null(arguments));
+            let count: f64 = f64::INFINITY;
+            let requested: anyref = get_arguments_element(arguments, 2);
+            if !ref_test!(requested, null) {
+                count = ToIntegerOrInfinity(requested).value;
+                if count < 0.0 { count = 0 as f64; }
+            }
+            if !fs_is_shared_buffer(view.buffer) { return new_number(0 as f64); }
+            let limit: i64 = 2147483647 as i64;
+            if count < 2147483647.0 { limit = count as i64; }
+            return new_number(fs_shared_host_call(4, null, fs_shared_address(view, index) as i64, limit, 0 as f64) as f64);
+        }
+        fn fs_atomics_method(target: Object, name: i32, function: Function, length: i32) {
+            set_property(target, name, Property { value: fs_named_builtin(function, name, length), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+        }
+        fn fs_atomics_install() {
+            let atomics: Object = create_object();
+            fs_atomics_method(atomics, data!("add"), new_function(global_scope as Scope, Atomics_add, null), 3);
+            fs_atomics_method(atomics, data!("and"), new_function(global_scope as Scope, Atomics_and, null), 3);
+            fs_atomics_method(atomics, data!("compareExchange"), new_function(global_scope as Scope, Atomics_compareExchange, null), 4);
+            fs_atomics_method(atomics, data!("exchange"), new_function(global_scope as Scope, Atomics_exchange, null), 3);
+            fs_atomics_method(atomics, data!("isLockFree"), new_function(global_scope as Scope, Atomics_isLockFree, null), 1);
+            fs_atomics_method(atomics, data!("load"), new_function(global_scope as Scope, Atomics_load, null), 2);
+            fs_atomics_method(atomics, data!("notify"), new_function(global_scope as Scope, Atomics_notify, null), 3);
+            fs_atomics_method(atomics, data!("or"), new_function(global_scope as Scope, Atomics_or, null), 3);
+            fs_atomics_method(atomics, data!("pause"), new_function(global_scope as Scope, Atomics_pause, null), 0);
+            fs_atomics_method(atomics, data!("store"), new_function(global_scope as Scope, Atomics_store, null), 3);
+            fs_atomics_method(atomics, data!("sub"), new_function(global_scope as Scope, Atomics_sub, null), 3);
+            fs_atomics_method(atomics, data!("wait"), new_function(global_scope as Scope, Atomics_wait, null), 4);
+            fs_atomics_method(atomics, data!("xor"), new_function(global_scope as Scope, Atomics_xor, null), 3);
+            set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("Atomics"), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            declare_variable(global_scope as Scope, data!("Atomics"), atomics, VARIABLE_VAR);
         }
     }
 }

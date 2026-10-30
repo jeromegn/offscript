@@ -20,6 +20,8 @@ pub(crate) struct Host {
     pub weak: std::sync::Arc<WeakDeaths>,
     /// SharedArrayBuffer support (docs/atomics.md); empty until used.
     pub shared: crate::shared_memory::State,
+    /// Test262's `$262.agent` (src/test262_agents.rs).
+    pub agent: Option<crate::test262_agents::Role>,
 }
 
 /// Which sentinels the collector has swept, for weak collections and
@@ -285,6 +287,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     crate::javascript::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
+    crate::test262_agents::link(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",
         "fd_write",
