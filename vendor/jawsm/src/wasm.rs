@@ -23082,13 +23082,20 @@ pub fn generate_module() -> WatModule {
                 entries[i * 2 + 1] = null;
                 i += 1;
             }
-            // Date and JSON are initialized by the guest runtime scripts.
+            // Date, JSON, Map and Set are initialized by the guest runtime scripts.
             // Preinstall their standard global descriptors so those scripts'
             // `var` declarations preserve the configurable built-in properties.
+            // The scripts' bindings then stay on the global-object fast path.
             propertymap_set(object.properties, data!("Date"), Property {
                 value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
             propertymap_set(object.properties, data!("JSON"), Property {
+                value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            propertymap_set(object.properties, data!("Map"), Property {
+                value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+            propertymap_set(object.properties, data!("Set"), Property {
                 value: null, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
         }
