@@ -595,6 +595,7 @@ fn compile_unit(
         );
     }
     drop(parsing);
+    crate::function_probe::instrument(&mut scripts, &mut interner)?;
     crate::timings::time("syntax check", || {
         scripts
             .iter()
@@ -1638,6 +1639,9 @@ impl FileStore {
     fn read(&self, _: &str, _: u64) -> Option<Vec<u8>> {
         None
     }
+    fn open_file(&self, _: &str, _: u64) -> Option<(std::fs::File, u64)> {
+        None
+    }
     fn write(&self, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
     }
@@ -1662,6 +1666,33 @@ fn stored_name(variant: Variant, options: crate::JavascriptOptions) -> Option<St
 }
 
 fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored> {
+    let (owner, current) = build_tokens()?;
+    Some(Stored {
+        name: format!(
+            "runtime-v{VERSION}-{}-{:03x}{current}{}",
+            variant.name(),
+            option_bits(options),
+            if crate::wasm_names::keep_all() { "-names" } else { "" }
+        ),
+        owner,
+        current,
+    })
+}
+
+/// `-p<path>-` and `-p<path>-b<build>` for this executable, extended by the
+/// settings that change what it compiles (all Wasm names). `None` when units
+/// must not be cached: function probes change compiled code.
+fn unit_tokens() -> Option<(String, String)> {
+    if std::env::var_os("FERROSCRIPT_PROBE_FUNCTIONS").is_some() {
+        return None;
+    }
+    let (owner, current) = build_tokens()?;
+    let names = if crate::wasm_names::keep_all() { "-names" } else { "" };
+    Some((owner, format!("{current}{names}")))
+}
+
+/// `-p<path>-` and `-p<path>-b<build>` for this executable.
+fn build_tokens() -> Option<(String, String)> {
     let executable = std::env::current_exe().ok()?;
     let metadata = std::fs::metadata(&executable).ok()?;
     let modified = metadata
@@ -1678,16 +1709,135 @@ fn stored(variant: Variant, options: crate::JavascriptOptions) -> Option<Stored>
     }
     let owner = format!("-p{:016x}-", fnv(executable.as_os_str().as_encoded_bytes()));
     let current = format!("{owner}b{:016x}", fnv(identity.as_bytes()));
-    Some(Stored {
-        name: format!(
-            "runtime-v{VERSION}-{}-{:03x}{current}{}",
-            variant.name(),
+    Some((owner, current))
+}
+
+/// Native code larger than this is neither stored nor loaded.
+const NATIVE_LIMIT: u64 = 2 << 30;
+
+/// Maps stored native code, or `None`.
+fn map_native(engine: &wasmtime::Engine, store: &FileStore, name: &str) -> Option<wasmtime::Module> {
+    let (file, _) = store.open_file(name, NATIVE_LIMIT)?;
+    // SAFETY: the private cache directory and file were verified to belong
+    // to this user, files there are only ever replaced by rename (never
+    // written in place, so the mapping stays valid), and the name binds the
+    // executable build, the Wasm and the engine configuration. Wasmtime
+    // rejects incompatible artifacts.
+    unsafe { wasmtime::Module::deserialize_open_file(engine, file) }.ok()
+}
+
+fn engine_hash(engine: &wasmtime::Engine) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    engine.precompile_compatibility_hash().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The compiled module for an artifact (a program unit or a whole module):
+/// its native code is mapped from the private cache when this build stored
+/// it for the same Wasm and engine configuration, and otherwise compiled and
+/// stored (docs/lazy-compilation.md).
+pub fn cached_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime::Module> {
+    cached_module_for(engine, wasm, None)
+}
+
+/// The cache name of a script's native code by its source: a cached visit
+/// maps it without reading, hashing or even having the unit's Wasm.
+fn source_native_name(engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions) -> Option<String> {
+    let (_, current) = unit_tokens()?;
+    Some(format!(
+        "unit-v{VERSION}{current}-{:03x}-s{:016x}-{:x}-{:016x}.cwasm",
+        option_bits(options),
+        fnv(source.as_bytes()),
+        source.len(),
+        engine_hash(engine)
+    ))
+}
+
+/// The script unit for `source` from its native code in the private cache,
+/// registering the source for `Function.prototype.toString`.
+pub fn cached_script_module(
+    engine: &wasmtime::Engine,
+    source: &str,
+    options: crate::JavascriptOptions,
+) -> Option<wasmtime::Module> {
+    let module = map_native(engine, &FileStore::open()?, &source_native_name(engine, source, options)?)?;
+    crate::script_sources::register(source);
+    Some(module)
+}
+
+/// `cached_module`, also storing the native code under `source`'s name.
+pub fn cached_module_for(
+    engine: &wasmtime::Engine,
+    wasm: &[u8],
+    source: Option<(&str, crate::JavascriptOptions)>,
+) -> Result<wasmtime::Module> {
+    let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
+    let store = FileStore::open();
+    let name = unit_tokens().map(|(_, current)| {
+        format!(
+            "unit-v{VERSION}{current}-n{:016x}-{:x}-{:016x}.cwasm",
+            fnv(wasm),
+            wasm.len(),
+            engine_hash(engine)
+        )
+    });
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Some(module) = map_native(engine, store, name) {
+            crate::load_timings::note("unit native code: mapped from the cache");
+            // Key it by source too, so later visits skip the unit's Wasm.
+            if let Some(by_source) = source.and_then(|(source, options)| source_native_name(engine, source, options)) {
+                if let Some(bytes) = store.read(name, NATIVE_LIMIT) {
+                    let _ = store.write(&by_source, &bytes);
+                }
+            }
+            return Ok(module);
+        }
+    }
+    let module = crate::timings::time("Wasmtime compile", || wasmtime::Module::new(engine, wasm)).map_err(convert)?;
+    if crate::timings::enabled() {
+        if let Ok(native) = module.serialize() {
+            crate::timings::size("native code (serialized)", native.len());
+        }
+    }
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Ok(bytes) = module.serialize() {
+            if (bytes.len() as u64) <= NATIVE_LIMIT {
+                let _ = store.write(name, &bytes);
+                if let Some(by_source) = source.and_then(|(source, options)| source_native_name(engine, source, options)) {
+                    let _ = store.write(&by_source, &bytes);
+                }
+            }
+        }
+    }
+    Ok(module)
+}
+
+/// `compile_script`, with the unit kept in the private cache by source hash,
+/// options and this executable build. A hit registers the source for
+/// `Function.prototype.toString` as compiling would.
+pub fn compile_script_cached(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    let store = FileStore::open();
+    let name = unit_tokens().map(|(_, current)| {
+        format!(
+            "unit-v{VERSION}{current}-{:03x}-s{:016x}-{:x}.wasm",
             option_bits(options),
-            if crate::wasm_names::keep_all() { "-names" } else { "" }
-        ),
-        owner,
-        current,
-    })
+            fnv(source.as_bytes()),
+            source.len()
+        )
+    });
+    if let (Some(store), Some(name)) = (&store, &name) {
+        if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
+            crate::script_sources::register(source);
+            crate::load_timings::note("unit: loaded from the cache");
+            return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm });
+        }
+    }
+    let artifact = compile_script(source, options)?;
+    if let (Some(store), Some(name)) = (&store, &name) {
+        let _ = store.write(name, &artifact.wasm);
+    }
+    Ok(artifact)
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {
@@ -1736,21 +1886,13 @@ pub fn runtime_module(
     id: &str,
     wasm: impl FnOnce() -> Result<Vec<u8>>,
 ) -> Result<wasmtime::Module> {
-    use std::hash::{Hash, Hasher};
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    engine.precompile_compatibility_hash().hash(&mut hasher);
     let native = stored_name(variant, options)
-        .map(|name| format!("{name}-{id}-{:016x}.cwasm", hasher.finish()));
+        .map(|name| format!("{name}-{id}-{:016x}.cwasm", engine_hash(engine)));
     if let (Some(store), Some(native)) = (&store, &native) {
-        if let Some(bytes) = store.read(native, STORED_LIMIT) {
-            // SAFETY: the private cache directory and file were verified to
-            // belong to this user; the name binds the executable, runtime and
-            // engine configuration. Wasmtime rejects incompatible artifacts.
-            if let Ok(module) = unsafe { wasmtime::Module::deserialize(engine, &bytes) } {
-                return Ok(module);
-            }
+        if let Some(module) = map_native(engine, store, native) {
+            return Ok(module);
         }
     }
     let wasm = wasm()?;

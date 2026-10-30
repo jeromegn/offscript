@@ -48,6 +48,10 @@ directory; entries are keyed by the executable build and its options, so
 another build never reuses them and replaces those of older builds of the same
 executable, and an unusable directory only costs the cache).
 `print(1)` then starts in about 0.1 s instead of several seconds and 1 GB.
+The cache also keeps each `.js` script's compiled unit and native code by its
+text (bounded to 512 MiB, least recently used first), and running any `.wasm`
+keeps its native code, so running an unchanged program again maps its native
+code instead of compiling anything (`docs/lazy-compilation.md`).
 `run --link whole` compiles the whole program instead, as native TypeScript
 and HTTP programs always are. `compile` writes validated core Wasm without
 executing the application, whole by default; `compile --link runtime` emits a

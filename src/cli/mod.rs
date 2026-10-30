@@ -38,7 +38,9 @@ Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
 (native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
 The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
-~/.cache/ferroscript; an unusable cache only costs time.
+~/.cache/ferroscript; an unusable cache only costs time. Run also keeps each
+.js script's unit and native code there by its text, and each .wasm program's
+native code, so an unchanged program is not compiled again.
 A .mjs input, or any JavaScript input with --module, is an ES module loaded
 without the TypeScript front end: run loads its graph (relative paths and file:
 URLs, JSON modules) from the file system as linked units; compile bundles it.
@@ -108,6 +110,9 @@ struct Options {
     link_explicit: bool,
     /// The command is `run`.
     run: bool,
+    /// Set by `compile` when it compiled the input file's own text as a
+    /// script unit, which the private cache may then keep by that text.
+    plain_script: std::cell::Cell<bool>,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
@@ -143,6 +148,7 @@ impl Options {
             module: false,
             link_explicit: false,
             run: command == "run",
+            plain_script: std::cell::Cell::new(false),
             regexp_engine: None,
             normalizer: None,
             embed_source: false,
@@ -289,6 +295,19 @@ impl Options {
             );
         }
         Ok(result)
+    }
+    /// The input's text, when `run` would compile it as a linked JavaScript
+    /// script unit and its native code may be in the private cache.
+    fn cacheable_script(&self) -> Result<Option<String>> {
+        if !self.run || self.is_wasm() || self.is_module() || self.language()? != Language::Js {
+            return Ok(None);
+        }
+        let linked = self.link_runtime || (!self.link_explicit && self.regexp_engine.is_none() && self.normalizer.is_none());
+        if !linked || self.mode.is_some_and(|mode| mode != Mode::Js) || self.runtime != Runtime::Script {
+            return Ok(None);
+        }
+        let path = self.input.as_ref().context("missing input")?;
+        Ok(Some(fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?))
     }
     fn is_wasm(&self) -> bool {
         self.input
@@ -439,6 +458,11 @@ impl Options {
             }
         }
         if link {
+            // run keeps the unit by source hash; compile always compiles.
+            if self.run {
+                self.plain_script.set(language == Language::Js);
+                return ferroscript::units::compile_script_cached(&javascript, Default::default());
+            }
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
         ferroscript::compile_javascript_with_hints(
@@ -573,16 +597,27 @@ pub fn run() -> Result<()> {
     ferroscript::script_sources::set_embedding(options.embed_source);
     match command.as_str() {
         "run" => {
+            ferroscript::load_timings::start();
+            let run_options = || ferroscript::RunOptions {
+                initial_heap_bytes: Some(options.heap),
+                fuel: options.fuel,
+                stream_output: true,
+                microtask_budget: Some(options.microtask_budget),
+            };
+            // A cached visit: the script's native code is mapped by its text.
+            let source = options.cacheable_script()?;
+            if let Some(source) = &source {
+                if ferroscript::run_cached_script(source, Default::default(), run_options())?.is_some() {
+                    return Ok(());
+                }
+            }
             let wasm = ferroscript::timings::time("compile", || options.wasm())?;
-            ferroscript::run_program(
-                &wasm,
-                ferroscript::RunOptions {
-                    initial_heap_bytes: Some(options.heap),
-                    fuel: options.fuel,
-                    stream_output: true,
-                    microtask_budget: Some(options.microtask_budget),
-                },
-            )?;
+            ferroscript::load_timings::mark("ferroscript");
+            let keyed = source
+                .as_deref()
+                .filter(|_| options.plain_script.get())
+                .map(|source| (source, ferroscript::JavascriptOptions::default()));
+            ferroscript::run_program_for(&wasm, keyed, run_options())?;
             Ok(())
         }
         "compile" => {

@@ -408,3 +408,43 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
         assert!(!output.status.success());
     }
 }
+
+#[test]
+fn run_maps_cached_native_code_by_script_text() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let script = "function twice(n) { return n * 2; }\nconsole.log(twice(21), String(twice).length, typeof eval('twice'));\n";
+    fs::write(dir.0.join("app.js"), script).unwrap();
+    let expected = format!("42 {} function\n", "function twice(n) { return n * 2; }".len());
+    // The first run compiles and stores the unit and its native code; the
+    // second maps the native code by the script's text, toString included.
+    assert_eq!(success(run(&["run", "app.js"])), expected);
+    let stored = |suffix: &str| {
+        fs::read_dir(cache.join("runtimes"))
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name().into_string().unwrap();
+                name.starts_with("unit-") && name.ends_with(suffix)
+            })
+            .count()
+    };
+    assert!(stored(".cwasm") >= 2 && stored(".wasm") == 1);
+    assert_eq!(success(run(&["run", "app.js"])), expected);
+    // Another text is another entry.
+    fs::write(dir.0.join("app.js"), script.replace("21", "4")).unwrap();
+    assert_eq!(success(run(&["run", "app.js"])), expected.replace("42", "8"));
+    assert_eq!(stored(".wasm"), 2);
+    // compile still compiles, and a compiled unit runs from its native code
+    // (another process needs the embedded text for toString).
+    success(run(&["compile", "app.js", "--link", "runtime", "--embed-source", "-o", "app.wasm"]));
+    assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
+    assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
+}

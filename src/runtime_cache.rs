@@ -11,9 +11,18 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat};
 
-/// At most this many stored files remain after a write, oldest removed first.
+/// At most this many stored runtime files remain after a write, oldest
+/// removed first.
 const STORED_FILES: usize = 48;
 const STORED_PREFIX: &str = "runtime-";
+/// Compiled program units and native code (docs/lazy-compilation.md): at most
+/// this many bytes remain after a write, least recently used removed first.
+const UNIT_BYTES: u64 = 512 << 20;
+const UNIT_PREFIX: &str = "unit-";
+
+fn stored(name: &str) -> bool {
+    (name.starts_with(STORED_PREFIX) || name.starts_with(UNIT_PREFIX)) && !name.contains('/')
+}
 
 pub(crate) struct FileStore {
     directory: OwnedFd,
@@ -78,7 +87,16 @@ impl FileStore {
     }
 
     pub(crate) fn read(&self, name: &str, limit: u64) -> Option<Vec<u8>> {
-        debug_assert!(name.starts_with(STORED_PREFIX) && !name.contains('/'));
+        let (file, size) = self.open_file(name, limit)?;
+        let mut bytes = Vec::with_capacity(size as usize);
+        { file }.read_to_end(&mut bytes).ok()?;
+        Some(bytes)
+    }
+
+    /// The stored file `name`, opened and verified as `read` verifies it, and
+    /// its size: for mapping native code instead of copying it.
+    pub(crate) fn open_file(&self, name: &str, limit: u64) -> Option<(File, u64)> {
+        debug_assert!(stored(name));
         let fd = openat(
             &self.directory,
             name,
@@ -95,13 +113,18 @@ impl FileStore {
         {
             return None;
         }
-        let mut bytes = Vec::with_capacity(stat.st_size as usize);
-        File::from(fd).read_to_end(&mut bytes).ok()?;
-        Some(bytes)
+        if name.starts_with(UNIT_PREFIX) {
+            // Least recently used: a hit counts as a use.
+            let _ = rustix::fs::futimens(&fd, &rustix::fs::Timestamps {
+                last_access: rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
+                last_modification: rustix::fs::Timespec { tv_sec: 0, tv_nsec: rustix::fs::UTIME_NOW },
+            });
+        }
+        Some((File::from(fd), stat.st_size as u64))
     }
 
     pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        ensure!(name.starts_with(STORED_PREFIX) && !name.contains('/'), "invalid stored name");
+        ensure!(stored(name), "invalid stored name");
         let temporary = format!(".{name}.{}.tmp", std::process::id());
         let fd = openat(
             &self.directory,
@@ -136,7 +159,7 @@ impl FileStore {
         };
         for entry in directory.flatten() {
             let name = entry.file_name().to_string_lossy();
-            if name.starts_with(STORED_PREFIX) && name.contains(owner) && !name.contains(current) {
+            if stored(&name) && name.contains(owner) && !name.contains(current) {
                 let _ = rustix::fs::unlinkat(&self.directory, name.as_ref(), AtFlags::empty());
             }
         }
@@ -147,23 +170,34 @@ impl FileStore {
             return;
         };
         let mut files = Vec::new();
+        let mut units = Vec::new();
         for entry in directory.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.starts_with(STORED_PREFIX) {
+            let unit = name.starts_with(UNIT_PREFIX);
+            if !unit && !name.starts_with(STORED_PREFIX) {
                 continue;
             }
             if let Ok(stat) =
                 rustix::fs::statat(&self.directory, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
             {
-                files.push(((stat.st_mtime, stat.st_mtime_nsec), name));
+                let entry = ((stat.st_mtime, stat.st_mtime_nsec), name, stat.st_size as u64);
+                if unit { units.push(entry) } else { files.push(entry) }
             }
         }
-        if files.len() <= STORED_FILES {
-            return;
-        }
         files.sort();
-        for (_, name) in &files[..files.len() - STORED_FILES] {
+        if files.len() > STORED_FILES {
+            for (_, name, _) in &files[..files.len() - STORED_FILES] {
+                let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), AtFlags::empty());
+            }
+        }
+        units.sort();
+        let mut total: u64 = units.iter().map(|(_, _, size)| size).sum();
+        for (_, name, size) in &units {
+            if total <= UNIT_BYTES {
+                break;
+            }
             let _ = rustix::fs::unlinkat(&self.directory, name.as_str(), AtFlags::empty());
+            total -= size;
         }
     }
 }

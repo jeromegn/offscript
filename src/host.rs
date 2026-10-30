@@ -138,83 +138,183 @@ pub fn set_microtask_budget<T>(
     Ok(true)
 }
 
+fn run_engine(options: &RunOptions) -> Result<Engine> {
+    let mut config = runtime_config();
+    config.consume_fuel(options.fuel.is_some());
+    if let Some(bytes) = options.initial_heap_bytes {
+        config.gc_heap_initial_size(bytes);
+    }
+    let engine = Engine::new(&config)?;
+    crate::load_timings::mark("engine");
+    Ok(engine)
+}
+
 /// Validate, compile and execute a Ferroscript core Wasm artifact.
 pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
+    run_program_for(wasm, None, options)
+}
+
+/// `run_program` for the script unit compiled from `source`, whose native
+/// code the private cache then also keeps by source.
+pub fn run_program_for(
+    wasm: &[u8],
+    source: Option<(&str, crate::JavascriptOptions)>,
+    options: RunOptions,
+) -> anyhow::Result<String> {
     (|| -> Result<String> {
-        let mut config = runtime_config();
-        config.consume_fuel(options.fuel.is_some());
-        if let Some(bytes) = options.initial_heap_bytes {
-            config.gc_heap_initial_size(bytes);
-        }
-        let engine = Engine::new(&config)?;
-        let module = crate::timings::time("Wasmtime compile", || {
-            Module::new(&engine, wasm).context("Wasmtime validation/compilation")
-        })?;
-        if crate::timings::enabled() {
-            if let Ok(native) = module.serialize() {
-                crate::timings::size("native code (serialized)", native.len());
-            }
-        }
+        let engine = run_engine(&options)?;
+        let module = crate::units::cached_module_for(&engine, wasm, source)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))
+            .context("Wasmtime validation/compilation")?;
+        crate::load_timings::mark("program native");
+        run_module(&engine, &module, options)
+    })()
+    .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+/// Runs the script compiled from `source` when the private cache has its
+/// native code (a cached visit: nothing is parsed or compiled); `None`
+/// otherwise.
+pub fn run_cached_script(
+    source: &str,
+    js: crate::JavascriptOptions,
+    options: RunOptions,
+) -> anyhow::Result<Option<String>> {
+    (|| -> Result<Option<String>> {
+        let engine = run_engine(&options)?;
+        let Some(module) = crate::units::cached_script_module(&engine, source, js) else {
+            return Ok(None);
+        };
+        crate::load_timings::mark("program native");
+        run_module(&engine, &module, options).map(Some)
+    })()
+    .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<String> {
+    let engine = engine.clone();
+    let module = module.clone();
+    {
         ensure!(
             module
                 .exports()
                 .all(|e| e.name() != "ferroscript.http.dispatch"),
             "HTTP programs must be run with `ferroscript serve`"
         );
-        let mut store = Store::new(
-            &engine,
-            Host {
-                stream_output: options.stream_output,
-                ..Host::default()
-            },
-        );
-        if let Some(fuel) = options.fuel {
-            store.set_fuel(fuel)?;
-        }
-        let linker = linker(&engine)?;
-        let instantiating = crate::timings::phase("load runtime and instantiate");
-        let (runtime, instance) = match crate::units::runtime_id(&module) {
-            Some(id) => {
-                let runtime = crate::units::script_runtime_module(&engine, &id)
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                let (runtime, unit) =
-                    crate::units::instantiate(&mut store, &linker, &runtime, &module)?;
-                crate::shared_memory::enable(&mut store, &runtime)
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                crate::dynamic::enable(
-                    &mut store,
-                    runtime,
-                    crate::units::Variant::Script,
-                    crate::JavascriptOptions::default(),
-                )
-                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                (runtime, unit)
-            }
-            None => {
-                let instance = linker.instantiate(&mut store, &module)?;
-                crate::shared_memory::enable(&mut store, &instance)
-                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-                (instance, instance)
-            }
+        let mut instantiating = crate::timings::phase("load runtime and instantiate");
+        let runtime_module = match crate::units::runtime_id(&module) {
+            Some(id) => Some(
+                crate::units::script_runtime_module(&engine, &id)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?,
+            ),
+            None => None,
         };
-        if let Some(budget) = options.microtask_budget {
-            set_microtask_budget(&mut store, &runtime, budget)?;
+        if runtime_module.is_some() {
+            crate::load_timings::mark("runtime native");
         }
-        drop(instantiating);
-        let run = instance
-            .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
-            .context("expected a Ferroscript core Wasm artifact")?;
-        let _running = crate::timings::phase("run");
-        let code = run.call(&mut store, ()).with_context(|| {
-            format!(
-                "guest execution; output: {}",
-                String::from_utf8_lossy(&store.data().stdout)
-            )
-        })?;
-        ensure!(code == 0, "guest returned exit code {code}");
-        Ok(String::from_utf8(store.into_data().stdout)?)
-    })()
-    .map_err(|e| anyhow::anyhow!("{e:#}"))
+        // FERROSCRIPT_LOAD_PAGES=N runs the program in N stores that all stay
+        // alive, as N pages of one process would (docs/lazy-compilation.md).
+        let pages: usize = std::env::var("FERROSCRIPT_LOAD_PAGES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .filter(|&n| n >= 1)
+            .unwrap_or(1);
+        let linker = linker(&engine)?;
+        let mut stores = Vec::with_capacity(pages);
+        for page in 0..pages {
+            let mut store = Store::new(
+                &engine,
+                Host {
+                    stream_output: options.stream_output && page == 0,
+                    ..Host::default()
+                },
+            );
+            if let Some(fuel) = options.fuel {
+                store.set_fuel(fuel)?;
+            }
+            let (runtime, instance) = match &runtime_module {
+                Some(runtime) => {
+                    let (runtime, unit) =
+                        crate::units::instantiate(&mut store, &linker, runtime, &module)?;
+                    crate::shared_memory::enable(&mut store, &runtime)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    crate::dynamic::enable(
+                        &mut store,
+                        runtime,
+                        crate::units::Variant::Script,
+                        crate::JavascriptOptions::default(),
+                    )
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    (runtime, unit)
+                }
+                None => {
+                    let instance = linker.instantiate(&mut store, &module)?;
+                    crate::shared_memory::enable(&mut store, &instance)
+                        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+                    (instance, instance)
+                }
+            };
+            if page == 0 {
+                crate::load_timings::mark("instantiate");
+                instantiating.take();
+            }
+            let instantiated = (page == 0).then(|| crate::timings::phase("run"));
+            if let Some(budget) = options.microtask_budget {
+                set_microtask_budget(&mut store, &runtime, budget)?;
+            }
+            let run = instance
+                .get_typed_func::<(), i32>(&mut store, "wasi:cli/run@0.2.1#run")
+                .context("expected a Ferroscript core Wasm artifact")?;
+            let result = run.call(&mut store, ()).with_context(|| {
+                format!(
+                    "guest execution; output: {}",
+                    String::from_utf8_lossy(&store.data().stdout)
+                )
+            });
+            drop(instantiated);
+            if page == 0 {
+                crate::load_timings::mark("top level");
+                if crate::load_timings::enabled() {
+                    report_instance_memory(&mut store, &runtime, &instance);
+                }
+            } else {
+                crate::load_timings::mark(&format!("page {}", page + 1));
+            }
+            let code = result?;
+            ensure!(code == 0, "guest returned exit code {code}");
+            stores.push(store);
+        }
+        Ok(String::from_utf8(stores.swap_remove(0).into_data().stdout)?)
+    }
+}
+
+/// Linear memories and tables of a program's instances, for load timings.
+fn report_instance_memory<T>(store: &mut Store<T>, runtime: &Instance, unit: &Instance) {
+    let mut instances = vec![("runtime", *runtime)];
+    if unit != runtime {
+        instances.push(("program", *unit));
+    }
+    for (label, instance) in instances {
+        let exports: Vec<_> = instance
+            .exports(&mut *store)
+            .map(|export| (export.name().to_owned(), export.into_extern()))
+            .collect();
+        let (mut memory, mut tables, mut elements) = (0usize, 0usize, 0u64);
+        for (_, item) in exports {
+            match item {
+                wasmtime::Extern::Memory(m) => memory += m.data_size(&*store),
+                wasmtime::Extern::Table(t) => {
+                    tables += 1;
+                    elements += t.size(&*store);
+                }
+                _ => {}
+            }
+        }
+        crate::load_timings::note(&format!(
+            "{label}: exported linear memory {:.2} MiB, {tables} exported tables with {elements} elements",
+            memory as f64 / (1 << 20) as f64
+        ));
+    }
 }
 
 pub fn execute(wasm: &[u8]) -> anyhow::Result<Execution> {
