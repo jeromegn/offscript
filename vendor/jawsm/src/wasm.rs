@@ -59,6 +59,9 @@ pub fn generate_module() -> WatModule {
         static PROPERTY_ANY: i32   = 0b11111111;
 
         static mut global_strict_mode: i32 = 0;
+        // Counts property removals. A for-in loop compares it to skip keys deleted
+        // during enumeration, so the common loop without deletes checks nothing.
+        static mut fs_property_delete_epoch: i32 = 0;
         static mut current_home_object: anyref = null;
 
 
@@ -10379,6 +10382,18 @@ pub fn generate_module() -> WatModule {
             return ToString(value);
         }
 
+        // A compound assignment or update reads and then writes one reference,
+        // so an object key is converted once, after the base is known to be
+        // object-coercible (ToObject precedes ToPropertyKey). Primitive keys
+        // are left alone: their conversion is unobservable and the array index
+        // path depends on keeping numbers as numbers.
+        fn fs_reference_key(receiver: anyref, key: anyref) -> anyref {
+            if is_primitive(key) != 0 || is_null_or_undefined(receiver) != 0 {
+                return key;
+            }
+            return ToPropertyKey(key);
+        }
+
         fn JAWSM_ToObject(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return ToObject(first_argument_or_null(arguments));
         }
@@ -11365,6 +11380,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // A NewTarget other than Object itself (a subclass, or Reflect.construct)
+            // creates an ordinary object from NewTarget.prototype, ignoring the value.
+            if is_new_target(meta) {
+                let new_target: anyref = (meta as FunctionMetadata).new_target;
+                if ref_test!(new_target, Function) && fs_same_constructor(fs_object_constructor as Function, new_target as Function) == 0 {
+                    let object: Object = create_object();
+                    object.own_prototype = fs_binary_prototype(meta, global_object_prototype);
+                    return object;
+                }
+            }
             let value: anyref = first_argument_or_null(arguments);
 
             if is_null_or_undefined(value) {
@@ -12272,18 +12297,31 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Built-in methods carry their own length and name, and no prototype
+        // (see fs_named_builtin), as ECMAScript requires of built-in functions.
+        // Code references stay out of helper parameters: only new_function and
+        // create_property_function may take one (src/function_tables.rs).
         fn create_function_prototype() -> Function {
             let object: Function = global_function_prototype as Function;
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Function_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("call"),
-                create_property_function(global_scope as Scope, Function_call, null));
+            set_property(object, data!("call"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_call, null), data!("call"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("bind"),
-                create_property_function(global_scope as Scope, Function_bind, null));
-            let apply_property: Property = create_property_function(global_scope as Scope, Function_apply, null);
+            set_property(object, data!("bind"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_bind, null), data!("bind"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
+            let apply_property: Property = Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_apply, null), data!("apply"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            };
             fs_builtin_apply = apply_property.value as Function;
             set_property(object, data!("apply"), apply_property);
 
@@ -12573,6 +12611,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Function_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // Only callable objects (functions, and proxies that wrap them,
+            // which are Function values here) have a source text to report.
+            if !ref_test!(this, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function.prototype.toString requires that 'this' be a Function")));
+            }
             return new_static_string(data!("function () { [native code] }"), 29);
         }
 
@@ -16635,7 +16678,80 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_accessor(target, offset_to_string(key), callable, is_set);
         }
 
+        // DefinePropertyOrThrow for a class element: an existing
+        // non-configurable own property, such as a class constructor's
+        // `prototype`, rejects a static method or accessor with the same key.
+        fn fs_class_element_key_check(target: anyref, key: anyref) {
+            let previous: Nullable<Property> = null;
+            if ref_test!(key, Symbol) { previous = get_own_property_sym(target, key as Symbol); }
+            else { previous = get_own_property_str(target, key); }
+            if !ref_test!(previous, null) {
+                if (previous as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            }
+        }
+
+        // ClassDefinitionEvaluation: the constructor's [[Prototype]] is the heritage,
+        // or Function.prototype when the heritage is null.
+        fn fs_set_class_heritage_prototype(constructor: anyref, heritage: anyref) {
+            if is_null(heritage) != 0 {
+                set_own_prototype(constructor, global_function_prototype);
+                return;
+            }
+            set_own_prototype(constructor, heritage);
+        }
+
+        // CreateDataPropertyOrThrow for an instance field: an own writable,
+        // enumerable, configurable data property on the receiver, so an
+        // inherited setter is not called. A proxy receiver keeps its traps.
+        fn fs_define_field(target: anyref, name: i32, value: anyref) {
+            if !ref_test!(fs_proxy_record(target), null) {
+                set_property_value(target, name, value);
+                return;
+            }
+            // CreateDataPropertyOrThrow fails for an existing non-configurable own
+            // property, and for a new property on a non-extensible object (a frozen
+            // `this`, for example). Strict class code therefore throws a TypeError.
+            let existing: Nullable<Property> = get_own_property_str(target, offset_to_string(name));
+            if !ref_test!(existing, null) {
+                if (existing as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            } else if fs_is_extensible(target) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property on a non-extensible object")));
+            }
+            set_property(target, name, Property {
+                value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
+        // CreateMethodProperty(prototype, "constructor", F): an own writable,
+        // configurable, non-enumerable data property. It must not run a setter
+        // inherited from the heritage's prototype, so define it directly.
+        fn fs_define_class_constructor_link(prototype: anyref, constructor: anyref) {
+            if ref_test!(prototype, Object) {
+                propertymap_set((prototype as Object).properties, data!("constructor"), Property {
+                    value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                });
+                return;
+            }
+            set_property_value(prototype, data!("constructor"), constructor);
+        }
+
+        // MakeConstructor for a class: the "prototype" property is not writable,
+        // enumerable or configurable.
+        fn fs_class_prototype_readonly(constructor: anyref) {
+            if !ref_test!(constructor, Function) { return; }
+            let properties: PropertyMap = fs_function_properties(constructor as Function);
+            let prototype: Nullable<Property> = propertymap_get(properties, data!("prototype"));
+            if !ref_test!(prototype, null) {
+                (prototype as Property).flags = 0;
+            }
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);
             callable.home_object = target;
             let property: Property = Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
@@ -16644,6 +16760,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_class_accessor(target: anyref, key: anyref, callable: Function, is_set: i32) {
+            fs_class_element_key_check(target, key);
             fs_define_accessor(target, key, callable, is_set, 0);
         }
 
@@ -16878,6 +16995,20 @@ pub fn generate_module() -> WatModule {
             if !ref_test!(value, Function) { return 0; }
             let function: Function = value as Function;
             return (function.builtin & 2 == 0) as i32;
+        }
+
+        // ClassDefinitionEvaluation: a non-null heritage must be a constructor
+        // whose "prototype" is an object or null.
+        fn fs_check_superclass(superclass: anyref) {
+            if fs_is_constructor(superclass) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value is not a constructor or null")));
+            }
+        }
+
+        fn fs_check_superclass_prototype(prototype: anyref) {
+            if is_object(prototype) == 0 && is_null(prototype) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value does not have valid prototype property")));
+            }
         }
 
         // Direct new on a bound constructor delegates allocation to the
@@ -17118,6 +17249,17 @@ pub fn generate_module() -> WatModule {
         // Calls need only code, scope and receiver. Create the property map and
         // constructor prototype on the first property observation or mutation.
         // Publish the map first and use raw maps to avoid recursive lookup.
+        // Ordinary sloppy functions own `arguments` and `caller`, both undefined
+        // (the implementation does not track callers). Reading them then does not
+        // reach the throwing accessors inherited from Function.prototype. Strict
+        // functions, built-ins and non-constructible functions keep inheriting.
+        fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
+            if function.builtin & 15 == 0 && function.strict & 1 == 0 {
+                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
+                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+            }
+        }
+
         fn fs_function_properties(function: Function) -> PropertyMap {
             if !ref_test!(function.properties, PropertyMap) {
                 let lazy_name: anyref = function.properties;
@@ -17137,6 +17279,7 @@ pub fn generate_module() -> WatModule {
                     prototype.own_prototype = fs_generator_instance_prototype(function);
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
+                    fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
@@ -17157,6 +17300,7 @@ pub fn generate_module() -> WatModule {
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                        fs_add_sloppy_function_caller_properties(function, properties);
                     }
                 }
             }
@@ -17368,6 +17512,12 @@ pub fn generate_module() -> WatModule {
                         throw!(JSException, create_reference_error(name));
                     }
                     if flags & VARIABLE_CONST != 0 {
+                        // A named function expression's own-name binding is
+                        // const and also carries VARIABLE_FUNC. Sloppy-mode
+                        // assignment to it is silently ignored.
+                        if flags & VARIABLE_FUNC != 0 && global_strict_mode == 0 {
+                            return;
+                        }
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
                     }
                     fs_scope_write(current_scope as Scope, slot, value);
@@ -18670,6 +18820,12 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return null;
+        }
+
+        // A snapshot key is visited only while it is still an own enumerable
+        // property of the object being enumerated.
+        fn fs_for_in_snapshot_key_live(target: anyref, key: anyref) -> i32 {
+            return fs_is_own_enumerable_string(target, key as String);
         }
 
         fn fs_for_in_iterator_array_length(keys_value: anyref) -> i32 {
@@ -20598,7 +20754,12 @@ pub fn generate_module() -> WatModule {
 
         // Report the deletion status independently of the caller's strictness.
         // Reflect.deleteProperty returns false; the delete operator may throw.
+        fn fs_property_delete_epoch_now() -> i32 {
+            return fs_property_delete_epoch;
+        }
+
         fn fs_delete_property_raw(target: anyref, input_key: anyref) -> i31ref {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
@@ -21487,6 +21648,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn propertymap_delete(map: PropertyMap, key: i32) {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if !ref_test!(map.shape, null) && fs_compact_slot(map, key) < 0 { return; }
             fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
@@ -23139,7 +23301,7 @@ pub fn generate_module() -> WatModule {
                 return new_static_string(data!("number"), 6);
             }
 
-            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) {
+            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) || ref_test!(arg, GlobalThis) {
                 return new_static_string(data!("object"), 6);
             }
 
@@ -24346,16 +24508,17 @@ pub fn generate_module() -> WatModule {
             fs_function_constructor = function_constructor;
             function_constructor.properties = create_propertymap();
             function_constructor.builtin = 1;
-            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             let constructor_property: Property = create_property(function_constructor);
             constructor_property.flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE;
             set_property(global_function_prototype, data!("constructor"), constructor_property);
-            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
-            name_property.flags = PROPERTY_CONFIGURABLE;
-            set_property(function_constructor, data!("name"), name_property);
+            // Own-key order is length, name, then prototype, as on every built-in constructor.
             let length_property: Property = create_bare_property(new_number(1 as f64));
             length_property.flags = PROPERTY_CONFIGURABLE;
             set_property(function_constructor, data!("length"), length_property);
+            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
+            name_property.flags = PROPERTY_CONFIGURABLE;
+            set_property(function_constructor, data!("name"), name_property);
+            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             declare_variable(global_scope as Scope, data!("Function"), function_constructor, VARIABLE_VAR);
             let async_function_constructor: Function = fs_named_builtin(
                 new_function(global_scope as Scope, Function_constructor, null),

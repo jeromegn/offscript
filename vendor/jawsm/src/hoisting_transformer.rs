@@ -135,6 +135,20 @@ fn gather_declarations(cursor: &mut InstructionsCursor) -> Vec<InstructionsList>
     let mut result = Vec::new();
     while let Some(instr) = cursor.next() {
         if let WatInstruction::Block { label, instructions, .. } = &instr {
+            // A class static block is its own var scope: its declarations are
+            // hoisted to the start of the block, which already holds the block's
+            // scope, rather than to the enclosing function's scope.
+            if label == "$fs_static_block_boundary" {
+                let mut arms = cursor.enter_block().unwrap();
+                let mut declarations = Vec::new();
+                while arms.next(cursor) { declarations.append(&mut gather_declarations(cursor)); }
+                cursor.exit_block();
+                let (mut variables, functions) = partition_declarations(declarations);
+                variables.extend(functions);
+                let mut block = instructions.borrow_mut();
+                block.splice(0..0, variables);
+                continue;
+            }
             if label == "$fs_script_boundary" {
                 // Script entry owns its var/function declarations. Process the
                 // block separately, retaining the caller's phase hook and the

@@ -3222,13 +3222,18 @@ impl WasmTranslator {
         let function_value = self
             .current_function()
             .add_local("$named-function-value", WasmType::Anyref);
+        // Const plus the function bit (VARIABLE_CONST | VARIABLE_FUNC): the
+        // self-name binding is immutable, and sloppy-mode writes to it are
+        // ignored by the runtime. The value stays within the compact i31
+        // binding metadata, so no metadata allocation is added.
+        const FUNCTION_NAME_VARIABLE_FLAGS: i32 = 0b0001_0001;
         let body = vec![
             W::local_get("$scope"),
             W::call("$new_scope"),
             W::local_set("$scope"),
             W::local_get("$scope"),
             W::i32_const(binding),
-            W::i32_const(VarType::Const.to_i32()),
+            W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$fs_predeclare_lexical"),
             ..creation,
             W::i32_const(name_data),
@@ -3239,7 +3244,7 @@ impl WasmTranslator {
             W::local_get("$scope"),
             W::i32_const(binding),
             W::local_get(&function_value),
-            W::i32_const(VarType::Const.to_i32()),
+            W::i32_const(FUNCTION_NAME_VARIABLE_FLAGS),
             W::call("$declare_variable"),
         ];
         let mut result = vec![W::local_get("$scope"), W::local_set(&outer_scope)];
@@ -3569,6 +3574,11 @@ impl WasmTranslator {
         let returned = self
             .current_function()
             .add_local("$derived_super_returned", WasmType::Anyref);
+        // The receiver for the superclass call is a temporary: `this` is bound only
+        // after the call, so a second super() that throws leaves `this` unchanged.
+        let receiver = self
+            .current_function()
+            .add_local("$derived_super_receiver", WasmType::Anyref);
         let mut instructions = vec![
             W::local_get("$meta"),
             W::call("$fs_current_constructor"),
@@ -3608,11 +3618,11 @@ impl WasmTranslator {
             W::local_get("$new_target"),
             W::local_get(&super_constructor),
             W::call("$fs_prepare_derived_super_receiver"),
-            W::local_set("$this"),
+            W::local_set(&receiver),
             W::local_get("$meta"),
             W::local_get(&super_constructor),
             W::ref_cast(WasmType::r#ref("$Function")),
-            W::local_get("$this"),
+            W::local_get(&receiver),
             W::local_get(&arguments),
             W::ref_cast(WasmType::r#ref("$JSArgs")),
             W::call("$fs_call_super"),
@@ -3636,11 +3646,13 @@ impl WasmTranslator {
             W::I32Eqz,
             W::r#if(vec![], Some(vec![W::call("$fs_derived_super_twice_error")])),
             W::local_get(&returned),
-            W::local_get("$this"),
+            W::local_get(&receiver),
             W::call("$fs_super_constructor_result"),
             W::local_set("$this"),
             W::ref_null_any(),
             W::local_set(&returned),
+            W::ref_null_any(),
+            W::local_set(&receiver),
             W::i32_const(1),
             W::local_set(initialized),
             W::local_get("$__fs_derived_this_cell"),
@@ -5081,9 +5093,12 @@ impl WasmTranslator {
                         W::call("$fs_require_constructor"),
                         W::Drop,
                         W::local_get(&super_prototype_local),
+                        W::call("$fs_check_superclass"),
+                        W::local_get(&super_prototype_local),
                         W::I32Const(self.insert_data_string("prototype").0),
                         W::call("$get_property_value"),
-                        W::local_set(&super_instance_prototype_local),
+                        W::local_tee(&super_instance_prototype_local),
+                        W::call("$fs_check_superclass_prototype"),
                     ]),
                 ),
                 W::local_get(&super_instance_prototype_local),
@@ -5095,14 +5110,19 @@ impl WasmTranslator {
                 W::local_get(&constructor_local),
                 W::I32Const(self.insert_data_string("prototype").0),
                 W::call("$get_property_value"),
-                W::I32Const(self.insert_data_string("constructor").0),
                 W::local_get(&constructor_local),
-                W::call("$set_property_value"),
+                W::call("$fs_define_class_constructor_link"),
                 W::local_get(&constructor_local),
                 W::local_get(&super_prototype_local),
-                W::call("$set_own_prototype"),
+                W::call("$fs_set_class_heritage_prototype"),
             ]);
         }
+        // MakeConstructor: a class's "prototype" is non-writable, non-enumerable
+        // and non-configurable. Set after the heritage prototype is installed.
+        constructor_instructions.extend([
+            W::local_get(&constructor_local),
+            W::call("$fs_class_prototype_readonly"),
+        ]);
 
         if has_private_elements {
             constructor_instructions.extend([
@@ -5292,15 +5312,24 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let assign = [assign, self.field_initializer_naming(
+                        class_field_definition.field(),
+                        match class_field_definition.name() {
+                            PropertyName::Literal(sym) => Some(self.interner.resolve_expect(*sym).to_string()),
+                            PropertyName::Computed(_) => None,
+                        },
+                    )].concat();
 
                     match class_field_definition.name() {
                         PropertyName::Literal(sym) => {
                             let offset = self.add_symbol(sym.to_owned());
+                            // CreateDataPropertyOrThrow: the field is defined on
+                            // the instance, so an inherited setter does not run.
                             let mut instructions = vec![
                                 W::local_get("$this"),
                                 W::i32_const(offset),
                                 ..assign,
-                                W::call("$set_property_value"),
+                                W::call("$fs_define_field"),
                             ];
 
                             additional_constructor_instructions.append(&mut instructions);
@@ -5344,6 +5373,11 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let private_text = format!("#{}", self.interner.resolve_expect(private_field_definition.name().description()));
+                    let assign = [assign, self.field_initializer_naming(
+                        private_field_definition.field(),
+                        Some(private_text),
+                    )].concat();
 
                     let (depth, slot) = self
                         .resolve_private_name(private_field_definition.name().description())
@@ -5379,6 +5413,13 @@ impl WasmTranslator {
                     // Evaluate the initializer before pushing any operand of the
                     // defining call: its protected region may be split at a
                     // suspension point, which does not preserve the operand stack.
+                    let assign = [assign, self.field_initializer_naming(
+                        class_field_definition.field(),
+                        match class_field_definition.name() {
+                            PropertyName::Literal(sym) => Some(self.interner.resolve_expect(*sym).to_string()),
+                            PropertyName::Computed(_) => None,
+                        },
+                    )].concat();
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -5455,6 +5496,8 @@ impl WasmTranslator {
                     } else {
                         vec![W::ref_null_any()]
                     };
+                    let private_text = format!("#{}", self.interner.resolve_expect(private_name.description()));
+                    let assign = [assign, self.field_initializer_naming(expression.as_ref(), Some(private_text))].concat();
                     let assign = vec![
                         W::local_get("$this"),
                         W::local_set(&original_this),
@@ -5518,6 +5561,8 @@ impl WasmTranslator {
                         ],
                     );
 
+                    // The statements form their own var scope (see the
+                    // hoisting transformer's static block boundary).
                     static_initialization_instructions.append(&mut vec![
                         W::local_get("$scope"),
                         W::local_tee(&original_scope),
@@ -5527,7 +5572,7 @@ impl WasmTranslator {
                         W::local_set(&original_this),
                         W::local_get(&constructor_local),
                         W::local_set("$this"),
-                        ..statements,
+                        W::block("$fs_static_block_boundary", Signature::default(), statements),
                     ]);
                 }
             }
@@ -6869,6 +6914,66 @@ impl WasmTranslator {
                         let key = self.current_function().add_local("$key", WasmType::Anyref);
                         prefix.extend(self.translate_expression(expression, true));
                         prefix.push(W::local_set(&key));
+                        // The key local is written only by the key expression, so it
+                        // stays an unboxed number where the expression is numeric. A
+                        // compound assignment or update converts an object key once,
+                        // into a separate local, and reads and writes through that
+                        // local only on the non-numeric path.
+                        // A key expression that cannot produce an object (a literal, a unary,
+                        // update or non-logical binary expression) needs no conversion, so the
+                        // compound path stays the plain one for it.
+                        if will_read && !Self::yields_primitive_key(expression) {
+                            let numeric = self.current_function().add_local("$key_numeric", WasmType::I32);
+                            let converted = self.current_function().add_local("$key_converted", WasmType::Anyref);
+                            let read_value = self.current_function().add_local("$key_read_value", WasmType::Anyref);
+                            prefix.extend([
+                                W::local_get(&key),
+                                W::ref_test(WasmType::r#ref("$Number")),
+                                W::local_set(&numeric),
+                            ]);
+                            // The first access of the compound converts a non-numeric key,
+                            // once; the write then uses the converted key.
+                            let read = vec![
+                                W::local_get(&numeric),
+                                W::r#if(
+                                    vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::call("$get_property_or_array_value"),
+                                        W::local_set(&read_value),
+                                    ],
+                                    Some(vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::call("$fs_reference_key"),
+                                        W::local_set(&converted),
+                                        W::local_get(&receiver),
+                                        W::local_get(&converted),
+                                        W::call("$get_property_or_array_value"),
+                                        W::local_set(&read_value),
+                                    ]),
+                                ),
+                                W::local_get(&read_value),
+                            ];
+                            let write = vec![
+                                W::local_get(&numeric),
+                                W::r#if(
+                                    vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&key),
+                                        W::local_get(value),
+                                        W::call("$set_property_or_array_value"),
+                                    ],
+                                    Some(vec![
+                                        W::local_get(&receiver),
+                                        W::local_get(&converted),
+                                        W::local_get(value),
+                                        W::call("$set_property_or_array_value"),
+                                    ]),
+                                ),
+                            ];
+                            return (prefix, read, write);
+                        }
                         (prefix,
                          vec![W::local_get(&receiver), W::local_get(&key), W::call("$get_property_or_array_value")],
                          vec![W::local_get(&receiver), W::local_get(&key), W::local_get(value), W::call("$set_property_or_array_value")])
@@ -7094,7 +7199,12 @@ impl WasmTranslator {
         expression: &Expression,
         name: &str,
     ) -> InstructionsList {
-        if !Self::is_anonymous_function_definition(expression) {
+        // Boa's cover grammar names an arrow in an array-pattern default when
+        // the pattern is parsed, so such an arrow is not "anonymous" to the
+        // AST but still needs the runtime name set here.
+        if !Self::is_anonymous_function_definition(expression)
+            && !Self::is_parse_named_arrow(expression)
+        {
             return self.translate_expression(expression, true);
         }
         let mut definition = expression;
@@ -7123,6 +7233,39 @@ impl WasmTranslator {
             W::call("$fs_set_function_name"),
         ]);
         result
+    }
+
+    // NamedEvaluation of a field initializer: an anonymous function value takes
+    // the field's name ("#x" for a private field). Computed names are not named
+    // here.
+    fn field_initializer_naming(&mut self, expression: Option<&Expression>, name: Option<String>) -> InstructionsList {
+        let (Some(expression), Some(name)) = (expression, name) else {
+            return Vec::new();
+        };
+        if !(Self::is_anonymous_function_definition(expression) || Self::is_parse_named_arrow(expression)) {
+            return Vec::new();
+        }
+        let (offset, length) = self.insert_data_string(&name);
+        vec![
+            W::i32_const(offset),
+            W::i32_const(length),
+            W::call("$new_static_string"),
+            W::call("$fs_set_function_name"),
+        ]
+    }
+
+    // A declared function's closure is created without a name; its name is the
+    // binding identifier (ECMAScript InstantiateFunctionObject).
+    fn with_declared_function_name(&mut self, mut creation: InstructionsList, name: &Identifier) -> InstructionsList {
+        let text = self.interner.resolve_expect(name.sym()).to_string();
+        let (offset, length) = self.insert_data_string(&text);
+        creation.extend([
+            W::i32_const(offset),
+            W::i32_const(length),
+            W::call("$new_static_string"),
+            W::call("$fs_set_function_name"),
+        ]);
+        creation
     }
 
     fn translate_named_evaluation_with_key(
@@ -7189,6 +7332,32 @@ impl WasmTranslator {
                 Self::is_class_expression(parenthesized.expression())
             }
             Expression::ClassExpression(_) => true,
+            _ => false,
+        }
+    }
+
+    // Whether an expression's value is always a primitive, so that ToPropertyKey
+    // on it has no observable effect.
+    fn yields_primitive_key(expression: &Expression) -> bool {
+        match expression {
+            Expression::Literal(_) | Expression::Unary(_) | Expression::Update(_) => true,
+            Expression::Binary(binary) => !matches!(binary.op(), BinaryOp::Logical(_)),
+            Expression::Parenthesized(parenthesized) => {
+                Self::yields_primitive_key(parenthesized.expression())
+            }
+            _ => false,
+        }
+    }
+
+    // An arrow can only carry a name that the parser assigned by naming (it
+    // has no binding identifier of its own).
+    fn is_parse_named_arrow(expression: &Expression) -> bool {
+        match expression {
+            Expression::Parenthesized(parenthesized) => {
+                Self::is_parse_named_arrow(parenthesized.expression())
+            }
+            Expression::ArrowFunction(function) => function.name().is_some(),
+            Expression::AsyncArrowFunction(function) => function.name().is_some(),
             _ => false,
         }
     }
@@ -7416,12 +7585,13 @@ impl WasmTranslator {
         // );
         match declaration {
             Declaration::FunctionDeclaration(decl) => {
-                let mut declaration = self.translate_function_generic(
+                let declaration = self.translate_function_generic(
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
                     false,
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &decl.name());
                 // function declaration still needs to be added to the scope if function has a name
                 // TODO: declared functions need to be hoisted
                 let offset = self.add_identifier(&decl.name());
@@ -7435,11 +7605,12 @@ impl WasmTranslator {
             }
             Declaration::Lexical(v) => self.translate_lexical(v),
             Declaration::GeneratorDeclaration(generator) => {
-                let mut declaration = self.translate_generator_function(
+                let declaration = self.translate_generator_function(
                     Some(generator.name()),
                     generator.parameters(),
                     generator.body(),
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
@@ -7450,12 +7621,13 @@ impl WasmTranslator {
                 result
             }
             Declaration::AsyncFunctionDeclaration(decl) => {
-                let mut declaration = self.translate_async_function(
+                let declaration = self.translate_async_function(
                     Some(decl.name()),
                     decl.parameters(),
                     decl.body(),
                     true,
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &decl.name());
                 let offset = self.add_identifier(&decl.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
@@ -7466,11 +7638,12 @@ impl WasmTranslator {
                 result
             }
             Declaration::AsyncGeneratorDeclaration(generator) => {
-                let mut declaration = self.translate_async_generator_function(
+                let declaration = self.translate_async_generator_function(
                     Some(generator.name()),
                     generator.parameters(),
                     generator.body(),
                 );
+                let mut declaration = self.with_declared_function_name(declaration, &generator.name());
                 let offset = self.add_identifier(&generator.name());
                 let mut result = vec![W::local_get("$scope"), W::i32_const(offset)];
                 result.append(&mut declaration);
@@ -7896,6 +8069,9 @@ impl WasmTranslator {
         let has_proxy = self.current_function().add_local("$for_in_has_proxy", WasmType::I32);
         let properties = self.current_function().add_local("$properties", WasmType::Anyref);
         let proxy_iterator = self.current_function().add_local("$for_in_proxy_iterator", WasmType::Anyref);
+        // The snapshot path keeps the object so each key can be rechecked.
+        let for_in_target = self.current_function().add_local("$for_in_target", WasmType::Anyref);
+        let for_in_epoch = self.current_function().add_local("$for_in_epoch", WasmType::I32);
 
         let initializer = match for_in_loop.initializer() {
             IterableLoopInitializer::Identifier(identifier) => {
@@ -8006,6 +8182,24 @@ impl WasmTranslator {
                 W::local_get(&i),
                 W::call("$fs_for_in_iterator_array_next"),
                 W::local_set(&current),
+                // A key deleted after the snapshot is not visited. Only a delete since
+                // the loop began (the epoch changed) needs the per-key check.
+                W::call("$fs_property_delete_epoch_now"),
+                W::local_get(&for_in_epoch),
+                W::I32Ne,
+                W::r#if(vec![
+                    W::local_get(&for_in_target),
+                    W::local_get(&current),
+                    W::call("$fs_for_in_snapshot_key_live"),
+                    W::I32Eqz,
+                    W::r#if(vec![
+                        W::local_get(&i),
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::local_set(&i),
+                        W::br(&current_loop_name),
+                    ], None),
+                ], None),
             ])),
         ];
         if lexical.is_some() {
@@ -8072,6 +8266,8 @@ impl WasmTranslator {
                 W::I32Const(0),
                 W::local_set(&i),
             ])),
+            W::local_get(&iterable), W::local_set(&for_in_target),
+            W::call("$fs_property_delete_epoch_now"), W::local_set(&for_in_epoch),
             W::ref_null_any(), W::local_set(&iterable),
             W::r#loop(
                 &current_loop_name,
