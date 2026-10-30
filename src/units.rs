@@ -3349,6 +3349,55 @@ mod tests {
         }
     }
 
+    /// console.log and print stage their text in the scratch area in bounded
+    /// batches: strings of any length (ASCII, one-byte, two-byte, surrogate
+    /// pairs across piece boundaries), literals and many arguments are
+    /// written whole and in order. A 70,000-character string trapped with an
+    /// out-of-bounds store in fs_write_values.
+    #[test]
+    fn console_output_of_any_length() {
+        let script = r#"
+            var ascii = "x".repeat(70000) + "|";
+            var latin = "\u00e9".repeat(30000) + "|";
+            var wide = "\u4e2d".repeat(40000) + "|";
+            var pairs = "\ud83d\ude00".repeat(20000) + "|";
+            var mixed = "ab\u00e9\u4e2d\ud83d\ude00".repeat(9000);
+            var literal = "literal \u00e9 \ud83d\ude00";
+            console.log(ascii);
+            console.log(latin, wide);
+            console.log(pairs);
+            console.log(mixed, literal, literal.repeat(4000), 1.5, null, true);
+            var many = [];
+            for (var i = 0; i < 3000; i++) many.push(i % 2 ? i : "w" + i);
+            console.log(...many);
+            var object = { toString: function () { console.log("nested", "y".repeat(20000).length); return "object"; } };
+            console.log("before", object, "after");
+            console.log();
+            print("p".repeat(100000));
+        "#;
+        let literal = "literal \u{e9} \u{1f600}";
+        let many: Vec<String> = (0..3000).map(|i| if i % 2 == 1 { i.to_string() } else { format!("w{i}") }).collect();
+        let expected = [
+            format!("{}|", "x".repeat(70000)),
+            format!("{}| {}|", "\u{e9}".repeat(30000), "\u{4e2d}".repeat(40000)),
+            format!("{}|", "\u{1f600}".repeat(20000)),
+            format!("{} {literal} {} 1.5 null true", "ab\u{e9}\u{4e2d}\u{1f600}".repeat(9000), literal.repeat(4000)),
+            many.join(" "),
+            "nested 20000".to_owned(),
+            "before object after".to_owned(),
+            String::new(),
+            "p".repeat(100000),
+        ]
+        .join("\n")
+            + "\n";
+        let artifact = crate::compile_javascript(script).unwrap();
+        assert!(crate::execute_javascript(&artifact.wasm).unwrap() == expected, "whole module");
+        for options in [crate::JavascriptOptions::UNOPTIMIZED, Default::default()] {
+            let outputs = run_units(options, &[script, "print(1);"]);
+            assert!(outputs[0] == expected, "{options:?}");
+        }
+    }
+
     #[test]
     fn value_names_are_offsets_only_made_into_string_values() {
         let wasm = wat::parse_str(
