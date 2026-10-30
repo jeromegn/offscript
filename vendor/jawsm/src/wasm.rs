@@ -11640,60 +11640,49 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            // 16-bit limbs, least significant first: a has 4, b has 8 (from 128 bits of T).
-            let a: I32Array = [0; 4];
-            a[0] = (low & (65535 as i64)) as i32;
-            a[1] = ((low >> (16 as i64)) & (65535 as i64)) as i32;
-            a[2] = (high & (65535 as i64)) as i32;
-            a[3] = ((high >> (16 as i64)) & (65535 as i64)) as i32;
-
+            // The product of w (32-bit halves high:low) with the 128-bit T
+            // (32-bit words t3..t0) in 32-bit columns c5..c0. Each partial
+            // product is below 2^64, so its i64 bit pattern is exact; its
+            // halves are taken with masks, and column sums stay below 2^35.
             let table: i32 = fs_decimal_pow10_base();
             let record: i32 = table + (q + 342) * 16;
-            let b: I32Array = [0; 8];
-            let mut word: i32 = 0;
-            while word < 4 {
-                let value: i64 = (memory::<i32>[record + word * 4] as i64) & mask32;
-                b[word * 2] = (value & (65535 as i64)) as i32;
-                b[word * 2 + 1] = ((value >> (16 as i64)) & (65535 as i64)) as i32;
-                word += 1;
-            }
-
-            // Schoolbook product into 12 limbs; the columns fit an i64 easily.
-            let r: I32Array = [0; 12];
-            let mut carry: i64 = 0 as i64;
-            let mut k: i32 = 0;
-            while k < 12 {
-                let total: i64 = carry;
-                let mut i: i32 = 0;
-                while i < 4 {
-                    let j: i32 = k - i;
-                    if j >= 0 && j < 8 {
-                        total += (a[i] as i64) * (b[j] as i64);
-                    }
-                    i += 1;
-                }
-                r[k] = (total & (65535 as i64)) as i32;
-                carry = total >> (16 as i64);
-                k += 1;
-            }
+            let t0: i64 = (memory::<i32>[record] as i64) & mask32;
+            let t1: i64 = (memory::<i32>[record + 4] as i64) & mask32;
+            let t2: i64 = (memory::<i32>[record + 8] as i64) & mask32;
+            let t3: i64 = (memory::<i32>[record + 12] as i64) & mask32;
+            let thirty_two: i64 = 32 as i64;
+            let p00: i64 = low * t0;
+            let p01: i64 = low * t1;
+            let p02: i64 = low * t2;
+            let p03: i64 = low * t3;
+            let p10: i64 = high * t0;
+            let p11: i64 = high * t1;
+            let p12: i64 = high * t2;
+            let p13: i64 = high * t3;
+            let c0: i64 = p00 & mask32;
+            let column: i64 = ((p00 >> thirty_two) & mask32) + (p01 & mask32) + (p10 & mask32);
+            let c1: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p01 >> thirty_two) & mask32) + ((p10 >> thirty_two) & mask32) + (p02 & mask32) + (p11 & mask32);
+            let c2: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p02 >> thirty_two) & mask32) + ((p11 >> thirty_two) & mask32) + (p03 & mask32) + (p12 & mask32);
+            let c3: i64 = column & mask32;
+            column = (column >> thirty_two) + ((p03 >> thirty_two) & mask32) + ((p12 >> thirty_two) & mask32) + (p13 & mask32);
+            let c4: i64 = column & mask32;
+            let c5: i64 = (column >> thirty_two) + ((p13 >> thirty_two) & mask32);
 
             // The product is word2 * 2^128 + word1 * 2^64 + word0 with word2 in
-            // [2^62, 2^64). word1 near 0 or 2^64 leaves the top bits undecided.
-            // word1_bits is the OR of word1's limbs: zero means word1 == 0.
-            let word1_bits: i32 = r[4] | r[5] | r[6] | r[7];
-            let word1_ones: i32 = r[4] & r[5] & r[6] & r[7];
-            let word1_one: i32 = 0;
-            if r[4] == 1 && (r[5] | r[6] | r[7]) == 0 && (r[0] | r[1] | r[2] | r[3]) == 0 {
-                word1_one = 1;
-            }
-            if word1_bits == 0 || word1_ones == 65535 || word1_one == 1 {
+            // [2^62, 2^64). word1 near 0 or 2^64 leaves the top bits undecided:
+            // word1 == 0, word1 == 2^64 - 1, or word1 == 1 with word0 == 0.
+            let zero: i64 = 0 as i64;
+            if (c2 == zero && c3 == zero) || (c2 == mask32 && c3 == mask32) || (c2 == (1 as i64) && c3 == zero && c1 == zero && c0 == zero) {
                 return f64::NAN;
             }
 
-            let hi32: i64 = ((r[11] as i64) << (16 as i64)) | (r[10] as i64);
-            let lo32: i64 = ((r[9] as i64) << (16 as i64)) | (r[8] as i64);
+            let hi32: i64 = c5;
+            let lo32: i64 = c4;
+            let top_bit: i64 = 2147483648;
             let mut shift: i64 = 10 as i64;
-            if r[11] >= 32768 { shift = 11 as i64; }
+            if c5 >= top_bit { shift = 11 as i64; }
             // The 53 bits of word2 above the rounding bit, then round half to even.
             // word1 is not zero, so the sticky bit below is set.
             let mut m: i64 = (hi32 << ((32 as i64) - shift)) + (lo32 >> shift);
