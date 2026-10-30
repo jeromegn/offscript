@@ -1,0 +1,24 @@
+äb ähnlich Äpfel apple resume Resume résumé zebra Zoo
+apple resume Resume résumé zebra Zoo äb ähnlich Äpfel
+äb ähnlich Äpfel apple resume Resume résumé zebra Zoo
+0 0 -1 1
+base 0 0 -1
+accent -1 0 -1
+case 0 -1 -1
+variant -1 -1 -1
+1,2,9,10
+1,2,9,10
+A,a,B,b
+a,A,b,B
+0
+true
+Ä,AE search
+phonebk default
+{"locale":"de-DE-u-co-phonebk-kf-upper-kn","usage":"sort","sensitivity":"variant","ignorePunctuation":false,"collation":"phonebk","numeric":true,"caseFirst":"upper"}
+{"locale":"en-US","usage":"sort","sensitivity":"variant","ignorePunctuation":false,"collation":"default","numeric":false,"caseFirst":"false"}
+de,fr-CA
+function 2 "" false
+TypeError
+RangeError
+-1 0
+0 -1

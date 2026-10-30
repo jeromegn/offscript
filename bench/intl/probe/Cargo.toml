@@ -1,0 +1,72 @@
+# Intl measurement probe (docs/intl.md). Not part of any build of Ferroscript:
+# bench/intl/measure.py builds it for wasm32-unknown-unknown once per
+# configuration (components x data mode) to measure ICU4X code and data size,
+# and bench/intl/host loads the `buffer` build to prototype host-provided data.
+# Cargo admits one semver-compatible version of a crate per graph, so the
+# offline icu_segmenter 2.4 and icu_locale 2.2 (which pin icu_collections and
+# icu_locale_fallback to ~2.4 and ~2.2) are measured from their own manifests,
+# ../probe-segmenter and ../probe-locale, over the same source.
+[package]
+name = "ferroscript-intl-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+default = []
+# Data modes (exactly one): `baked` links ICU4X compiled data (all locales, or
+# the subset named by ICU4X_DATA_DIR); `buffer` links no locale data and loads
+# postcard payloads from the host through the `ferroscript:intl` imports.
+baked = [
+    "icu_decimal?/compiled_data", "icu_plurals?/compiled_data", "icu_datetime?/compiled_data", "icu_calendar?/compiled_data",
+    "icu_time?/compiled_data",
+]
+buffer = [
+    "icu_provider/deserialize_postcard_1", "icu_provider/alloc",
+    "icu_decimal?/serde", "icu_plurals?/serde", "icu_datetime?/serde", "icu_calendar?/serde", "icu_time?/serde",
+]
+# Components. `base` (always on) parses and writes a BCP-47 locale.
+decimal = ["dep:icu_decimal", "dep:fixed_decimal"]
+plurals = ["dep:icu_plurals", "dep:fixed_decimal"]
+# Intl.DateTimeFormat shape: runtime field set, any calendar.
+datetime = ["dep:icu_datetime", "dep:icu_calendar", "dep:icu_time"]
+# Smallest useful formatter: Gregorian year-month-day, field set fixed at compile time.
+datetime_gregorian = ["dep:icu_datetime", "dep:icu_calendar", "dep:icu_time"]
+# DateTimeFormat with time zone names (timeZoneName option).
+datetime_zoned = ["dep:icu_datetime", "dep:icu_calendar", "dep:icu_time"]
+calendar = ["dep:icu_calendar"]
+time = ["dep:icu_time"]
+# The normalizer that src/normalizer.wasm already links, for overlap accounting.
+normalizer = ["dep:icu_normalizer"]
+# See construct_datetime! in src/lib.rs.
+unstable_ctors = []
+
+[dependencies]
+icu_provider = { version = "2.3.1", default-features = false }
+icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc"] }
+writeable = { version = "0.6.4", default-features = false }
+fixed_decimal = { version = "=0.7.2", default-features = false, optional = true }
+icu_decimal = { version = "=2.3.0", default-features = false, optional = true }
+icu_plurals = { version = "=2.3.0", default-features = false, optional = true }
+icu_datetime = { version = "=2.3.0", default-features = false, optional = true }
+icu_calendar = { version = "=2.3.0", default-features = false, optional = true }
+icu_time = { version = "=2.3.0", default-features = false, optional = true }
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "=0.2.14", default-features = false, features = ["global"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+# Keep the name section for attribution; measure.py counts sections, not file size.
+strip = false
+
+[workspace]

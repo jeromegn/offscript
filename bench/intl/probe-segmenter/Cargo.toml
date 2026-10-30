@@ -1,0 +1,40 @@
+# The Intl probe (../probe, docs/intl.md) over icu_segmenter 2.4, the only
+# version in the offline cache. Its ~2.4 requirements on icu_collections and
+# icu_locale_fallback cannot share a graph with the 2.3 components.
+[package]
+name = "ferroscript-intl-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "../probe/src/lib.rs"
+
+[features]
+default = []
+baked = ["icu_segmenter/compiled_data"]
+buffer = ["icu_provider/deserialize_postcard_1", "icu_provider/alloc", "icu_segmenter/serde"]
+segmenter_grapheme = []
+segmenter_word = []
+segmenter_word_auto = ["icu_segmenter/auto"]
+segmenter_sentence = []
+
+[dependencies]
+icu_provider = { version = "2.4.0", default-features = false }
+icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
+writeable = { version = "0.6.4", default-features = false }
+icu_segmenter = { version = "=2.4.0", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "=0.2.14", default-features = false, features = ["global"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = false
+
+[workspace]

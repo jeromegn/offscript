@@ -20,9 +20,13 @@
 //!
 //! `temporal.wasm` (crates/temporal, scripts/build-temporal.sh) is linked
 //! under `fs-temporal:` into programs that can reach Temporal
-//! (docs/temporal.md). It is the one engine with imports, the host's time
-//! zone data and clock: each resolves to the runtime's own import of the same
-//! module and name, so the linked module imports nothing new.
+//! (docs/temporal.md). Its imports are the host's time zone data and clock:
+//! each resolves to the runtime's own import of the same module and name, so
+//! the linked module imports nothing new.
+//!
+//! `intl.wasm` (crates/intl, scripts/build-intl.sh) is linked under
+//! `fs-intl:` into programs that can reach Intl (docs/intl.md). Its imports,
+//! the host's locale data and services, resolve the same way.
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use wasm_encoder::reencode::{self, Reencode};
@@ -78,6 +82,18 @@ pub(crate) static TEMPORAL: Spec = Spec {
     host: Some(crate::temporal::link_host),
 };
 
+/// The ECMA-402 engine; its imports are the runtime's `ferroscript:intl`
+/// host imports.
+pub(crate) static INTL: Spec = Spec {
+    name: "Intl",
+    module: include_bytes!("intl.wasm"),
+    memory_export: "fs-intl:memory",
+    memory_name: "fs_intl_memory",
+    function_prefix: "fs-intl:",
+    feature: "Intl",
+    host: Some(crate::intl::link_host),
+};
+
 impl Spec {
     /// The engine's name in exports and cache files.
     pub(crate) fn key(&self) -> &'static str {
@@ -91,7 +107,7 @@ impl Spec {
 
 /// The engines a runtime can declare, in link order. An engine's index here
 /// is its number in `ferroscript:engines` `load` (docs/lazy-engines.md).
-pub(crate) static ENGINES: [&Spec; 3] = [&REGEX, &NORMALIZER, &TEMPORAL];
+pub(crate) static ENGINES: [&Spec; 4] = [&REGEX, &NORMALIZER, &TEMPORAL, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder
 /// memory or call stub.

@@ -1,0 +1,7787 @@
+{
+ "all_2_3": {
+  "baked": {
+   "bytes": 3877224,
+   "code": 179470,
+   "crates": [
+    [
+     "icu_datetime",
+     85008
+    ],
+    [
+     "icu_calendar",
+     13969
+    ],
+    [
+     "icu_locale_core",
+     10202
+    ],
+    [
+     "icu_provider",
+     10111
+    ],
+    [
+     "(entry points)",
+     9794
+    ],
+    [
+     "core",
+     7295
+    ],
+    [
+     "ferroscript_intl_probe",
+     6620
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_decimal",
+     4745
+    ],
+    [
+     "icu_locale_fallback",
+     4239
+    ],
+    [
+     "fixed_decimal",
+     3045
+    ],
+    [
+     "alloc",
+     2570
+    ],
+    [
+     "zerovec",
+     2569
+    ],
+    [
+     "tinystr",
+     2329
+    ],
+    [
+     "zerotrie",
+     1749
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_time",
+     1515
+    ],
+    [
+     "icu_pattern",
+     1409
+    ],
+    [
+     "smallvec",
+     1395
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_plurals",
+     616
+    ],
+    [
+     "u8",
+     353
+    ],
+    [
+     "str",
+     209
+    ],
+    [
+     "u32",
+     181
+    ]
+   ],
+   "data": 3696024,
+   "functions": 500,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 236172,
+   "code": 228181,
+   "crates": [
+    [
+     "icu_datetime",
+     107054
+    ],
+    [
+     "(entry points)",
+     20342
+    ],
+    [
+     "core",
+     19892
+    ],
+    [
+     "icu_calendar",
+     16726
+    ],
+    [
+     "ferroscript_intl_probe",
+     9063
+    ],
+    [
+     "icu_locale_core",
+     8086
+    ],
+    [
+     "alloc",
+     7074
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4255
+    ],
+    [
+     "icu_decimal",
+     3914
+    ],
+    [
+     "zerovec",
+     3123
+    ],
+    [
+     "fixed_decimal",
+     3047
+    ],
+    [
+     "icu_time",
+     3016
+    ],
+    [
+     "postcard",
+     2489
+    ],
+    [
+     "tinystr",
+     2160
+    ],
+    [
+     "zerotrie",
+     2089
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1589
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "smallvec",
+     1397
+    ],
+    [
+     "icu_plurals",
+     1266
+    ],
+    [
+     "u8",
+     934
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     561
+    ],
+    [
+     "usize",
+     317
+    ]
+   ],
+   "data": 5948,
+   "functions": 584,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 9313
+  },
+  "family": "2.3",
+  "features": [
+   "decimal",
+   "plurals",
+   "datetime",
+   "datetime_zoned",
+   "calendar",
+   "time"
+  ]
+ },
+ "all_2_3+normalizer": {
+  "buffer": {
+   "bytes": 293727,
+   "code": 243247,
+   "crates": [
+    [
+     "icu_datetime",
+     107106
+    ],
+    [
+     "core",
+     24732
+    ],
+    [
+     "(entry points)",
+     22923
+    ],
+    [
+     "icu_calendar",
+     16726
+    ],
+    [
+     "ferroscript_intl_probe",
+     9018
+    ],
+    [
+     "icu_locale_core",
+     8086
+    ],
+    [
+     "alloc",
+     7596
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4255
+    ],
+    [
+     "icu_decimal",
+     3914
+    ],
+    [
+     "zerovec",
+     3318
+    ],
+    [
+     "icu_normalizer",
+     3196
+    ],
+    [
+     "fixed_decimal",
+     3047
+    ],
+    [
+     "icu_time",
+     3039
+    ],
+    [
+     "smallvec",
+     2840
+    ],
+    [
+     "postcard",
+     2489
+    ],
+    [
+     "icu_collections",
+     2259
+    ],
+    [
+     "tinystr",
+     2160
+    ],
+    [
+     "zerotrie",
+     2089
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1589
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_plurals",
+     1266
+    ],
+    [
+     "u8",
+     934
+    ],
+    [
+     "__rustc",
+     702
+    ]
+   ],
+   "data": 48308,
+   "functions": 625,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 9357
+  },
+  "family": "2.3",
+  "features": [
+   "decimal",
+   "plurals",
+   "datetime",
+   "datetime_zoned",
+   "calendar",
+   "time",
+   "normalizer"
+  ]
+ },
+ "all_2_3_unstable": {
+  "buffer": {
+   "bytes": 205540,
+   "code": 197796,
+   "crates": [
+    [
+     "icu_datetime",
+     91071
+    ],
+    [
+     "(entry points)",
+     20444
+    ],
+    [
+     "icu_calendar",
+     16726
+    ],
+    [
+     "core",
+     10844
+    ],
+    [
+     "ferroscript_intl_probe",
+     8967
+    ],
+    [
+     "icu_locale_core",
+     8086
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4116
+    ],
+    [
+     "icu_decimal",
+     3906
+    ],
+    [
+     "alloc",
+     3608
+    ],
+    [
+     "icu_time",
+     3053
+    ],
+    [
+     "fixed_decimal",
+     3047
+    ],
+    [
+     "zerovec",
+     2565
+    ],
+    [
+     "postcard",
+     2489
+    ],
+    [
+     "tinystr",
+     2160
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1589
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "smallvec",
+     1395
+    ],
+    [
+     "icu_plurals",
+     1266
+    ],
+    [
+     "zerotrie",
+     1225
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     574
+    ],
+    [
+     "str",
+     561
+    ],
+    [
+     "usize",
+     317
+    ]
+   ],
+   "data": 5908,
+   "functions": 497,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 9313
+  },
+  "family": "2.3",
+  "features": [
+   "decimal",
+   "plurals",
+   "datetime",
+   "datetime_zoned",
+   "calendar",
+   "time",
+   "unstable_ctors"
+  ]
+ },
+ "base": {
+  "buffer": {
+   "bytes": 25047,
+   "code": 24103,
+   "crates": [
+    [
+     "(entry points)",
+     7575
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     5069
+    ],
+    [
+     "tinystr",
+     1658
+    ],
+    [
+     "alloc",
+     1493
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "core",
+     779
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 508,
+   "functions": 95,
+   "imports": [],
+   "serde": 0
+  },
+  "family": "2.3",
+  "features": []
+ },
+ "calendar": {
+  "baked": {
+   "bytes": 39182,
+   "code": 35625,
+   "crates": [
+    [
+     "(entry points)",
+     10357
+    ],
+    [
+     "icu_calendar",
+     7121
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     4988
+    ],
+    [
+     "tinystr",
+     1810
+    ],
+    [
+     "alloc",
+     1484
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "calendrical_calculations",
+     1391
+    ],
+    [
+     "core",
+     788
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "i32",
+     83
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 2892,
+   "functions": 147,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 44695,
+   "code": 40968,
+   "crates": [
+    [
+     "(entry points)",
+     13850
+    ],
+    [
+     "icu_calendar",
+     7193
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     4871
+    ],
+    [
+     "alloc",
+     2319
+    ],
+    [
+     "tinystr",
+     2031
+    ],
+    [
+     "core",
+     1528
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "calendrical_calculations",
+     1391
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "i32",
+     83
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 2936,
+   "functions": 174,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 285
+  },
+  "family": "2.3",
+  "features": [
+   "calendar"
+  ]
+ },
+ "datetime": {
+  "baked": {
+   "bytes": 813040,
+   "code": 135024,
+   "crates": [
+    [
+     "icu_datetime",
+     48069
+    ],
+    [
+     "(entry points)",
+     20513
+    ],
+    [
+     "icu_locale_core",
+     9138
+    ],
+    [
+     "icu_provider",
+     8609
+    ],
+    [
+     "icu_calendar",
+     8318
+    ],
+    [
+     "ferroscript_intl_probe",
+     6036
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_fallback",
+     4239
+    ],
+    [
+     "core",
+     4005
+    ],
+    [
+     "icu_decimal",
+     2728
+    ],
+    [
+     "zerovec",
+     2525
+    ],
+    [
+     "tinystr",
+     2329
+    ],
+    [
+     "alloc",
+     2085
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_pattern",
+     1409
+    ],
+    [
+     "icu_time",
+     1405
+    ],
+    [
+     "fixed_decimal",
+     1392
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     276
+    ],
+    [
+     "str",
+     209
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "writeable",
+     168
+    ]
+   ],
+   "data": 676716,
+   "functions": 390,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 146022,
+   "code": 139689,
+   "crates": [
+    [
+     "icu_datetime",
+     51388
+    ],
+    [
+     "(entry points)",
+     28766
+    ],
+    [
+     "ferroscript_intl_probe",
+     8394
+    ],
+    [
+     "icu_calendar",
+     8390
+    ],
+    [
+     "icu_locale_core",
+     6926
+    ],
+    [
+     "core",
+     5383
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4195
+    ],
+    [
+     "alloc",
+     2710
+    ],
+    [
+     "icu_decimal",
+     2461
+    ],
+    [
+     "tinystr",
+     2141
+    ],
+    [
+     "zerovec",
+     2127
+    ],
+    [
+     "icu_time",
+     1620
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_pattern",
+     1448
+    ],
+    [
+     "fixed_decimal",
+     1394
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "postcard",
+     915
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     336
+    ],
+    [
+     "u8",
+     258
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "i32",
+     83
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 5048,
+   "functions": 351,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 3765
+  },
+  "family": "2.3",
+  "features": [
+   "datetime"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 155237,
+    "code": 133967,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7552
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 19988,
+    "functions": 381,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 160442,
+    "code": 134082,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7667
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 25076,
+    "functions": 382,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 163076,
+    "code": 134312,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7897
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 27476,
+    "functions": 384,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 167392,
+    "code": 134316,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7901
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 31788,
+    "functions": 384,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 162418,
+    "code": 134082,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7667
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 27052,
+    "functions": 382,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 353123,
+    "code": 134909,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      8494
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 216916,
+    "functions": 389,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 150641,
+    "code": 133619,
+    "crates": [
+     [
+      "icu_datetime",
+      48069
+     ],
+     [
+      "(entry points)",
+      20513
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      7204
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "core",
+      4005
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 15748,
+    "functions": 378,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "datetime_gregorian": {
+  "baked": {
+   "bytes": 283752,
+   "code": 78277,
+   "crates": [
+    [
+     "(entry points)",
+     16605
+    ],
+    [
+     "icu_datetime",
+     11050
+    ],
+    [
+     "icu_locale_core",
+     8785
+    ],
+    [
+     "ferroscript_intl_probe",
+     6036
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_fallback",
+     4239
+    ],
+    [
+     "icu_provider",
+     3938
+    ],
+    [
+     "core",
+     3645
+    ],
+    [
+     "icu_decimal",
+     2728
+    ],
+    [
+     "tinystr",
+     2329
+    ],
+    [
+     "zerovec",
+     2268
+    ],
+    [
+     "alloc",
+     2094
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "icu_time",
+     1405
+    ],
+    [
+     "icu_pattern",
+     1243
+    ],
+    [
+     "fixed_decimal",
+     1149
+    ],
+    [
+     "smallvec",
+     1116
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_calendar",
+     291
+    ],
+    [
+     "u8",
+     276
+    ],
+    [
+     "str",
+     209
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "writeable",
+     168
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 204516,
+   "functions": 274,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 86867,
+   "code": 83702,
+   "crates": [
+    [
+     "icu_datetime",
+     23390
+    ],
+    [
+     "(entry points)",
+     12844
+    ],
+    [
+     "ferroscript_intl_probe",
+     8394
+    ],
+    [
+     "icu_locale_core",
+     6573
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "core",
+     4283
+    ],
+    [
+     "icu_provider",
+     3267
+    ],
+    [
+     "alloc",
+     2710
+    ],
+    [
+     "icu_decimal",
+     2461
+    ],
+    [
+     "tinystr",
+     2141
+    ],
+    [
+     "zerovec",
+     2127
+    ],
+    [
+     "icu_time",
+     1620
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1448
+    ],
+    [
+     "fixed_decimal",
+     1394
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "postcard",
+     962
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     336
+    ],
+    [
+     "icu_calendar",
+     291
+    ],
+    [
+     "u8",
+     254
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "writeable",
+     58
+    ]
+   ],
+   "data": 2160,
+   "functions": 269,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 1127
+  },
+  "family": "2.3",
+  "features": [
+   "datetime_gregorian"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 89747,
+    "code": 78274,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3935
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 10516,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 91067,
+    "code": 78274,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3935
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 11836,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 90643,
+    "code": 78274,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3935
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 11412,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 92068,
+    "code": 78275,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3936
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 12836,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 91619,
+    "code": 78274,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3935
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 12388,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 134896,
+    "code": 78277,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3938
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 55660,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 88450,
+    "code": 78273,
+    "crates": [
+     [
+      "(entry points)",
+      16605
+     ],
+     [
+      "icu_datetime",
+      11050
+     ],
+     [
+      "icu_locale_core",
+      8785
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_provider",
+      3934
+     ],
+     [
+      "core",
+      3645
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "zerovec",
+      2268
+     ],
+     [
+      "alloc",
+      2094
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_time",
+      1405
+     ],
+     [
+      "icu_pattern",
+      1243
+     ],
+     [
+      "fixed_decimal",
+      1149
+     ],
+     [
+      "smallvec",
+      1116
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_calendar",
+      291
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 9220,
+    "functions": 274,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "datetime_unstable": {
+  "buffer": {
+   "bytes": 143977,
+   "code": 137644,
+   "crates": [
+    [
+     "icu_datetime",
+     50481
+    ],
+    [
+     "(entry points)",
+     27767
+    ],
+    [
+     "ferroscript_intl_probe",
+     8394
+    ],
+    [
+     "icu_calendar",
+     8390
+    ],
+    [
+     "icu_locale_core",
+     6926
+    ],
+    [
+     "core",
+     5383
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4056
+    ],
+    [
+     "alloc",
+     2710
+    ],
+    [
+     "icu_decimal",
+     2461
+    ],
+    [
+     "tinystr",
+     2141
+    ],
+    [
+     "zerovec",
+     2127
+    ],
+    [
+     "icu_time",
+     1620
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_pattern",
+     1448
+    ],
+    [
+     "fixed_decimal",
+     1394
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "postcard",
+     915
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     336
+    ],
+    [
+     "u8",
+     258
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "i32",
+     83
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 5048,
+   "functions": 351,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 3765
+  },
+  "family": "2.3",
+  "features": [
+   "datetime",
+   "unstable_ctors"
+  ]
+ },
+ "datetime_zoned": {
+  "baked": {
+   "bytes": 3831086,
+   "code": 151133,
+   "crates": [
+    [
+     "icu_datetime",
+     60180
+    ],
+    [
+     "(entry points)",
+     21808
+    ],
+    [
+     "icu_provider",
+     9821
+    ],
+    [
+     "icu_locale_core",
+     9138
+    ],
+    [
+     "icu_calendar",
+     8318
+    ],
+    [
+     "ferroscript_intl_probe",
+     6036
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "core",
+     4829
+    ],
+    [
+     "icu_locale_fallback",
+     4239
+    ],
+    [
+     "icu_decimal",
+     2728
+    ],
+    [
+     "zerovec",
+     2525
+    ],
+    [
+     "tinystr",
+     2329
+    ],
+    [
+     "alloc",
+     2085
+    ],
+    [
+     "zerotrie",
+     1749
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_pattern",
+     1409
+    ],
+    [
+     "fixed_decimal",
+     1392
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "icu_time",
+     1096
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     276
+    ],
+    [
+     "str",
+     209
+    ],
+    [
+     "u32",
+     181
+    ],
+    [
+     "writeable",
+     168
+    ]
+   ],
+   "data": 3678572,
+   "functions": 421,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 201467,
+   "code": 194606,
+   "crates": [
+    [
+     "icu_datetime",
+     93430
+    ],
+    [
+     "(entry points)",
+     22823
+    ],
+    [
+     "core",
+     15640
+    ],
+    [
+     "ferroscript_intl_probe",
+     8484
+    ],
+    [
+     "icu_calendar",
+     8390
+    ],
+    [
+     "icu_locale_core",
+     7022
+    ],
+    [
+     "alloc",
+     6305
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4255
+    ],
+    [
+     "zerovec",
+     2870
+    ],
+    [
+     "icu_decimal",
+     2461
+    ],
+    [
+     "tinystr",
+     2160
+    ],
+    [
+     "zerotrie",
+     2089
+    ],
+    [
+     "postcard",
+     1760
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1589
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "icu_time",
+     1520
+    ],
+    [
+     "fixed_decimal",
+     1394
+    ],
+    [
+     "smallvec",
+     1240
+    ],
+    [
+     "u8",
+     846
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     541
+    ],
+    [
+     "serde",
+     188
+    ],
+    [
+     "u32",
+     181
+    ]
+   ],
+   "data": 5224,
+   "functions": 492,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 7934
+  },
+  "family": "2.3",
+  "features": [
+   "datetime_zoned"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 207519,
+    "code": 150066,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      8754
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 56092,
+    "functions": 412,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 232076,
+    "code": 150181,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      8869
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 80532,
+    "functions": 413,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 231774,
+    "code": 150411,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      9099
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 79996,
+    "functions": 415,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 247666,
+    "code": 150415,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      9103
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 95884,
+    "functions": 415,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 234252,
+    "code": 150181,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_provider",
+      8869
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 82708,
+    "functions": 413,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 984710,
+    "code": 151017,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_provider",
+      9705
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 832316,
+    "functions": 420,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 198505,
+    "code": 149604,
+    "crates": [
+     [
+      "icu_datetime",
+      60180
+     ],
+     [
+      "(entry points)",
+      21808
+     ],
+     [
+      "icu_locale_core",
+      9138
+     ],
+     [
+      "icu_calendar",
+      8318
+     ],
+     [
+      "icu_provider",
+      8292
+     ],
+     [
+      "ferroscript_intl_probe",
+      6036
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "core",
+      4829
+     ],
+     [
+      "icu_locale_fallback",
+      4239
+     ],
+     [
+      "icu_decimal",
+      2728
+     ],
+     [
+      "zerovec",
+      2525
+     ],
+     [
+      "tinystr",
+      2329
+     ],
+     [
+      "alloc",
+      2085
+     ],
+     [
+      "zerotrie",
+      1749
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "calendrical_calculations",
+      1547
+     ],
+     [
+      "icu_pattern",
+      1409
+     ],
+     [
+      "fixed_decimal",
+      1392
+     ],
+     [
+      "smallvec",
+      1238
+     ],
+     [
+      "icu_time",
+      1096
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      276
+     ],
+     [
+      "str",
+      209
+     ],
+     [
+      "u32",
+      181
+     ],
+     [
+      "writeable",
+      168
+     ]
+    ],
+    "data": 47548,
+    "functions": 408,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "datetime_zoned_unstable": {
+  "buffer": {
+   "bytes": 172226,
+   "code": 165616,
+   "crates": [
+    [
+     "icu_datetime",
+     79175
+    ],
+    [
+     "(entry points)",
+     22797
+    ],
+    [
+     "icu_calendar",
+     8390
+    ],
+    [
+     "ferroscript_intl_probe",
+     8388
+    ],
+    [
+     "icu_locale_core",
+     7022
+    ],
+    [
+     "core",
+     6508
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     4116
+    ],
+    [
+     "alloc",
+     2710
+    ],
+    [
+     "icu_decimal",
+     2461
+    ],
+    [
+     "zerovec",
+     2312
+    ],
+    [
+     "tinystr",
+     2160
+    ],
+    [
+     "postcard",
+     1760
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_pattern",
+     1589
+    ],
+    [
+     "icu_time",
+     1557
+    ],
+    [
+     "calendrical_calculations",
+     1547
+    ],
+    [
+     "fixed_decimal",
+     1394
+    ],
+    [
+     "smallvec",
+     1238
+    ],
+    [
+     "zerotrie",
+     1225
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "str",
+     541
+    ],
+    [
+     "u8",
+     486
+    ],
+    [
+     "serde",
+     188
+    ],
+    [
+     "u32",
+     181
+    ]
+   ],
+   "data": 5184,
+   "functions": 403,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 7934
+  },
+  "family": "2.3",
+  "features": [
+   "datetime_zoned",
+   "unstable_ctors"
+  ]
+ },
+ "decimal": {
+  "baked": {
+   "bytes": 58964,
+   "code": 48123,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     11408
+    ],
+    [
+     "icu_locale_core",
+     8616
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_decimal",
+     3243
+    ],
+    [
+     "icu_provider",
+     3241
+    ],
+    [
+     "(entry points)",
+     2791
+    ],
+    [
+     "core",
+     2726
+    ],
+    [
+     "tinystr",
+     2291
+    ],
+    [
+     "alloc",
+     2061
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "icu_locale_fallback",
+     1412
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     555
+    ],
+    [
+     "writeable",
+     477
+    ],
+    [
+     "smallvec",
+     419
+    ],
+    [
+     "u8",
+     192
+    ],
+    [
+     "fixed_decimal",
+     169
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 10098,
+   "functions": 182,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 45793,
+   "code": 43909,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     13021
+    ],
+    [
+     "icu_locale_core",
+     6498
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "core",
+     3251
+    ],
+    [
+     "alloc",
+     3130
+    ],
+    [
+     "icu_provider",
+     3011
+    ],
+    [
+     "(entry points)",
+     2862
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "postcard",
+     761
+    ],
+    [
+     "icu_decimal",
+     720
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "smallvec",
+     419
+    ],
+    [
+     "zerovec",
+     246
+    ],
+    [
+     "fixed_decimal",
+     169
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     63
+    ]
+   ],
+   "data": 1106,
+   "functions": 172,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 761
+  },
+  "family": "2.3",
+  "features": [
+   "decimal"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 56263,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7398,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 56343,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7478,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 56263,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7398,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 56299,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7434,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 56299,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7434,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 56936,
+    "code": 48123,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3241
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 8070,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 56263,
+    "code": 48122,
+    "crates": [
+     [
+      "ferroscript_intl_probe",
+      11408
+     ],
+     [
+      "icu_locale_core",
+      8616
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_decimal",
+      3243
+     ],
+     [
+      "icu_provider",
+      3240
+     ],
+     [
+      "(entry points)",
+      2791
+     ],
+     [
+      "core",
+      2726
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "alloc",
+      2061
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "icu_locale_fallback",
+      1412
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      555
+     ],
+     [
+      "writeable",
+      477
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 7398,
+    "functions": 182,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "decimal+normalizer": {
+  "buffer": {
+   "bytes": 103334,
+   "code": 58953,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     12986
+    ],
+    [
+     "core",
+     8200
+    ],
+    [
+     "icu_locale_core",
+     6498
+    ],
+    [
+     "(entry points)",
+     5442
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "alloc",
+     3641
+    ],
+    [
+     "icu_normalizer",
+     3196
+    ],
+    [
+     "icu_provider",
+     3011
+    ],
+    [
+     "icu_collections",
+     2259
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "smallvec",
+     1858
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "postcard",
+     761
+    ],
+    [
+     "icu_decimal",
+     720
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     391
+    ],
+    [
+     "fixed_decimal",
+     169
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     63
+    ]
+   ],
+   "data": 43461,
+   "functions": 214,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 761
+  },
+  "family": "2.3",
+  "features": [
+   "decimal",
+   "normalizer"
+  ]
+ },
+ "decimal+plurals": {
+  "buffer": {
+   "bytes": 54219,
+   "code": 51829,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     10730
+    ],
+    [
+     "icu_locale_core",
+     7178
+    ],
+    [
+     "core",
+     5915
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "(entry points)",
+     4832
+    ],
+    [
+     "alloc",
+     3522
+    ],
+    [
+     "icu_provider",
+     3264
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "fixed_decimal",
+     1840
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "postcard",
+     1465
+    ],
+    [
+     "icu_plurals",
+     1266
+    ],
+    [
+     "icu_decimal",
+     720
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     455
+    ],
+    [
+     "smallvec",
+     431
+    ],
+    [
+     "usize",
+     317
+    ],
+    [
+     "u8",
+     116
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "str",
+     20
+    ]
+   ],
+   "data": 1510,
+   "functions": 196,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 2115
+  },
+  "family": "2.3",
+  "features": [
+   "decimal",
+   "plurals"
+  ]
+ },
+ "locale": {
+  "baked": {
+   "bytes": 128477,
+   "code": 40898,
+   "crates": [
+    [
+     "core",
+     6476
+    ],
+    [
+     "icu_locale_core",
+     6255
+    ],
+    [
+     "ferroscript_intl_probe",
+     6090
+    ],
+    [
+     "(entry points)",
+     6026
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "zerovec",
+     2609
+    ],
+    [
+     "icu_locale",
+     2011
+    ],
+    [
+     "tinystr",
+     1885
+    ],
+    [
+     "alloc",
+     1814
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     134
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "str",
+     43
+    ]
+   ],
+   "data": 86921,
+   "functions": 169,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 68471,
+   "code": 66315,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     21624
+    ],
+    [
+     "core",
+     8032
+    ],
+    [
+     "icu_locale_core",
+     7914
+    ],
+    [
+     "icu_locale",
+     7254
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "postcard",
+     5266
+    ],
+    [
+     "zerovec",
+     3069
+    ],
+    [
+     "tinystr",
+     2367
+    ],
+    [
+     "alloc",
+     2340
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     380
+    ],
+    [
+     "(entry points)",
+     372
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "str",
+     43
+    ]
+   ],
+   "data": 1256,
+   "functions": 241,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 5512
+  },
+  "family": "2.2",
+  "features": [
+   "locale"
+  ]
+ },
+ "normalizer": {
+  "buffer": {
+   "bytes": 83525,
+   "code": 39807,
+   "crates": [
+    [
+     "(entry points)",
+     10662
+    ],
+    [
+     "core",
+     5755
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     5069
+    ],
+    [
+     "icu_normalizer",
+     3196
+    ],
+    [
+     "icu_collections",
+     2259
+    ],
+    [
+     "alloc",
+     2095
+    ],
+    [
+     "tinystr",
+     1658
+    ],
+    [
+     "smallvec",
+     1439
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     145
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 43121,
+   "functions": 141,
+   "imports": [],
+   "serde": 0
+  },
+  "family": "2.3",
+  "features": [
+   "normalizer"
+  ]
+ },
+ "plurals": {
+  "baked": {
+   "bytes": 57552,
+   "code": 43720,
+   "crates": [
+    [
+     "icu_locale_core",
+     8710
+    ],
+    [
+     "ferroscript_intl_probe",
+     6046
+    ],
+    [
+     "(entry points)",
+     5537
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_fallback",
+     3730
+    ],
+    [
+     "icu_provider",
+     3439
+    ],
+    [
+     "tinystr",
+     2291
+    ],
+    [
+     "core",
+     1938
+    ],
+    [
+     "litemap",
+     1612
+    ],
+    [
+     "alloc",
+     1569
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_plurals",
+     616
+    ],
+    [
+     "zerovec",
+     432
+    ],
+    [
+     "smallvec",
+     419
+    ],
+    [
+     "u8",
+     192
+    ],
+    [
+     "fixed_decimal",
+     169
+    ],
+    [
+     "writeable",
+     110
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 13169,
+   "functions": 167,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 42234,
+   "code": 40584,
+   "crates": [
+    [
+     "ferroscript_intl_probe",
+     8404
+    ],
+    [
+     "icu_locale_core",
+     6479
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "(entry points)",
+     5172
+    ],
+    [
+     "core",
+     4242
+    ],
+    [
+     "alloc",
+     2864
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "litemap",
+     1593
+    ],
+    [
+     "icu_plurals",
+     1266
+    ],
+    [
+     "postcard",
+     853
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "smallvec",
+     431
+    ],
+    [
+     "icu_provider",
+     352
+    ],
+    [
+     "usize",
+     317
+    ],
+    [
+     "zerovec",
+     209
+    ],
+    [
+     "fixed_decimal",
+     169
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ],
+    [
+     "str",
+     20
+    ]
+   ],
+   "data": 933,
+   "functions": 159,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 1503
+  },
+  "family": "2.3",
+  "features": [
+   "plurals"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 50546,
+    "code": 43706,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3425
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 6177,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 50706,
+    "code": 43718,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3437
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 6325,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 50546,
+    "code": 43706,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3425
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 6177,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 50778,
+    "code": 43718,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3437
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 6397,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 50810,
+    "code": 43718,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3437
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 6429,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 53087,
+    "code": 43719,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3438
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 8705,
+    "functions": 167,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 50130,
+    "code": 43600,
+    "crates": [
+     [
+      "icu_locale_core",
+      8710
+     ],
+     [
+      "ferroscript_intl_probe",
+      6046
+     ],
+     [
+      "(entry points)",
+      5537
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_locale_fallback",
+      3730
+     ],
+     [
+      "icu_provider",
+      3319
+     ],
+     [
+      "tinystr",
+      2291
+     ],
+     [
+      "core",
+      1938
+     ],
+     [
+      "litemap",
+      1612
+     ],
+     [
+      "alloc",
+      1569
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "icu_plurals",
+      616
+     ],
+     [
+      "zerovec",
+      432
+     ],
+     [
+      "smallvec",
+      419
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "fixed_decimal",
+      169
+     ],
+     [
+      "writeable",
+      110
+     ],
+     [
+      "memcmp",
+      74
+     ]
+    ],
+    "data": 5869,
+    "functions": 166,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "segmenter_all": {
+  "baked": {
+   "bytes": 3126907,
+   "code": 40586,
+   "crates": [
+    [
+     "(entry points)",
+     8896
+    ],
+    [
+     "icu_locale_core",
+     6232
+    ],
+    [
+     "icu_segmenter",
+     6127
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     3916
+    ],
+    [
+     "tinystr",
+     2252
+    ],
+    [
+     "alloc",
+     1932
+    ],
+    [
+     "litemap",
+     1437
+    ],
+    [
+     "icu_collections",
+     1366
+    ],
+    [
+     "core",
+     1158
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "ferroscript_intl_probe",
+     242
+    ],
+    [
+     "u8",
+     192
+    ]
+   ],
+   "data": 3085650,
+   "functions": 146,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 61534,
+   "code": 56472,
+   "crates": [
+    [
+     "(entry points)",
+     12476
+    ],
+    [
+     "icu_segmenter",
+     11157
+    ],
+    [
+     "icu_locale_core",
+     5781
+    ],
+    [
+     "core",
+     5398
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "alloc",
+     3327
+    ],
+    [
+     "ferroscript_intl_probe",
+     3147
+    ],
+    [
+     "icu_collections",
+     2496
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "postcard",
+     1284
+    ],
+    [
+     "potential_utf",
+     1085
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     451
+    ],
+    [
+     "zerotrie",
+     113
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "zerovec",
+     75
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 4200,
+   "functions": 189,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 4627
+  },
+  "family": "2.4",
+  "features": [
+   "segmenter_grapheme",
+   "segmenter_word",
+   "segmenter_sentence"
+  ]
+ },
+ "segmenter_grapheme": {
+  "baked": {
+   "bytes": 38030,
+   "code": 26608,
+   "crates": [
+    [
+     "(entry points)",
+     8954
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     5069
+    ],
+    [
+     "alloc",
+     1673
+    ],
+    [
+     "tinystr",
+     1658
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "core",
+     779
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_segmenter",
+     585
+    ],
+    [
+     "icu_collections",
+     361
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 10912,
+   "functions": 105,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 33369,
+   "code": 32184,
+   "crates": [
+    [
+     "(entry points)",
+     12093
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     4952
+    ],
+    [
+     "alloc",
+     2555
+    ],
+    [
+     "tinystr",
+     1879
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "postcard",
+     1035
+    ],
+    [
+     "core",
+     1022
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_segmenter",
+     585
+    ],
+    [
+     "icu_collections",
+     361
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 547,
+   "functions": 135,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 1035
+  },
+  "family": "2.4",
+  "features": [
+   "segmenter_grapheme"
+  ]
+ },
+ "segmenter_sentence": {
+  "baked": {
+   "bytes": 42382,
+   "code": 26608,
+   "crates": [
+    [
+     "(entry points)",
+     8954
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     5069
+    ],
+    [
+     "alloc",
+     1673
+    ],
+    [
+     "tinystr",
+     1658
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "core",
+     779
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_segmenter",
+     585
+    ],
+    [
+     "icu_collections",
+     361
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 15264,
+   "functions": 105,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 33415,
+   "code": 32230,
+   "crates": [
+    [
+     "(entry points)",
+     12139
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     4952
+    ],
+    [
+     "alloc",
+     2555
+    ],
+    [
+     "tinystr",
+     1879
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "postcard",
+     1035
+    ],
+    [
+     "core",
+     1022
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "icu_segmenter",
+     585
+    ],
+    [
+     "icu_collections",
+     361
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 547,
+   "functions": 135,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 1035
+  },
+  "family": "2.4",
+  "features": [
+   "segmenter_sentence"
+  ]
+ },
+ "segmenter_word": {
+  "baked": {
+   "bytes": 3111404,
+   "code": 39897,
+   "crates": [
+    [
+     "(entry points)",
+     8465
+    ],
+    [
+     "icu_locale_core",
+     6232
+    ],
+    [
+     "icu_segmenter",
+     6127
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     3916
+    ],
+    [
+     "tinystr",
+     2252
+    ],
+    [
+     "alloc",
+     1932
+    ],
+    [
+     "litemap",
+     1437
+    ],
+    [
+     "icu_collections",
+     1366
+    ],
+    [
+     "core",
+     1142
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     192
+    ]
+   ],
+   "data": 3070894,
+   "functions": 142,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 59441,
+   "code": 54448,
+   "crates": [
+    [
+     "(entry points)",
+     11739
+    ],
+    [
+     "icu_segmenter",
+     10180
+    ],
+    [
+     "icu_locale_core",
+     5781
+    ],
+    [
+     "core",
+     5364
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "alloc",
+     3327
+    ],
+    [
+     "ferroscript_intl_probe",
+     2871
+    ],
+    [
+     "icu_collections",
+     2496
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "postcard",
+     1284
+    ],
+    [
+     "potential_utf",
+     1085
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     451
+    ],
+    [
+     "zerotrie",
+     113
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "zerovec",
+     75
+    ],
+    [
+     "memcmp",
+     74
+    ]
+   ],
+   "data": 4200,
+   "functions": 182,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 4627
+  },
+  "family": "2.4",
+  "features": [
+   "segmenter_word"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 3111404,
+    "code": 39897,
+    "crates": [
+     [
+      "(entry points)",
+      8465
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "icu_segmenter",
+      6127
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "alloc",
+      1932
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "core",
+      1142
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "u8",
+      192
+     ]
+    ],
+    "data": 3070894,
+    "functions": 142,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "segmenter_word_auto": {
+  "baked": {
+   "bytes": 2396475,
+   "code": 50835,
+   "crates": [
+    [
+     "icu_segmenter",
+     13815
+    ],
+    [
+     "(entry points)",
+     8659
+    ],
+    [
+     "icu_locale_core",
+     6232
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_provider",
+     3916
+    ],
+    [
+     "core",
+     2364
+    ],
+    [
+     "alloc",
+     2302
+    ],
+    [
+     "tinystr",
+     2252
+    ],
+    [
+     "litemap",
+     1437
+    ],
+    [
+     "icu_collections",
+     1366
+    ],
+    [
+     "libm",
+     892
+    ],
+    [
+     "zerotrie",
+     773
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     232
+    ],
+    [
+     "char",
+     204
+    ],
+    [
+     "u8",
+     192
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "usize",
+     62
+    ]
+   ],
+   "data": 2344922,
+   "functions": 176,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 74847,
+   "code": 69737,
+   "crates": [
+    [
+     "icu_segmenter",
+     18936
+    ],
+    [
+     "(entry points)",
+     13700
+    ],
+    [
+     "core",
+     6889
+    ],
+    [
+     "icu_locale_core",
+     5781
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "alloc",
+     3747
+    ],
+    [
+     "ferroscript_intl_probe",
+     2871
+    ],
+    [
+     "postcard",
+     2521
+    ],
+    [
+     "icu_collections",
+     2496
+    ],
+    [
+     "tinystr",
+     2028
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "potential_utf",
+     1085
+    ],
+    [
+     "libm",
+     892
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "u8",
+     451
+    ],
+    [
+     "zerovec",
+     307
+    ],
+    [
+     "char",
+     204
+    ],
+    [
+     "zerotrie",
+     113
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "usize",
+     62
+    ]
+   ],
+   "data": 4197,
+   "functions": 221,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 4162
+  },
+  "family": "2.4",
+  "features": [
+   "segmenter_word_auto"
+  ],
+  "subsets": {
+   "en": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ar": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ja+pl": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "en+ru": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "reasonable": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   },
+   "und": {
+    "bytes": 2396475,
+    "code": 50835,
+    "crates": [
+     [
+      "icu_segmenter",
+      13815
+     ],
+     [
+      "(entry points)",
+      8659
+     ],
+     [
+      "icu_locale_core",
+      6232
+     ],
+     [
+      "dlmalloc",
+      5361
+     ],
+     [
+      "icu_provider",
+      3916
+     ],
+     [
+      "core",
+      2364
+     ],
+     [
+      "alloc",
+      2302
+     ],
+     [
+      "tinystr",
+      2252
+     ],
+     [
+      "litemap",
+      1437
+     ],
+     [
+      "icu_collections",
+      1366
+     ],
+     [
+      "libm",
+      892
+     ],
+     [
+      "zerotrie",
+      773
+     ],
+     [
+      "__rustc",
+      702
+     ],
+     [
+      "zerovec",
+      232
+     ],
+     [
+      "char",
+      204
+     ],
+     [
+      "u8",
+      192
+     ],
+     [
+      "memcmp",
+      74
+     ],
+     [
+      "usize",
+      62
+     ]
+    ],
+    "data": 2344922,
+    "functions": 176,
+    "imports": [],
+    "serde": 0
+   }
+  }
+ },
+ "time": {
+  "baked": {
+   "bytes": 48164,
+   "code": 27635,
+   "crates": [
+    [
+     "(entry points)",
+     9542
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "icu_locale_core",
+     5069
+    ],
+    [
+     "tinystr",
+     1658
+    ],
+    [
+     "alloc",
+     1583
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "zerotrie",
+     1047
+    ],
+    [
+     "core",
+     863
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     344
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 20045,
+   "functions": 103,
+   "imports": [],
+   "serde": 0
+  },
+  "buffer": {
+   "bytes": 36539,
+   "code": 35063,
+   "crates": [
+    [
+     "(entry points)",
+     11064
+    ],
+    [
+     "icu_locale_core",
+     5781
+    ],
+    [
+     "dlmalloc",
+     5361
+    ],
+    [
+     "ferroscript_intl_probe",
+     2704
+    ],
+    [
+     "alloc",
+     2220
+    ],
+    [
+     "tinystr",
+     2047
+    ],
+    [
+     "core",
+     1969
+    ],
+    [
+     "litemap",
+     1418
+    ],
+    [
+     "zerotrie",
+     1047
+    ],
+    [
+     "__rustc",
+     702
+    ],
+    [
+     "zerovec",
+     344
+    ],
+    [
+     "postcard",
+     185
+    ],
+    [
+     "icu_provider",
+     99
+    ],
+    [
+     "memcmp",
+     74
+    ],
+    [
+     "u8",
+     48
+    ]
+   ],
+   "data": 846,
+   "functions": 135,
+   "imports": [
+    "ferroscript:intl::data_len",
+    "ferroscript:intl::data_read"
+   ],
+   "serde": 185
+  },
+  "family": "2.3",
+  "features": [
+   "time"
+  ]
+ }
+}

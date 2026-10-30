@@ -132,6 +132,7 @@ struct Needs {
     regexp: bool,
     normalizer: bool,
     temporal: bool,
+    intl: bool,
 }
 
 /// Parse and check one module, and record what it needs.
@@ -162,6 +163,7 @@ fn analyze(source: &str, name: &str, units: bool, needs: &mut Needs) -> Result<(
     needs.regexp |= may_use_in_module(&module, &interner, Feature::RegExp);
     needs.normalizer |= may_use_in_module(&module, &interner, Feature::Normalizer);
     needs.temporal |= may_use_in_module(&module, &interner, Feature::Temporal);
+    needs.intl |= may_use_in_module(&module, &interner, Feature::Intl);
     Ok((module, interner))
 }
 
@@ -394,6 +396,7 @@ fn compile_whole(
                     true,
                     asynchronous,
                     Some(needs.temporal),
+                    Some(needs.intl),
                     |translator, index| {
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {
@@ -425,6 +428,7 @@ fn compile_whole(
                 // own support code; the modules decide.
                 translator.may_use_regexp = needs.regexp;
                 translator.may_use_normalizer = needs.normalizer;
+                translator.may_use_intl = needs.intl;
                 crate::javascript::install(&mut translator)?;
                 crate::ecmascript::install(&mut translator, false)?;
                 crate::dynamic::install_module_runtime(&mut translator.module)?;

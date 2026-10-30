@@ -1,0 +1,3704 @@
+{
+  "DateTimeFormat Gregorian YMD medium, fixed field set": {
+    "ar-EG": {
+      "bytes": 189,
+      "log": [
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-EG/ym0d"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-EG/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "ar-SA": {
+      "bytes": 189,
+      "log": [
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-SA/ym0d"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-SA/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "de-DE": {
+      "bytes": 150,
+      "log": [
+        {
+          "answered_by": "de/ym0d",
+          "bytes": 108,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "de-DE/ym0d"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "de-DE/1"
+        },
+        {
+          "answered_by": "de/3",
+          "bytes": 18,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "de-DE/3"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "en-US": {
+      "bytes": 248,
+      "log": [
+        {
+          "answered_by": "en/ym0d",
+          "bytes": 156,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "en-US/ym0d"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 60,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "ja-JP": {
+      "bytes": 127,
+      "log": [
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 84,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 127,
+      "log": [
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 84,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "pl-PL": {
+      "bytes": 226,
+      "log": [
+        {
+          "answered_by": "pl/ym0d",
+          "bytes": 126,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "pl-PL/ym0d"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 61,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 14,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "ru-RU": {
+      "bytes": 323,
+      "log": [
+        {
+          "answered_by": "ru/ym0d",
+          "bytes": 162,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ru-RU/ym0d"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 113,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 23,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    },
+    "th-TH": {
+      "bytes": 312,
+      "log": [
+        {
+          "answered_by": "th/ym0d",
+          "bytes": 126,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "th-TH/ym0d"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 129,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 33,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 5
+    }
+  },
+  "DateTimeFormat YMD + hour:minute medium (dateStyle/timeStyle medium)": {
+    "ar-EG": {
+      "bytes": 263,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-EG/mdt"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-EG/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-EG/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-EG/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 9
+    },
+    "ar-SA": {
+      "bytes": 263,
+      "log": [
+        {
+          "answered_by": "und-SA",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-SA/mdt"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-SA/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-SA/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-SA/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 9
+    },
+    "de-DE": {
+      "bytes": 210,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "de-DE/mdt"
+        },
+        {
+          "answered_by": "de/ym0d",
+          "bytes": 108,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "de-DE/ym0d"
+        },
+        {
+          "answered_by": "de/j",
+          "bytes": 48,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "de-DE/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "de-DE/1"
+        },
+        {
+          "answered_by": "de/3",
+          "bytes": 18,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "de-DE/3"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    },
+    "en-US": {
+      "bytes": 338,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "en-US/mdt"
+        },
+        {
+          "answered_by": "en/ym0d",
+          "bytes": 156,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "en-US/ym0d"
+        },
+        {
+          "answered_by": "en/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "en-US/j"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 60,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 24,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 9
+    },
+    "ja-JP": {
+      "bytes": 175,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/mdt",
+          "bytes": 9,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdt"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 84,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 176,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarJapaneseModernV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und/mdt",
+          "bytes": 9,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdt"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 45,
+          "marker": "DatetimePatternsDateJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 59,
+          "marker": "DatetimeNamesYearJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    },
+    "pl-PL": {
+      "bytes": 274,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "pl-PL/mdt"
+        },
+        {
+          "answered_by": "pl/ym0d",
+          "bytes": 126,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "pl-PL/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "pl-PL/j"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 61,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 14,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    },
+    "ru-RU": {
+      "bytes": 371,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru/mdt",
+          "bytes": 12,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ru-RU/mdt"
+        },
+        {
+          "answered_by": "ru/ym0d",
+          "bytes": 162,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ru-RU/ym0d"
+        },
+        {
+          "answered_by": "ru/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ru-RU/j"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 113,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 23,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    },
+    "th-TH": {
+      "bytes": 352,
+      "log": [
+        {
+          "answered_by": "und-TH",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/mdt",
+          "bytes": 9,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "th-TH/mdt"
+        },
+        {
+          "answered_by": "th/ym0d",
+          "bytes": 144,
+          "marker": "DatetimePatternsDateBuddhistV1",
+          "ok": true,
+          "request": "th-TH/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "th-TH/j"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 129,
+          "marker": "DatetimeNamesMonthBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 10,
+          "marker": "DatetimeNamesYearBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 8
+    }
+  },
+  "DateTimeFormat YMD + minute + timeZoneName long": {
+    "ar-EG": {
+      "bytes": 23367,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-EG/mdtz"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-EG/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-EG/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-EG/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 28,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 10890,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 67,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 3965,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 1386,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 15
+    },
+    "ar-SA": {
+      "bytes": 23355,
+      "log": [
+        {
+          "answered_by": "und-SA",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-SA/mdtz"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-SA/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-SA/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-SA/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 28,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 10890,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 143,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 3877,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 1386,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 15
+    },
+    "de-DE": {
+      "bytes": 23345,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "de-DE/mdtz"
+        },
+        {
+          "answered_by": "de/ym0d",
+          "bytes": 108,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "de-DE/ym0d"
+        },
+        {
+          "answered_by": "de/j",
+          "bytes": 48,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "de-DE/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "de-DE/1"
+        },
+        {
+          "answered_by": "de/3",
+          "bytes": 18,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "de-DE/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 8086,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 3615,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 3268,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 1388,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    },
+    "en-US": {
+      "bytes": 18210,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "en-US/mdtz"
+        },
+        {
+          "answered_by": "en/ym0d",
+          "bytes": 156,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "en-US/ym0d"
+        },
+        {
+          "answered_by": "en/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "en-US/j"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 60,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 24,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 8086,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en",
+          "bytes": 41,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en",
+          "bytes": 2190,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en",
+          "bytes": 777,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 15
+    },
+    "ja-JP": {
+      "bytes": 21004,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdtz"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 84,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 11101,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 35,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 2017,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 898,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 21005,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarJapaneseModernV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdtz"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 45,
+          "marker": "DatetimePatternsDateJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 59,
+          "marker": "DatetimeNamesYearJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 11101,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 35,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 2017,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 898,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    },
+    "pl-PL": {
+      "bytes": 23383,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "pl-PL/mdtz"
+        },
+        {
+          "answered_by": "pl/ym0d",
+          "bytes": 126,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "pl-PL/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "pl-PL/j"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 61,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 14,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 8086,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 4665,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 2189,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 1391,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    },
+    "ru-RU": {
+      "bytes": 24233,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ru-RU/mdtz"
+        },
+        {
+          "answered_by": "ru/ym0d",
+          "bytes": 162,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ru-RU/ym0d"
+        },
+        {
+          "answered_by": "ru/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ru-RU/j"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 113,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 23,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 11559,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 68,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 4322,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 1135,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    },
+    "th-TH": {
+      "bytes": 30739,
+      "log": [
+        {
+          "answered_by": "und-TH",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "th-TH/mdtz"
+        },
+        {
+          "answered_by": "th/ym0d",
+          "bytes": 144,
+          "marker": "DatetimePatternsDateBuddhistV1",
+          "ok": true,
+          "request": "th-TH/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "th-TH/j"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 129,
+          "marker": "DatetimeNamesMonthBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 10,
+          "marker": "DatetimeNamesYearBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "th",
+          "bytes": 15800,
+          "marker": "TimezoneNamesLocationsRootV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "th",
+          "bytes": 83,
+          "marker": "TimezoneNamesLocationsOverrideV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "th",
+          "bytes": 5858,
+          "marker": "TimezoneNamesSpecificLongV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "th",
+          "bytes": 1868,
+          "marker": "TimezoneNamesStandardLongV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 14
+    }
+  },
+  "DateTimeFormat YMD + minute + timeZoneName short": {
+    "ar-EG": {
+      "bytes": 7073,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-EG/mdtz"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-EG/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-EG/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-EG/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 28,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 12
+    },
+    "ar-SA": {
+      "bytes": 7073,
+      "log": [
+        {
+          "answered_by": "und-SA",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ar-SA/mdtz"
+        },
+        {
+          "answered_by": "ar/ym0d",
+          "bytes": 138,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-SA/ym0d"
+        },
+        {
+          "answered_by": "ar/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ar-SA/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-SA/1"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar",
+          "bytes": 28,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 12
+    },
+    "de-DE": {
+      "bytes": 7047,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "de-DE/mdtz"
+        },
+        {
+          "answered_by": "de/ym0d",
+          "bytes": 108,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "de-DE/ym0d"
+        },
+        {
+          "answered_by": "de/j",
+          "bytes": 48,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "de-DE/j"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "de-DE/1"
+        },
+        {
+          "answered_by": "de/3",
+          "bytes": 18,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "de-DE/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 59,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    },
+    "en-US": {
+      "bytes": 7246,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "en-US/mdtz"
+        },
+        {
+          "answered_by": "en/ym0d",
+          "bytes": 156,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "en-US/ym0d"
+        },
+        {
+          "answered_by": "en/j",
+          "bytes": 54,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "en-US/j"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 60,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 24,
+          "marker": "DatetimeNamesDayperiodV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en",
+          "bytes": 130,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 12
+    },
+    "ja-JP": {
+      "bytes": 6981,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdtz"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 84,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 28,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 6982,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarJapaneseModernV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ja-JP/mdtz"
+        },
+        {
+          "answered_by": "ja/ym0d",
+          "bytes": 45,
+          "marker": "DatetimePatternsDateJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/ym0d"
+        },
+        {
+          "answered_by": "ja/j",
+          "bytes": 39,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ja-JP/j"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 59,
+          "marker": "DatetimeNamesYearJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja",
+          "bytes": 28,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    },
+    "pl-PL": {
+      "bytes": 7111,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "pl-PL/mdtz"
+        },
+        {
+          "answered_by": "pl/ym0d",
+          "bytes": 126,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "pl-PL/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "pl-PL/j"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 61,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 14,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 59,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    },
+    "ru-RU": {
+      "bytes": 7163,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru/mdtz",
+          "bytes": 18,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "ru-RU/mdtz"
+        },
+        {
+          "answered_by": "ru/ym0d",
+          "bytes": 162,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ru-RU/ym0d"
+        },
+        {
+          "answered_by": "ru/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "ru-RU/j"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 113,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 23,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    },
+    "th-TH": {
+      "bytes": 7144,
+      "log": [
+        {
+          "answered_by": "und-TH",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/mdtz",
+          "bytes": 15,
+          "marker": "DatetimePatternsGlueV1",
+          "ok": true,
+          "request": "th-TH/mdtz"
+        },
+        {
+          "answered_by": "th/ym0d",
+          "bytes": 144,
+          "marker": "DatetimePatternsDateBuddhistV1",
+          "ok": true,
+          "request": "th-TH/ym0d"
+        },
+        {
+          "answered_by": "und/j",
+          "bytes": 36,
+          "marker": "DatetimePatternsTimeV1",
+          "ok": true,
+          "request": "th-TH/j"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 129,
+          "marker": "DatetimeNamesMonthBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 10,
+          "marker": "DatetimeNamesYearBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 10,
+          "marker": "TimezoneNamesEssentialsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "TimezoneNamesSpecificShortV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 6762,
+          "marker": "TimezonePeriodsV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 11
+    }
+  },
+  "DateTimeFormat weekday + YMD long (dateStyle full)": {
+    "ar-EG": {
+      "bytes": 491,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "ar/ym0de",
+          "bytes": 186,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-EG/ym0de"
+        },
+        {
+          "answered_by": "ar/5",
+          "bytes": 104,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "ar-EG/5"
+        },
+        {
+          "answered_by": "ar/5",
+          "bytes": 150,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-EG/5"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-EG/3"
+        },
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "ar-SA": {
+      "bytes": 491,
+      "log": [
+        {
+          "answered_by": "und-SA",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "ar/ym0de",
+          "bytes": 186,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ar-SA/ym0de"
+        },
+        {
+          "answered_by": "ar/5",
+          "bytes": 104,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "ar-SA/5"
+        },
+        {
+          "answered_by": "ar/5",
+          "bytes": 150,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ar-SA/5"
+        },
+        {
+          "answered_by": "ar/3",
+          "bytes": 11,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ar-SA/3"
+        },
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "de-DE": {
+      "bytes": 358,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "de/ym0de",
+          "bytes": 153,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "de-DE/ym0de"
+        },
+        {
+          "answered_by": "de/5",
+          "bytes": 67,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "de-DE/5"
+        },
+        {
+          "answered_by": "de/5",
+          "bytes": 96,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "de-DE/5"
+        },
+        {
+          "answered_by": "de/3",
+          "bytes": 18,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "de-DE/3"
+        },
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "en-US": {
+      "bytes": 413,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "en/ym0de",
+          "bytes": 219,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "en-US/ym0de"
+        },
+        {
+          "answered_by": "en/5",
+          "bytes": 64,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "en-US/5"
+        },
+        {
+          "answered_by": "en/5",
+          "bytes": 98,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "en-US/5"
+        },
+        {
+          "answered_by": "en/3",
+          "bytes": 8,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "en-US/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "ja-JP": {
+      "bytes": 228,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "ja/ym0de",
+          "bytes": 108,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ja-JP/ym0de"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 19,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "ja/5",
+          "bytes": 77,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "ja-JP/5"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 250,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarJapaneseModernV1",
+          "ok": true,
+          "request": "und"
+        },
+        {
+          "answered_by": "ja/ym0de",
+          "bytes": 90,
+          "marker": "DatetimePatternsDateJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/ym0de"
+        },
+        {
+          "answered_by": "ja/3",
+          "bytes": 59,
+          "marker": "DatetimeNamesYearJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/3"
+        },
+        {
+          "answered_by": "und/1",
+          "bytes": 0,
+          "marker": "DatetimeNamesMonthJapaneseV1",
+          "ok": true,
+          "request": "ja-JP/1"
+        },
+        {
+          "answered_by": "ja/5",
+          "bytes": 77,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "ja-JP/5"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "pl-PL": {
+      "bytes": 401,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "pl/ym0de",
+          "bytes": 180,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "pl-PL/ym0de"
+        },
+        {
+          "answered_by": "pl/5",
+          "bytes": 69,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "pl-PL/5"
+        },
+        {
+          "answered_by": "pl/5",
+          "bytes": 113,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "pl-PL/5"
+        },
+        {
+          "answered_by": "pl/3",
+          "bytes": 14,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "pl-PL/3"
+        },
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "ru-RU": {
+      "bytes": 552,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "ru/ym0de",
+          "bytes": 216,
+          "marker": "DatetimePatternsDateGregorianV1",
+          "ok": true,
+          "request": "ru-RU/ym0de"
+        },
+        {
+          "answered_by": "ru/5",
+          "bytes": 124,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "ru-RU/5"
+        },
+        {
+          "answered_by": "ru/5",
+          "bytes": 164,
+          "marker": "DatetimeNamesMonthGregorianV1",
+          "ok": true,
+          "request": "ru-RU/5"
+        },
+        {
+          "answered_by": "ru/3",
+          "bytes": 23,
+          "marker": "DatetimeNamesYearGregorianV1",
+          "ok": true,
+          "request": "ru-RU/3"
+        },
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    },
+    "th-TH": {
+      "bytes": 729,
+      "log": [
+        {
+          "answered_by": "und-TH",
+          "bytes": 0,
+          "marker": "CalendarPreferredV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "th/ym0de",
+          "bytes": 216,
+          "marker": "DatetimePatternsDateBuddhistV1",
+          "ok": true,
+          "request": "th-TH/ym0de"
+        },
+        {
+          "answered_by": "th/5",
+          "bytes": 197,
+          "marker": "DatetimeNamesWeekdayV1",
+          "ok": true,
+          "request": "th-TH/5"
+        },
+        {
+          "answered_by": "th/5",
+          "bytes": 282,
+          "marker": "DatetimeNamesMonthBuddhistV1",
+          "ok": true,
+          "request": "th-TH/5"
+        },
+        {
+          "answered_by": "th/3",
+          "bytes": 10,
+          "marker": "DatetimeNamesYearBuddhistV1",
+          "ok": true,
+          "request": "th-TH/3"
+        },
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 7
+    }
+  },
+  "NumberFormat (DecimalFormatter)": {
+    "ar-EG": {
+      "bytes": 40,
+      "log": [
+        {
+          "answered_by": "ar-EG",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-EG"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "ar-SA": {
+      "bytes": 40,
+      "log": [
+        {
+          "answered_by": "ar-SA",
+          "bytes": 20,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ar-SA"
+        },
+        {
+          "answered_by": "und/arab",
+          "bytes": 20,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/arab"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "de-DE": {
+      "bytes": 24,
+      "log": [
+        {
+          "answered_by": "de",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "de-DE"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "en-US": {
+      "bytes": 24,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "en-US"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "ja-JP": {
+      "bytes": 24,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 24,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ja-JP"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "pl-PL": {
+      "bytes": 25,
+      "log": [
+        {
+          "answered_by": "pl",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "pl-PL"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "ru-RU": {
+      "bytes": 25,
+      "log": [
+        {
+          "answered_by": "ru",
+          "bytes": 15,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "ru-RU"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    },
+    "th-TH": {
+      "bytes": 24,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 14,
+          "marker": "DecimalSymbolsV1",
+          "ok": true,
+          "request": "th-TH"
+        },
+        {
+          "answered_by": "und/latn",
+          "bytes": 10,
+          "marker": "DecimalDigitsV1",
+          "ok": true,
+          "request": "und/latn"
+        }
+      ],
+      "ok": true,
+      "requests": 2
+    }
+  },
+  "PluralRules cardinal": {
+    "ar-EG": {
+      "bytes": 75,
+      "log": [
+        {
+          "answered_by": "ar",
+          "bytes": 75,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "ar-EG"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ar-SA": {
+      "bytes": 75,
+      "log": [
+        {
+          "answered_by": "ar",
+          "bytes": 75,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "ar-SA"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "de-DE": {
+      "bytes": 30,
+      "log": [
+        {
+          "answered_by": "de",
+          "bytes": 30,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "de-DE"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "en-US": {
+      "bytes": 30,
+      "log": [
+        {
+          "answered_by": "en",
+          "bytes": 30,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "en-US"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ja-JP": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "ja-JP"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "ja-JP"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "pl-PL": {
+      "bytes": 180,
+      "log": [
+        {
+          "answered_by": "pl",
+          "bytes": 180,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "pl-PL"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ru-RU": {
+      "bytes": 180,
+      "log": [
+        {
+          "answered_by": "ru",
+          "bytes": 180,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "ru-RU"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "th-TH": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsCardinalV1",
+          "ok": true,
+          "request": "th-TH"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    }
+  },
+  "PluralRules ordinal": {
+    "ar-EG": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "ar-EG"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ar-SA": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "ar-SA"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "de-DE": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "de-DE"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "en-US": {
+      "bytes": 90,
+      "log": [
+        {
+          "answered_by": "en",
+          "bytes": 90,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "en-US"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ja-JP": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "ja-JP"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ja-JP-u-ca-japanese": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "ja-JP"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "pl-PL": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "pl-PL"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "ru-RU": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "ru-RU"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    },
+    "th-TH": {
+      "bytes": 0,
+      "log": [
+        {
+          "answered_by": "und",
+          "bytes": 0,
+          "marker": "PluralsOrdinalV1",
+          "ok": true,
+          "request": "th-TH"
+        }
+      ],
+      "ok": true,
+      "requests": 1
+    }
+  },
+  "locale-independent": {
+    "AnyCalendar Chinese": {
+      "log": [],
+      "ok": true
+    },
+    "AnyCalendar Hebrew": {
+      "log": [],
+      "ok": true
+    },
+    "AnyCalendar HijriUmmAlQura": {
+      "log": [],
+      "ok": true
+    },
+    "AnyCalendar Japanese": {
+      "log": [
+        [
+          "CalendarJapaneseModernV1",
+          0
+        ]
+      ],
+      "ok": true
+    },
+    "IanaParser": {
+      "log": [
+        [
+          "TimezoneIdentifiersIanaCoreV1",
+          9511
+        ]
+      ],
+      "ok": true
+    }
+  }
+}

@@ -630,6 +630,9 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
     // Temporal's natives join __es, so they are installed after it; only
     // programs that can reach Temporal get them (docs/temporal.md).
     crate::temporal::install(translator)?;
+    // Intl's natives join __es, so they are installed after it; only
+    // programs that can reach Intl get them (docs/intl.md).
+    crate::intl::install(translator)?;
     Ok(())
 }
 
