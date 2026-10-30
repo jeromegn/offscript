@@ -224,7 +224,7 @@ pub enum ImportName {
 /// [spec]: https://tc39.es/ecma262/#table-importentry-record-fields
 #[derive(Debug, Clone, Copy)]
 pub struct ImportEntry {
-    module_request: Sym,
+    module_request: ModuleSpecifier,
     import_name: ImportName,
     local_name: Identifier,
 }
@@ -232,7 +232,11 @@ pub struct ImportEntry {
 impl ImportEntry {
     /// Creates a new `ImportEntry`.
     #[must_use]
-    pub const fn new(module_request: Sym, import_name: ImportName, local_name: Identifier) -> Self {
+    pub const fn new(
+        module_request: ModuleSpecifier,
+        import_name: ImportName,
+        local_name: Identifier,
+    ) -> Self {
         Self {
             module_request,
             import_name,
@@ -242,7 +246,7 @@ impl ImportEntry {
 
     /// Gets the module from where the binding must be imported.
     #[must_use]
-    pub const fn module_request(&self) -> Sym {
+    pub const fn module_request(&self) -> ModuleSpecifier {
         self.module_request
     }
 

@@ -112,18 +112,27 @@ impl VisitWith for Declaration {
 /// This is equivalent to the [`ModuleSpecifier`] production.
 ///
 /// [`FromClause`]: https://tc39.es/ecma262/#prod-ModuleSpecifier
+/// With its [`ImportAttributes`], a specifier is a `ModuleRequest` record:
+/// requests are equal when both are.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, Copy, PartialEq, Eq)]
+#[derive(Clone, Debug, Copy, PartialEq, Eq, Hash)]
 pub struct ModuleSpecifier {
     module: Sym,
+    attributes: ImportAttributes,
 }
 
 impl ModuleSpecifier {
     /// Creates a `ModuleSpecifier` from a `Sym`.
     #[must_use]
     pub const fn new(module: Sym) -> Self {
-        Self { module }
+        Self { module, attributes: ImportAttributes::NONE }
+    }
+
+    /// The specifier with the attributes of its `WithClause`.
+    #[must_use]
+    pub const fn with_attributes(self, attributes: ImportAttributes) -> Self {
+        Self { module: self.module, attributes }
     }
 
     /// Gets the inner `Sym` of the module specifier.
@@ -131,6 +140,47 @@ impl ModuleSpecifier {
     #[must_use]
     pub const fn sym(self) -> Sym {
         self.module
+    }
+
+    /// Gets the import attributes of the request.
+    #[inline]
+    #[must_use]
+    pub const fn attributes(self) -> ImportAttributes {
+        self.attributes
+    }
+}
+
+/// The import attributes of a module request (`with { type: "json" }`), as
+/// far as a host can tell them apart: the value of `type`, and whether any
+/// other key appeared, which no host supports.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Clone, Debug, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ImportAttributes {
+    module_type: Option<Sym>,
+    unsupported: bool,
+}
+
+impl ImportAttributes {
+    /// No attributes.
+    pub const NONE: Self = Self { module_type: None, unsupported: false };
+
+    /// Creates the attributes of a `WithClause`.
+    #[must_use]
+    pub const fn new(module_type: Option<Sym>, unsupported: bool) -> Self {
+        Self { module_type, unsupported }
+    }
+
+    /// The value of the `type` attribute.
+    #[must_use]
+    pub const fn module_type(self) -> Option<Sym> {
+        self.module_type
+    }
+
+    /// Whether a key other than `type` appeared.
+    #[must_use]
+    pub const fn unsupported(self) -> bool {
+        self.unsupported
     }
 }
 

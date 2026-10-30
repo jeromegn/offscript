@@ -203,9 +203,9 @@ impl ModuleItemList {
     /// [spec]: https://tc39.es/ecma262/#sec-static-semantics-modulerequests
     #[inline]
     #[must_use]
-    pub fn requests(&self) -> IndexSet<Sym, BuildHasherDefault<FxHasher>> {
+    pub fn requests(&self) -> IndexSet<ModuleSpecifier, BuildHasherDefault<FxHasher>> {
         #[derive(Debug)]
-        struct RequestsVisitor<'vec>(&'vec mut IndexSet<Sym, BuildHasherDefault<FxHasher>>);
+        struct RequestsVisitor<'vec>(&'vec mut IndexSet<ModuleSpecifier, BuildHasherDefault<FxHasher>>);
 
         impl<'ast> Visitor<'ast> for RequestsVisitor<'_> {
             type BreakTy = Infallible;
@@ -220,7 +220,7 @@ impl ModuleItemList {
                 &mut self,
                 node: &'ast ModuleSpecifier,
             ) -> ControlFlow<Self::BreakTy> {
-                self.0.insert(node.sym());
+                self.0.insert(*node);
                 ControlFlow::Continue(())
             }
         }
@@ -259,7 +259,7 @@ impl ModuleItemList {
                 &mut self,
                 node: &'ast ImportDeclaration,
             ) -> ControlFlow<Self::BreakTy> {
-                let module = node.specifier().sym();
+                let module = node.specifier();
 
                 if let Some(default) = node.default() {
                     self.0.push(ImportEntry::new(
@@ -326,7 +326,7 @@ impl ModuleItemList {
             ) -> ControlFlow<Self::BreakTy> {
                 let name = match node {
                     ExportDeclaration::ReExport { kind, specifier } => {
-                        let module = specifier.sym();
+                        let module = *specifier;
 
                         match kind {
                             ReExportKind::Namespaced { name } => {

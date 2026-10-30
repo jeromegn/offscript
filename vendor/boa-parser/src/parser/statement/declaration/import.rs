@@ -87,12 +87,14 @@ where
                 let module_identifier = *module_identifier;
 
                 cursor.advance(interner);
+                let attributes =
+                    super::with_clause(cursor, interner, "import declaration")?;
                 cursor.expect_semicolon("import declaration", interner)?;
 
                 return Ok(AstImportDeclaration::new(
                     None,
                     ImportKind::DefaultOrUnnamed,
-                    ModuleSpecifier::new(module_identifier),
+                    ModuleSpecifier::new(module_identifier).with_attributes(attributes),
                 ));
             }
             TokenKind::Punctuator(Punctuator::OpenBlock) => {
