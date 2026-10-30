@@ -131,7 +131,7 @@ hash.
   addresses stay constants in R's code. The unit carries tables for its *new*
   names only and registers them in mutable R globals
   (`$fs_unit_data_start`, `$fs_unit_names`, `$fs_unit_index_offset`,
-  `$fs_unit_index_mask`). `get_data_offset_str`, `fs_find_static_string`,
+  `$fs_unit_index_size`). `get_data_offset_str`, `fs_find_static_string`,
   `get_data_offset_static_str` and `offset_to_string` consult the unit table
   after a miss in R's, or by offset range; R's own search loops are
   unchanged. In a whole module these globals are immutable zeros that

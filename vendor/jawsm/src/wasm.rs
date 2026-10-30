@@ -606,7 +606,7 @@ pub fn generate_module() -> WatModule {
         static mut fs_array_indexed_prototype_clean: i32 = 1;
         static fs_lookup_cache_enabled: i32 = 0;
         static fs_string_index_offset: i32 = 0;
-        static fs_string_index_mask: i32 = 0;
+        static fs_string_index_size: i32 = 0;
         static fs_small_index_offset: i32 = 0;
         static fs_string_concat_enabled: i32 = 0;
         static fs_property_slots_offset: i32 = 0;
@@ -617,7 +617,7 @@ pub fn generate_module() -> WatModule {
         static fs_unit_names: i32 = 0;
         static fs_unit_data_start: i32 = 0;
         static fs_unit_index_offset: i32 = 0;
-        static fs_unit_index_mask: i32 = 0;
+        static fs_unit_index_size: i32 = 0;
         // Zero-length storage cannot be mutated. Each map allocates its own
         // symbol entries on the first insertion.
         static fs_empty_symbol_entries: SymPropertyEntriesArray = [];
@@ -25337,7 +25337,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_data_offset_str(str: String) -> i32 {
-            if fs_string_index_mask != 0 {
+            if fs_string_index_size != 0 {
                 return fs_find_static_string(str);
             }
             let mut offset: i32 = data_offsets_offset;
@@ -25391,17 +25391,25 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // The high half of the unsigned product hash * size: the first slot
+        // of a name-index probe (src/lookups.rs, index_slot).
+        fn fs_index_slot(hash: i32, size: i32) -> i32 {
+            let wide: i64 = hash as i64;
+            if wide < (0 as i64) { wide += (1 as i64) << (32 as i64); }
+            return ((wide * (size as i64)) >> (32 as i64)) as i32;
+        }
+
         fn fs_find_static_string(str: String) -> i32 {
             let length: i32 = str.length;
             let hash: i32 = fs_string_hash(str);
-            let mut slot: i32 = hash & fs_string_index_mask;
+            let mut slot: i32 = fs_index_slot(hash, fs_string_index_size);
             let mut address: i32;
             let mut offset: i32;
             while 1 {
                 address = fs_string_index_offset + slot * 8;
                 offset = memory[address];
                 if offset == 0 {
-                    if fs_unit_index_mask != 0 {
+                    if fs_unit_index_size != 0 {
                         return fs_find_unit_string(str, hash);
                     }
                     return 0;
@@ -25409,7 +25417,8 @@ pub fn generate_module() -> WatModule {
                 if memory[address + 4] == length {
                     if fs_string_equals_memory(str, offset) { return offset; }
                 }
-                slot = (slot + 1) & fs_string_index_mask;
+                slot += 1;
+                if slot == fs_string_index_size { slot = 0; }
             }
             return 0;
         }
@@ -25417,7 +25426,7 @@ pub fn generate_module() -> WatModule {
         // The same probe over a linked script unit's own name index.
         fn fs_find_unit_string(str: String, hash: i32) -> i32 {
             let length: i32 = str.length;
-            let mut slot: i32 = hash & fs_unit_index_mask;
+            let mut slot: i32 = fs_index_slot(hash, fs_unit_index_size);
             let mut address: i32;
             let mut offset: i32;
             while 1 {
@@ -25427,7 +25436,8 @@ pub fn generate_module() -> WatModule {
                 if memory[address + 4] == length {
                     if fs_string_equals_memory(str, offset) { return offset; }
                 }
-                slot = (slot + 1) & fs_unit_index_mask;
+                slot += 1;
+                if slot == fs_unit_index_size { slot = 0; }
             }
             return 0;
         }

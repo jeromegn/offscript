@@ -1314,27 +1314,27 @@ fn register_names(
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     existing.extend(names.iter().cloned());
     // The hash index exists when the runtime looks names up by hash.
-    let mask = global_i32(caller, runtime, "fs_unit_index_mask")? as usize;
-    if mask == 0 {
+    let size = global_i32(caller, runtime, "fs_unit_index_size")? as usize;
+    if size == 0 {
         return Ok(());
     }
     let state_count = caller.data().dynamic.as_ref().unwrap().index_count as usize;
-    let (index, mask) = if state_count != 0 && (count * 2) <= mask + 1 {
-        (global_i32(caller, runtime, "fs_unit_index_offset")? as usize, mask)
+    let (index, size) = if state_count != 0 && (count * 2) <= size {
+        (global_i32(caller, runtime, "fs_unit_index_offset")? as usize, size)
     } else {
         // Rebuild with every name at a load of at most one quarter.
-        let slots = (count * 4).next_power_of_two();
+        let slots = count * 4;
         let index = allocate(caller, memory, slots * 8)? as usize;
         memory
             .write(&mut *caller, index, &vec![0; slots * 8])
             .map_err(|error| anyhow::anyhow!("{error}"))?;
         set_global_i32(caller, runtime, "fs_unit_index_offset", index as u32)?;
-        set_global_i32(caller, runtime, "fs_unit_index_mask", (slots - 1) as u32)?;
+        set_global_i32(caller, runtime, "fs_unit_index_size", slots as u32)?;
         caller.data_mut().dynamic.as_mut().unwrap().index_count = 0;
-        insert(caller, memory, index, slots - 1, &existing[..first])?;
-        (index, slots - 1)
+        insert(caller, memory, index, slots, &existing[..first])?;
+        (index, slots)
     };
-    insert(caller, memory, index, mask, names)?;
+    insert(caller, memory, index, size, names)?;
     caller.data_mut().dynamic.as_mut().unwrap().index_count = count as u32;
     Ok(())
 }
@@ -1344,13 +1344,13 @@ fn insert(
     caller: &mut wasmtime::Caller<'_, crate::host::Host>,
     memory: wasmtime::Memory,
     index: usize,
-    mask: usize,
+    size: usize,
     names: &[(u32, Vec<u8>)],
 ) -> Result<()> {
     let data = memory.data_mut(&mut *caller);
     for (offset, name) in names {
         let hash = fnv(name.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
-        let mut slot = hash as usize & mask;
+        let mut slot = crate::lookups::index_slot(hash, size);
         loop {
             let at = index + slot * 8;
             let entry = data.get_mut(at..at + 8).context("index out of bounds")?;
@@ -1359,7 +1359,7 @@ fn insert(
                 entry[4..].copy_from_slice(&(name.len() as u32 / 2).to_le_bytes());
                 break;
             }
-            slot = (slot + 1) & mask;
+            slot = if slot + 1 == size { 0 } else { slot + 1 };
         }
     }
     Ok(())

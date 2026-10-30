@@ -741,9 +741,9 @@ fn finish_unit(
     let (names_offset, _) = module.add_data(table);
     let index = match index {
         Some(index) => {
-            let mask = index.len() / 8 - 1;
+            let size = index.len() / 8;
             let (offset, _) = module.add_data(index);
-            Some((offset, mask))
+            Some((offset, size))
         }
         None => None,
     };
@@ -775,11 +775,11 @@ fn finish_unit(
         ",
         length = bytes.len(),
     );
-    if let Some((offset, mask)) = index {
+    if let Some((offset, size)) = index {
         let _ = write!(
             link,
             " i32.const {offset} global.set $fs_unit_index_offset
-              i32.const {mask} global.set $fs_unit_index_mask "
+              i32.const {size} global.set $fs_unit_index_size "
         );
     }
     let bases = manifest
