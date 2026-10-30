@@ -1,0 +1,12 @@
+{
+ "name-keyed variable and global lookup": 78.52069556698505,
+ "strings": 7.372030369826106,
+ "property access: hash lookups, prototype walk, stores": 5.020818025961303,
+ "other runtime Wasm": 4.310555963752146,
+ "call dispatch": 0.5388194954690179,
+ "JSON, collections, array and generator built-ins": 0.6612784717119764,
+ "RegExp (engine and subject copy)": 2.6940974773450903,
+ "compiled JavaScript (the program)": 0.4163605192260592,
+ "numbers: boxing, conversion, operators": 0.46534410972324264,
+ "wasm_share_of_visit": 40.8
+}
