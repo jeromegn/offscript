@@ -164,27 +164,36 @@ their text; `--embed-source` only matters for the program's own scripts.
 
 ## Costs
 
-Measured with `scripts/perf-gate.py` against trunk `6fac1e7` (CPUs 24, 25, one
+Measured with `scripts/perf-gate.py` against trunk `6e4a6f2` (CPUs 24, 25, one
 repetition, a host with load average about 20), output as compiled with no text
 embedded:
 
 | Program | Output bytes | Compile instructions | Run instructions |
 | --- | ---: | ---: | ---: |
-| minimal `print(1)` | 1,643,105 to 1,644,797 (+0.1%) | +0.2% | n/a |
-| raytrace | +3,041 (+0.2%) | +0.6% | -0.4% |
-| richards | +2,683 (+0.2%) | +0.6% | +1.1% |
-| navier-stokes | +2,660 (+0.2%) | +0.5% | +0.1% |
-| deltablue | +3,188 (+0.2%) | +0.7% | -1.0% |
-| splay | +2,432 (+0.1%) | +0.5% | 0.0% |
-| crypto | +3,998 (+0.2%) | +0.7% | 0.0% |
+| minimal `print(1)` | 882,681 to 883,831 (+0.1%) | +0.2% | n/a |
+| raytrace | +2,552 (+0.2%) | +1.0% | -0.1% |
+| richards | +2,207 (+0.2%) | +1.0% | +0.3% |
+| navier-stokes | +2,180 (+0.2%) | +1.0% | 0.0% |
+| deltablue | +2,748 (+0.2%) | +1.0% | 0.0% |
+| splay | +1,938 (+0.2%) | +0.9% | +0.1% |
+| crypto | +3,617 (+0.3%) | +1.1% | 0.0% |
 
-The fixed part (+1,692 bytes) is the host import and `Function_toString`; the
-rest is 12 bytes per function plus a 16-byte header. Embedding crypto's 64,521
-bytes of source would have added 3.4% (6.8% as UTF-16). The wall-clock scores
-in that run were not usable (the same binary moved by tens of percent on the
-loaded host); the instruction counts agree within 1.1%. Closure creation runs
-the same instructions as before, so no run-time difference is expected, and
-`Function` objects are not larger.
+The fixed part (about 1.15 KB) is the host import, `Function_toString` and
+`fs_function_with_site`; the rest is 16 bytes per function plus a 16-byte
+header per script. Embedding crypto's 64,521 bytes of source would have added
+4.7% to its output (9.3% as UTF-16). The wall-clock scores of that run were
+not usable (the same binary moves by tens of percent on the loaded host); the
+instruction counts agree within 0.3%. Closure creation makes the same one call
+as before, so no run-time difference is expected, and `Function` objects are
+not larger. The compile cost is the parser's span bookkeeping, one position
+conversion and hash per script, and one walk over the functions the script
+added, to patch the placeholders.
+
+The first version of this change added the descriptors to the data as it
+translated each script, and measured +12% (raytrace) and +17% (richards) run
+instructions against trunk with the same generated code, only because every
+later literal's address had moved ("Where the descriptors go"). With them last,
+both are within 0.3%.
 
 `toString` itself, with the one-byte string representation: a 507-character
 function takes about 3.2 microseconds per call (one host call, one
