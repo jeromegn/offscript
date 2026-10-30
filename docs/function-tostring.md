@@ -157,7 +157,9 @@ stratified sample (559 variants) matches trunk exactly.
   Nothing is cached in the guest. A large function printed repeatedly pays the
   copy each time; the string lane's one-byte strings will shrink it.
 * A function larger than one chunk is concatenated chunk by chunk
-  (`add_strings`), which is quadratic in the number of chunks. Functions of
-  hundreds of kilobytes are unusual; a rope or a sized allocation would remove
-  it.
+  (`add_strings`), which is quadratic in the number of chunks; that is the 2.4 ms
+  of the 140,701-character case above. It becomes linear once `agent/strings`
+  lands, so that figure is expected to drop with no change here: only
+  `add_strings` and `convert_static_string_to_string` handle the string
+  representation. Functions of hundreds of kilobytes are unusual in any case.
 * The registry keeps compiled text for the life of the process, up to its cap.
