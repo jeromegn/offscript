@@ -260,7 +260,13 @@ are byte-identical to before.
   nothing once unreachable. Reused units are looked up first, and literals
   never enter the reuse map. Any parse error still goes through the unit
   compiler and becomes a SyntaxError. Identifiers are not literals: they
-  need the caller's scope (`undefined` can be shadowed).
+  need the caller's scope (`undefined` can be shadowed). A regular
+  expression literal is recognized on the UTF-16 source as
+  RegularExpressionLiteral delimits it (so lone surrogates work, which the
+  UTF-8 parser cannot take), with ASCII flags; the runtime's literal entry
+  then validates and compiles it with `fs_regexp_record`, whose pattern and
+  flag errors are SyntaxErrors as the early errors would be, and creates a
+  new RegExp object each time.
 - **Reuse.** A unit depends only on names that stay canonical once linked,
   so a store keeps the entry of every unit it linked, by kind, flags and
   source, and evaluating the same source again runs the same instance: it
@@ -292,10 +298,9 @@ fork, second module copy and per-unit body dropping took 4.2, 1.1 and
 0.5 ms.) 4,000 distinct literal evaluations (2,000 numbers and 2,000
 strings) took 33.1 s and peaked at 250 MiB before the literal path, and
 0.03 s and 35 MiB after. `language/literals/regexp/S7.8.5_A1.1_T2` and its
-siblings evaluate 65,521 distinct regular expression literals each; they
-need the same path for regular expression literals, which waits for the
-regular expression engine on trunk (it will call the literal record path and
-turn pattern errors into SyntaxErrors).
+siblings evaluate 65,521 distinct regular expression literals each, about
+850 s as units (13 ms each, measured by the regular expression lane); with
+the literal path `S7.8.5_A1.1_T2` takes 0.56 s and peaks at 37 MiB.
 
 `Module::new` for the measured unit (6.6 KB of Wasm: two functions, 90 types
 and 19 imports) takes 2.65 ms in isolation: a module with only its type

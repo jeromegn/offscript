@@ -1717,7 +1717,10 @@ mod tests {
                try { eval("08n"); } catch (x) { errors += x.constructor.name; }
                (function () { "use strict"; try { eval("'\\08'"); } catch (x) { errors += " " + x.constructor.name; } })();
                print([eval(" -2.5 ") + eval("(3);"), Object.is(eval("-0"), -0), eval("true"), eval("null"),
-                      o[eval("'lit'")], e("'s'") + e("1"), u(), errors].join());"#,
+                      o[eval("'lit'")], e("'s'") + e("1"), u(), errors].join());
+               var re = eval(" /a[/]+/g; ");
+               try { eval("/(/"); } catch (x) { errors = x.constructor.name; }
+               print(re.source + " " + re.flags + " " + (re !== eval("/a[/]+/g")) + " " + errors);"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1731,7 +1734,7 @@ mod tests {
                 "6 true undefined Object 3 1undefined\n",
                 "11 SyntaxError SyntaxError 6 undefined\n",
                 "true base! SyntaxError SyntaxError\n",
-                "0.5,true,true,,1,s1,5,SyntaxError SyntaxError\n",
+                "0.5,true,true,,1,s1,5,SyntaxError SyntaxError\na[/]+ g true SyntaxError\n",
                 "EvalError\n",
             ]
         );

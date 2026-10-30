@@ -90,6 +90,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // A literal's value, which the host computes without compiling a unit;
     // fs_dynamic_literal hands it over as an entry would.
     global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
+    // A regular expression literal's flags, with its pattern in the value.
+    global(module, "$fs_dynamic_flags", T::Anyref, true, W::ref_null_any());
     global(module, "$fs_interned_filter", T::I32, false, W::I32Const(0));
     // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
     // and function bindings, which become deletable global properties.
@@ -204,10 +206,17 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         "fs_dynamic_literal",
         &[],
         Some(T::Anyref),
-        &[("$value", T::Anyref)],
+        &[("$value", T::Anyref), ("$flags", T::Anyref)],
         "global.get $fs_dynamic_value local.set $value
+         global.get $fs_dynamic_flags local.set $flags
          ref.null any global.set $fs_dynamic_value
-         local.get $value",
+         ref.null any global.set $fs_dynamic_flags
+         local.get $flags ref.is_null
+         if (result anyref)
+           local.get $value
+         else
+           local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
+         end",
     );
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
     let (prototype, _) = module.add_data(utf16("prototype"));
@@ -683,6 +692,11 @@ fn compile(
         let data = memory.data(&*caller);
         (read_units(data, at, parameters)?, read_units(data, at + parameters * 2, body)?)
     };
+    if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+        if let Some((pattern, flags)) = regexp_literal(&body) {
+            return literal_entry(caller, runtime, Literal::RegExp(pattern.to_vec(), flags.to_vec()));
+        }
+    }
     let (Ok(parameters), Ok(body)) = (String::from_utf16(&parameters), String::from_utf16(&body))
     else {
         // Boa reads UTF-8; a lone surrogate cannot reach it unchanged.
@@ -789,6 +803,71 @@ enum Literal {
     Boolean(bool),
     Null,
     Undefined,
+    /// Pattern and flags; the runtime validates and compiles them.
+    RegExp(Vec<u16>, Vec<u16>),
+}
+
+fn is_line_terminator(unit: u16) -> bool {
+    matches!(unit, 0x0a | 0x0d | 0x2028 | 0x2029)
+}
+
+fn is_white_space(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x09 | 0x0b | 0x0c | 0x20 | 0xa0 | 0xfeff | 0x1680 | 0x2000..=0x200a | 0x202f | 0x205f | 0x3000
+    ) || is_line_terminator(unit)
+}
+
+/// Eval code that is one regular expression literal statement, as
+/// RegularExpressionLiteral delimits it: `/body/flags`, with surrounding
+/// white space and an optional semicolon. The body may hold any code unit
+/// but a line terminator, including lone surrogates; flags here are ASCII
+/// identifier characters (anything else takes the unit compiler's path).
+fn regexp_literal(source: &[u16]) -> Option<(&[u16], &[u16])> {
+    let start = source.iter().position(|unit| !is_white_space(*unit))?;
+    let mut end = source.len();
+    while end > start && is_white_space(source[end - 1]) {
+        end -= 1;
+    }
+    let mut text = &source[start..end];
+    if text.last() == Some(&u16::from(b';')) {
+        text = &text[..text.len() - 1];
+        while text.last().is_some_and(|unit| is_white_space(*unit)) {
+            text = &text[..text.len() - 1];
+        }
+    }
+    let slash = u16::from(b'/');
+    // `/*` and `//` start comments, not literals.
+    if text.first() != Some(&slash) || matches!(text.get(1), Some(&unit) if unit == slash || unit == u16::from(b'*')) {
+        return None;
+    }
+    let mut index = 1;
+    let mut class = false;
+    loop {
+        let unit = *text.get(index)?;
+        if is_line_terminator(unit) {
+            return None;
+        }
+        match unit {
+            0x5c => {
+                let escaped = *text.get(index + 1)?;
+                if is_line_terminator(escaped) {
+                    return None;
+                }
+                index += 1;
+            }
+            0x5b => class = true,
+            0x5d => class = false,
+            0x2f if !class => break,
+            _ => {}
+        }
+        index += 1;
+    }
+    let flags = &text[index + 1..];
+    flags
+        .iter()
+        .all(|unit| matches!(*unit, 0x24 | 0x30..=0x39 | 0x41..=0x5a | 0x5f | 0x61..=0x7a))
+        .then_some((&text[1..index], flags))
 }
 
 /// Eval code that is a single literal (optionally negated or parenthesized)
@@ -865,25 +944,37 @@ fn literal_entry(
     let i31 = |caller: &mut wasmtime::Caller<'_, crate::host::Host>, value: u32| {
         wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(value))
     };
+    // A heap string, so a distinct literal retains nothing once its value is
+    // unreachable (unit data lives as long as the store).
+    let string = |caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+                  units: &[u16]|
+     -> std::result::Result<wasmtime::Val, Failure> {
+        let create = runtime
+            .get_func(&mut *caller, "func/create_string_from_array")
+            .context("runtime create_string_from_array")?;
+        let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
+            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array parameter")));
+        };
+        let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
+            return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array array type")));
+        };
+        let elements: Vec<wasmtime::Val> =
+            units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
+        let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
+        let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
+        call(caller, "func/create_string_from_array", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])
+    };
     let value = match literal {
         Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
-        Literal::String(units) => {
-            // A heap string, so a distinct literal retains nothing once its
-            // value is unreachable (unit data lives as long as the store).
-            let create = runtime
-                .get_func(&mut *caller, "func/create_string_from_array")
-                .context("runtime create_string_from_array")?;
-            let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
-                return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array parameter")));
-            };
-            let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
-                return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array array type")));
-            };
-            let elements: Vec<wasmtime::Val> =
-                units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
-            let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
-            let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
-            call(caller, "func/create_string_from_array", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])?
+        Literal::String(units) => string(caller, &units)?,
+        Literal::RegExp(pattern, flags) => {
+            let flags = string(caller, &flags)?;
+            runtime
+                .get_global(&mut *caller, "global/fs_dynamic_flags")
+                .context("runtime literal flags")?
+                .set(&mut *caller, flags)
+                .map_err(convert)?;
+            string(caller, &pattern)?
         }
         // The runtime's encoding: false 0, true 1, null 2 (i31); undefined null.
         Literal::Boolean(value) => wasmtime::Val::AnyRef(Some(i31(caller, u32::from(value)))),
