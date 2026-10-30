@@ -6,6 +6,534 @@
 //! module; each agent's SharedArrayBuffer object is its own GC wrapper
 //! around a handle to the block.
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use tarnik_ast::{Nullable, Signature, WasmType as T, WatInstruction as W, WatModule};
+use wasmtime::{AnyRef, Caller, Engine, ExternRef, Func, Global, Instance, MemoryType, Module, Rooted, SharedMemory, Store, Val};
+
+use crate::host::Host;
+
+const PAGE: u64 = 65536;
+/// A 32-bit shared memory: about 4 GiB of SharedArrayBuffer data per cluster.
+const MAX_PAGES: u64 = 65536;
+/// Each block starts with its current byte length (u32, atomic) and its
+/// maximum (u32; equal for fixed-length buffers), padded to 16 bytes.
+const HEADER: u32 = 16;
+/// Address 0 is never a block, so a zero base cannot be mistaken for one.
+const FIRST_BLOCK: u32 = 64;
+/// Blocks are 16-byte aligned, so every element of a view is naturally
+/// aligned for the atomic instructions.
+const ALIGN: u64 = 16;
+
+/// Exported globals through which the runtime reaches the host and the
+/// accessor module (docs/atomics.md). The host sets the first two after
+/// instantiation; the last two when it attaches the accessor module.
+pub(crate) const ALLOC_EXPORT: &str = "ferroscript.shared.alloc";
+pub(crate) const HOST_EXPORT: &str = "ferroscript.shared.host";
+pub(crate) const MEMORY_EXPORT: &str = "ferroscript.shared.memory";
+pub(crate) const COPY_EXPORT: &str = "ferroscript.shared.copy";
+
+/// Operations of the host function (`fs_shared_host_call`).
+pub(crate) const HOST_BASE: i32 = 0;
+pub(crate) const HOST_MAX: i32 = 1;
+
+/// The agents of one program, and the shared memory their blocks live in.
+pub(crate) struct Cluster {
+    memory: SharedMemory,
+    allocator: Mutex<Allocator>,
+}
+
+#[derive(Default)]
+struct Allocator {
+    /// End of the used part of the memory; everything after it is unused
+    /// and zero.
+    end: u64,
+    /// Freed ranges by start, coalesced, below `end`.
+    free: BTreeMap<u32, u32>,
+    /// Bytes in live blocks, and allocated since a store last collected
+    /// for this cluster (see `pressure`).
+    live: u64,
+    since_collection: u64,
+}
+
+/// A collection is due once the blocks allocated since the last one exceed
+/// the live blocks, and at least this much: the collector sees only the
+/// small buffer objects, not the memory they hold.
+const COLLECTION_THRESHOLD: u64 = 64 << 20;
+
+/// A SharedArrayBuffer's data block. Every agent's buffer object holds a
+/// clone through its handle; the last drop frees the range.
+pub(crate) struct Block {
+    cluster: Arc<Cluster>,
+    start: u32,
+    size: u32,
+    /// Maximum byte length of a growable buffer, or -1.
+    max: i64,
+}
+
+/// The host data of a buffer object's handle `externref`.
+struct Handle(Arc<Block>);
+
+impl Block {
+    pub(crate) fn base(&self) -> u32 {
+        self.start + HEADER
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        self.cluster.release(self.start, self.size);
+    }
+}
+
+impl Cluster {
+    pub(crate) fn new(engine: &Engine) -> Result<Arc<Self>> {
+        let memory = native(SharedMemory::new(engine, MemoryType::shared(1, MAX_PAGES as u32)))?;
+        Ok(Arc::new(Self {
+            memory,
+            allocator: Mutex::new(Allocator {
+                end: FIRST_BLOCK as u64,
+                ..Allocator::default()
+            }),
+        }))
+    }
+
+    fn pointer(&self, address: u32) -> *mut u8 {
+        self.memory.data()[address as usize].get()
+    }
+
+    /// A zeroed block for `length` bytes that can grow to `max`, or `None`
+    /// when the memory is exhausted.
+    pub(crate) fn allocate(self: &Arc<Self>, length: u32, max: Option<u32>) -> Option<Arc<Block>> {
+        let capacity = max.unwrap_or(length) as u64;
+        let size = HEADER as u64 + capacity.div_ceil(ALIGN) * ALIGN;
+        let size = u32::try_from(size).ok()?;
+        let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+        let found = allocator
+            .free
+            .iter()
+            .find(|(_, length)| **length >= size)
+            .map(|(start, length)| (*start, *length));
+        let start = if let Some((start, length)) = found {
+            allocator.free.remove(&start);
+            if length > size {
+                allocator.free.insert(start + size, length - size);
+            }
+            // Only this allocation can reach a range taken from the free
+            // list, so plain writes are safe.
+            unsafe { std::ptr::write_bytes(self.pointer(start), 0, size as usize) };
+            start
+        } else {
+            let start = allocator.end;
+            let end = start + size as u64;
+            if end > MAX_PAGES * PAGE {
+                return None;
+            }
+            let pages = end.div_ceil(PAGE);
+            let current = self.memory.size();
+            if pages > current {
+                self.memory.grow(pages - current).ok()?;
+            }
+            allocator.end = end;
+            start as u32
+        };
+        allocator.live += size as u64;
+        allocator.since_collection += size as u64;
+        drop(allocator);
+        self.header(start).store(length, SeqCst);
+        unsafe { (*(self.pointer(start + 4) as *const AtomicU32)).store(capacity as u32, SeqCst) };
+        Some(Arc::new(Block {
+            cluster: self.clone(),
+            start,
+            size,
+            max: max.map_or(-1, i64::from),
+        }))
+    }
+
+    /// The current byte length word of the block at `start`.
+    fn header(&self, start: u32) -> &AtomicU32 {
+        unsafe { &*(self.pointer(start) as *const AtomicU32) }
+    }
+
+    /// Whether the store allocating next should collect first, so that dead
+    /// buffers return their blocks; resets the count when it says so.
+    fn pressure(&self) -> bool {
+        let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+        if allocator.since_collection < COLLECTION_THRESHOLD.max(allocator.live - allocator.since_collection.min(allocator.live)) {
+            return false;
+        }
+        allocator.since_collection = 0;
+        true
+    }
+
+    fn release(&self, start: u32, size: u32) {
+        let mut allocator = self.allocator.lock().unwrap_or_else(|e| e.into_inner());
+        allocator.live -= size as u64;
+        let mut start = start;
+        let mut size = size;
+        if let Some((&before, &length)) = allocator.free.range(..start).next_back() {
+            if before + length == start {
+                allocator.free.remove(&before);
+                start = before;
+                size += length;
+            }
+        }
+        if let Some(&length) = allocator.free.get(&(start + size)) {
+            allocator.free.remove(&(start + size));
+            size += length;
+        }
+        if start as u64 + size as u64 == allocator.end {
+            // Unused memory past `end` must be zero; this range is zeroed
+            // when it is allocated again from the free list only.
+            unsafe { std::ptr::write_bytes(self.pointer(start), 0, size as usize) };
+            allocator.end = start as u64;
+        } else {
+            allocator.free.insert(start, size);
+        }
+    }
+}
+
+/// Per-store shared-memory state, in `Host`.
+pub(crate) struct State {
+    pub cluster: Option<Arc<Cluster>>,
+    /// [[CanBlock]] of this agent.
+    pub can_block: bool,
+    memory_global: Option<Global>,
+    copy_global: Option<Global>,
+    attached: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            cluster: None,
+            can_block: true,
+            memory_global: None,
+            copy_global: None,
+            attached: false,
+        }
+    }
+}
+
+/// The accessor module: the only code that addresses the shared memory.
+///
+/// `op(code, address, a, b)`: `code` is `operation * 4 + width` with width 0
+/// to 3 for 1, 2, 4 and 8 bytes; values are zero-extended to i64.
+/// Operations: 0 load, 1 store `a`, 2 atomic load, 3 atomic store `a`, 4 add,
+/// 5 sub, 6 and, 7 or, 8 xor, 9 exchange (each returns the old value), 10
+/// compare-exchange of `a` by `b` (returns the old value), 11
+/// `memory.copy(address, a, b)`, 12 `memory.fill(address, a, b)`.
+/// `copy(direction, bytes, offset, address, length)`: direction 0 copies
+/// shared memory to the byte array, 1 the other way.
+pub(crate) fn accessor_wat() -> String {
+    let suffix = ["8_u", "16_u", "32_u", ""];
+    let rmw = ["8", "16", "32", ""];
+    let mut cases = Vec::new();
+    for operation in 0..13 {
+        for width in 0..4 {
+            let (s, r) = (suffix[width], rmw[width]);
+            let store = match width { 0 => "8", 1 => "16", 2 => "32", _ => "" };
+            let body = match operation {
+                0 => format!("local.get $address i64.load{s}"),
+                1 => format!("local.get $address local.get $a i64.store{store} i64.const 0"),
+                2 => format!("local.get $address i64.atomic.load{s}"),
+                3 => format!("local.get $address local.get $a i64.atomic.store{store} i64.const 0"),
+                4..=9 => {
+                    let name = ["add", "sub", "and", "or", "xor", "xchg"][operation - 4];
+                    let dot = if r.is_empty() { String::new() } else { format!("{r}") };
+                    let tail = if r.is_empty() { name.to_string() } else { format!("{name}_u") };
+                    format!("local.get $address local.get $a i64.atomic.rmw{dot}.{tail}")
+                }
+                10 => {
+                    let tail = if r.is_empty() { "cmpxchg".to_string() } else { "cmpxchg_u".to_string() };
+                    format!("local.get $address local.get $a local.get $b i64.atomic.rmw{r}.{tail}")
+                }
+                11 => "local.get $address local.get $a i32.wrap_i64 local.get $b i32.wrap_i64 memory.copy i64.const 0".into(),
+                _ => "local.get $address local.get $a i32.wrap_i64 local.get $b i32.wrap_i64 memory.fill i64.const 0".into(),
+            };
+            cases.push(body);
+        }
+    }
+    let labels: Vec<String> = (0..cases.len()).map(|i| format!("$c{i}")).collect();
+    let mut body = String::new();
+    for label in labels.iter().rev() {
+        body.push_str(&format!("(block {label} "));
+    }
+    body.push_str(&format!(
+        "local.get $code br_table {} $default)",
+        labels.join(" ")
+    ));
+    // Case i follows the end of block $ci and is closed by the end of the
+    // next block; the last one ends inside $default.
+    for (index, case) in cases.iter().enumerate() {
+        body.push_str(&format!(" {case} return"));
+        if index + 1 < cases.len() {
+            body.push(')');
+        }
+    }
+    format!(
+        r#"(module
+  (type $bytes (array (mut i8)))
+  (import "ferroscript" "shared" (memory 1 {MAX_PAGES} shared))
+  (func (export "op") (param $code i32) (param $address i32) (param $a i64) (param $b i64) (result i64)
+    (block $default {body})
+    unreachable)
+  (func (export "copy") (param $direction i32) (param $bytes (ref $bytes)) (param $offset i32) (param $address i32) (param $length i32)
+    (local $i i32)
+    (if (i32.eqz (local.get $length)) (then return))
+    (if (local.get $direction)
+      (then
+        (loop $in
+          (i32.store8 (i32.add (local.get $address) (local.get $i))
+            (array.get_u $bytes (local.get $bytes) (i32.add (local.get $offset) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $in (i32.lt_u (local.get $i) (local.get $length)))))
+      (else
+        (loop $out
+          (array.set $bytes (local.get $bytes) (i32.add (local.get $offset) (local.get $i))
+            (i32.load8_u (i32.add (local.get $address) (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $out (i32.lt_u (local.get $i) (local.get $length)))))))
+)"#,
+        body = body
+    )
+}
+
+/// The accessor module compiled for `engine`, once per engine.
+fn accessor_module(engine: &Engine) -> Result<Module> {
+    static MODULES: Mutex<Vec<(Engine, Module)>> = Mutex::new(Vec::new());
+    let mut modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, module)) = modules.iter().find(|(e, _)| Engine::same(e, engine)) {
+        return Ok(module.clone());
+    }
+    let module = native(Module::new(engine, accessor_wat()))?;
+    // A process has few engines; keep the newest few.
+    if modules.len() >= 4 {
+        modules.remove(0);
+    }
+    modules.push((engine.clone(), module.clone()));
+    Ok(module)
+}
+
+fn wasm<T>(result: Result<T>) -> wasmtime::Result<T> {
+    result.map_err(|error| wasmtime::format_err!("{error:#}"))
+}
+
+fn native<T>(result: wasmtime::Result<T>) -> Result<T> {
+    result.map_err(|error| anyhow::anyhow!("{error:#}"))
+}
+
+/// The store's cluster, created on first use.
+fn cluster(caller: &mut Caller<'_, Host>) -> Result<Arc<Cluster>> {
+    if let Some(cluster) = &caller.data().shared.cluster {
+        return Ok(cluster.clone());
+    }
+    let cluster = Cluster::new(caller.engine())?;
+    caller.data_mut().shared.cluster = Some(cluster.clone());
+    Ok(cluster)
+}
+
+/// Instantiate the accessor module in this store and point the runtime at it.
+fn attach(caller: &mut Caller<'_, Host>, cluster: &Arc<Cluster>) -> Result<()> {
+    if caller.data().shared.attached {
+        return Ok(());
+    }
+    let module = accessor_module(caller.engine())?;
+    let instance = native(Instance::new(&mut *caller, &module, &[cluster.memory.clone().into()]))?;
+    let op = instance.get_func(&mut *caller, "op").context("accessor op")?;
+    let copy = instance.get_func(&mut *caller, "copy").context("accessor copy")?;
+    let state = &caller.data().shared;
+    let memory = state.memory_global.context("runtime lacks the shared memory globals")?;
+    let copies = state.copy_global.context("runtime lacks the shared memory globals")?;
+    native(memory.set(&mut *caller, Val::FuncRef(Some(op))))?;
+    native(copies.set(&mut *caller, Val::FuncRef(Some(copy))))?;
+    caller.data_mut().shared.attached = true;
+    Ok(())
+}
+
+/// The block behind a buffer object's handle.
+pub(crate) fn block(caller: &mut Caller<'_, Host>, handle: Option<Rooted<AnyRef>>) -> Result<Arc<Block>> {
+    let handle = handle.context("missing SharedArrayBuffer handle")?;
+    let external = native(ExternRef::convert_any(&mut *caller, handle))?;
+    let data = native(external.data(&*caller))?.context("SharedArrayBuffer handle without data")?;
+    Ok(data.downcast_ref::<Handle>().context("not a SharedArrayBuffer handle")?.0.clone())
+}
+
+/// A handle `externref` for `block` in this store, attaching the accessor
+/// module first so that the runtime can read the block.
+pub(crate) fn handle(caller: &mut Caller<'_, Host>, block: Arc<Block>) -> Result<Option<Rooted<AnyRef>>> {
+    let cluster = block.cluster.clone();
+    attach(caller, &cluster)?;
+    let external = native(ExternRef::new(&mut *caller, Handle(block)))?;
+    Ok(Some(native(AnyRef::convert_extern(&mut *caller, external))?))
+}
+
+fn alloc(mut caller: Caller<'_, Host>, length: i32, max: i32) -> wasmtime::Result<Option<Rooted<AnyRef>>> {
+    caller.data_mut().import_calls += 1;
+    wasm((|| {
+        let cluster = cluster(&mut caller)?;
+        let max = (max >= 0).then_some(max as u32);
+        if cluster.pressure() {
+            native(caller.gc(None))?;
+        }
+        let block = match cluster.allocate(length as u32, max) {
+            Some(block) => Some(block),
+            // Dead buffers may hold the space: collect, then try once more.
+            None => {
+                native(caller.gc(None))?;
+                cluster.allocate(length as u32, max)
+            }
+        };
+        match block {
+            Some(block) => handle(&mut caller, block),
+            None => Ok(None),
+        }
+    })())
+}
+
+fn host(mut caller: Caller<'_, Host>, op: i32, handle: Option<Rooted<AnyRef>>, _a: i64, _b: i64, _c: f64) -> wasmtime::Result<i64> {
+    caller.data_mut().import_calls += 1;
+    wasm((|| match op {
+        HOST_BASE => Ok(block(&mut caller, handle)?.base() as i64),
+        HOST_MAX => Ok(block(&mut caller, handle)?.max),
+        _ => anyhow::bail!("unknown shared memory operation {op}"),
+    })())
+}
+
+/// Give an instantiated module's runtime the host's shared-memory functions.
+/// Modules without the globals (older output) are left alone; nothing is
+/// allocated until a program creates a SharedArrayBuffer.
+pub(crate) fn enable(store: &mut Store<Host>, instance: &Instance) -> Result<()> {
+    let Some(alloc_global) = instance.get_global(&mut *store, ALLOC_EXPORT) else {
+        return Ok(());
+    };
+    let host_global = instance.get_global(&mut *store, HOST_EXPORT).context("shared host global")?;
+    let memory_global = instance.get_global(&mut *store, MEMORY_EXPORT);
+    let copy_global = instance.get_global(&mut *store, COPY_EXPORT);
+    let state = &mut store.data_mut().shared;
+    state.memory_global = memory_global;
+    state.copy_global = copy_global;
+    let alloc_func = Func::wrap(&mut *store, alloc);
+    native(alloc_global.set(&mut *store, Val::FuncRef(Some(alloc_func))))?;
+    let host_func = Func::wrap(&mut *store, host);
+    native(host_global.set(&mut *store, Val::FuncRef(Some(host_func))))?;
+    Ok(())
+}
+
+fn utf16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn func_type(module: &mut WatModule, name: &str, params: Vec<T>, result: Option<T>) {
+    module.add_type(
+        name,
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: params.into_iter().map(|ty| (None, ty)).collect(),
+                result,
+            }),
+        },
+    );
+}
+
+fn replace(module: &mut WatModule, name: &str, params: &[(&str, T)], result: Option<T>, body: &str) -> Result<()> {
+    let mut function = tarnik_ast::WatFunction::new(name);
+    for (param, ty) in params {
+        function.add_param(*param, ty);
+    }
+    if let Some(ty) = result {
+        function.add_result(ty);
+    }
+    function.add_instruction(W::Identifier(crate::allocator::flat_body(body)));
+    module
+        .get_function_mut(name)
+        .with_context(|| format!("missing shared memory stub {name}"))?
+        .replace(function);
+    Ok(())
+}
+
+/// The runtime's side: function types, the exported globals and the calls
+/// through them, replacing the stubs of `vendor/jawsm/src/wasm.rs`.
+pub(crate) fn install(module: &mut WatModule) -> Result<()> {
+    if module.get_function("fs_shared_op").is_none() {
+        return Ok(());
+    }
+    let bytes = T::Ref("$ArrayBufferBytes".into(), Nullable::False);
+    func_type(module, "$fs_shared_alloc_type", vec![T::I32, T::I32], Some(T::Anyref));
+    func_type(module, "$fs_shared_host_type", vec![T::I32, T::Anyref, T::I64, T::I64, T::F64], Some(T::I64));
+    func_type(module, "$fs_shared_memory_type", vec![T::I32, T::I32, T::I64, T::I64], Some(T::I64));
+    func_type(module, "$fs_shared_copy_type", vec![T::I32, bytes.clone(), T::I32, T::I32, T::I32], None);
+    for (name, export) in [
+        ("$fs_shared_alloc", ALLOC_EXPORT),
+        ("$fs_shared_host", HOST_EXPORT),
+        ("$fs_shared_memory", MEMORY_EXPORT),
+        ("$fs_shared_copy", COPY_EXPORT),
+    ] {
+        module.globals.insert(
+            name.into(),
+            tarnik_ast::Global {
+                name: name.into(),
+                ty: T::Ref("func".into(), Nullable::True),
+                mutable: true,
+                init: vec![W::Identifier("ref.null func".into())],
+            },
+        );
+        module.add_export(export, "global", name.to_string());
+    }
+    let (error, _) = module.add_data(utf16("TypeError"));
+    let text = "SharedArrayBuffer is not supported by this host";
+    let (message, _) = module.add_data(utf16(text));
+    let unsupported = format!(
+        "i32.const {error} i32.const {message} i32.const {} call $new_static_string call $convert_static_string_to_string call $create_error throw $JSException",
+        text.encode_utf16().count()
+    );
+    replace(
+        module,
+        "fs_shared_alloc_call",
+        &[("$byte_length", T::I32), ("$max_byte_length", T::I32)],
+        Some(T::Anyref),
+        &format!(
+            "global.get $fs_shared_alloc ref.is_null if {unsupported} end
+             local.get $byte_length local.get $max_byte_length
+             global.get $fs_shared_alloc ref.cast (ref $fs_shared_alloc_type) call_ref $fs_shared_alloc_type"
+        ),
+    )?;
+    replace(
+        module,
+        "fs_shared_host_call",
+        &[("$op", T::I32), ("$handle", T::Anyref), ("$a", T::I64), ("$b", T::I64), ("$c", T::F64)],
+        Some(T::I64),
+        &format!(
+            "global.get $fs_shared_host ref.is_null if {unsupported} end
+             local.get $op local.get $handle local.get $a local.get $b local.get $c
+             global.get $fs_shared_host ref.cast (ref $fs_shared_host_type) call_ref $fs_shared_host_type"
+        ),
+    )?;
+    // A shared buffer exists only after the host attached the accessor, so
+    // these cannot find the globals null.
+    replace(
+        module,
+        "fs_shared_op",
+        &[("$code", T::I32), ("$address", T::I32), ("$a", T::I64), ("$b", T::I64)],
+        Some(T::I64),
+        "local.get $code local.get $address local.get $a local.get $b
+         global.get $fs_shared_memory ref.cast (ref $fs_shared_memory_type) call_ref $fs_shared_memory_type",
+    )?;
+    replace(
+        module,
+        "fs_shared_copy",
+        &[("$direction", T::I32), ("$bytes", bytes), ("$offset", T::I32), ("$address", T::I32), ("$length", T::I32)],
+        None,
+        "local.get $direction local.get $bytes local.get $offset local.get $address local.get $length
+         global.get $fs_shared_copy ref.cast (ref $fs_shared_copy_type) call_ref $fs_shared_copy_type",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use wasmtime::{Engine, Instance, MemoryType, Module, SharedMemory, Store};
@@ -42,6 +570,34 @@ mod tests {
         (array.len (local.get $b)) i32.add
         (i32.load $own (i32.const 0)) i32.add)
     )"#;
+
+    #[test]
+    fn accessor_operations() {
+        let engine = Engine::new(&crate::host::runtime_config()).unwrap();
+        let memory = SharedMemory::new(&engine, MemoryType::shared(1, 65536)).unwrap();
+        let module = Module::new(&engine, super::accessor_wat()).unwrap();
+        let mut store = Store::new(&engine, ());
+        let instance = Instance::new(&mut store, &module, &[memory.into()]).unwrap();
+        let op = instance.get_typed_func::<(i32, i32, i64, i64), i64>(&mut store, "op").unwrap();
+        let mut call = |operation: i32, width: i32, address: i32, a: i64, b: i64| {
+            op.call(&mut store, (operation * 4 + width, address, a, b)).unwrap()
+        };
+        call(1, 3, 64, -1, 0);
+        assert_eq!(call(0, 0, 64, 0, 0), 255);
+        assert_eq!(call(0, 3, 64, 0, 0), -1);
+        call(3, 2, 72, 41, 0);
+        assert_eq!(call(4, 2, 72, 1, 0), 41, "add returns the old value");
+        assert_eq!(call(2, 2, 72, 0, 0), 42);
+        assert_eq!(call(10, 2, 72, 41, 7), 42, "failed compare-exchange");
+        assert_eq!(call(10, 2, 72, 42, 7), 42, "compare-exchange");
+        assert_eq!(call(2, 2, 72, 0, 0), 7);
+        assert_eq!(call(5, 1, 80, 1, 0), 0);
+        assert_eq!(call(0, 1, 80, 0, 0), 0xffff, "16-bit sub wraps");
+        assert_eq!(call(9, 0, 81, 3, 0), 0xff, "exchange");
+        call(12, 0, 96, 9, 8);
+        call(11, 0, 104, 96, 8);
+        assert_eq!(call(0, 3, 104, 0, 0), 0x0909090909090909);
+    }
 
     #[test]
     fn wasmtime_shares_memory_next_to_gc_across_threads() {

@@ -1912,7 +1912,9 @@ pub fn generate_module() -> WatModule {
             // non-extensible, including fixed-length or out-of-bounds views.
             if fs_is_uint8array(target) {
                 let view: Uint8ArrayRecord = fs_uint8array_record(target);
-                if fs_arraybuffer_record(view.buffer).resizable != 0 { return 0; }
+                if fs_arraybuffer_record(view.buffer).resizable != 0 {
+                    if !fs_is_shared_buffer(view.buffer) || view.length_tracking & 1 != 0 { return 0; }
+                }
             }
             let map: PropertyMap = fs_ensure_propertymap(target) as PropertyMap;
             map.identity = map.identity | (1 << 31);
@@ -1989,7 +1991,7 @@ pub fn generate_module() -> WatModule {
             // integer index rejects making its element nonwritable. No later
             // named or symbol properties have been touched at that point.
             if fs_is_uint8array(target) {
-                if fs_uint8array_length(fs_uint8array_record(target)) > 0 {
+                if fs_typedarray_live_length(fs_uint8array_record(target)) > 0 {
                     throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot change integrity of a nonempty typed array")));
                 }
             }
@@ -2054,7 +2056,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
             if fs_is_uint8array(target) {
-                if fs_uint8array_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
+                if fs_typedarray_live_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
             }
             let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
             if ref_test!(maybe_map, null) { return new_boolean(1); }
@@ -2104,7 +2106,7 @@ pub fn generate_module() -> WatModule {
             // Integer-indexed elements of a nonempty typed array are writable
             // even though such a view can be non-extensible.
             if fs_is_uint8array(target) {
-                if fs_uint8array_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
+                if fs_typedarray_live_length(fs_uint8array_record(target)) > 0 { return new_boolean(0); }
             }
 
             let maybe_map: Nullable<PropertyMap> = fs_existing_propertymap(target);
@@ -3262,6 +3264,7 @@ pub fn generate_module() -> WatModule {
             // Validate once and snapshot the iteration bound. Element reads
             // remain live so callbacks can resize the backing buffer.
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
 
             // Retain only the converted strings needed for final assembly;
@@ -7014,6 +7017,15 @@ pub fn generate_module() -> WatModule {
                 let record: anyref = (value as Object).value;
                 if ref_test!(record, ArrayBufferRecord) { return record as ArrayBufferRecord; }
             }
+            // A SharedArrayBuffer looks detached to view code (docs/atomics.md).
+            return fs_arraybuffer_record_slow(value);
+        }
+        // ArrayBuffer.prototype receivers: never a SharedArrayBuffer.
+        fn fs_arraybuffer_this(value: anyref) -> ArrayBufferRecord {
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                if ref_test!(record, ArrayBufferRecord) { return record as ArrayBufferRecord; }
+            }
             throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer receiver required")));
         }
 
@@ -7041,10 +7053,10 @@ pub fn generate_module() -> WatModule {
             if len!(arguments) < 5 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer copy arguments required")));
             }
-            let source: ArrayBufferRecord = fs_arraybuffer_record(arguments[0]);
+            let source: ArrayBufferRecord = fs_arraybuffer_this(arguments[0]);
             if source.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let source_start: i32 = fs_arraybuffer_copy_index(arguments[1]);
-            let target: ArrayBufferRecord = fs_arraybuffer_record(arguments[2]);
+            let target: ArrayBufferRecord = fs_arraybuffer_this(arguments[2]);
             if target.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let target_start: i32 = fs_arraybuffer_copy_index(arguments[3]);
             let count: i32 = fs_arraybuffer_copy_index(arguments[4]);
@@ -7124,14 +7136,14 @@ pub fn generate_module() -> WatModule {
 
         fn ArrayBuffer_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            let record: ArrayBufferRecord = fs_arraybuffer_this(this);
             if record.detached != 0 { return new_number(0 as f64); }
             let bytes: ArrayBufferBytes = record.bytes;
             return new_number(len!(bytes) as f64);
         }
         fn ArrayBuffer_maxByteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            let record: ArrayBufferRecord = fs_arraybuffer_this(this);
             if record.detached != 0 { return new_number(0 as f64); }
             let bytes: ArrayBufferBytes = record.bytes;
             if record.resizable == 0 { return new_number(len!(bytes) as f64); }
@@ -7139,14 +7151,14 @@ pub fn generate_module() -> WatModule {
         }
         fn ArrayBuffer_resizable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_boolean(fs_arraybuffer_record(this).resizable);
+            return new_boolean(fs_arraybuffer_this(this).resizable);
         }
         fn ArrayBuffer_detached(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_boolean(fs_arraybuffer_record(this).detached);
+            return new_boolean(fs_arraybuffer_this(this).detached);
         }
         fn fs_arraybuffer_copy_and_detach(this: anyref, new_length_argument: anyref, preserve_resizability: i32) -> Object {
-            let source: ArrayBufferRecord = fs_arraybuffer_record(this);
+            let source: ArrayBufferRecord = fs_arraybuffer_this(this);
             let new_length: i32 = 0;
             if ref_test!(new_length_argument, null) {
                 if source.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
@@ -7190,7 +7202,7 @@ pub fn generate_module() -> WatModule {
         }
         fn ArrayBuffer_resize(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let record: ArrayBufferRecord = fs_arraybuffer_record(this);
+            let record: ArrayBufferRecord = fs_arraybuffer_this(this);
             // Only resizable ArrayBuffers have [[ArrayBufferMaxByteLength]].
             // Require that slot before the observable ToIndex conversion.
             if record.resizable == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Buffer is not resizable"))); }
@@ -7225,6 +7237,11 @@ pub fn generate_module() -> WatModule {
             let buffer: anyref = first_argument_or_null(arguments);
             let record: ArrayBufferRecord = fs_arraybuffer_record(buffer);
             let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+            if record.detached == 2 {
+                let shared_length: anyref = null;
+                if len!(arguments) > 2 { shared_length = arguments[2]; }
+                return fs_shared_dataview_create(buffer, offset, shared_length, meta);
+            }
             if record.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
             let current: ArrayBufferBytes = record.bytes;
             let length: i32 = len!(current);
@@ -7255,7 +7272,10 @@ pub fn generate_module() -> WatModule {
             return result;
         }
         fn fs_dataview_length_for(view: DataViewRecord, buffer: ArrayBufferRecord, bytes: ArrayBufferBytes) -> i32 {
-            if buffer.detached != 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached"))); }
+            if buffer.detached != 0 {
+                if buffer.detached == 2 { return SHARED_DATAVIEW; }
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer is detached")));
+            }
             let size: i32 = len!(bytes);
             if view.byte_offset > size { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("DataView is out of bounds"))); }
             if view.length_tracking & 1 != 0 { return size - view.byte_offset; }
@@ -7273,12 +7293,12 @@ pub fn generate_module() -> WatModule {
         }
         fn DataView_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            return new_number(fs_dataview_length(fs_dataview_record(this)) as f64);
+            return new_number(fs_dataview_live_length(fs_dataview_record(this)) as f64);
         }
         fn DataView_byteOffset(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: DataViewRecord = fs_dataview_record(this);
-            fs_dataview_length(view);
+            fs_dataview_live_length(view);
             return new_number(view.byte_offset as f64);
         }
         fn fs_dataview_get_byte(this: anyref, arguments: JSArgs) -> i32 {
@@ -7288,7 +7308,10 @@ pub fn generate_module() -> WatModule {
             // afterwards, and use the same reference for bounds and the read.
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
-            if index >= fs_dataview_length_for(view, buffer, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let available: i32 = fs_dataview_length_for(view, buffer, bytes);
+            if index >= available {
+                if available == SHARED_DATAVIEW { return fs_shared_dataview_get(view, index, 1, 1) as i32; }
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             return bytes[view.byte_offset + index] as i32;
         }
         fn DataView_getUint8(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -7309,7 +7332,10 @@ pub fn generate_module() -> WatModule {
             // Value conversion may resize; retrieve storage after it completes.
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
-            if index >= fs_dataview_length_for(view, buffer, bytes) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let available: i32 = fs_dataview_length_for(view, buffer, bytes);
+            if index >= available {
+                if available == SHARED_DATAVIEW { fs_shared_dataview_set(view, index, 1, 1, number as i64); return null; }
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             bytes[view.byte_offset + index] = number;
             return null;
         }
@@ -7325,7 +7351,9 @@ pub fn generate_module() -> WatModule {
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
             let available: i32 = fs_dataview_length_for(view, buffer, bytes);
-            if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            if index > available - width {
+                if available == SHARED_DATAVIEW { return fs_shared_dataview_get(view, index, width, little); }
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let start: i32 = view.byte_offset + index;
             let result: i64 = 0 as i64;
             let i: i32 = 0;
@@ -7349,7 +7377,9 @@ pub fn generate_module() -> WatModule {
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
             let available: i32 = fs_dataview_length_for(view, buffer, bytes);
-            if index > available - width { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            if index > available - width {
+                if available == SHARED_DATAVIEW { fs_shared_dataview_set(view, index, width, little, bits); return; }
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
             let start: i32 = view.byte_offset + index;
             let i: i32 = 0;
             while i < width {
@@ -8030,7 +8060,8 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_uint8array_valid_index(view: Uint8ArrayRecord, index: i64) -> i32 {
             if index < (0 as i64) || index >= (2147483647 as i64) { return 0; }
-            return index < (fs_uint8array_length(view) as i64);
+            if index < (fs_uint8array_length(view) as i64) { return 1; }
+            return fs_shared_valid_index(view, index);
         }
         // Non-negative integers return their index, -2 denotes another
         // canonical numeric index (such as -0 or 1.5), and -1 denotes an
@@ -8086,7 +8117,10 @@ pub fn generate_module() -> WatModule {
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
             let length: i32 = fs_uint8array_length_for(view, buffer, bytes);
-            if index >= length as f64 { return null; }
+            if index >= length as f64 {
+                if buffer.detached == 2 { return fs_shared_get_index(view, index); }
+                return null;
+            }
             let element_size: i32 = fs_uint8array_element_size(view);
             let offset: i32 = view.byte_offset + (index as i32) * element_size;
             return fs_typedarray_read_value(view, bytes, offset, element_size);
@@ -8227,7 +8261,7 @@ pub fn generate_module() -> WatModule {
                     let bigint_offset: i32 = view.byte_offset + (index as i32) * 8;
                     let bigint_byte: i32 = 0;
                     while bigint_byte < 8 { bigint_bytes[bigint_offset + bigint_byte] = ((bigint_bits >> ((bigint_byte * 8) as i64)) & (255 as i64)) as i32; bigint_byte += 1; }
-                }
+                } else if bigint_buffer.detached == 2 { fs_shared_set_index(view, index, bigint_bits); }
                 return;
             }
             if view.length_tracking & 192 != 0 {
@@ -8237,6 +8271,7 @@ pub fn generate_module() -> WatModule {
                 let float_bytes: ArrayBufferBytes = float_buffer.bytes;
                 let float_length: i32 = fs_uint8array_length_for(view, float_buffer, float_bytes);
                 if index < float_length as f64 { fs_typedarray_write_number(float_bytes, view.byte_offset + (index as i32) * fs_uint8array_element_size(view), view.length_tracking, number); }
+                else if float_buffer.detached == 2 { fs_shared_set_index(view, index, fs_shared_number_bits(view.length_tracking, number)); }
                 return;
             }
             let converted: i32 = fs_bytearray_convert(value, view.length_tracking);
@@ -8248,16 +8283,18 @@ pub fn generate_module() -> WatModule {
                 let element_size: i32 = fs_uint8array_element_size(view);
                 let offset: i32 = view.byte_offset + (index as i32) * element_size;
                 fs_typedarray_store_integer(bytes, offset, view.length_tracking, converted as i64);
-            }
+            } else if buffer.detached == 2 { fs_shared_set_index(view, index, converted as i64); }
         }
         fn fs_typedarray_set_from_typedarray(target: Uint8ArrayRecord, target_offset: Number, source: Uint8ArrayRecord) {
             let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
             let target_bytes: ArrayBufferBytes = target_buffer.bytes;
             let target_length: i32 = fs_uint8array_length_for(target, target_buffer, target_bytes);
+            if target_length < 0 && target_buffer.detached == 2 { fs_shared_set_from_typedarray(target, target_offset, source); return; }
             if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
             let source_bytes: ArrayBufferBytes = source_buffer.bytes;
             let source_length: i32 = fs_uint8array_length_for(source, source_buffer, source_bytes);
+            if source_length < 0 && source_buffer.detached == 2 { fs_shared_set_from_typedarray(target, target_offset, source); return; }
             if source_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             if is_infinity(target_offset) { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid TypedArray offset"))); }
             if target_offset.value + (source_length as f64) > target_length as f64 {
@@ -8306,6 +8343,7 @@ pub fn generate_module() -> WatModule {
             let target_buffer: ArrayBufferRecord = fs_arraybuffer_record(target.buffer);
             let target_bytes: ArrayBufferBytes = target_buffer.bytes;
             let target_length: i32 = fs_uint8array_length_for(target, target_buffer, target_bytes);
+            if target_length < 0 { target_length = fs_typedarray_shared_length(target); }
             if target_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let source_object: anyref = ToObject(source);
             let source_length: Number = LengthOfArrayLike(source_object);
@@ -8431,6 +8469,7 @@ pub fn generate_module() -> WatModule {
                 let source_buffer: ArrayBufferRecord = fs_arraybuffer_record(source_view.buffer);
                 let source_bytes: ArrayBufferBytes = source_buffer.bytes;
                 let count: i32 = fs_uint8array_length_for(source_view, source_buffer, source_bytes);
+                if count < 0 && source_buffer.detached == 2 { return fs_shared_view_copy(source_view, kind, element_size, prototype); }
                 if count < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
                 let source_is_bigint: i32 = source_view.length_tracking & 768 != 0;
                 let target_is_bigint: i32 = kind & 768 != 0;
@@ -8484,6 +8523,9 @@ pub fn generate_module() -> WatModule {
                     }
                     return fs_uint8array_wrap(source as Object, offset, byte_length, tracking | (kind), prototype);
                 }
+                if ref_test!((source as Object).value, SharedArrayBufferRecord) {
+                    return fs_shared_view_create(source as Object, arguments, element_size, kind, prototype);
+                }
             }
             return fs_uint8array_from_object(source, prototype, kind);
         }
@@ -8524,7 +8566,7 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_create_from_constructor(constructor: anyref, length: f64) -> anyref {
             let result: anyref = fs_array_from_construct(constructor, create_arguments_1(new_number(length)));
             let view: Uint8ArrayRecord = fs_uint8array_record(result);
-            let current: i32 = fs_uint8array_length(view);
+            let current: i32 = fs_typedarray_live_length(view);
             if current < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             if (current as f64) < length { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray result is too small"))); }
             return result;
@@ -8634,21 +8676,22 @@ pub fn generate_module() -> WatModule {
         }
         fn TypedArray_length(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
-            let length: i32 = fs_uint8array_length(fs_uint8array_record(this));
-            if length < 0 { length = 0; }
+            let view: Uint8ArrayRecord = fs_uint8array_record(this);
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); if length < 0 { length = 0; } }
             return new_number(length as f64);
         }
         fn TypedArray_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
-            if length < 0 { return new_number(0); }
+            if length < 0 { length = fs_typedarray_shared_length(view); if length < 0 { return new_number(0); } }
             return new_number((length * fs_uint8array_element_size(view)) as f64);
         }
         fn TypedArray_byteOffset(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
-            if fs_uint8array_length(view) < 0 { return new_number(0); }
+            if fs_uint8array_length(view) < 0 { if fs_typedarray_shared_length(view) < 0 { return new_number(0); } }
             return new_number(view.byte_offset as f64);
         }
         fn TypedArray_toStringTag(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -9294,7 +9337,7 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_uint8array_iterator(this: anyref, kind: i32) -> Object {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
-            if fs_uint8array_length(view) < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
+            if fs_typedarray_live_length(view) < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
             let iterator: Object = create_object();
             iterator.own_prototype = global_array_iterator_prototype;
             iterator.value = Uint8ArrayIteratorRecord { target: this as Object, next_index: 0, kind: kind };
@@ -9316,6 +9359,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 && fs_is_shared_buffer(view.buffer) { return fs_shared_reverse(view, this); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             // Reverse the raw element representations in place. This avoids
             // allocating boxed Numbers/BigInts and preserves float NaN bits.
@@ -9344,6 +9388,7 @@ pub fn generate_module() -> WatModule {
             // Validate and capture length before any argument coercion. The
             // coercions below are observable and may resize the backing buffer.
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let target_value: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
             let start_value: Number = ToIntegerOrInfinity(second_argument_or_null(arguments));
@@ -9369,6 +9414,7 @@ pub fn generate_module() -> WatModule {
             let byte_count: i32 = count * size;
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             if fs_uint8array_length_for(view, current_buffer, current_buffer.bytes) < 0 {
+                if current_buffer.detached == 2 { fs_shared_op(44, fs_shared_address(view, 0) + destination - view.byte_offset, (fs_shared_address(view, 0) + source - view.byte_offset) as i64, byte_count as i64); return this; }
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
             }
             let bytes: ArrayBufferBytes = current_buffer.bytes;
@@ -9392,6 +9438,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
 
             // Convert the fill value before either index. This invokes user
@@ -9422,6 +9469,7 @@ pub fn generate_module() -> WatModule {
             // after all conversions, then cap the original end at live length.
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let current_length: i32 = fs_uint8array_length_for(view, current_buffer, current_buffer.bytes);
+            if current_length < 0 && current_buffer.detached == 2 { fs_shared_fill(view, start_index, end_index, fill_bits); return this; }
             if current_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let final_index: i32 = end_index;
             if final_index > current_length { final_index = current_length; }
@@ -9465,6 +9513,7 @@ pub fn generate_module() -> WatModule {
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
             // Validate and capture length before either observable conversion.
             let length: i32 = fs_uint8array_length(source);
+            if length < 0 { length = fs_typedarray_shared_length(source); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let relative_index: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
             let actual_index: f64 = relative_index.value;
@@ -9487,6 +9536,7 @@ pub fn generate_module() -> WatModule {
             }
             let current_buffer: ArrayBufferRecord = fs_arraybuffer_record(source.buffer);
             let current_length: i32 = fs_uint8array_length_for(source, current_buffer, current_buffer.bytes);
+            if current_length < 0 { current_length = fs_typedarray_shared_length(source); }
             if actual_index < 0.0 || current_length < 0 || actual_index >= current_length as f64 {
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid typed array index")));
             }
@@ -9502,7 +9552,10 @@ pub fn generate_module() -> WatModule {
             let available: i32 = current_length;
             if available > length { available = length; }
             let copied_bytes: i32 = available * size;
-            if copied_bytes > 0 { array_copy(ArrayBufferBytes, ArrayBufferBytes, result_bytes, 0, current_buffer.bytes, source.byte_offset, copied_bytes); }
+            if copied_bytes > 0 {
+                if current_buffer.detached == 2 { fs_shared_copy(0, result_bytes, 0, fs_shared_address(source, 0), copied_bytes); }
+                else { array_copy(ArrayBufferBytes, ArrayBufferBytes, result_bytes, 0, current_buffer.bytes, source.byte_offset, copied_bytes); }
+            }
             if available < length {
                 // Missing reads produce undefined. Numeric typed arrays store
                 // NaN for that value; BigInt typed arrays throw on conversion.
@@ -9529,6 +9582,7 @@ pub fn generate_module() -> WatModule {
             // ValidateTypedArray captures the current view length and rejects
             // detached or out-of-bounds views before allocating the result.
             let length: i32 = fs_uint8array_length(source);
+            if length < 0 && fs_is_shared_buffer(source.buffer) { return fs_shared_to_reversed(source); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
 
             let element_size: i32 = fs_uint8array_element_size(source);
@@ -9572,7 +9626,7 @@ pub fn generate_module() -> WatModule {
             if fs_is_constructor(species) == 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species is not a constructor"))); }
             let result: anyref = fs_array_from_construct(species, create_arguments_1(new_number(count as f64)));
             let target: Uint8ArrayRecord = fs_uint8array_record(result);
-            let target_length: i32 = fs_uint8array_length(target);
+            let target_length: i32 = fs_typedarray_live_length(target);
             if target_length < 0 || target_length < count {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is too small or out of bounds")));
             }
@@ -9587,6 +9641,7 @@ pub fn generate_module() -> WatModule {
             // ValidateTypedArray before observable index conversions and keep
             // the resulting length witness for both relative endpoints.
             let source_length: i32 = fs_uint8array_length(source);
+            if source_length < 0 { source_length = fs_typedarray_shared_length(source); }
             if source_length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let begin: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
             let begin_index: i32 = fs_typedarray_clamp_relative_index(begin, source_length);
@@ -9613,6 +9668,7 @@ pub fn generate_module() -> WatModule {
             let target_size: i32 = fs_uint8array_element_size(target);
             let source_start: i32 = source.byte_offset + begin_index * source_size;
             let target_start: i32 = target.byte_offset;
+            if (source_buffer.detached | target_buffer.detached) == 2 { return fs_shared_slice_copy(source, target, result, begin_index, end_index); }
             let source_current_length: i32 = fs_uint8array_length_for(source, source_buffer, source_bytes);
             // A non-empty slice revalidates its source after species code has
             // run. Length-tracking views may have shrunk while remaining valid;
@@ -9664,6 +9720,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
             let source_length: i32 = fs_uint8array_length(source);
+            if source_length < 0 { source_length = fs_typedarray_shared_length(source); }
             // Subarray uses a buffer witness but does not ValidateTypedArray:
             // a detached or currently out-of-bounds view has sourceLength 0.
             // Keep that snapshot across user coercions, even if they detach or
@@ -9711,7 +9768,7 @@ pub fn generate_module() -> WatModule {
             // TypedArrayCreateFromConstructor always validates the returned
             // TypedArray's bounds, even for buffer/offset/length arguments.
             // It imposes no minimum result length for this argument list.
-            if fs_uint8array_length(target) < 0 {
+            if fs_typedarray_live_length(target) < 0 {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray species result is out of bounds")));
             }
             if (target.length_tracking & 768 != 0) != (source.length_tracking & 768 != 0) {
@@ -9733,6 +9790,7 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_search(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             if length == 0 {
                 if mode == 2 { return new_boolean(0); }
@@ -9848,6 +9906,7 @@ pub fn generate_module() -> WatModule {
             // undefined for later indices while growth does not extend work.
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let callback: anyref = first_argument_or_null(arguments);
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
@@ -9885,6 +9944,7 @@ pub fn generate_module() -> WatModule {
             // ValidateTypedArray and capture length before coercing index;
             // valueOf may resize the viewed ArrayBuffer.
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let relative_index: Number = ToIntegerOrInfinity(first_argument_or_null(arguments));
             let index: f64 = relative_index.value;
@@ -9901,6 +9961,7 @@ pub fn generate_module() -> WatModule {
             // yields undefined for later positions without extending work on
             // growth.
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let callback: anyref = first_argument_or_null(arguments);
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray reducer must be callable"))); }
@@ -9948,6 +10009,7 @@ pub fn generate_module() -> WatModule {
         fn fs_typedarray_iterate(this: anyref, arguments: JSArgs, mode: i32) -> anyref {
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let callback: anyref = first_argument_or_null(arguments);
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
@@ -10010,19 +10072,20 @@ pub fn generate_module() -> WatModule {
                 if index < fs_uint8array_length(target) {
                     let size: i32 = fs_uint8array_element_size(target);
                     fs_typedarray_write_bigint_bits(fs_arraybuffer_record(target.buffer).bytes, target.byte_offset + index * size, bigint_bits);
-                }
+                } else if fs_is_shared_buffer(target.buffer) { fs_shared_set_index(target, index as f64, bigint_bits); }
                 return;
             }
             let number: anyref = ToNumber(value);
             if index < fs_uint8array_length(target) {
                 let size: i32 = fs_uint8array_element_size(target);
                 fs_typedarray_write_value(fs_arraybuffer_record(target.buffer).bytes, target.byte_offset + index * size, kind, number);
-            }
+            } else if fs_is_shared_buffer(target.buffer) { fs_shared_set_index(target, index as f64, fs_shared_number_bits(kind, (number as Number).value)); }
         }
         fn TypedArray_map(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let callback: anyref = first_argument_or_null(arguments);
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
@@ -10048,6 +10111,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let callback: anyref = first_argument_or_null(arguments);
             if !ref_test!(callback, Function) { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray callback must be callable"))); }
@@ -10088,6 +10152,7 @@ pub fn generate_module() -> WatModule {
             fs_require_call(meta);
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let maybe_separator: anyref = first_argument_or_null(arguments);
             let separator: String = create_string_from_array(",");
@@ -10231,6 +10296,7 @@ pub fn generate_module() -> WatModule {
             }
             let view: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(view);
+            if length < 0 { length = fs_typedarray_shared_length(view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             let sorted: JSArgs = fs_typedarray_sorted_values(view, length, comparefn);
             let j: i32 = 0;
@@ -10248,6 +10314,7 @@ pub fn generate_module() -> WatModule {
             }
             let source: Uint8ArrayRecord = fs_uint8array_record(this);
             let length: i32 = fs_uint8array_length(source);
+            if length < 0 { length = fs_typedarray_shared_length(source); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds"))); }
             // TypedArrayCreateSameType: the default constructor for the
             // element type, not the species constructor.
@@ -10294,6 +10361,7 @@ pub fn generate_module() -> WatModule {
             let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
             let bytes: ArrayBufferBytes = buffer.bytes;
             let length: i32 = fs_uint8array_length_for(view, buffer, bytes);
+            if length < 0 && fs_is_shared_buffer(view.buffer) { return fs_shared_iterator_next(iterator, view); }
             if length < 0 { throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Uint8Array is out of bounds"))); }
             let index: i32 = iterator.next_index;
             if index >= length {
@@ -18344,7 +18412,8 @@ pub fn generate_module() -> WatModule {
                 constructor == fs_float64array_constructor as Function ||
                 constructor == fs_bigint64array_constructor as Function ||
                 constructor == fs_biguint64array_constructor as Function ||
-                constructor == fs_uint8clampedarray_constructor as Function;
+                constructor == fs_uint8clampedarray_constructor as Function ||
+                constructor == fs_sharedarraybuffer_constructor as Function;
             if fs_intrinsic_registry_ready != 0 {
                 constructor.strict = constructor.strict | 4;
                 if intrinsic != 0 { constructor.strict = constructor.strict | 8; }
@@ -18403,6 +18472,7 @@ pub fn generate_module() -> WatModule {
             if constructor == fs_async_disposable_stack_constructor as Function { return global_async_disposable_stack_prototype; }
             if constructor == fs_arraybuffer_constructor as Function { return global_arraybuffer_prototype; }
             if constructor == fs_dataview_constructor as Function { return global_dataview_prototype; }
+            if constructor == fs_sharedarraybuffer_constructor as Function { return global_sharedarraybuffer_prototype; }
             if constructor == fs_typedarray_constructor as Function { return global_typedarray_prototype; }
             if constructor == fs_uint8array_constructor as Function { return global_uint8array_prototype; }
             if constructor == fs_int8array_constructor as Function { return global_int8array_prototype; }
@@ -20887,7 +20957,7 @@ pub fn generate_module() -> WatModule {
             }
             if fs_is_uint8array(target) {
                 let remainder: StringArray = fs_ordinary_property_names(target, own, flags);
-                let count: i32 = fs_uint8array_length(fs_uint8array_record(target));
+                let count: i32 = fs_typedarray_live_length(fs_uint8array_record(target));
                 if count < 0 { count = 0; }
                 let rest_count: i32 = len!(remainder);
                 if (count as i64) + (rest_count as i64) > (2147483647 as i64) {
@@ -27317,6 +27387,7 @@ pub fn generate_module() -> WatModule {
             setup_object_constructor(object_constructor);
             setup_disposable_stack();
             fs_setup_binary_globals();
+            fs_shared_install();
 
             global_this = create_global_this();
             let scope: Scope = global_scope as Scope;
@@ -27402,6 +27473,486 @@ pub fn generate_module() -> WatModule {
         #[export("_start")]
         fn start() {
             proc_exit(outer_init());
+        }
+
+        // SharedArrayBuffer and Atomics (docs/atomics.md). Their data lives in
+        // a shared linear memory that only the accessor module addresses;
+        // src/shared_memory.rs replaces the four call stubs below. This block
+        // stays last so that its data follows all earlier runtime data.
+        struct SharedArrayBufferRecord {
+            // The block's externref: the host frees the block when every
+            // agent's handle is gone.
+            handle: anyref,
+            base: i32,
+            byte_length: i32,
+            max_byte_length: i32,
+            growable: i32,
+        }
+        static mut global_sharedarraybuffer_prototype: Nullable<Object> = null;
+        static mut fs_sharedarraybuffer_constructor: Nullable<Function> = null;
+        // What fs_arraybuffer_record returns for a SharedArrayBuffer: empty
+        // bytes and `detached` 2, so view code treats it as detached.
+        static mut fs_shared_detached: Nullable<ArrayBufferRecord> = null;
+        static mut fs_shared_detached_growable: Nullable<ArrayBufferRecord> = null;
+
+        fn fs_shared_throw(kind: i32, message: i32, length: i32) {
+            throw!(JSException, create_error(kind, convert_static_string_to_string(new_static_string(message, length))));
+        }
+        fn fs_shared_alloc_call(byte_length: i32, max_byte_length: i32) -> anyref { return null; }
+        fn fs_shared_host_call(op: i32, handle: anyref, a: i64, b: i64, c: f64) -> i64 { return 0 as i64; }
+        // `code` is operation * 4 + width (src/shared_memory.rs).
+        fn fs_shared_op(code: i32, address: i32, a: i64, b: i64) -> i64 { return 0 as i64; }
+        fn fs_shared_copy(direction: i32, bytes: ArrayBufferBytes, offset: i32, address: i32, length: i32) { return; }
+
+        fn fs_arraybuffer_record_slow(value: anyref) -> ArrayBufferRecord {
+            if ref_test!(value, Object) {
+                let shared: anyref = (value as Object).value;
+                if ref_test!(shared, SharedArrayBufferRecord) {
+                    if ref_test!(fs_shared_detached, null) {
+                        fs_shared_detached = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 0, detached: 2 };
+                        fs_shared_detached_growable = ArrayBufferRecord { bytes: fs_empty_binary_bytes, max_byte_length: 0, resizable: 1, detached: 2 };
+                    }
+                    if (shared as SharedArrayBufferRecord).growable != 0 { return fs_shared_detached_growable as ArrayBufferRecord; }
+                    return fs_shared_detached as ArrayBufferRecord;
+                }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("ArrayBuffer receiver required")));
+        }
+        fn fs_is_shared_buffer(value: anyref) -> i32 {
+            if ref_test!(value, Object) { return ref_test!((value as Object).value, SharedArrayBufferRecord); }
+            return 0;
+        }
+        fn fs_shared_record(value: anyref) -> SharedArrayBufferRecord {
+            if ref_test!(value, Object) {
+                let record: anyref = (value as Object).value;
+                if ref_test!(record, SharedArrayBufferRecord) { return record as SharedArrayBufferRecord; }
+            }
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("SharedArrayBuffer receiver required")));
+        }
+        // ArrayBufferByteLength(buffer, seq-cst): a growable buffer's length
+        // is the header word before its data (atomic 32-bit load).
+        fn fs_shared_byte_length(record: SharedArrayBufferRecord) -> i32 {
+            if record.growable == 0 { return record.byte_length; }
+            return fs_shared_op(10, record.base - 16, 0 as i64, 0 as i64) as i32;
+        }
+        // A buffer object of this agent for a block handle.
+        fn fs_shared_wrap(handle: anyref, prototype: anyref) -> Object {
+            let base: i32 = fs_shared_host_call(0, handle, 0 as i64, 0 as i64, 0 as f64) as i32;
+            let maximum: i32 = fs_shared_host_call(1, handle, 0 as i64, 0 as i64, 0 as f64) as i32;
+            let length: i32 = fs_shared_op(10, base - 16, 0 as i64, 0 as i64) as i32;
+            let growable: i32 = maximum >= 0;
+            if !growable { maximum = length; }
+            let result: Object = create_object();
+            result.own_prototype = prototype;
+            result.value = SharedArrayBufferRecord { handle: handle, base: base, byte_length: length, max_byte_length: maximum, growable: growable };
+            return result;
+        }
+
+        fn SharedArrayBuffer_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            if !is_new_target(meta) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer requires new"), 30); }
+            let length: f64 = fs_binary_index_value(first_argument_or_null(arguments));
+            let maximum: f64 = -1 as f64;
+            if len!(arguments) > 1 {
+                let options: anyref = arguments[1];
+                if is_object(options) {
+                    let requested: anyref = get_property_value(options, data!("maxByteLength"));
+                    if !ref_test!(requested, null) { maximum = fs_binary_index_value(requested); }
+                }
+            }
+            if maximum >= 0.0 && length > maximum { fs_shared_throw(data!("RangeError"), data!("Invalid maximum byte length"), 27); }
+            // AllocateSharedArrayBuffer reads the prototype before it creates
+            // the data block, which fails beyond this runtime's limit.
+            let prototype: anyref = fs_binary_prototype(meta, global_sharedarraybuffer_prototype);
+            let capacity: f64 = length;
+            if maximum >= 0.0 { capacity = maximum; }
+            if capacity > 2147483647.0 { fs_shared_throw(data!("RangeError"), data!("Array buffer allocation failed"), 30); }
+            let limit: i32 = -1;
+            if maximum >= 0.0 { limit = maximum as i32; }
+            let handle: anyref = fs_shared_alloc_call(length as i32, limit);
+            if ref_test!(handle, null) { fs_shared_throw(data!("RangeError"), data!("Array buffer allocation failed"), 30); }
+            return fs_shared_wrap(handle, prototype);
+        }
+        fn SharedArrayBuffer_byteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_shared_byte_length(fs_shared_record(this)) as f64);
+        }
+        fn SharedArrayBuffer_growable(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_boolean(fs_shared_record(this).growable);
+        }
+        fn SharedArrayBuffer_maxByteLength(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            return new_number(fs_shared_record(this).max_byte_length as f64);
+        }
+        fn SharedArrayBuffer_grow(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let record: SharedArrayBufferRecord = fs_shared_record(this);
+            if record.growable == 0 { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer is not growable"), 33); }
+            let requested: f64 = fs_binary_index_value(first_argument_or_null(arguments));
+            if requested > record.max_byte_length as f64 { fs_shared_throw(data!("RangeError"), data!("Invalid SharedArrayBuffer length"), 32); }
+            let target: i64 = requested as i64;
+            // A compare-exchange loop orders racing grows; the block already
+            // holds the maximum, zeroed.
+            let current: i64 = fs_shared_op(10, record.base - 16, 0 as i64, 0 as i64);
+            while target != current {
+                if target < current { fs_shared_throw(data!("RangeError"), data!("Invalid SharedArrayBuffer length"), 32); }
+                let seen: i64 = fs_shared_op(42, record.base - 16, current, target);
+                if seen == current { return null; }
+                current = seen;
+            }
+            return null;
+        }
+        // SpeciesConstructor(object, %SharedArrayBuffer%).
+        fn fs_shared_species(object: anyref) -> anyref {
+            let constructor: anyref = get_property_value(object, data!("constructor"));
+            if ref_test!(constructor, null) { return fs_sharedarraybuffer_constructor; }
+            if !is_object(constructor) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer constructor must be an object"), 47); }
+            let species: anyref = get_property_value_sym(constructor, symbol_species as Symbol);
+            if is_null_or_undefined(species) { return fs_sharedarraybuffer_constructor; }
+            if fs_is_constructor(species) == 0 { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species is not a constructor"), 46); }
+            return species;
+        }
+        fn SharedArrayBuffer_slice(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let record: SharedArrayBufferRecord = fs_shared_record(this);
+            let length: i32 = fs_shared_byte_length(record);
+            let first: i32 = fs_typedarray_clamp_relative_index(ToIntegerOrInfinity(first_argument_or_null(arguments)), length);
+            let last: i32 = length;
+            if len!(arguments) > 1 {
+                if !ref_test!(arguments[1], null) { last = fs_typedarray_clamp_relative_index(ToIntegerOrInfinity(arguments[1]), length); }
+            }
+            let count: i32 = last - first;
+            if count < 0 { count = 0; }
+            let result: anyref = fs_array_from_construct(fs_shared_species(this), create_arguments_1(new_number(count as f64)));
+            if !fs_is_shared_buffer(result) { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species result is not a SharedArrayBuffer"), 59); }
+            let target: SharedArrayBufferRecord = fs_shared_record(result);
+            if target.base == record.base { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species returned the source buffer"), 52); }
+            if fs_shared_byte_length(target) < count { fs_shared_throw(data!("TypeError"), data!("SharedArrayBuffer species result is too small"), 45); }
+            if count > 0 { fs_shared_op(44, target.base, (record.base + first) as i64, count as i64); }
+            return result;
+        }
+
+        fn fs_shared_install() {
+            let constructor: Function = fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_constructor, null), data!("SharedArrayBuffer"), 1);
+            fs_sharedarraybuffer_constructor = constructor;
+            constructor.builtin = 1;
+            let prototype: Object = create_object();
+            global_sharedarraybuffer_prototype = prototype;
+            set_property(constructor, data!("prototype"), create_bare_property(prototype));
+            set_property(prototype, data!("constructor"), Property { value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            fs_binary_getter(prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_byteLength, null), data!("get byteLength"), 0));
+            fs_binary_getter(prototype, data!("growable"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_growable, null), data!("get growable"), 0));
+            fs_binary_getter(prototype, data!("maxByteLength"), fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_maxByteLength, null), data!("get maxByteLength"), 0));
+            set_property(prototype, data!("grow"), Property { value: fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_grow, null), data!("grow"), 1), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property(prototype, data!("slice"), Property { value: fs_named_builtin(new_function(global_scope as Scope, SharedArrayBuffer_slice, null), data!("slice"), 2), flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
+            set_property_sym(prototype, symbol_to_string_tag as Symbol, Property { value: new_static_string(data!("SharedArrayBuffer"), 17), flags: PROPERTY_CONFIGURABLE, key: 0 });
+            let species: Function = fs_named_builtin(new_function(global_scope as Scope, Array_species, null), data!("get [Symbol.species]"), 0);
+            set_property_sym(constructor, symbol_species as Symbol, Property {
+                value: AccessorMethod { get: species, set: null },
+                flags: PROPERTY_IS_GETTER | PROPERTY_CONFIGURABLE, key: 0
+            });
+            declare_variable(global_scope as Scope, data!("SharedArrayBuffer"), constructor, VARIABLE_VAR);
+        }
+
+        // ----- Typed arrays and DataViews over a SharedArrayBuffer -----
+        // Existing view code sees such a buffer as detached (the sentinel of
+        // fs_arraybuffer_record_slow); these run from its failure branches.
+        fn fs_shared_view_length(view: Uint8ArrayRecord) -> i32 {
+            let size: i32 = fs_shared_byte_length(fs_shared_record(view.buffer));
+            if view.byte_offset > size { return -1; }
+            let element_size: i32 = fs_uint8array_element_size(view);
+            if view.length_tracking & 1 != 0 { return (size - view.byte_offset) / element_size; }
+            if view.byte_length > size - view.byte_offset { return -1; }
+            return view.byte_length / element_size;
+        }
+        // A view's length when ordinary code reported it out of bounds: the
+        // shared length, or -1.
+        fn fs_typedarray_shared_length(view: Uint8ArrayRecord) -> i32 {
+            if fs_is_shared_buffer(view.buffer) { return fs_shared_view_length(view); }
+            return -1;
+        }
+        // The live length of any view, -1 when out of bounds.
+        fn fs_typedarray_live_length(view: Uint8ArrayRecord) -> i32 {
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { return fs_typedarray_shared_length(view); }
+            return length;
+        }
+        // log2 of the element size: the width code of fs_shared_op.
+        fn fs_shared_width(kind: i32) -> i32 {
+            if kind & 896 != 0 { return 3; }
+            if kind & 96 != 0 { return 2; }
+            if kind & 16 != 0 { return 1; }
+            return 0;
+        }
+        fn fs_shared_address(view: Uint8ArrayRecord, index: i32) -> i32 {
+            return fs_shared_record(view.buffer).base + view.byte_offset + index * fs_uint8array_element_size(view);
+        }
+        // An element's value from its zero-extended little-endian bits.
+        fn fs_shared_decode(kind: i32, bits: i64) -> anyref {
+            if kind & 768 != 0 { return fs_bigint_from_64_bits(bits, kind & 2 != 0); }
+            if kind & 128 != 0 { return new_number(f64_from_bits!(bits)); }
+            if kind & 64 != 0 { return new_number(f32_from_bits!(bits as i32) as f64); }
+            let value: i32 = bits as i32;
+            if kind & 2 != 0 {
+                if kind & 16 != 0 { if value >= 32768 { value -= 65536; } }
+                else if kind & 32 == 0 { if value >= 128 { value -= 256; } }
+                return new_number(value as f64);
+            }
+            return new_number(bits as f64);
+        }
+        // The bits fs_typedarray_write_number would store for a Number.
+        fn fs_shared_number_bits(kind: i32, value: f64) -> i64 {
+            if kind & 128 != 0 { return f64_to_bits!(value); }
+            if kind & 64 != 0 { return f32_to_bits!(value as f32) as i64; }
+            return fs_bytearray_convert(new_number(value), kind) as i64;
+        }
+        fn fs_shared_load_bits(view: Uint8ArrayRecord, index: i32) -> i64 {
+            return fs_shared_op(fs_shared_width(view.length_tracking), fs_shared_address(view, index), 0 as i64, 0 as i64);
+        }
+        fn fs_shared_store_bits(view: Uint8ArrayRecord, index: i32, bits: i64) {
+            fs_shared_op(4 + fs_shared_width(view.length_tracking), fs_shared_address(view, index), bits, 0 as i64);
+        }
+        // TypedArrayGetElement and TypedArraySetElement (bits already
+        // converted) on a shared view; invalid indices read undefined and
+        // write nothing.
+        fn fs_shared_get_index(view: Uint8ArrayRecord, index: f64) -> anyref {
+            if index >= fs_shared_view_length(view) as f64 { return null; }
+            return fs_shared_decode(view.length_tracking, fs_shared_load_bits(view, index as i32));
+        }
+        fn fs_shared_set_index(view: Uint8ArrayRecord, index: f64, bits: i64) {
+            if index < 0.0 || index >= fs_shared_view_length(view) as f64 { return; }
+            fs_shared_store_bits(view, index as i32, bits);
+        }
+        // IsValidIntegerIndex for a view ordinary code found out of bounds.
+        fn fs_shared_valid_index(view: Uint8ArrayRecord, index: i64) -> i32 {
+            if !fs_is_shared_buffer(view.buffer) { return 0; }
+            return index < (fs_shared_view_length(view) as i64);
+        }
+        // `new TA(sharedArrayBuffer, byteOffset, length)`:
+        // InitializeTypedArrayFromArrayBuffer.
+        fn fs_shared_view_create(buffer: Object, arguments: JSArgs, element_size: i32, kind: i32, prototype: anyref) -> Object {
+            let record: SharedArrayBufferRecord = buffer.value as SharedArrayBufferRecord;
+            let offset: i32 = fs_binary_to_index(second_argument_or_null(arguments));
+            let mask: i32 = element_size - 1;
+            if offset & mask != 0 { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
+            let explicit: i32 = 0;
+            let byte_length: i32 = 0;
+            if len!(arguments) > 2 {
+                if !ref_test!(arguments[2], null) { explicit = 1; byte_length = fs_typedarray_byte_length(fs_binary_to_index(arguments[2]), element_size); }
+            }
+            let size: i32 = fs_shared_byte_length(record);
+            if offset > size { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
+            if explicit && byte_length > size - offset { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray length"), 25); }
+            let tracking: i32 = 0;
+            if !explicit {
+                byte_length = size - offset;
+                tracking = record.growable;
+                if tracking == 0 && byte_length & mask != 0 { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray length"), 25); }
+            }
+            return fs_uint8array_wrap(buffer, offset, byte_length, tracking | kind, prototype);
+        }
+        // `new TA(sharedView)`: a copy in a new ArrayBuffer.
+        fn fs_shared_view_copy(source: Uint8ArrayRecord, kind: i32, element_size: i32, prototype: anyref) -> Object {
+            let count: i32 = fs_shared_view_length(source);
+            if count < 0 { fs_shared_throw(data!("TypeError"), data!("Uint8Array is out of bounds"), 27); }
+            let byte_length: i32 = fs_typedarray_byte_length(count, element_size);
+            let buffer: Object = fs_uint8array_new_buffer(byte_length);
+            if (source.length_tracking & 768 != 0) != (kind & 768 != 0) { fs_shared_throw(data!("TypeError"), data!("Cannot mix BigInt and other types"), 33); }
+            let result: Object = fs_uint8array_wrap(buffer, 0, byte_length, kind, prototype);
+            if kind & 768 != 0 || (source.length_tracking & 1014) == (kind & 1014) {
+                fs_shared_copy(0, fs_arraybuffer_record(buffer).bytes, 0, fs_shared_address(source, 0), byte_length);
+            } else {
+                let target: Uint8ArrayRecord = result.value as Uint8ArrayRecord;
+                let i: i32 = 0;
+                while i < count { fs_uint8array_set_index(target, i as f64, fs_shared_get_index(source, i as f64)); i += 1; }
+            }
+            return result;
+        }
+        // %TypedArray%.prototype.set(typedArray, offset) when either view is
+        // shared: SetTypedArrayFromTypedArray.
+        fn fs_shared_set_from_typedarray(target: Uint8ArrayRecord, target_offset: Number, source: Uint8ArrayRecord) {
+            let target_length: i32 = fs_typedarray_live_length(target);
+            if target_length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            let source_length: i32 = fs_typedarray_live_length(source);
+            if source_length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if is_infinity(target_offset) { fs_shared_throw(data!("RangeError"), data!("Invalid TypedArray offset"), 25); }
+            if target_offset.value + (source_length as f64) > target_length as f64 { fs_shared_throw(data!("RangeError"), data!("Source is too large"), 19); }
+            let target_is_bigint: i32 = target.length_tracking & 768 != 0;
+            if target_is_bigint != (source.length_tracking & 768 != 0) { fs_shared_throw(data!("TypeError"), data!("Cannot mix BigInt and other types"), 33); }
+            let offset: i32 = target_offset.value as i32;
+            if source_length == 0 { return; }
+            let size: i32 = fs_uint8array_element_size(source);
+            let byte_count: i32 = source_length * size;
+            let target_shared: i32 = fs_is_shared_buffer(target.buffer);
+            let source_shared: i32 = fs_is_shared_buffer(source.buffer);
+            if target_is_bigint || (target.length_tracking & 1014) == (source.length_tracking & 1014) {
+                // Same element type: raw bytes (NaN payloads included); a
+                // shared-to-shared copy is a memmove, as the source clone is.
+                if target_shared && source_shared {
+                    fs_shared_op(44, fs_shared_address(target, offset), fs_shared_address(source, 0) as i64, byte_count as i64);
+                } else if target_shared {
+                    fs_shared_copy(1, fs_arraybuffer_record(source.buffer).bytes, source.byte_offset, fs_shared_address(target, offset), byte_count);
+                } else {
+                    fs_shared_copy(0, fs_arraybuffer_record(target.buffer).bytes, target.byte_offset + offset * size, fs_shared_address(source, 0), byte_count);
+                }
+                return;
+            }
+            // Different types: read every source value first (the source may
+            // overlap the target), then store each converted value.
+            let values: JSArgs = [null; source_length];
+            let i: i32 = 0;
+            while i < source_length { values[i] = fs_uint8array_get_index(source, i as f64); i += 1; }
+            i = 0;
+            while i < source_length { fs_uint8array_set_index(target, (offset + i) as f64, values[i]); i += 1; }
+        }
+        // The copy step of %TypedArray%.prototype.slice when either view is
+        // shared, after the species result was created.
+        fn fs_shared_slice_copy(source: Uint8ArrayRecord, target: Uint8ArrayRecord, result: anyref, begin: i32, end: i32) -> anyref {
+            let live: i32 = fs_typedarray_live_length(source);
+            if live < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray source is detached or out of bounds"), 46); }
+            if end > live { end = live; }
+            let count: i32 = end - begin;
+            let i: i32 = 0;
+            if count <= 0 { return result; }
+            if (source.length_tracking & 1022) == (target.length_tracking & 1022) {
+                // Raw bytes, NaN payloads included. Two shared views may
+                // overlap: copy in ascending order, as the specification does.
+                let byte_count: i32 = count * fs_uint8array_element_size(source);
+                let source_shared: i32 = fs_is_shared_buffer(source.buffer);
+                if source_shared && fs_is_shared_buffer(target.buffer) {
+                    while i < count { fs_shared_store_bits(target, i, fs_shared_load_bits(source, begin + i)); i += 1; }
+                } else if source_shared {
+                    fs_shared_copy(0, fs_arraybuffer_record(target.buffer).bytes, target.byte_offset, fs_shared_address(source, begin), byte_count);
+                } else {
+                    fs_shared_copy(1, fs_arraybuffer_record(source.buffer).bytes, source.byte_offset + begin * fs_uint8array_element_size(source), fs_shared_address(target, 0), byte_count);
+                }
+                return result;
+            }
+            while i < count {
+                fs_uint8array_set_index(target, i as f64, fs_uint8array_get_index(source, (begin + i) as f64));
+                i += 1;
+            }
+            return result;
+        }
+        fn fs_shared_fill(view: Uint8ArrayRecord, start: i32, end: i32, bits: i64) -> anyref {
+            let length: i32 = fs_shared_view_length(view);
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            if end > length { end = length; }
+            let index: i32 = start;
+            while index < end { fs_shared_store_bits(view, index, bits); index += 1; }
+            return null;
+        }
+
+        // %ArrayIteratorPrototype%.next for a typed array over shared memory.
+        fn fs_shared_iterator_next(iterator: Uint8ArrayIteratorRecord, view: Uint8ArrayRecord) -> anyref {
+            let length: i32 = fs_shared_view_length(view);
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("Uint8Array is out of bounds"), 27); }
+            let index: i32 = iterator.next_index;
+            if index >= length {
+                iterator.target = null;
+                return fs_iterator_result(null, 1);
+            }
+            iterator.next_index = index + 1;
+            if iterator.kind == 0 { return fs_iterator_result(new_number(index as f64), 0); }
+            let value: anyref = fs_shared_get_index(view, index as f64);
+            if iterator.kind == 1 { return fs_iterator_result(value, 0); }
+            let pair: Array = create_array(2);
+            let elements: AnyrefArray = pair.array;
+            elements[0] = new_number(index as f64);
+            elements[1] = value;
+            return fs_iterator_result(pair, 0);
+        }
+        fn fs_shared_to_reversed(source: Uint8ArrayRecord) -> anyref {
+            let length: i32 = fs_shared_view_length(source);
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            let kind: i32 = source.length_tracking & 1022;
+            let byte_length: i32 = fs_typedarray_byte_length(length, fs_uint8array_element_size(source));
+            let result: Object = fs_uint8array_wrap(fs_uint8array_new_buffer(byte_length), 0, byte_length, kind, fs_typedarray_prototype_for_kind(kind));
+            let target: Uint8ArrayRecord = result.value as Uint8ArrayRecord;
+            let i: i32 = 0;
+            while i < length { fs_uint8array_set_index(target, i as f64, fs_shared_get_index(source, (length - 1 - i) as f64)); i += 1; }
+            return result;
+        }
+        fn fs_shared_reverse(view: Uint8ArrayRecord, this: anyref) -> anyref {
+            let length: i32 = fs_shared_view_length(view);
+            if length < 0 { fs_shared_throw(data!("TypeError"), data!("TypedArray is out of bounds"), 27); }
+            let lower: i32 = 0;
+            let upper: i32 = length - 1;
+            while lower < upper {
+                let saved: i64 = fs_shared_load_bits(view, lower);
+                fs_shared_store_bits(view, lower, fs_shared_load_bits(view, upper));
+                fs_shared_store_bits(view, upper, saved);
+                lower += 1;
+                upper -= 1;
+            }
+            return this;
+        }
+
+        // DataView over a SharedArrayBuffer. fs_dataview_length_for returns
+        // this marker for one, which fails every bounds check.
+        static SHARED_DATAVIEW: i32 = -1073741824;
+        fn fs_shared_dataview_length(view: DataViewRecord) -> i32 {
+            let size: i32 = fs_shared_byte_length(fs_shared_record(view.buffer));
+            if view.byte_offset > size { fs_shared_throw(data!("TypeError"), data!("DataView is out of bounds"), 25); }
+            if view.length_tracking & 1 != 0 { return size - view.byte_offset; }
+            if view.byte_length > size - view.byte_offset { fs_shared_throw(data!("TypeError"), data!("DataView is out of bounds"), 25); }
+            return view.byte_length;
+        }
+        // GetViewByteLength for any DataView.
+        fn fs_dataview_live_length(view: DataViewRecord) -> i32 {
+            let length: i32 = fs_dataview_length(view);
+            if length == SHARED_DATAVIEW { return fs_shared_dataview_length(view); }
+            return length;
+        }
+        fn fs_shared_dataview_address(view: DataViewRecord, index: i32, width: i32) -> i32 {
+            if index > fs_shared_dataview_length(view) - width { fs_shared_throw(data!("RangeError"), data!("Invalid DataView access"), 23); }
+            return fs_shared_record(view.buffer).base + view.byte_offset + index;
+        }
+        // Reverse the low `width` bytes.
+        fn fs_shared_swap(bits: i64, width: i32) -> i64 {
+            let result: i64 = 0 as i64;
+            let i: i32 = 0;
+            while i < width {
+                result = (result << (8 as i64)) | ((bits >> ((i * 8) as i64)) & (255 as i64));
+                i += 1;
+            }
+            return result;
+        }
+        fn fs_shared_width_code(width: i32) -> i32 {
+            if width == 8 { return 3; }
+            if width == 4 { return 2; }
+            if width == 2 { return 1; }
+            return 0;
+        }
+        // The value fs_dataview_get_integer returns, from a shared view.
+        fn fs_shared_dataview_get(view: DataViewRecord, index: i32, width: i32, little: i32) -> i64 {
+            let bits: i64 = fs_shared_op(fs_shared_width_code(width), fs_shared_dataview_address(view, index, width), 0 as i64, 0 as i64);
+            if little { return bits; }
+            return fs_shared_swap(bits, width);
+        }
+        fn fs_shared_dataview_set(view: DataViewRecord, index: i32, width: i32, little: i32, bits: i64) {
+            let address: i32 = fs_shared_dataview_address(view, index, width);
+            if !little { bits = fs_shared_swap(bits, width); }
+            fs_shared_op(4 + fs_shared_width_code(width), address, bits, 0 as i64);
+        }
+        // `new DataView(sharedArrayBuffer, byteOffset, byteLength)`, after
+        // ToIndex(byteOffset).
+        fn fs_shared_dataview_create(buffer: anyref, offset: i32, requested: anyref, meta: anyref) -> anyref {
+            let record: SharedArrayBufferRecord = fs_shared_record(buffer);
+            let length: i32 = fs_shared_byte_length(record);
+            if offset > length { fs_shared_throw(data!("RangeError"), data!("Invalid DataView offset"), 23); }
+            let view_length: i32 = length - offset;
+            let tracking: i32 = record.growable;
+            if !ref_test!(requested, null) {
+                view_length = fs_binary_to_index(requested);
+                tracking = 0;
+                if view_length > length - offset { fs_shared_throw(data!("RangeError"), data!("Invalid DataView length"), 23); }
+            }
+            let result: Object = create_object();
+            result.own_prototype = fs_binary_prototype(meta, global_dataview_prototype);
+            // A shared buffer only grows, so the checks above still hold.
+            result.value = DataViewRecord { buffer: buffer as Object, byte_offset: offset, byte_length: view_length, length_tracking: tracking | 8 };
+            return result;
         }
     }
 }

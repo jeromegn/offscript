@@ -981,6 +981,7 @@ fn execute_module(
         Some(runtime) => {
             let (runtime, unit) =
                 crate::units::instantiate(&mut store, &linker, runtime, module).map_err(convert)?;
+            crate::shared_memory::enable(&mut store, &runtime)?;
             crate::dynamic::enable(
                 &mut store,
                 runtime,
@@ -989,7 +990,11 @@ fn execute_module(
             )?;
             unit
         }
-        None => linker.instantiate(&mut store, module).map_err(convert)?,
+        None => {
+            let instance = linker.instantiate(&mut store, module).map_err(convert)?;
+            crate::shared_memory::enable(&mut store, &instance)?;
+            instance
+        }
     };
     if let Some(case) = case {
         instance
