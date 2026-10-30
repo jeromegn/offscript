@@ -16,6 +16,10 @@
 //!   store at every site. `fs_call_scalarN` takes the function, the receiver
 //!   and N arguments and tail-calls `fs_call_scalar`; Wasmtime inlines it in
 //!   a whole module, so only the constants move.
+//! - Creating a function is `new_function` with a null receiver followed by
+//!   `fs_function_with_site` with two constants; `fs_new_function_at` does
+//!   both (one call into the runtime per function created, 15,700 sites in
+//!   base.js).
 use anyhow::{Result, ensure};
 use tarnik_ast::{InstructionsList, Nullable, WasmType, WatFunction, WatInstruction as W, WatModule};
 
@@ -32,6 +36,70 @@ pub(crate) struct Stats {
     pub new_target: usize,
     pub markers: usize,
     pub scalar_calls: usize,
+    pub function_creations: usize,
+}
+
+const FUNCTION_AT: &str = "fs_new_function_at";
+
+/// `fs_new_function_at(scope, code, strict, site)`: `new_function(scope,
+/// code, null)`, then `fs_function_with_site(function, strict, site)`, with
+/// `new_function`'s own parameter types (a code index or a function
+/// reference, as function table lowering left them).
+fn install_function_at(module: &mut WatModule) -> bool {
+    let (Some(create), Some(site)) = (module.get_function("new_function"), module.get_function("fs_function_with_site")) else {
+        return false;
+    };
+    let [(_, scope), (_, code), (_, WasmType::Anyref)] = create.params.as_slice() else {
+        return false;
+    };
+    if site.params.len() != 3 || site.params[1].1 != WasmType::I32 || site.params[2].1 != WasmType::I32 {
+        return false;
+    }
+    let (scope, code, result) = (scope.clone(), code.clone(), site.results.clone());
+    if module.get_function(FUNCTION_AT).is_none() {
+        let mut function = WatFunction::new(FUNCTION_AT);
+        function.add_param("$scope", &scope);
+        function.add_param("$code", &code);
+        function.add_param("$strict", &WasmType::I32);
+        function.add_param("$site", &WasmType::I32);
+        function.set_results(result);
+        function.set_body(vec![
+            W::local_get("$scope"),
+            W::local_get("$code"),
+            W::RefNull(WasmType::Anyref),
+            W::call("$new_function"),
+            W::local_get("$strict"),
+            W::local_get("$site"),
+            W::return_call("$fs_function_with_site"),
+        ]);
+        module.add_function(function);
+    }
+    true
+}
+
+/// `ref.null any; call $new_function; i32.const s; i32.const t; call
+/// $fs_function_with_site` becomes `i32.const s; i32.const t; call
+/// $fs_new_function_at`.
+fn use_function_at(list: &mut InstructionsList) -> usize {
+    let mut rewritten = 0;
+    let mut out = Vec::with_capacity(list.len());
+    for instruction in std::mem::take(list) {
+        if matches!(&instruction, W::Call(name) if name == "$fs_function_with_site") {
+            if let [.., W::RefNull(WasmType::Anyref), W::Call(create), W::I32Const(_), W::I32Const(_)] = out.as_slice() {
+                if create == "$new_function" {
+                    let at = out.len() - 4;
+                    out.drain(at..at + 2);
+                    out.push(W::call(format!("${FUNCTION_AT}")));
+                    rewritten += 1;
+                    continue;
+                }
+            }
+        }
+        for_each_list(&instruction, |nested| rewritten += use_function_at(nested));
+        out.push(instruction);
+    }
+    *list = out;
+    rewritten
 }
 
 /// The arities with a padded scalar call entry.
@@ -154,6 +222,7 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         })
         .collect();
     let scalar_entries = install_scalar_call_entries(module);
+    let function_at = install_function_at(module);
     for function in module.functions_mut() {
         stats.markers += remove_markers(&mut function.body.borrow_mut(), &removable);
         if remove_unused_new_target(function) {
@@ -161,6 +230,9 @@ pub(crate) fn run(module: &mut WatModule) -> Result<Stats> {
         }
         if scalar_entries && !function.name.starts_with("fs_call_scalar") {
             stats.scalar_calls += use_scalar_call_entries(&mut function.body.borrow_mut());
+        }
+        if function_at && function.name != FUNCTION_AT {
+            stats.function_creations += use_function_at(&mut function.body.borrow_mut());
         }
     }
     Ok(stats)
