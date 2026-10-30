@@ -39,11 +39,13 @@ mkdir -p "$root/slots"
 
 # Hold one slot of a host-wide pool on descriptor slot_fd. The descriptor stays
 # open across exec and in children, which hold the slot until they exit.
+# FERROSCRIPT_AGENT_SLOT_POOL names a separate set of pools; the merge queue
+# uses its own so its gates never wait behind agent runs.
 acquire_slot() {
     local pool=$1 count=$2 waiting= slot
     while :; do
         for ((slot = 0; slot < count; slot++)); do
-            exec {slot_fd}>"$root/slots/$pool.$slot"
+            exec {slot_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}$pool.$slot"
             if flock -n "$slot_fd"; then
                 return
             fi

@@ -57,7 +57,7 @@ mkdir -p "$root/slots"
 waiting=
 while :; do
     for ((slot = 0; slot < slots; slot++)); do
-        exec {slot_fd}>"$root/slots/test.$slot"
+        exec {slot_fd}>"$root/slots/${FERROSCRIPT_AGENT_SLOT_POOL:-}test.$slot"
         if flock -n "$slot_fd"; then
             break 2
         fi

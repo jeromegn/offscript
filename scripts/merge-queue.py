@@ -38,9 +38,15 @@ LOG = ROOT / 'merges.jsonl'
 NATIVE_TESTS = ('pipeline', 'retained', 'buffers', 'modules', 'cli', 'benchmark')
 
 
+# One merge runs at a time, so it gets one slot of each pool of its own and never
+# waits behind agent builds and test runs.
+POOLS = {'FERROSCRIPT_AGENT_SLOT_POOL': 'merge-', 'FERROSCRIPT_AGENT_BUILD_SLOTS': '1',
+         'FERROSCRIPT_AGENT_UNIT_SLOTS': '1', 'FERROSCRIPT_AGENT_TEST_SLOTS': '1'}
+
+
 def run(*command, env=None, check=True):
     print('+', ' '.join(map(str, command)), flush=True)
-    return subprocess.run([str(c) for c in command], cwd=TRUNK, env={**os.environ, **(env or {})},
+    return subprocess.run([str(c) for c in command], cwd=TRUNK, env={**os.environ, **POOLS, **(env or {})},
                           check=check)
 
 
