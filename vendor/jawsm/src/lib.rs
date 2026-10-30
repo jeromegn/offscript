@@ -1756,7 +1756,11 @@ impl WasmTranslator {
     fn new_target_value(&mut self) -> W {
         let in_static_initializer = self.in_static_initialization
             && self.static_initialization_frame == self.function_stack.len();
-        if in_static_initializer || !self.current_function().locals.contains_key("$new_target") {
+        // Class field initializers (and arrows in them) see undefined too.
+        if in_static_initializer
+            || self.in_field_initializer
+            || !self.current_function().locals.contains_key("$new_target")
+        {
             W::ref_null_any()
         } else {
             W::local_get("$new_target")
@@ -1932,11 +1936,10 @@ impl WasmTranslator {
             || self.derived_lexical_context_frames.last() == Some(&true);
         // new.target is available where the function has its own; at top
         // level of direct eval code, the eval's caller's is passed on.
-        let new_target = if self.current_function().locals.contains_key("$new_target") {
-            Some(vec![W::local_get("$new_target")])
-        } else {
-            None
-        };
+        let new_target = (self.current_function().locals.contains_key("$new_target")
+            || self.in_field_initializer
+            || self.in_static_initialization)
+            .then(|| vec![self.new_target_value()]);
         let in_class = self.private_name_environments.iter().any(|names| !names.is_empty());
         let flags = i32::from(self.strict)
             | (i32::from(in_function) << 1)

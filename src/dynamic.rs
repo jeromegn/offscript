@@ -579,7 +579,11 @@ pub(crate) fn enable(
                     }
                     Ok(None)
                 }
-                Err(Failure::Trap(error)) => Err(wasmtime::format_err!("{error:#}")),
+                Err(Failure::Trap(error)) => {
+                    let error = error.context("dynamic compilation failed");
+                    crate::units::report(&error);
+                    Err(wasmtime::format_err!("{error:#}"))
+                }
             }
         },
     );
