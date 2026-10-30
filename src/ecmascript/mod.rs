@@ -268,6 +268,11 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "local.get $a0 local.get $a1 local.get $a2 local.get $a3 local.get $a4 call $create_arguments_3 ref.null any call $call_function",
         ),
         (
+            "iterator_helper",
+            vec![T::Anyref, T::Anyref],
+            "local.get $a0 local.get $a1 call $fs_iterator_js_helper_create",
+        ),
+        (
             "promise_try_call",
             vec![T::Anyref, T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 local.get $a2 call $fs_promise_try_call",
