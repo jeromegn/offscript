@@ -16693,6 +16693,16 @@ pub fn generate_module() -> WatModule {
             return ToObject(this);
         }
 
+        // ClassDefinitionEvaluation: the constructor's [[Prototype]] is the heritage,
+        // or Function.prototype when the heritage is null.
+        fn fs_set_class_heritage_prototype(constructor: anyref, heritage: anyref) {
+            if is_null(heritage) != 0 {
+                set_own_prototype(constructor, global_function_prototype);
+                return;
+            }
+            set_own_prototype(constructor, heritage);
+        }
+
         // CreateDataPropertyOrThrow for an instance field: an own writable,
         // enumerable, configurable data property on the receiver, so an
         // inherited setter is not called. A proxy receiver keeps its traps.

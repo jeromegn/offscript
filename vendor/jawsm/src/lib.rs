@@ -5126,7 +5126,7 @@ impl WasmTranslator {
                 W::call("$fs_define_class_constructor_link"),
                 W::local_get(&constructor_local),
                 W::local_get(&super_prototype_local),
-                W::call("$set_own_prototype"),
+                W::call("$fs_set_class_heritage_prototype"),
             ]);
         }
         // MakeConstructor: a class's "prototype" is non-writable, non-enumerable
