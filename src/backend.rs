@@ -245,7 +245,7 @@ pub(crate) fn start_scripts_with_hook(
     legacy_timers: bool,
     before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
-    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, None, before_script)
+    start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, None, None, before_script)
 }
 
 /// Like `start_scripts`, attaching TypeScript hints (src/type_hints.rs) to
@@ -259,15 +259,17 @@ pub(crate) fn start_scripts_with_hints(
     hints: &crate::type_hints::TypeHints,
 ) -> Result<WasmTranslator> {
     let hints = (!hints.is_empty()).then_some((source + 1, hints));
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, |_, _| {}, hints)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, None, None, |_, _| {}, hints)
 }
 
 /// `start_scripts_with_hook`, also lowering the async generator driver when
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
-/// `temporal` decides whether the program gets Temporal (docs/temporal.md)
-/// instead of the analysis of its scripts: the runtime always does, and a
-/// module bundle decides from its modules.
+/// `temporal` and `intl` decide whether the program gets Temporal
+/// (docs/temporal.md) and Intl (docs/intl.md) instead of the analysis of its
+/// scripts: the runtime always does, and a module bundle decides from its
+/// modules.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_scripts_with_driver(
     sources: &[&str],
     forwarding: bool,
@@ -275,9 +277,10 @@ pub(crate) fn start_scripts_with_driver(
     legacy_timers: bool,
     async_iteration: bool,
     temporal: Option<bool>,
+    intl: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
 ) -> Result<WasmTranslator> {
-    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, temporal, before_script, None)
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, temporal, intl, before_script, None)
 }
 
 /// The separately compiled runtime's prelude: like `start_scripts_with_driver`
@@ -288,7 +291,7 @@ pub(crate) fn start_runtime_scripts(
     forwarding: bool,
     scalar_arguments: bool,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, Some(true), |_, _| {}, None)
+    start_scripts_options(sources, forwarding, scalar_arguments, true, true, true, Some(true), Some(true), |_, _| {}, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,10 +302,11 @@ fn start_scripts_hinted(
     legacy_timers: bool,
     async_iteration: bool,
     temporal: Option<bool>,
+    intl: Option<bool>,
     before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
-    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, before_script, hints)
+    start_scripts_options(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, false, temporal, intl, before_script, hints)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -314,6 +318,7 @@ fn start_scripts_options(
     async_iteration: bool,
     runtime: bool,
     temporal: Option<bool>,
+    intl: Option<bool>,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
     hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
@@ -375,7 +380,8 @@ fn start_scripts_options(
     let may_use_temporal = temporal.unwrap_or_else(|| {
         decide(crate::feature_use::Feature::Temporal, "FERROSCRIPT_TEMPORAL_REASONS", "Temporal")
     });
-    let may_use_intl = runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl");
+    let may_use_intl = intl
+        .unwrap_or_else(|| runtime || decide(crate::feature_use::Feature::Intl, "FERROSCRIPT_INTL_REASONS", "Intl"));
     let temporal_prelude = may_use_temporal
         .then(|| {
             Parser::new(Source::from_bytes(crate::temporal::SOURCE))

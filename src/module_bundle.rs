@@ -383,11 +383,6 @@ fn compile_whole(
                     prelude.as_str(),
                     loader.as_str(),
                 ];
-                // The modules decide whether the bundle gets Intl's
-                // JavaScript layer (docs/intl.md), after the other preludes.
-                if needs.intl {
-                    sources.insert(4, crate::intl::SOURCE);
-                }
                 // One empty placeholder script per module: the hook lowers
                 // the module there, in the program's order.
                 let first = sources.len() + 1; // index 0 is the backend's prelude
@@ -401,6 +396,7 @@ fn compile_whole(
                     true,
                     asynchronous,
                     Some(needs.temporal),
+                    Some(needs.intl),
                     |translator, index| {
                         let Some(module) = index.checked_sub(first).and_then(|i| modules.get(i)) else { return };
                         if failure.is_some() {
