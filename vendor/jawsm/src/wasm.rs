@@ -831,6 +831,10 @@ pub fn generate_module() -> WatModule {
         static mut fs_promise_species_index: i32 = 0;
         // The guest slow path of `then` through a species constructor.
         static mut fs_promise_then_slow: Nullable<Function> = null;
+        // JSON.parse as json.js installed it (per realm, like every reference
+        // global): large literals of JSON values call it on their text
+        // (docs/large-scripts.md), whatever the global JSON.parse is now.
+        static mut fs_json_parse_intrinsic: Nullable<Function> = null;
         // An await continuation reads its outcome from these on entry.
         static mut fs_async_resume_ok: i32 = 0;
         static mut fs_async_resume_value: anyref = null;
@@ -13174,6 +13178,130 @@ pub fn generate_module() -> WatModule {
                 return fs_afs_reject(promise, create_error(data!("TypeError"), create_string_from_array("Iterator result is not an object")));
             }
             return fs_afs_continuation(result, promise, iterator, close_on_rejection);
+        }
+
+        fn fs_json_capture_parse(parse: anyref) {
+            if !ref_test!(parse, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("JSON.parse must be a function")));
+            }
+            fs_json_parse_intrinsic = parse as Function;
+        }
+
+        // The value of an object or array literal whose contents are JSON
+        // values, from its JSON text: what evaluating it would create, which
+        // is what JSON.parse of the text creates. The compiler writes the
+        // text without whitespace and escapes only quotes, backslashes and
+        // control characters, so it is built here directly: ordinary objects
+        // and arrays, data properties defined in text order, strings without
+        // escapes as slices of the text. A string with an escape is parsed by
+        // the captured JSON.parse alone, and any text this does not expect by
+        // the captured JSON.parse whole.
+        static mut fs_json_at: i32 = 0;
+        static mut fs_json_end: i32 = 0;
+        static mut fs_json_failed: i32 = 0;
+
+        fn fs_json_literal(text: anyref) -> anyref {
+            if ref_test!(text, StaticString) {
+                let source: StaticString = text as StaticString;
+                fs_json_at = source.offset;
+                fs_json_end = source.offset + source.length * 2;
+                fs_json_failed = 0;
+                let value: anyref = fs_json_value();
+                if fs_json_failed == 0 && fs_json_at == fs_json_end { return value; }
+            }
+            return call_function(fs_json_parse_intrinsic, null, create_arguments_1(text), null);
+        }
+
+        fn fs_json_unit() -> i32 {
+            if fs_json_at >= fs_json_end { fs_json_failed = 1; return 0; }
+            return memory::<u16>[fs_json_at];
+        }
+
+        // A string token at the cursor: a slice of the text, or JSON.parse of
+        // the token when it has an escape.
+        fn fs_json_string() -> anyref {
+            if fs_json_unit() != 34 { fs_json_failed = 1; return null; }
+            let start: i32 = fs_json_at + 2;
+            let at: i32 = start;
+            let escaped: i32 = 0;
+            while at < fs_json_end {
+                let unit: i32 = memory::<u16>[at];
+                if unit == 34 { break; }
+                if unit == 92 { escaped = 1; at = at + 4; } else { at = at + 2; }
+            }
+            if at >= fs_json_end { fs_json_failed = 1; return null; }
+            fs_json_at = at + 2;
+            let length: i32 = (at - start) >> 1;
+            if escaped != 0 {
+                return call_function(fs_json_parse_intrinsic, null, create_arguments_1(new_static_string(start - 2, length + 2)), null);
+            }
+            if length == 0 { return new_static_string(-1, 0); }
+            return new_static_string(start, length);
+        }
+
+        // Keys take JSON.parse's path: a String key, CreateDataProperty.
+        fn fs_json_define(target: Object, key: anyref, value: anyref) {
+            if ref_test!(key, StaticString) {
+                if (key as StaticString).length == 0 { key = create_empty_string(); }
+                else { key = convert_static_string_to_string(key as StaticString); }
+            }
+            fs_define_literal_property(target, key, value);
+        }
+
+        fn fs_json_value() -> anyref {
+            let unit: i32 = fs_json_unit();
+            if unit == 123 {
+                fs_json_at = fs_json_at + 2;
+                let object: Object = create_object_literal(0);
+                if fs_json_unit() == 125 { fs_json_at = fs_json_at + 2; return object; }
+                while fs_json_failed == 0 {
+                    let key: anyref = fs_json_string();
+                    if fs_json_unit() != 58 { fs_json_failed = 1; return null; }
+                    fs_json_at = fs_json_at + 2;
+                    let value: anyref = fs_json_value();
+                    if fs_json_failed != 0 { return null; }
+                    fs_json_define(object, key, value);
+                    let next: i32 = fs_json_unit();
+                    fs_json_at = fs_json_at + 2;
+                    if next == 125 { return object; }
+                    if next != 44 { fs_json_failed = 1; }
+                }
+                return null;
+            }
+            if unit == 91 {
+                fs_json_at = fs_json_at + 2;
+                let array: Array = create_array(0);
+                if fs_json_unit() == 93 { fs_json_at = fs_json_at + 2; return array; }
+                let index: i32 = 0;
+                while fs_json_failed == 0 {
+                    let value: anyref = fs_json_value();
+                    if fs_json_failed != 0 { return null; }
+                    fs_create_array_data_property(array, index, value);
+                    index = index + 1;
+                    let next: i32 = fs_json_unit();
+                    fs_json_at = fs_json_at + 2;
+                    if next == 93 { return array; }
+                    if next != 44 { fs_json_failed = 1; }
+                }
+                return null;
+            }
+            if unit == 34 { return fs_json_string(); }
+            if unit == 116 { fs_json_at = fs_json_at + 8; return new_boolean(1); }
+            if unit == 102 { fs_json_at = fs_json_at + 10; return new_boolean(0); }
+            if unit == 110 { fs_json_at = fs_json_at + 8; let null_value: i31ref = 2 as i31ref; return null_value; }
+            // A number: StringToNumber of its token, exact for the decimal
+            // spellings the compiler writes (including -0).
+            let start: i32 = fs_json_at;
+            while fs_json_at < fs_json_end {
+                let digit: i32 = memory::<u16>[fs_json_at];
+                if (digit >= 48 && digit <= 57) || digit == 45 || digit == 43 || digit == 46 || digit == 101 || digit == 69 {
+                    fs_json_at = fs_json_at + 2;
+                } else {
+                    break;
+                }
+            }
+            if fs_json_at == start { fs_json_failed = 1; return null; }
+            return ToNumber(new_static_string(start, (fs_json_at - start) >> 1));
         }
 
         // Pins the protector's cells once promises.js has installed the
