@@ -5573,6 +5573,8 @@ impl WasmTranslator {
                         ],
                     );
 
+                    // The statements form their own var scope (see the
+                    // hoisting transformer's static block boundary).
                     static_initialization_instructions.append(&mut vec![
                         W::local_get("$scope"),
                         W::local_tee(&original_scope),
@@ -5582,7 +5584,7 @@ impl WasmTranslator {
                         W::local_set(&original_this),
                         W::local_get(&constructor_local),
                         W::local_set("$this"),
-                        ..statements,
+                        W::block("$fs_static_block_boundary", Signature::default(), statements),
                     ]);
                 }
             }
