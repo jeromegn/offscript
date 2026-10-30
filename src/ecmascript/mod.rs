@@ -670,3 +670,64 @@ mod array_from_async_tests {
         crate::execute_javascript(&artifact.wasm).unwrap();
     }
 }
+
+#[cfg(test)]
+mod microtask_budget_tests {
+    fn run(budget: Option<u32>) -> anyhow::Result<String> {
+        let source = r#"
+            (async function () {
+              var sum = 0;
+              for (var i = 0; i < 300; i++) sum += await i;
+              console.log(sum);
+            })();
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        crate::run_program(
+            &artifact.wasm,
+            crate::RunOptions {
+                microtask_budget: budget,
+                ..Default::default()
+            },
+        )
+    }
+
+    // FinalizationRegistry cleanup jobs are ordinary jobs of the drain: the
+    // poll queues one per registry once the queue is empty, in registration
+    // order, and they count toward the budget.
+    #[test]
+    fn finalization_cleanup_jobs_count_toward_the_budget() {
+        let source = r#"
+            var cleaned = 0;
+            var registries = [0, 1, 2].map(function () {
+              return new FinalizationRegistry(function () { cleaned++; });
+            });
+            (function () { registries.forEach(function (r) { r.register({}, 1); }); })();
+            var last = new FinalizationRegistry(function () { console.log('cleaned ' + cleaned); });
+            (function () { last.register({}, 1); })();
+            JAWSM.collectGarbage();
+        "#;
+        let artifact = crate::compile_javascript(source).unwrap();
+        let run = |budget| {
+            crate::run_program(
+                &artifact.wasm,
+                crate::RunOptions {
+                    microtask_budget: budget,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(run(None).unwrap(), "cleaned 3\n");
+        assert_eq!(run(Some(4)).unwrap(), "cleaned 3\n");
+        let error = run(Some(3)).unwrap_err().to_string();
+        assert!(error.contains("Microtask budget exceeded"), "{error}");
+    }
+
+    #[test]
+    fn hosts_set_or_remove_the_microtask_budget() {
+        assert_eq!(run(None).unwrap(), "44850\n");
+        assert_eq!(run(Some(0)).unwrap(), "44850\n");
+        assert_eq!(run(Some(301)).unwrap(), "44850\n");
+        let error = run(Some(100)).unwrap_err().to_string();
+        assert!(error.contains("Microtask budget exceeded"), "{error}");
+    }
+}

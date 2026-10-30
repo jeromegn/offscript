@@ -806,6 +806,10 @@ pub fn generate_module() -> WatModule {
         // it queues one cleanup job per registry with dead cells, so cleanup
         // never runs inside the job that found a target dead.
         static mut fs_finalization_poll: Nullable<Function> = null;
+        // Jobs one drain may run before it throws (0 or less: no limit). The
+        // host sets it with the ferroscript.microtask_budget export; this
+        // default guards test harnesses against runaway job loops.
+        static mut fs_microtask_budget: i32 = 100000;
         // Promise protector (docs/async-performance.md): 1 while the pinned
         // Promise.prototype.constructor, Promise.prototype.then and
         // Promise[@@species] cells hold their original values. Cleared
@@ -11641,10 +11645,11 @@ pub fn generate_module() -> WatModule {
             fs_jobs_count = fs_jobs_count + 1;
         }
 
-        // Runs microtasks until the queue is empty. The turn budget guards
-        // against runaway job loops, as the guest queue did.
+        // Runs microtasks until the queue is empty, at most
+        // fs_microtask_budget of them when that is positive.
         fn fs_promise_drain() {
             let turns: i32 = 0;
+            let budget: i32 = fs_microtask_budget;
             while 1 {
                 process_thenables();
                 if fs_jobs_count == 0 && !ref_test!(fs_finalization_poll, null) {
@@ -11652,7 +11657,7 @@ pub fn generate_module() -> WatModule {
                 }
                 if fs_jobs_count == 0 { break; }
                 turns += 1;
-                if turns > 100000 {
+                if budget > 0 && turns > budget {
                     throw!(JSException, create_error(data!("Error"), create_string_from_array("Microtask budget exceeded")));
                 }
                 let jobs: AnyrefArray = fs_jobs;
@@ -11690,6 +11695,14 @@ pub fn generate_module() -> WatModule {
                 fs_jobs = [];
                 fs_jobs_mask = -1;
             }
+        }
+
+        // Host API: the most jobs one microtask checkpoint may run before
+        // it throws "Microtask budget exceeded"; 0 or less removes the limit.
+        // Call before the program runs or between checkpoints.
+        #[export("ferroscript.microtask_budget")]
+        fn fs_set_microtask_budget(budget: i32) {
+            fs_microtask_budget = budget;
         }
 
         // queueMicrotask(callback) (HTML 8.7): runs callback with no arguments

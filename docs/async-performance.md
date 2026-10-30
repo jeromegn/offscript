@@ -123,6 +123,34 @@ whose handler exceptions reject the derived promise. There is no `error`
 event, since the script host has no event target. The callback's request
 owner is recorded as for any other job.
 
+## Microtask budget
+
+A checkpoint (`__fsDrain`) throws `Error: Microtask budget exceeded` once it
+has run more jobs than `fs_microtask_budget`; 0 or less means no limit. The
+module default is 100,000, the guest queue's old constant, so harnesses and
+the Test262 executor, which do not set it, behave as before and fail fast on
+runaway job loops.
+
+Hosts set it after instantiation, on the runtime instance, before the
+program runs or between checkpoints:
+
+- Wasm: the export `ferroscript.microtask_budget`, `(param i32)`. A host
+  instantiating a linked unit calls it on the runtime instance
+  (`units::instantiate` returns both instances).
+- Rust: `ferroscript::set_microtask_budget(&mut store, &runtime, budget)`
+  (false if the module predates the export), or
+  `RunOptions { microtask_budget: Some(n), .. }` for `run_program`.
+- CLI: `ferroscript run` sets no limit unless given `--microtask-budget N`.
+  A script program has a single checkpoint, after its last statement, so any
+  job limit there bounds the program's entire async work, not a busy loop
+  between events; `--fuel N` bounds execution as a whole.
+- HTTP (`serve`) keeps the module default: each request event drains, so the
+  budget bounds the work one event triggers.
+- A browser host should set 0 and bound responsiveness with time instead,
+  for example with Wasmtime epoch interruption (an epoch deadline callback
+  that yields or aborts), since a job count says nothing about how long the
+  page is blocked.
+
 ## Promise protector
 
 Some fast paths skip property reads that the specification performs. They
@@ -235,7 +263,6 @@ DeltaBlue -0.6%. The choice only selects a collision pattern; the cache
 itself is the fix (the performance lane's), and until then every change to
 runtime strings can move these two workloads by a few percent.
 
-The microtask queue keeps the guest queue's budget of 100,000 jobs per
-drain, which a `for await` over about 50,000 async-generator items (two jobs
-each) already exceeds; a production host needs a larger bound or a time-based
-one.
+The guest queue's fixed budget of 100,000 jobs per drain, which a
+`for await` over about 50,000 async-generator items (two jobs each) already
+exceeded, is now a host setting (see "Microtask budget").
