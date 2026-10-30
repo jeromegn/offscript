@@ -327,6 +327,9 @@ fn compile_cell(
             crate::ecmascript::SOURCE,
             include_str!("iterables.js"),
             include_str!("collections.js"),
+            // Later cells are not known yet, so the REPL always has Temporal
+            // (docs/temporal.md); they share the first cell's engine.
+            crate::temporal::SOURCE,
         ]);
     }
     sources.extend([source, "__fsDrain();"]);

@@ -1309,6 +1309,10 @@ pub struct WasmTranslator {
     /// `localeCompare`, which links the Unicode normalizer; analysed and
     /// defaulted like `may_use_regexp`.
     pub may_use_normalizer: bool,
+    /// Whether the program may reach `Temporal`, which lowers its prelude,
+    /// installs its natives and links its engine (docs/temporal.md); analysed
+    /// and defaulted like `may_use_regexp`.
+    pub may_use_temporal: bool,
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
@@ -1477,6 +1481,7 @@ impl WasmTranslator {
             legacy_timers: true,
             may_use_regexp: true,
             may_use_normalizer: true,
+            may_use_temporal: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             function_hints: HashMap::new(),

@@ -242,7 +242,7 @@ fn baseline(variant: Variant, options: crate::JavascriptOptions) -> Result<WasmT
     ];
     let (forwarding, scalar) = call_options(variant, options);
     let mut translator =
-        crate::backend::start_scripts_with_driver(&sources, forwarding, scalar, true, true, |_, _| {})?;
+        crate::backend::start_scripts_with_driver(&sources, forwarding, scalar, true, true, Some(true), |_, _| {})?;
     install(&mut translator, variant)?;
     Ok(translator)
 }

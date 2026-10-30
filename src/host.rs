@@ -18,6 +18,8 @@ pub(crate) struct Host {
     /// Link state for source compiled while the program runs.
     pub dynamic: Option<Box<crate::dynamic::State>>,
     pub weak: std::sync::Arc<WeakDeaths>,
+    /// The named time zones a program's Temporal objects use (src/temporal.rs).
+    pub temporal: Option<Box<crate::temporal::Zones>>,
 }
 
 /// Which sentinels the collector has swept, for weak collections and
@@ -302,6 +304,7 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     crate::javascript::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
     crate::ecmascript::numbers::link(&mut linker)?;
+    crate::temporal::link_host(&mut linker)?;
     linker.func_wrap(
         "wasi_snapshot_preview1",
         "fd_write",

@@ -82,6 +82,13 @@ pub(crate) enum Feature {
     /// The Unicode normalizer: `normalize` and `localeCompare` are the only
     /// callers of it.
     Normalizer,
+    /// Temporal: the global `Temporal` and `Date.prototype.toTemporalInstant`.
+    /// Unlike the engines above, its values live on the global object (and
+    /// `Date.prototype`) only, under names no other built-in has, so a
+    /// computed key or key-reading reflection reaches it only with a key the
+    /// program assembled at run time; those are not triggers for it
+    /// (docs/temporal.md, "Linking only where reachable").
+    Temporal,
 }
 
 impl Feature {
@@ -91,6 +98,7 @@ impl Feature {
         match self {
             Self::RegExp => &["RegExp", "match", "matchAll", "search"],
             Self::Normalizer => &["normalize", "localeCompare"],
+            Self::Temporal => &["Temporal", "toTemporalInstant"],
         }
     }
 
@@ -347,6 +355,11 @@ impl<'i> Analyzer<'i> {
     }
 
     fn reason(&mut self, reason: Reason) -> ControlFlow<()> {
+        if self.feature == Feature::Temporal
+            && matches!(reason, Reason::ComputedRead | Reason::ComputedWrite | Reason::Reflection(_))
+        {
+            return ControlFlow::Continue(());
+        }
         if !self.reasons.contains(&reason) {
             self.reasons.push(reason);
         }
