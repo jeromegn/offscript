@@ -1162,6 +1162,16 @@ fn shadows_tail_name(name: Identifier, params: &FormalParameterList, body: &Func
     detector.found
 }
 
+/// Unit globals through which direct eval code reaches its caller's context.
+#[derive(Clone, Debug)]
+pub struct EvalEnvironment {
+    pub scope: String,
+    pub var_scope: String,
+    pub this: String,
+    /// Whether the variable environment is the global one.
+    pub global: bool,
+}
+
 #[derive(Clone)]
 struct TailSelfTarget {
     name: Option<Sym>,
@@ -1290,6 +1300,16 @@ pub struct WasmTranslator {
     /// sloppy var and function bindings become deletable global bindings,
     /// and lexical declarations live in a new environment.
     pub eval_code: bool,
+    /// Lower `eval(...)` calls as direct eval through `$fs_direct_eval`.
+    /// Only a separately compiled runtime provides it.
+    pub direct_eval: bool,
+    /// For direct eval code: the unit globals holding the caller's lexical
+    /// and variable environments and `this`.
+    pub eval_environment: Option<EvalEnvironment>,
+    /// While lowering a parameter list: whether its function is not an
+    /// arrow (and so has its own `arguments`). Direct eval there declares
+    /// into the parameter environment.
+    parameter_context: Option<bool>,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1381,6 +1401,9 @@ impl WasmTranslator {
             tagged_template_site_count: 0,
             completion: None,
             eval_code: false,
+            direct_eval: false,
+            eval_environment: None,
+            parameter_context: None,
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -1490,15 +1513,43 @@ impl WasmTranslator {
         }
         let mut var_names: Vec<_> = boa_ast::operations::var_declared_names(script).into_iter().collect();
         var_names.sort_by_key(|name| name.to_interned_string(&self.interner));
+        let environment = self.eval_environment.clone();
         if self.eval_code {
+            let caller_scope = |name: &str| vec![W::global_get(name), W::ref_cast(WasmType::r#ref("$Scope"))];
             if self.strict {
                 // Strict eval code declares everything in a new environment.
-                self.current_function().add_instructions(vec![
-                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
-                ]);
+                let mut code = match &environment {
+                    Some(environment) => caller_scope(&environment.scope),
+                    None => vec![W::local_get("$scope")],
+                };
+                code.extend([W::call("$new_scope"), W::local_set("$scope")]);
+                self.current_function().add_instructions(code);
+            } else if let Some(environment) = environment.as_ref().filter(|environment| !environment.global) {
+                // Sloppy direct eval in a function declares var and function
+                // bindings in the caller's variable environment, unless a
+                // lexical declaration in between has the name.
+                let mut code = Vec::new();
+                for name in var_names.iter().chain(&function_names) {
+                    let offset = self.add_identifier(name);
+                    code.extend(caller_scope(&environment.scope));
+                    code.extend(caller_scope(&environment.var_scope));
+                    code.extend([W::i32_const(offset), W::call("$fs_eval_check_var")]);
+                }
+                code.extend(caller_scope(&environment.var_scope));
+                code.push(W::local_set("$scope"));
+                self.current_function().add_instructions(code);
             } else {
                 // Its var and function bindings are deletable global ones.
                 let mut validation = vec![W::i32_const(4), W::global_set("$fs_eval_configurable")];
+                if let Some(environment) = &environment {
+                    // A direct eval in a block cannot hoist over its lexicals.
+                    for name in var_names.iter().chain(&function_names) {
+                        let offset = self.add_identifier(name);
+                        validation.extend(caller_scope(&environment.scope));
+                        validation.extend(caller_scope(&environment.var_scope));
+                        validation.extend([W::i32_const(offset), W::call("$fs_eval_check_var")]);
+                    }
+                }
                 for name in var_names {
                     let offset = self.add_identifier(&name);
                     validation.extend([
@@ -1516,10 +1567,13 @@ impl WasmTranslator {
             // Hoisting places var and function bindings after this marker.
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
             if !self.strict {
-                self.current_function().add_instructions(vec![
-                    W::i32_const(0), W::global_set("$fs_eval_configurable"),
-                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
-                ]);
+                let mut code = vec![W::i32_const(0), W::global_set("$fs_eval_configurable")];
+                code.extend(match &environment {
+                    Some(environment) => caller_scope(&environment.scope),
+                    None => vec![W::local_get("$scope")],
+                });
+                code.extend([W::call("$new_scope"), W::local_set("$scope")]);
+                self.current_function().add_instructions(code);
             }
             for (name, var_type) in &lexical_names {
                 self.current_function().add_instructions(vec![
@@ -1786,8 +1840,91 @@ impl WasmTranslator {
         if has_this_param || is_static_init {
             W::local_get("$this")
         } else {
-            W::global_get("$global_this")
+            self.init_this()
         }
+    }
+
+    /// `this` in top-level code: the global object, or a direct eval's caller's.
+    fn init_this(&self) -> W {
+        match &self.eval_environment {
+            Some(environment) => W::global_get(&environment.this),
+            None => W::global_get("$global_this"),
+        }
+    }
+
+    /// The variable environment that a direct eval at this point declares into.
+    fn direct_eval_var_scope(&mut self) -> Vec<W> {
+        if self.parameter_context.is_some() {
+            return vec![W::local_get("$scope")];
+        }
+        if self.current_function().locals.contains_key("$annex_b_var_scope") {
+            return vec![W::local_get("$annex_b_var_scope")];
+        }
+        if self.current_function().name == "init" {
+            if let Some(environment) = &self.eval_environment {
+                return vec![W::global_get(&environment.var_scope), W::ref_cast(WasmType::r#ref("$Scope"))];
+            }
+            return vec![W::global_get("$global_scope"), W::ref_cast(WasmType::r#ref("$Scope"))];
+        }
+        // A function containing direct eval saves its variable environment.
+        vec![W::local_get("$scope")]
+    }
+
+    fn translate_direct_eval(&mut self, call: &Call) -> InstructionsList {
+        let callee = self.current_function().add_local("$eval_callee", WasmType::Anyref);
+        let arguments = self
+            .current_function()
+            .add_local("$eval_arguments", WasmType::Ref("$JSArgs".into(), Nullable::True));
+        let mut instructions = self.translate_expression(call.function(), true);
+        instructions.push(W::local_set(&callee));
+        if call.args().iter().any(|argument| matches!(argument, Expression::Spread(_))) {
+            instructions.extend(self.translate_spread_arguments(call.args(), &arguments));
+        } else {
+            let values: Vec<_> = call
+                .args()
+                .iter()
+                .map(|argument| {
+                    let local = self.current_function().add_local("$eval_argument", WasmType::Anyref);
+                    let mut code = self.translate_expression(argument, true);
+                    code.push(W::local_set(&local));
+                    (local, code)
+                })
+                .collect();
+            for (_, code) in &values {
+                instructions.extend(code.iter().cloned());
+            }
+            instructions.extend([
+                W::ref_null_any(),
+                W::i32_const(values.len() as i32),
+                W::array_new("$JSArgs"),
+                W::local_set(&arguments),
+            ]);
+            for (index, (local, _)) in values.iter().enumerate() {
+                instructions.extend([
+                    W::local_get(&arguments),
+                    W::ref_cast(WasmType::r#ref("$JSArgs")),
+                    W::i32_const(index as i32),
+                    W::local_get(local),
+                    W::array_set("$JSArgs"),
+                ]);
+            }
+        }
+        let this = self.translate_expression(&Expression::This, true);
+        let var_scope = self.direct_eval_var_scope();
+        let in_function = self.current_function().name != "init"
+            || self.eval_environment.as_ref().is_some_and(|environment| !environment.global);
+        let in_parameters = self.parameter_context == Some(true);
+        let flags = i32::from(self.strict) | (i32::from(in_function) << 1) | (i32::from(in_parameters) << 2);
+        instructions.extend([
+            W::local_get(&callee),
+            W::local_get(&arguments),
+            W::ref_cast(WasmType::r#ref("$JSArgs")),
+            W::local_get("$scope"),
+        ]);
+        instructions.extend(var_scope);
+        instructions.extend(this);
+        instructions.extend([W::i32_const(flags), W::call("$fs_direct_eval")]);
+        instructions
     }
 
     fn arrow_contains_lexical_context<N: VisitWith>(node: &N) -> bool {
@@ -3021,6 +3158,7 @@ impl WasmTranslator {
         }
 
         // set parameters on the scope
+        let outer_parameter_context = self.parameter_context.replace(own_arguments);
         for (i, param) in params.as_ref().iter().enumerate() {
             let var_instructions = if param.is_rest_param() {
                 vec![
@@ -3057,6 +3195,7 @@ impl WasmTranslator {
         // functions but follows arrows which close over this binding. Direct
         // eval can also resolve the binding dynamically, so conservatively
         // retain mapping for that case.
+        self.parameter_context = outer_parameter_context;
         let mapping_eligible = own_arguments
             && strict == 0
             && params.is_simple()
@@ -3105,7 +3244,11 @@ impl WasmTranslator {
             ]);
         }
 
-        if has_annex_b_block_functions {
+        let saves_var_scope = has_annex_b_block_functions
+            || (self.direct_eval
+                && (boa_ast::operations::contains(body, boa_ast::operations::ContainsSymbol::DirectEval)
+                    || boa_ast::operations::contains(params, boa_ast::operations::ContainsSymbol::DirectEval)));
+        if saves_var_scope {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
             self.current_function().add_instructions(vec![
                 W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
@@ -3781,6 +3924,11 @@ impl WasmTranslator {
                 ]);
             } else {
                 // TODO: throw TypeError
+            }
+        } else if function_name == "eval" && new_target == W::ref_null_any() && self.direct_eval {
+            instructions.extend(self.translate_direct_eval(call));
+            if !will_use_return {
+                instructions.push(W::Drop);
             }
         } else if function_name == "eval" && new_target == W::ref_null_any() {
             // `new eval(...)` (with constructor metadata) is an ordinary
@@ -4582,7 +4730,7 @@ impl WasmTranslator {
             {
                 vec![W::local_get("$this")]
             }
-            Expression::This if self.current_function().name == "init" => vec![W::global_get("$global_this")],
+            Expression::This if self.current_function().name == "init" => vec![self.init_this()],
             Expression::This
                 if self
                     .derived_constructor_frames

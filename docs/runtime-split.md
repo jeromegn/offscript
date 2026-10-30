@@ -284,14 +284,47 @@ The remaining `built-ins/Function` failures are mostly regular-expression
 literals (142), `$262.createRealm` (28) and restricted `arguments`/`caller`
 (19); nearly all of `language/eval-code/direct` is direct eval.
 
+## Direct eval
+
+Units lower `eval(...)` calls (whole modules still reject them, so their
+output is unchanged). The call evaluates the callee and arguments, then calls
+`$fs_direct_eval` with the current `$scope`, the variable environment (saved
+in a local by functions that contain a direct eval; the parameter scope while
+lowering parameters; the global scope at top level), `this` and flags for
+strictness, function context and non-arrow parameter lists. If the callee is
+not the `eval` the runtime installed, the call is ordinary. Otherwise the
+runtime passes the context through globals that the unit copies when it
+starts, so nested direct evals work. The unit is parsed as direct eval code
+(strict when the caller is) and performs EvalDeclarationInstantiation: a var
+or function name declared by a let, const or class between the call and the
+variable environment is a SyntaxError (catch parameters may be shadowed), as
+is a sloppy eval in a non-arrow parameter list declaring `arguments`; var and
+function bindings go to the variable environment and lexical ones to a new
+environment under the caller's. The binding optimizer treats a function that
+calls `$fs_direct_eval`, and with it every enclosing function, as opaque, so
+their bindings stay in `Scope` storage; no other function is affected.
+
+With direct eval, the eval targets reached 1,229 of 1,565 passes
+(`language/eval-code/direct` 255 of 336; most of the rest are async
+generators, which the runtime does not support). The other 1,313 Test262
+files that call `eval` or `Function` (1,982 variants, outside staging) went
+from 233 to 1,402 passes with no regressions, most in `language/statements`
+(85 to 400), `language/expressions` (48 to 340) and `annexB/language` (8 to
+251). The stratified sample went from 472 to 505 passes in both
+configurations.
+
 ## Compiling more code into a running instance
 
 The same mechanism is the foundation for code that appears at run time:
 
 - **Indirect eval and `Function()`.** Implemented as described in "Dynamic
   units" above: one linked-unit name table that grows, rather than a list.
-- **Direct eval** (`eval(src)` where `eval` is the intrinsic), designed as
-  follows:
+- **Direct eval** (`eval(src)` where `eval` is the intrinsic). Implemented
+  in units as below, except that eval code using `new.target`, `super` or
+  private names in a function (which needs the caller's function or class
+  context) is refused with a TypeError, var bindings it creates in a
+  function are not deletable, and functions it declares close over the
+  variable environment rather than its own lexical one. The design:
   1. *Call site.* A call whose callee is the identifier `eval` (also
      parenthesized) evaluates the callee and arguments as usual, then calls
      the runtime with the callee, the arguments, the current `$scope` (the

@@ -29,9 +29,10 @@ fn preflight_matches_single_case_parse_and_unsupported_results() {
         // Regular expression literals compile now; dynamic import() is
         // still unsupported.
         ("", "import('x');"),
-        ("", "eval('1');"),
-        ("/x/;", "eval('1');"),
-        ("/x/;", "let = ;"),
+        // Units lower direct eval; with statements are still unsupported.
+        ("", "with ({}) {}"),
+        ("import('x');", "eval('1');"),
+        ("import('x');", "let = ;"),
         ("", "let x = 1;"),
     ]
     .into_iter()

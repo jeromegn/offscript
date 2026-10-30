@@ -91,6 +91,16 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
     // and function bindings, which become deletable global properties.
     global(module, "$fs_eval_configurable", T::I32, true, W::I32Const(0));
+    // %eval%, for recognizing direct eval, and a direct eval's caller
+    // context, which its unit reads when it starts.
+    for name in [
+        "$fs_intrinsic_eval",
+        "$fs_direct_eval_scope",
+        "$fs_direct_eval_var_scope",
+        "$fs_direct_eval_this",
+    ] {
+        global(module, name, T::Anyref, true, W::ref_null_any());
+    }
     let binding = module.get_function("fs_declare_binding").context("declare binding")?;
     let mut patched = crate::call_arguments::detach(&binding.body.borrow());
     let sites = add_eval_configurable(&mut patched);
@@ -322,6 +332,64 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          i32.const 4 i32.const -1 i32.const 0 call $new_static_string local.get $x
          call $fs_dynamic_compile",
     );
+    // eval(...) where `eval` resolved to %eval%: PerformEval with the
+    // caller's environments; otherwise an ordinary call.
+    crate::ecmascript::raw(
+        module,
+        "fs_direct_eval",
+        &[
+            ("$callee", T::Anyref),
+            ("$arguments", T::r#ref("$JSArgs")),
+            ("$scope", T::r#ref("$Scope")),
+            ("$var_scope", T::r#ref("$Scope")),
+            ("$this", T::Anyref),
+            ("$flags", T::I32),
+        ],
+        Some(T::Anyref),
+        &[("$x", T::Anyref)],
+        "local.get $callee ref.test (ref eq) global.get $fs_intrinsic_eval ref.test (ref eq) i32.and
+         if
+           local.get $callee ref.cast (ref eq) global.get $fs_intrinsic_eval ref.cast (ref eq) ref.eq
+           if
+             local.get $arguments i32.const 0 call $get_arguments_element local.tee $x
+             ref.test (ref $String) local.get $x ref.test (ref $StaticString) i32.or i32.eqz
+             if local.get $x return end
+             local.get $scope global.set $fs_direct_eval_scope
+             local.get $var_scope global.set $fs_direct_eval_var_scope
+             local.get $this global.set $fs_direct_eval_this
+             i32.const 5 local.get $flags i32.const 8 i32.shl i32.or
+             i32.const -1 i32.const 0 call $new_static_string local.get $x
+             call $fs_dynamic_compile return
+           end
+         end
+         local.get $callee ref.null any local.get $arguments ref.null any call $call_function",
+    );
+    // EvalDeclarationInstantiation: a sloppy direct eval's var may not hoist
+    // over a let, const or class declared between the call and the variable
+    // environment. Catch parameters may be shadowed (Annex B.3.4).
+    let conflict = throw(module, "SyntaxError", "Variable declaration conflicts with a lexical declaration");
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_check_var",
+        &[("$scope", T::r#ref("$Scope")), ("$var_scope", T::r#ref("$Scope")), ("$name", T::I32)],
+        None,
+        &[("$current", T::ref_null("$Scope")), ("$slot", T::I32)],
+        &format!(
+            "local.get $scope local.set $current
+             block $done loop $walk
+               local.get $current ref.is_null br_if $done
+               local.get $current local.get $var_scope ref.eq br_if $done
+               local.get $current ref.as_non_null local.get $name call $variablemap_get local.tee $slot
+               i32.const 0 i32.ge_s
+               if
+                 local.get $current ref.as_non_null local.get $slot call $fs_scope_flags
+                 global.get $VARIABLE_LET global.get $VARIABLE_CONST i32.or i32.and
+                 if {conflict} end
+               end
+               local.get $current ref.as_non_null struct.get $Scope $parent local.set $current br $walk
+             end end"
+        ),
+    );
     let (eval_name, _) = module.add_data(utf16("eval"));
     let (compile_name, _) = module.add_data(utf16("__fsDynamicCompile"));
     let mut setup = WatFunction::new("fs_dynamic_install");
@@ -347,6 +415,7 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
          i32.const {eval_name} ref.null any i32.const 5 i32.const 0 struct.new $Property
          call $propertymap_set drop"
     ))));
+    setup.add_local_exact("$eval", T::Anyref);
     setup.add_instructions(vec![
         W::global_get("$global_scope"),
         W::ref_cast(T::r#ref("$Scope")),
@@ -359,8 +428,11 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::i32_const(eval_name as i32),
         W::i32_const(1),
         W::call("$fs_named_builtin"),
+        W::local_tee("$eval"),
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
+        W::local_get("$eval"),
+        W::global_set("$fs_intrinsic_eval"),
     ]);
     module.add_function(setup);
     module
@@ -568,7 +640,8 @@ fn compile(
         let state = caller.data().dynamic.as_ref().context("dynamic state")?;
         (state.runtime, state.variant, state.options)
     };
-    let kind = DynamicKind::from_i32(kind).context("dynamic kind")?;
+    let flags = kind >> 8;
+    let kind = DynamicKind::from_i32(kind & 0xff).context("dynamic kind")?;
     let memory = runtime
         .get_memory(&mut *caller, "memory")
         .context("runtime memory")?;
@@ -594,6 +667,9 @@ fn compile(
         let data_start = arena(caller, memory, reserve)?;
         let request = DynamicRequest {
             kind,
+            strict_caller: flags & 1 != 0,
+            in_function: flags & 2 != 0,
+            in_parameters: flags & 4 != 0,
             parameters: parameters.clone(),
             body: body.clone(),
             names: names.clone(),

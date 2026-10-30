@@ -13,7 +13,14 @@ use boa_interner::{Interner, Sym, ToInternedString};
 use std::ops::ControlFlow;
 
 pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> {
+    check_with(script, interner, false)
+}
+
+/// `direct_eval`: the separately compiled runtime lowers direct `eval(...)`
+/// calls; whole modules reject them.
+pub(crate) fn check_with(script: &Script, interner: &Interner, direct_eval: bool) -> anyhow::Result<()> {
     struct Check<'i> {
+        direct_eval: bool,
         interner: &'i Interner,
         derived_constructor: bool,
         /// Arrow functions in the current derived constructor may call
@@ -96,7 +103,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
                     while let Expression::Parenthesized(inner) = target {
                         target = inner.expression();
                     }
-                    if target.to_interned_string(self.interner) == "eval" {
+                    if !self.direct_eval && target.to_interned_string(self.interner) == "eval" {
                         Some("eval")
                     } else {
                         None
@@ -361,7 +368,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             ControlFlow::Continue(())
         }
         fn visit_call(&mut self, value: &'ast Call) -> ControlFlow<Self::BreakTy> {
-            if value.function().to_interned_string(self.interner) == "eval" {
+            if !self.direct_eval && value.function().to_interned_string(self.interner) == "eval" {
                 return ControlFlow::Break("eval");
             }
             try_break!(self.visit_expression(value.function()));
@@ -408,6 +415,7 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
         }
     }
     if let ControlFlow::Break(feature) = script.visit_with(&mut Check {
+        direct_eval,
         interner,
         derived_constructor: false,
         arrow_super: false,

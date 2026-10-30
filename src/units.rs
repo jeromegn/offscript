@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -562,9 +562,10 @@ fn compile_unit(
         );
     }
     for script in &scripts {
-        crate::syntax_support::check(script, &interner)?;
+        crate::syntax_support::check_with(script, &interner, true)?;
     }
     let mut translator = runtime.baseline.fork_unit(interner);
+    translator.direct_eval = true;
     let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
     drop_runtime_bodies(&mut translator.module);
     for (index, script) in scripts.iter().enumerate() {
@@ -1028,6 +1029,8 @@ pub enum DynamicKind {
     AsyncFunction,
     AsyncGenerator,
     Eval,
+    /// `eval(...)` resolving to %eval%, in its caller's environment.
+    DirectEval,
 }
 
 impl DynamicKind {
@@ -1038,6 +1041,7 @@ impl DynamicKind {
             2 => Self::AsyncFunction,
             3 => Self::AsyncGenerator,
             4 => Self::Eval,
+            5 => Self::DirectEval,
             _ => return None,
         })
     }
@@ -1048,7 +1052,7 @@ impl DynamicKind {
             Self::Generator => "function*",
             Self::AsyncFunction => "async function",
             Self::AsyncGenerator => "async function*",
-            Self::Eval => "",
+            Self::Eval | Self::DirectEval => "",
         }
     }
 }
@@ -1056,6 +1060,12 @@ impl DynamicKind {
 /// What a running program's link state contributes to a dynamic unit.
 pub struct DynamicRequest {
     pub kind: DynamicKind,
+    /// For direct eval: whether the caller is strict code, and whether its
+    /// variable environment is a function's rather than the global one.
+    pub strict_caller: bool,
+    pub in_function: bool,
+    /// The call is in a non-arrow function's parameter list.
+    pub in_parameters: bool,
     pub parameters: String,
     pub body: String,
     /// Names the program has already made canonical: its units' and earlier
@@ -1127,6 +1137,40 @@ impl Runtime {
         request: &DynamicRequest,
     ) -> std::result::Result<DynamicUnit, DynamicError> {
         let unsupported = |error: anyhow::Error| DynamicError::Unsupported(format!("{error:#}"));
+        if request.kind == DynamicKind::DirectEval {
+            use boa_ast::operations::{ContainsSymbol, all_private_identifiers_valid, contains};
+            let mut interner = Interner::default();
+            let mut parser = Parser::new(Source::from_bytes(&request.body));
+            if request.strict_caller {
+                parser.set_strict();
+            }
+            let script = parser
+                .parse_eval(true, &mut interner)
+                .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            if contains(&script, ContainsSymbol::NewTarget) && !request.in_function {
+                return Err(DynamicError::Syntax("new.target outside a function".into()));
+            }
+            // A sloppy direct eval in parameter expressions may not declare
+            // `arguments`, which the function's own arguments object owns.
+            if request.in_parameters
+                && !script.strict()
+                && boa_ast::operations::var_declared_names(&script)
+                    .iter()
+                    .any(|name| name.sym() == boa_interner::Sym::ARGUMENTS)
+            {
+                return Err(DynamicError::Syntax("eval in parameters declares arguments".into()));
+            }
+            // These need the caller's function or class context, which a
+            // unit does not receive yet.
+            if contains(&script, ContainsSymbol::NewTarget)
+                || contains(&script, ContainsSymbol::Super)
+                || !all_private_identifiers_valid(&script, Vec::new())
+            {
+                return Err(DynamicError::Unsupported("eval code needs its caller's function context".into()));
+            }
+            crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
+            return compile_dynamic_unit(self, request, &script, interner).map_err(unsupported);
+        }
         let source = match request.kind {
             DynamicKind::Eval => request.body.clone(),
             kind => {
@@ -1140,12 +1184,14 @@ impl Runtime {
         };
         let mut interner = Interner::default();
         let script = parse_source(&source, &mut interner)?;
-        crate::syntax_support::check(&script, &interner).map_err(unsupported)?;
+        crate::syntax_support::check_with(&script, &interner, true).map_err(unsupported)?;
         compile_dynamic_unit(self, request, &script, interner).map_err(unsupported)
     }
 }
 
 const COMPLETION: &str = "$fs_completion";
+/// A direct eval unit's copies of its caller's context.
+const EVAL_ENVIRONMENT: [&str; 3] = ["$fs_eval_scope", "$fs_eval_var_scope", "$fs_eval_this"];
 
 fn compile_dynamic_unit(
     runtime: &Runtime,
@@ -1176,7 +1222,23 @@ fn compile_dynamic_unit(
         );
     }
     translator.completion = Some(COMPLETION.into());
-    translator.eval_code = request.kind == DynamicKind::Eval;
+    translator.eval_code = matches!(request.kind, DynamicKind::Eval | DynamicKind::DirectEval);
+    translator.direct_eval = true;
+    let direct = request.kind == DynamicKind::DirectEval;
+    if direct {
+        for name in EVAL_ENVIRONMENT {
+            translator.module.globals.insert(
+                name.into(),
+                Global { name: name.into(), ty: T::Anyref, mutable: true, init: vec![W::ref_null_any()] },
+            );
+        }
+        translator.eval_environment = Some(jawsm::EvalEnvironment {
+            scope: EVAL_ENVIRONMENT[0].into(),
+            var_scope: EVAL_ENVIRONMENT[1].into(),
+            this: EVAL_ENVIRONMENT[2].into(),
+            global: !request.in_function,
+        });
+    }
     translator
         .translate_script(script)
         .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
@@ -1210,8 +1272,17 @@ fn compile_dynamic_unit(
     let mut entry = WatFunction::new("fs_dynamic_run");
     entry.add_result(T::Anyref);
     entry.add_local_exact("$strict", T::I32);
+    // A nested direct eval reuses the runtime's context globals: copy them.
+    let context = if direct {
+        "global.get $fs_direct_eval_scope global.set $fs_eval_scope
+         global.get $fs_direct_eval_var_scope global.set $fs_eval_var_scope
+         global.get $fs_direct_eval_this global.set $fs_eval_this"
+    } else {
+        ""
+    };
     entry.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
         "{link}
+         {context}
          global.get $global_strict_mode local.set $strict
          call $init
          local.get $strict global.set $global_strict_mode
@@ -1523,6 +1594,14 @@ mod tests {
                var deleted = delete globalThis.evalVar;
                print(r + " " + deleted + " " + typeof hidden + " " + e({}).constructor.name + " " +
                      e("2; try { 3 } finally { 4 }") + " " + e("'use strict'; var local = 1; local") + typeof local);"#,
+            // Direct eval sees and extends its caller's environments, even in
+            // optimized functions, and cannot hoist over a lexical binding.
+            r#"function f(a) { var local = a + 1; eval("var added = local * 2"); return added + a; }
+               function g() { let x = 1; { try { eval("var x = 2"); } catch (e) { return e.constructor.name; } } }
+               function h(p = eval("var arguments")) {}
+               var caught = ""; try { h(); } catch (e) { caught = e.constructor.name; }
+               var top = 5;
+               print(f(3) + " " + g() + " " + caught + " " + eval("top + 1") + " " + typeof added);"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1534,6 +1613,7 @@ mod tests {
                 "3-6-9 4.5 2\n",
                 "42 anonymous nestedundefined SyntaxError 3\n",
                 "6 true undefined Object 3 1undefined\n",
+                "11 SyntaxError SyntaxError 6 undefined\n",
                 "EvalError\n",
             ]
         );

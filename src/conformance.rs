@@ -112,7 +112,10 @@ pub fn preflight_batch(requests: &[Request]) -> Result<Vec<Outcome>> {
                         for (script, interner) in
                             [(&harness, &harness_interner), (&script, &source_interner)]
                         {
-                            if let Err(error) = crate::syntax_support::check(script, interner) {
+                            // Units lower direct eval; whole modules reject it.
+                            if let Err(error) =
+                                crate::syntax_support::check_with(script, interner, units_enabled())
+                            {
                                 let mut outcome = Outcome::new("compile", "error");
                                 outcome.diagnostic = Some(format!("{error:#}"));
                                 return outcome;
