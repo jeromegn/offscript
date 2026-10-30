@@ -1602,15 +1602,9 @@ impl fmt::Display for WatModule {
         }
 
         // Data
-        for (offset, data) in &self.data {
-            // if let Ok(str) = WString::from_utf16le(data.clone()) {
-            //     writeln!(f, "  ;; {}", str.to_string())?;
-            // } else if let Ok(str) = std::str::from_utf8(data) {
-            //     writeln!(f, "  ;; {str}")?;
-            // }
-            //
+        for (offset, data) in merged_data_segments(&self.data) {
             write!(f, "  (data (i32.const {}) \"", offset)?;
-            for byte in data {
+            for byte in data.iter() {
                 write!(f, "\\{:02x}", byte)?;
             }
             writeln!(f, "\")")?;
@@ -1657,6 +1651,44 @@ impl fmt::Display for WatModule {
     }
 }
 
+/// The largest run of zero bytes worth writing to join two data segments: an
+/// active segment's header (flags, `i32.const` offset, `end`, length) takes
+/// about this many bytes in the binary.
+const DATA_GAP_FILL: usize = 8;
+
+/// The module's active data segments with neighbours joined. Memory starts
+/// zeroed and the bytes keep their addresses, so the initial memory is the
+/// same, and code, name tables and other offsets into it are unaffected; the
+/// segments become fewer (one per string or table before) and the binary
+/// smaller. Gaps of at most `DATA_GAP_FILL` bytes (alignment padding, the
+/// reserved slots of empty strings) are written as zeros. That is only
+/// correct when no segment overlaps another, since a gap's zeros would then
+/// overwrite an earlier segment's bytes, so with any overlap the segments are
+/// kept as they are.
+fn merged_data_segments(data: &[(usize, Vec<u8>)]) -> Vec<(usize, std::borrow::Cow<'_, [u8]>)> {
+    use std::borrow::Cow;
+    let mut order: Vec<&(usize, Vec<u8>)> = data.iter().filter(|(_, bytes)| !bytes.is_empty()).collect();
+    order.sort_by_key(|(offset, _)| *offset);
+    let disjoint = order.windows(2).all(|pair| pair[0].0 + pair[0].1.len() <= pair[1].0);
+    if !disjoint {
+        return data.iter().map(|(offset, bytes)| (*offset, Cow::Borrowed(bytes.as_slice()))).collect();
+    }
+    let mut merged: Vec<(usize, Cow<'_, [u8]>)> = Vec::with_capacity(order.len());
+    for (offset, bytes) in order {
+        if let Some((start, run)) = merged.last_mut() {
+            let end = *start + run.len();
+            if *offset - end <= DATA_GAP_FILL {
+                let run = run.to_mut();
+                run.resize(*offset - *start, 0);
+                run.extend_from_slice(bytes);
+                continue;
+            }
+        }
+        merged.push((*offset, Cow::Borrowed(bytes.as_slice())));
+    }
+    merged
+}
+
 fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<String>) -> fmt::Result {
     if let Some(label) = label {
         writeln!(f, "{instr} {label}")
@@ -1668,6 +1700,31 @@ fn memory_op(f: &mut Formatter<'_>, instr: &str, label: &Option<String>) -> fmt:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_segments_merge_without_moving_bytes() {
+        let segments = vec![
+            (108, vec![5, 6]),
+            (100, vec![1, 2, 3]),
+            (104, vec![]),
+            (104, vec![4]),
+            (200, vec![7]),
+        ];
+        let merged: Vec<_> = merged_data_segments(&segments)
+            .into_iter()
+            .map(|(offset, bytes)| (offset, bytes.into_owned()))
+            .collect();
+        // Sorted by offset, gaps of at most DATA_GAP_FILL zero-filled, the
+        // empty segment dropped, and a distant segment kept apart.
+        assert_eq!(merged, vec![(100, vec![1, 2, 3, 0, 4, 0, 0, 0, 5, 6]), (200, vec![7])]);
+        // Overlapping segments keep their order and contents.
+        let overlapping = vec![(100, vec![1, 2, 3, 4]), (102, vec![9])];
+        let kept: Vec<_> = merged_data_segments(&overlapping)
+            .into_iter()
+            .map(|(offset, bytes)| (offset, bytes.into_owned()))
+            .collect();
+        assert_eq!(kept, overlapping);
+    }
 
     #[test]
     fn test_get_function_mut() {
