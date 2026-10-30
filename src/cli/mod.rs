@@ -84,7 +84,7 @@ addresses, capacities and GC counters; does not collect garbage).
 
 REPL: persistent synchronous JavaScript by default; checked TypeScript is available
 with repl --lang ts --mode js. Enter .help for commands. No native-subset REPL yet.
-Initial GC heap defaults to 2 MiB for run, serve and repl; it can grow.
+Initial GC heap defaults to 4 MiB for run and repl, 2 MiB for serve; it can grow.
 The old positional comparison invocation remains supported.
 ";
 
@@ -168,7 +168,12 @@ impl Options {
             normalizer: None,
             embed_source: false,
             type_hints: true,
-            heap: 2 * 1024 * 1024,
+            // Pages are committed as they are touched: a program that never
+            // fills the first semi-space keeps the same floor, and one that
+            // allocates holds 2 MiB more than at 2 MiB for 1-10% fewer
+            // instructions (docs/memory.md). Each HTTP session has its own
+            // heap, so `serve` keeps 2 MiB.
+            heap: if command == "serve" { 2 } else { 4 } * 1024 * 1024,
             fuel: None,
             microtask_budget: 0,
             max_call_depth: None,
@@ -657,16 +662,21 @@ pub fn run() -> Result<()> {
             // A page: its external scripts as one page unit, in order, with
             // inline scripts compiled when their turn comes.
             if !options.page.is_empty() {
+                // Registered for Function.prototype.toString as read, not copied.
                 let texts = options
                     .page
                     .iter()
-                    .map(|(path, _)| fs::read_to_string(path).with_context(|| format!("reading {}", path.display())))
+                    .map(|(path, _)| {
+                        fs::read_to_string(path)
+                            .map(ferroscript::script_sources::register_owned)
+                            .with_context(|| format!("reading {}", path.display()))
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 let external: Vec<&str> = texts
                     .iter()
                     .zip(&options.page)
                     .filter(|(_, (_, inline))| !inline)
-                    .map(|(text, _)| text.as_str())
+                    .map(|(text, _)| &**text)
                     .collect();
                 ensure!(!external.is_empty(), "a page needs at least one external (not --inline) script");
                 let mut next = 0;
@@ -686,7 +696,9 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
             // A cached visit: the script's native code is mapped by its text.
-            let source = options.cacheable_script()?;
+            // The registry for Function.prototype.toString keeps the text read
+            // here rather than a second copy.
+            let source = options.cacheable_script()?.map(ferroscript::script_sources::register_owned);
             if let Some(source) = &source {
                 if ferroscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
                     return Ok(());

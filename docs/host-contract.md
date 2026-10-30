@@ -174,7 +174,7 @@ that with Wasmtime's `externref` finalization: when the collector finds an
 | --- | --- | --- |
 | `sentinel` | `(kind i32, id f64, order f64) -> anyref` | Create an `externref` whose host data is `(kind, id, order)` and return it converted to `anyref`. `kind` 0: a weak collection with slot `id`. `kind` 1 plus the realm's number: a `FinalizationRegistry` cell with id `id`, registered in order `order`. `kind` -1: the linear-memory run of a large ArrayBuffer, `id` its first 64 KiB page times 2^17 plus its page count (`docs/memory.md`). The guest keeps the value reachable exactly as long as the collection (or the target, or the buffer's data) is. |
 | `pop_slot` | `() -> i32` | A queued dead-collection slot, or `-1`. The host's `Drop` for a kind-0 sentinel queues its `id` here. |
-| `pop_cell` | `(kind i32) -> f64` | A queued dead-target cell id of that kind (earliest registration first), or `-1`. The runtime also pops kind -1 for dead ArrayBuffer data. |
+| `pop_cell` | `(kind i32) -> f64` | A queued dead-target cell id of that kind (earliest registration first), or `-1`. The runtime also pops kind -1 for dead ArrayBuffer data; a host may first discard that run's pages of the caller's exported `memory` (so they read as zero and leave the resident set) and then returns the id plus 2^40, which tells the runtime the run needs no zeroing before reuse. |
 | `collect` | `()` | Run a full collection now (`JAWSM.collectGarbage()`, used by tests only). |
 
 Without death notification (return `null` from `sentinel`, `-1` from both

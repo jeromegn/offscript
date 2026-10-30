@@ -70,4 +70,23 @@ for (var round = 0; round < 64; round++) {
   var temporary = new Uint8Array(64 * MiB);
   temporary[round] = round; check(temporary[round] === round && temporary[round + 1] === 0, 'reused pages are zero');
 }
+// Runs freed after every page was written, merged with their neighbours and
+// split again, read as zero wherever they are reused (the host may discard
+// them, or the runtime zeroes them).
+for (var round = 0; round < 6; round++) {
+  var sizes = [3 * MiB, MiB + 4096, 5 * MiB];
+  var held = sizes.map(function (size) {
+    var bytes = new Uint8Array(size);
+    for (var at = 0; at < size; at += 4096) bytes[at] = 0xff;
+    bytes[size - 1] = 0xff;
+    return bytes;
+  });
+  held = null;
+  JAWSM.collectGarbage();
+  var again = new Uint8Array(7 * MiB);
+  var clean = true;
+  for (var at = 0; at < again.length; at += 4096) if (again[at] !== 0) clean = false;
+  check(clean && again[again.length - 1] === 0, 'written runs are zero when reused');
+  again.fill(0xee);
+}
 print('ok');

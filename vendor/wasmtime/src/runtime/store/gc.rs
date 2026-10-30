@@ -31,6 +31,7 @@ pub(crate) struct StoreGcData {
     target_utilization_percent: Option<u8>,
     target_utilization_min_capacity: usize,
     growth_target_percent: Option<u8>,
+    live_policy: Option<LivePolicy>,
     #[cfg(feature = "std")]
     trace_context: Option<(usize, usize)>,
     gc_roots: RootSet,
@@ -94,7 +95,106 @@ struct GcDiagnostics {
     growth_ns: u64,
 }
 
+/// Ferroscript: heap sizing from the live set (`Store::set_gc_heap_live_policy`).
+#[derive(Clone, Copy)]
+struct LivePolicy {
+    small_ratio_percent: u32,
+    small_live: usize,
+    large_ratio_percent: u32,
+    large_live: usize,
+    max_capacity: usize,
+}
+
+impl LivePolicy {
+    /// The target capacity, as a multiple (in percent) of the capacity the
+    /// live set `live` requires: `small_ratio_percent` up to `small_live`,
+    /// `large_ratio_percent` from `large_live`, and in between linear in
+    /// log(live).
+    fn ratio_percent(&self, live: usize) -> u32 {
+        if live <= self.small_live || self.large_live <= self.small_live {
+            return self.small_ratio_percent;
+        }
+        if live >= self.large_live {
+            return self.large_ratio_percent;
+        }
+        let position = ((live as f64).ln() - (self.small_live as f64).ln())
+            / ((self.large_live as f64).ln() - (self.small_live as f64).ln());
+        let small = f64::from(self.small_ratio_percent);
+        let large = f64::from(self.large_ratio_percent);
+        (small + (large - small) * position).round() as u32
+    }
+
+    /// The capacity to grow to for the live set `live`, which requires
+    /// `required` bytes of capacity (both semi-spaces for a copying heap).
+    fn target(&self, live: usize, required: usize) -> u64 {
+        (required as u64).saturating_mul(u64::from(self.ratio_percent(live))) / 100
+    }
+
+    /// Whether a heap of `capacity` should collect rather than grow: after
+    /// the allocation (`needed_required`: the capacity its `bytes_needed`
+    /// require, with collector reserves) it keeps at least half the target
+    /// headroom over the live set's requirement. At a ratio of 300% this is
+    /// Wasmtime's own rule at its default 50% utilization target.
+    fn collect_first(
+        &self,
+        bytes_needed: u64,
+        needed_required: u64,
+        capacity: usize,
+        live: usize,
+        required: usize,
+    ) -> bool {
+        if capacity == 0 {
+            return false;
+        }
+        if bytes_needed == 0 {
+            return true;
+        }
+        if bytes_needed > isize::MAX as u64 {
+            return false;
+        }
+        if self.max_capacity != 0 && capacity >= self.max_capacity {
+            return true;
+        }
+        let headroom = u64::from(self.ratio_percent(live).saturating_sub(100) / 2);
+        let enough = (required as u64).saturating_mul(100 + headroom) / 100;
+        enough.saturating_add(needed_required) < capacity as u64
+    }
+}
+
 impl<T> Store<T> {
+    /// Size the GC heap from the last collection's live set L: grow it to
+    /// `ratio(L)` times the capacity L requires (with collector reserves:
+    /// twice L for a copying heap, so a ratio of 300 makes each semi-space
+    /// three times L), where the ratio, in percent, is `small_ratio_percent`
+    /// for live sets up to `small_live` bytes, `large_ratio_percent` from
+    /// `large_live` bytes and linear in log(L) in between; and collect rather
+    /// than grow while the heap keeps at least half of that headroom. The
+    /// heap grows by at least a quarter of its size and never past
+    /// `max_capacity` bytes (0: no cap). Replaces the target utilization and
+    /// growth target while set; `None` restores them. Ratios must exceed 100.
+    pub fn set_gc_heap_live_policy(
+        &mut self,
+        policy: Option<(u32, usize, u32, usize, usize)>,
+    ) -> Result<()> {
+        self.inner.gc_data.live_policy = match policy {
+            None => None,
+            Some((small_ratio_percent, small_live, large_ratio_percent, large_live, max_capacity)) => {
+                ensure!(
+                    small_ratio_percent > 100 && large_ratio_percent > 100,
+                    "GC heap live ratios must exceed 100 percent"
+                );
+                Some(LivePolicy {
+                    small_ratio_percent,
+                    small_live,
+                    large_ratio_percent,
+                    large_live,
+                    max_capacity,
+                })
+            }
+        };
+        Ok(())
+    }
+
     /// Enable/reset event counters. Counters exclude work before this call and
     /// failed collections/growth. No object census or collection is performed.
     pub fn enable_gc_diagnostics(&mut self) {
@@ -513,16 +613,23 @@ impl StoreOpaque {
 
         let page_size = self.engine().tunables().gc_heap_memory_type().page_size();
         // Ferroscript: the capacity at which the last live set (with collector
-        // reserves) would use the configured growth target, if any.
-        let growth_target_bytes = match self.gc_data.growth_target_percent {
-            Some(percent) => {
-                let required = self
-                    .gc_store
-                    .as_ref()
-                    .map_or(0, |gc| gc.last_post_gc_capacity_required());
+        // reserves) would use the configured growth target, if any, or the
+        // live policy's target.
+        let required = self
+            .gc_store
+            .as_ref()
+            .map_or(0, |gc| gc.last_post_gc_capacity_required());
+        let live = self
+            .gc_store
+            .as_ref()
+            .map_or(0, |gc| gc.last_post_gc_allocated_bytes.unwrap_or(0));
+        let live_policy = self.gc_data.live_policy;
+        let growth_target_bytes = match (live_policy, self.gc_data.growth_target_percent) {
+            (Some(policy), _) => Some(policy.target(live, required)),
+            (None, Some(percent)) => {
                 Some(u64::try_from(required)?.saturating_mul(100) / u64::from(percent))
             }
-            None => None,
+            (None, None) => None,
         };
         #[cfg(feature = "std")]
         let diagnostic_start = self
@@ -570,8 +677,19 @@ impl StoreOpaque {
         // their allocation.
         let pages_needed = bytes_needed.div_ceil(page_size);
         assert!(pages_needed > 0);
-        let delta_pages_for_alloc = delta_pages_for_alloc.max(pages_needed);
+        let mut delta_pages_for_alloc = delta_pages_for_alloc.max(pages_needed);
         assert!(delta_pages_for_alloc > 0);
+        // Ferroscript: the live policy's cap on the heap's capacity.
+        if let Some(policy) = live_policy
+            && policy.max_capacity != 0
+        {
+            let cap_pages = (policy.max_capacity as u64) / page_size;
+            let room = cap_pages.saturating_sub(current_size_in_pages);
+            if room < pages_needed {
+                bail!(GcHeapGrowthFailed);
+            }
+            delta_pages_for_alloc = delta_pages_for_alloc.min(room);
+        }
 
         // Safety: we pair growing the GC heap with updating its associated
         // `VMMemoryDefinition` in the `VMStoreContext` immediately
@@ -701,17 +819,30 @@ impl StoreOpaque {
                     } else {
                         store.gc_data.target_utilization_percent.unwrap_or(50)
                     };
+                    // Ferroscript: with a live policy, its rule decides.
+                    let live_policy = store.gc_data.live_policy;
+                    let collect_first = |store: &StoreOpaque, required: usize| match live_policy {
+                        Some(policy) => policy.collect_first(
+                            bytes_needed,
+                            store.gc_store.as_ref().map_or(bytes_needed, |gc| {
+                                gc.capacity_required_for_bytes(
+                                    usize::try_from(bytes_needed).unwrap_or(usize::MAX),
+                                ) as u64
+                            }),
+                            gc_heap_capacity,
+                            store.gc_store.as_ref().map_or(0, |gc| {
+                                gc.last_post_gc_allocated_bytes.unwrap_or(0)
+                            }),
+                            required,
+                        ),
+                        None => should_collect_first(bytes_needed, gc_heap_capacity, required, target),
+                    };
 
                     // Copying may already require a collection before growing.
                     // Reconsider the growth decision using that fresh live set:
                     // a previous busy collection can substantially overestimate
                     // retention after requests/continuations have completed.
-                    let collected = !should_collect_first(
-                        bytes_needed,
-                        gc_heap_capacity,
-                        last_gc_heap_usage,
-                        target,
-                    ) && store
+                    let collected = !collect_first(&store, last_gc_heap_usage) && store
                         .gc_store
                         .as_ref()
                         .is_some_and(|gc| gc.gc_heap.needs_gc_before_next_growth());
@@ -726,12 +857,7 @@ impl StoreOpaque {
                         store.trace_gc_event("growth-recheck", bytes_needed, gc_heap_capacity);
                     }
 
-                    if should_collect_first(
-                        bytes_needed,
-                        gc_heap_capacity,
-                        last_gc_heap_usage,
-                        target,
-                    ) {
+                    if collect_first(&store, last_gc_heap_usage) {
                         log::trace!(
                             "Collecting first, then retrying; growing GC heap if collecting didn't \
                              free up enough space, then retrying again"
@@ -1496,6 +1622,46 @@ fn should_collect_first(
     let target = gc_heap_capacity / 100 * usize::from(target_percent)
         + (gc_heap_capacity % 100) * usize::from(target_percent) / 100;
     predicted_usage < target
+}
+
+#[cfg(test)]
+mod live_policy_tests {
+    use super::LivePolicy;
+
+    const MIB: usize = 1 << 20;
+
+    fn policy(max_capacity: usize) -> LivePolicy {
+        LivePolicy {
+            small_ratio_percent: 300,
+            small_live: 8 * MIB,
+            large_ratio_percent: 150,
+            large_live: 128 * MIB,
+            max_capacity,
+        }
+    }
+
+    #[test]
+    fn ratio_falls_with_the_log_of_the_live_set() {
+        let p = policy(0);
+        assert_eq!(p.ratio_percent(MIB), 300);
+        assert_eq!(p.ratio_percent(8 * MIB), 300);
+        assert_eq!(p.ratio_percent(32 * MIB), 225);
+        assert_eq!(p.ratio_percent(128 * MIB), 150);
+        assert_eq!(p.ratio_percent(1024 * MIB), 150);
+        assert_eq!(p.target(MIB, 2 * MIB), 6 * MIB as u64);
+    }
+
+    #[test]
+    fn collects_while_half_the_headroom_remains_or_at_the_cap() {
+        let p = policy(0);
+        // Live 1 MiB needs 2 MiB; half the 200% headroom makes 4 MiB enough,
+        // plus the allocation with its reserve (8 KiB for 4 KiB).
+        assert!(p.collect_first(4096, 8192, 4 * MIB + 8193, MIB, 2 * MIB));
+        assert!(!p.collect_first(4096, 8192, 4 * MIB + 8192, MIB, 2 * MIB));
+        assert!(!p.collect_first(4096, 8192, 0, 0, 0));
+        assert!(p.collect_first(0, 0, MIB, 0, 0));
+        assert!(policy(4 * MIB).collect_first(4096, 8192, 4 * MIB, MIB, 2 * MIB));
+    }
 }
 
 #[cfg(test)]

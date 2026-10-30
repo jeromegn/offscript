@@ -490,6 +490,36 @@ fn ecma_number_exponentiate(base: f64, exponent: f64) -> f64 {
     crate::musl_math::pow(base, exponent)
 }
 
+/// Discard the pages of the run `id` (first 64 KiB page times 2^17 plus the
+/// page count) of the calling instance's memory, so they read as zero and are
+/// no longer resident. The run lies beyond the memory's initial image (it
+/// came from `memory.grow`), where discarded pages are zero-filled.
+fn discard_linear_run(caller: &mut Caller<'_, crate::host::Host>, id: u64) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(wasmtime::Extern::Memory(memory)) = caller.get_export("memory") else {
+            return false;
+        };
+        let start = (id >> 17) as usize * 65536;
+        let length = (id & 0x1ffff) as usize * 65536;
+        let data = memory.data_mut(&mut *caller);
+        let Some(run) = start.checked_add(length).and_then(|end| data.get_mut(start..end)) else {
+            return false;
+        };
+        // SAFETY: the run is a page-aligned range of this memory that no
+        // live buffer uses; afterwards it reads as zero.
+        unsafe {
+            rustix::mm::madvise(run.as_mut_ptr().cast(), run.len(), rustix::mm::Advice::LinuxDontNeed)
+                .is_ok()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (caller, id);
+        false
+    }
+}
+
 pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()> {
     linker.func_wrap(
         "ferroscript:weak",
@@ -520,8 +550,16 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
     linker.func_wrap(
         "ferroscript:weak",
         "pop_cell",
-        |caller: Caller<'_, crate::host::Host>, kind: i32| -> f64 {
-            caller.data().weak.pop_cell(kind).map_or(-1.0, |cell| cell as f64)
+        |mut caller: Caller<'_, crate::host::Host>, kind: i32| -> f64 {
+            let Some(cell) = caller.data().weak.pop_cell(kind) else {
+                return -1.0;
+            };
+            // Kind -1 is a dead large ArrayBuffer's run of the runtime's
+            // memory (docs/memory.md): return its pages to the system now.
+            if kind == -1 && discard_linear_run(&mut caller, cell) {
+                return cell as f64 + (1u64 << 40) as f64;
+            }
+            cell as f64
         },
     )?;
     linker.func_wrap(

@@ -9,7 +9,7 @@ count as dirty), then once measured with FERROSCRIPT_LOAD_TIMINGS=1 under
 the GC heap and linear memories' resident bytes, and the run's user-space
 instructions (the whole process, cached: no compilation).
 
-    bench/memory/run.py --ferro target/release/ferroscript [--ferro OTHER] [--cpu 24] SCRIPT.js ...
+    bench/memory/run.py --ferro target/release/ferroscript [--ferro OTHER] [--cpu 24] [--gc-heap-mib N] SCRIPT.js ...
 """
 import argparse
 import os
@@ -35,14 +35,15 @@ def run(command, cpu, env):
     return stdout, stderr, usage.ru_maxrss / 1024
 
 
-def measure(ferro, script, cpu, cache):
+def measure(ferro, script, cpu, cache, heap):
     env = dict(os.environ, FERROSCRIPT_CACHE_DIR=str(cache))
-    run([str(ferro), 'run', str(script)], cpu, env)
+    flags = ['--gc-heap-mib', str(heap)] if heap else []
+    run([str(ferro), 'run', *flags, str(script)], cpu, env)
     subprocess.run(['sync'], check=True)
     env['FERROSCRIPT_LOAD_TIMINGS'] = '1'
     with tempfile.NamedTemporaryFile('r', suffix='.csv') as stat:
         _, stderr, peak = run(['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', stat.name, '--',
-                               str(ferro), 'run', str(script)], cpu, env)
+                               str(ferro), 'run', *flags, str(script)], cpu, env)
         instructions = next((int(l.split(',')[0]) for l in pathlib.Path(stat.name).read_text().splitlines()
                              if ',instructions' in l and l.split(',')[0].isdigit()), 0)
     marks = {m[0]: (float(m[1]), float(m[2])) for m in re.findall(
@@ -59,6 +60,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--ferro', action='append', required=True)
     parser.add_argument('--cpu', type=int, default=24)
+    parser.add_argument('--gc-heap-mib', type=int, help="the CLI's initial GC heap (default: its own)")
     parser.add_argument('scripts', nargs='+')
     args = parser.parse_args()
     print(f'{"script":22} {"ferro":>16} {"peak":>7} {"anon":>7} {"file":>7} {"GC cap":>7} {"GC res":>7} '
@@ -66,7 +68,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for script in args.scripts:
             for index, ferro in enumerate(args.ferro):
-                r = measure(ferro, script, args.cpu, pathlib.Path(tmp) / f'cache-{index}')
+                r = measure(ferro, script, args.cpu, pathlib.Path(tmp) / f'cache-{index}', args.gc_heap_mib)
                 other = r['anon'] - r['gc_resident'] - r['memories']
                 print(f'{pathlib.Path(script).stem[:22]:22} {pathlib.Path(ferro).name[-16:]:>16} {r["peak"]:7.1f} '
                       f'{r["anon"]:7.1f} {r["file"]:7.1f} {r["gc_capacity"]:7.1f} {r["gc_resident"]:7.1f} '

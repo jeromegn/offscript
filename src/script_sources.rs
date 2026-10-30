@@ -60,6 +60,9 @@ impl Script {
 #[derive(Default)]
 struct Registry {
     scripts: HashMap<(u64, u32), Arc<Script>>,
+    /// The identities of the scripts `register_owned` kept, by the address
+    /// of their text; `register` checks the registry still holds that text.
+    owned: Vec<(usize, (u64, u32))>,
     bytes: usize,
     clock: u64,
 }
@@ -72,6 +75,21 @@ fn registry() -> &'static Mutex<Registry> {
 /// Keep `text` for the host import and return its identity. Scripts with the
 /// same identity share one copy.
 pub fn register(text: &str) -> (u64, u32) {
+    // Text that `register_owned` keeps is found by address, without hashing
+    // it again.
+    {
+        let registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        let address = text.as_ptr() as usize;
+        if let Some(&(_, identity)) = registry.owned.iter().find(|(owned, identity)| {
+            *owned == address
+                && registry
+                    .scripts
+                    .get(identity)
+                    .is_some_and(|script| std::ptr::eq(script.text.as_ref(), text))
+        }) {
+            return identity;
+        }
+    }
     let identity = jawsm::script_identity(text);
     insert(identity, text);
     identity
@@ -82,23 +100,71 @@ pub(crate) fn register_identified(identity: (u64, u32), text: &str) {
     insert(identity, text);
 }
 
+/// A registered script's text, shared with the registry.
+pub struct Registered(Arc<Script>);
+
+impl std::ops::Deref for Registered {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0.text
+    }
+}
+
+/// `register` that keeps `text` itself rather than a copy, and returns it:
+/// a host that reads a script to run it then holds the text once.
+pub fn register_owned(text: String) -> Registered {
+    let identity = jawsm::script_identity(&text);
+    let script = insert_script(identity, text.into_boxed_str());
+    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+    let address = script.text.as_ptr() as usize;
+    // Forget addresses whose text the registry no longer holds; the list
+    // stays as long as the scripts a host holds this way.
+    let scripts = std::mem::take(&mut registry.owned);
+    registry.owned = scripts
+        .into_iter()
+        .filter(|(owned, identity)| {
+            registry
+                .scripts
+                .get(identity)
+                .is_some_and(|script| script.text.as_ptr() as usize == *owned)
+        })
+        .collect();
+    if !registry.owned.iter().any(|&(owned, _)| owned == address) {
+        registry.owned.push((address, identity));
+    }
+    Registered(script)
+}
+
 fn insert(identity: (u64, u32), text: &str) {
+    {
+        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        registry.clock += 1;
+        let clock = registry.clock;
+        if let Some(script) = registry.scripts.get(&identity) {
+            script.used.store(clock, Ordering::Relaxed);
+            return;
+        }
+    }
+    insert_script(identity, text.into());
+}
+
+fn insert_script(identity: (u64, u32), text: Box<str>) -> Arc<Script> {
     let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
     registry.clock += 1;
     let clock = registry.clock;
     if let Some(script) = registry.scripts.get(&identity) {
         script.used.store(clock, Ordering::Relaxed);
-        return;
+        return script.clone();
     }
     let script = Arc::new(Script {
         ascii: text.is_ascii(),
-        text: text.into(),
+        text,
         utf16: OnceLock::new(),
         units: identity.1,
         used: clock.into(),
     });
     registry.bytes += script.weight();
-    registry.scripts.insert(identity, script);
+    registry.scripts.insert(identity, script.clone());
     while registry.bytes > CAPACITY && registry.scripts.len() > 1 {
         let Some((&oldest, _)) = registry
             .scripts
@@ -112,6 +178,7 @@ fn insert(identity: (u64, u32), text: &str) {
             registry.bytes -= evicted.weight();
         }
     }
+    script
 }
 
 fn lookup(identity: (u64, u32)) -> Option<Arc<Script>> {

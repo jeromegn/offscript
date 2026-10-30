@@ -166,9 +166,11 @@ growth 33%, by initial size (instructions M / resident MiB):
 
 From 8 to 4 MiB, small programs hold half the heap for 0.4% to 3.4% more Zoo
 instructions and 3% to 9% on the allocation microbenchmarks; from 4 to 2 MiB
-another 2 MiB costs up to 9% (crypto) and 24% (objects). The defaults stay
-as they were: `runtime_config()` 8 MiB (and the gate's `--gc-heap-mib 8`), the
-CLI's `run`, `serve` and `repl` 2 MiB. **For the browser host, which
+another 2 MiB costs up to 9% (crypto) and 24% (objects). The defaults:
+`runtime_config()` 8 MiB (and the gate's `--gc-heap-mib 8`), the CLI's `run`
+and `repl` 4 MiB (2 MiB until the measurements in docs/memory.md showed the
+empty script's floor does not move and allocating programs hold exactly
+2 MiB more), `serve` 2 MiB per session. **For the browser host, which
 configures its own engine, 4 MiB with `configure_gc_heap` is the
 recommendation**, plus `Store::gc` and `reclaim_gc_heap_pages` when a page is
 idle (the HTTP server's idle reclaim): that returns the touched pages beyond
@@ -317,3 +319,44 @@ argument arrays to the call lane. Measured here for them and for later work:
   overflow checks in every crate, Wasmtime included, so its counts for
   host-side work (the collector, growth, host calls) differ from the release
   build's; the table above gives both.
+
+## Array copies of references
+
+Wasmtime compiles `array.copy` between arrays of GC references as a loop
+that reads and writes each element through the collector's barriers, about
+8 instructions per element and 40 per copy on x86-64, because a collector
+with barriers needs them (an upstream FIXME). The copying collector, the only
+one Ferroscript builds, reads and writes references as plain 32-bit loads and
+stores, and nothing in a copy can collect. The vendored translator
+(`vendor/wasmtime-internal-cranelift`, `ferroscript.patch` and
+`ferroscript-provenance.json` beside it) therefore copies references between
+two GC arrays as `memmove` under the copying and null collectors: a constant
+length takes the inline copy or the libcall as scalar arrays do; otherwise a
+copy of up to four references keeps the loop (the libcall's fixed cost is
+about 80 instructions) and a longer one calls `memmove` (0.3 instructions per
+element). Bounds checks, the trap on out-of-bounds ranges and overlapping
+copies are unchanged. A Wasm module copying an `anyref` array into another
+and then onto itself shifted by one, per pair of copies:
+
+| Length | 2 | 4 | 6 | 8 | 16 | 64 | 1,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| loop (before) | 98 | 130 | 162 | 195 | 323 | 1,090 | 16,067 |
+| this patch | 108 | 140 | 157 | 155 | 153 | 172 | 561 |
+
+Array methods that move elements with `array.copy` gain most. The Array
+lane's per-method benchmark (instructions per operation, the same branch
+with and without the patch, 4 MiB initial heap):
+
+| Method | 10 elements | 1,000 | 100,000 |
+| --- | ---: | ---: | ---: |
+| `a.push(a.shift())` | 3,063 → 3,038 | 10,012 → 3,266 | 702,918 → 21,751 |
+| `a.unshift(j); a.pop()` | 3,142 → 3,105 | 11,107 → 3,350 | 802,981 → 21,793 |
+| `splice` out and back in | 6,591 → 6,599 | 14,093 → 6,906 | 765,644 → 34,520 |
+| draining with `shift` | 2,351 → 2,343 | 5,514 → 2,152 | 352,181 → 11,603 |
+| `slice` | 324 → 319 | 15.0 → 7.2 | 106 → 99 |
+
+`push`, `filter` and `flatMap` gain 1% to 5%, `map` and `sort` are
+unchanged. Spreading 1,000 elements into a call costs 4.9% fewer
+instructions per element, rest parameters 6.0%, `[...a]` 3.9%. The Zoo and
+the GC microbenchmarks at 8 MiB stay within 0.2% (json +0.16%).
+

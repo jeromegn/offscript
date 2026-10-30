@@ -280,7 +280,8 @@
     "Copying collector: scan grey objects and copy their referents through a raw view of the heap read once per increment, bounds-checking each access and validating sizes, offsets and references read from the heap, instead of re-deriving a checked slice per field (3.3x fewer instructions per collected byte)",
     "Diagnostic surviving_bytes counter: the sum of post-collection occupancy (bytes a copying collection copied)",
     "Opt-in proportional growth (Store::set_gc_heap_growth_target): size each GC heap growth so the last live set, with collector reserves, uses the given share of the new capacity (by at least a quarter of the current size), instead of doubling",
-    "Opt-in quick compiler (Config::ferroscript_quick_compiler, CodeBuilder::ferroscript_quick): a second Cranelift compiler with its own optimization level and register allocator, for modules a user waits for; such modules compile without inlining, record the engine's own settings (both settings are semantics-free in compatibility checks) and leave the engine's compatibility hash unchanged"
+    "Opt-in quick compiler (Config::ferroscript_quick_compiler, CodeBuilder::ferroscript_quick): a second Cranelift compiler with its own optimization level and register allocator, for modules a user waits for; such modules compile without inlining, record the engine's own settings (both settings are semantics-free in compatibility checks) and leave the engine's compatibility hash unchanged",
+    "Opt-in live-set heap policy (Store::set_gc_heap_live_policy): grow each GC heap to a ratio of the last live set that falls from a small-heap ratio to a large-heap ratio, linear in log(live), collect while half that headroom remains, and never past an optional capacity cap"
   ],
   "dropped_patch": "Cranelift context cache cap; upstream 50 releases cached contexts between compilations",
   "modified_files": [
@@ -300,14 +301,14 @@
     "src/engine.rs",
     "src/compile/runtime.rs"
   ],
-  "patch_sha256": "02e67fa12fef2c67ad61a8e87d2a34bc1ce3c951e49ea16153deb7edecba1e28",
+  "patch_sha256": "4873ac170415055127111a2d4b209af7c1bec790f997775fc19e4be9520493a3",
   "patched_sha256": {
     "src/runtime/gc/enabled/arrayref.rs": "8f36797c64b9dc5de4d22acd008ec0691e142b8b7e573c99ca9b370da576f43c",
-    "src/runtime/store/gc.rs": "bbd786c450341801d853c0dc1618d0e93ed00cc42c48fd4b0c01451c3154d865",
+    "src/runtime/store/gc.rs": "51a0b8e6b538fb7cad5b6b2f4969fa1176874ee9c75b40aa91a82032b866f57f",
     "src/runtime/vm/gc/enabled/copying.rs": "7eee8f897212f3968c21dbdfbc0e776075dc31998252acb5d0aa8b7abaaf4966",
     "src/runtime/vm/gc/gc_ref.rs": "1912396dbd6b2d7986711d3e2a63ad486907ec56b720ac2f96114b26555c4751",
     "src/runtime/vm/gc/gc_runtime.rs": "d9b1e8372c24b395e83e00940d4aecc7678c4a4830e914e9477d5c6c93f6f2e3",
-    "src/runtime/vm/gc.rs": "ca9ad7ba4bc8aef927b3ad5e668c72666b170bab0cb7d1f7e91360601db4642e",
+    "src/runtime/vm/gc.rs": "b867ade0cd5d2ec00f144fa5e994385b3f889a39d01b29f75c605e8691b7ebd1",
     "src/runtime/vm/memory.rs": "400db242a3346e749fe3102b69e949d910c7ae44707b05a9c25253145547bdea",
     "src/compile.rs": "7e89435b57bd708d4a772e6e9594110c0ac6f198be94030bbb40130d87035a62",
     "src/compile/code_builder.rs": "1dd6ef475b416a2d5b81d94db3ebbc71ea539b79ccc0d55ba941f2b9360f43c0",
