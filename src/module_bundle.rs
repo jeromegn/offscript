@@ -260,7 +260,7 @@ function __fsBundleLoad(key, specifier) {{
 __fsModuleCompile = function (kind, referrer, specifier) {{
   var type = kind >> 8;
   if ((kind & 255) === 6) return __fsBundleLoad(referrer, referrer);
-  var key = __fsBundleTable[referrer + ' ' + specifier + ' ' + type];
+  var key = __fsBundleTable[referrer + '\u0000' + specifier + '\u0000' + type];
   if (key === undefined) {{
     key = __fsBundleResolve(referrer, specifier);
     if (key !== undefined && type === 1) key = 'json:' + key;
