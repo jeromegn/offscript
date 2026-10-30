@@ -39,6 +39,7 @@ mod ir;
 mod javascript;
 mod late_cleanup;
 mod lexical_locals;
+mod linear_buffers;
 pub mod load_timings;
 mod lookups;
 mod lower;
