@@ -292,6 +292,13 @@ pub(crate) fn start_scripts_with_hook(
         "FERROSCRIPT_NORMALIZER_REASONS",
         "normalizer",
     );
+    // A whole module's init runs the preludes and then the program. Realm
+    // creation (src/realms.rs) runs init again for the preludes alone, so
+    // mark where the program starts.
+    let preludes = &RUNTIME_SOURCES[1..5];
+    let program_start = (sources.len() > preludes.len()
+        && sources.iter().zip(preludes).all(|(source, prelude)| source == prelude))
+    .then_some(preludes.len() + 1);
     let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
@@ -302,6 +309,11 @@ pub(crate) fn start_scripts_with_hook(
     }
     translator.legacy_timers = legacy_timers;
     for (index, script) in scripts.into_iter().enumerate() {
+        if Some(index) == program_start {
+            if let Some(init) = translator.function_stack.last_mut() {
+                init.add_instructions(crate::realms::program_start());
+            }
+        }
         before_script(&mut translator, index);
         translator
             .translate_script(&script)
@@ -447,6 +459,7 @@ pub(crate) fn finish_with_partition(
     ]);
     let mut module = translator.module.clone();
     crate::allocator::install(&mut module);
+    crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
     HoistingTransformer::new(&mut module).transform();
     let binding_stats = options.optimize_bindings.then(|| {
         // Native HTTP continuations spill Wasm locals into their GC frame.

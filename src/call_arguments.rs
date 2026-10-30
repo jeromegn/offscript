@@ -192,6 +192,9 @@ fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
             W::Call(name) if name == "$fs_call_explicit" => {
                 cursor.replace_current(vec![W::call("$fs_call_scalar_explicit")]);
             }
+            W::Call(name) if name == "$fs_call_in_function_realm" => {
+                cursor.replace_current(vec![W::call("$fs_call_scalar_in_function_realm")]);
+            }
             W::CallIndirect { table, .. } if explicit && table == "$fs_js_code_table" => {
                 // The original code index becomes a normal parameter for the
                 // shared fallback, followed by the scalar table's dispatch index.
@@ -422,6 +425,8 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     for (old, new, explicit) in [
         ("call_function", "fs_call_scalar", false),
         ("fs_call_explicit", "fs_call_scalar_explicit", true),
+        // The cross-realm slow path of fs_call_explicit (docs/realms.md).
+        ("fs_call_in_function_realm", "fs_call_scalar_in_function_realm", false),
     ] {
         let mut function = module.get_function(old).unwrap().clone();
         function.name = new.into();

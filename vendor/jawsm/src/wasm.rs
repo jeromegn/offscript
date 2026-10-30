@@ -65,6 +65,9 @@ pub fn generate_module() -> WatModule {
         static PROPERTY_ANY: i32   = 0b11111111;
 
         static mut global_strict_mode: i32 = 0;
+        // Counts property removals. A for-in loop compares it to skip keys deleted
+        // during enumeration, so the common loop without deletes checks nothing.
+        static mut fs_property_delete_epoch: i32 = 0;
         static mut current_home_object: anyref = null;
 
 
@@ -475,6 +478,13 @@ pub fn generate_module() -> WatModule {
 
         type AnyrefArray = [mut anyref];
 
+        // values holds a struct with one field per per-realm global, whose
+        // type src/realms.rs generates; tag is the realm's Function.strict tag.
+        struct Realm {
+            tag: i32,
+            values: mut anyref,
+        }
+
         struct Array {
             array: mut AnyrefArray,
             length: mut i32,
@@ -719,6 +729,20 @@ pub fn generate_module() -> WatModule {
         static mut fs_aggregate_error_prototype: Nullable<Object> = null;
         static mut fs_suppressed_error_prototype: Nullable<Object> = null;
         static mut fs_intrinsic_registry_ready: i32 = 0;
+        // Realms (docs/realms.md). The running realm's intrinsics stay in
+        // the globals of this module; a Realm record keeps a copy of every
+        // per-realm global (src/realms.rs) while another realm runs. Function
+        // objects carry their realm's tag in Function.strict bits 8..31; the
+        // first realm's tag is 0. fs_realm_count counts the realms created
+        // after the first one and gates every realm check on hot paths, so a
+        // single-realm program never reads a tag; in modules that cannot
+        // create realms, both are constant zeros (src/realms.rs).
+        static mut fs_realm: Nullable<Realm> = null;
+        static mut fs_realm_tag: i32 = 0;
+        static mut fs_realm_count: i32 = 0;
+        // Set while a whole module's init runs for a new realm: init returns
+        // after the preludes instead of running the program again.
+        static mut fs_realm_preludes_only: i32 = 0;
         // Reused by AggregateError's per-instance InstallErrorCause check.
         static mut fs_error_cause_key: Nullable<String> = null;
         static mut pollables: PollablesArray = [null; 2];
@@ -1312,6 +1336,8 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_known_symbols() {
+            // Well-known symbols are shared by every realm of the agent.
+            if !ref_test!(symbol_iterator, null) { return; }
             symbol_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.iterator") };
             symbol_async_iterator = Symbol { identity: 0, description: create_string_from_array("Symbol.asyncIterator") };
             symbol_dispose = Symbol { identity: 0, description: create_string_from_array("Symbol.dispose") };
@@ -2125,7 +2151,7 @@ pub fn generate_module() -> WatModule {
             if intrinsic_target == fs_object_constructor as Function && fs_same_constructor(target, new_target) == 0 {
                 let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
                 let object_result: Object = create_object();
-                initialize_instance_prototype(object_result, prototype);
+                fs_initialize_from_constructor(object_result, prototype, new_target);
                 return object_result;
             }
             if fs_is_intrinsic_constructor(intrinsic_target) && !fs_is_error_constructor(intrinsic_target) {
@@ -2137,7 +2163,7 @@ pub fn generate_module() -> WatModule {
             // Error constructors initialize their receiver; ordinary
             // constructors use this same preinitialized receiver.
             let prototype: anyref = fs_reflect_new_target_prototype(target, new_target);
-            if !is_object(prototype) { prototype = fs_intrinsic_default_prototype(intrinsic_target); }
+            if !is_object(prototype) { prototype = fs_intrinsic_default_for(intrinsic_target, new_target); }
             initialize_instance_prototype(instance, prototype);
                let result: anyref = call_function(target, instance, list, fs_create_function_metadata(new_target, target));
             return constructor_result(result, instance);
@@ -2315,6 +2341,12 @@ pub fn generate_module() -> WatModule {
 
         fn JAWSM_ArraySpeciesIsDefault(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return new_boolean(fs_array_species_is_default(first_argument_or_null(arguments)));
+        }
+
+        // ArraySpeciesCreate step 4: a constructor that is another realm's
+        // %Array% creates an Array of the running realm instead.
+        fn JAWSM_ArraySpeciesForeignArray(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return new_boolean(fs_is_foreign_array_constructor(first_argument_or_null(arguments)));
         }
 
         // 1 when ArraySpeciesCreate would return a fresh intrinsic Array (see
@@ -2720,7 +2752,7 @@ pub fn generate_module() -> WatModule {
             }
             let instance: Object = create_object();
             let prototype: anyref = fs_reflect_new_target_prototype(target, target);
-            if !is_object(prototype) { prototype = fs_intrinsic_default_prototype(intrinsic); }
+            if !is_object(prototype) { prototype = fs_intrinsic_default_for(intrinsic, target); }
             initialize_instance_prototype(instance, prototype);
             let returned: anyref = call_function(target, instance, arguments, create_function_metadata(target));
             return constructor_result(returned, instance);
@@ -5241,6 +5273,7 @@ pub fn generate_module() -> WatModule {
                 // semantics, and ordinary functions retain their slot value.
                 callable_proxy.home_object = record;
                 callable_proxy.strict = 1;
+                if fs_realm_count != 0 { callable_proxy.strict = fs_realm_tag | 1; }
                 if fs_is_constructor(target) == 0 { callable_proxy.builtin = callable_proxy.builtin | 2; }
                 return callable_proxy;
             }
@@ -6759,6 +6792,7 @@ pub fn generate_module() -> WatModule {
             let new_target: anyref = (meta as FunctionMetadata).new_target;
             let prototype: anyref = get_property_value(new_target, data!("prototype"));
             if is_object(prototype) { return prototype; }
+            if fs_realm_count != 0 { return fs_realm_intrinsic_for(fallback, new_target); }
             return fallback;
         }
 
@@ -8432,7 +8466,7 @@ pub fn generate_module() -> WatModule {
                 metadata.new_target as Function,
             );
             if !is_object(prototype) {
-                prototype = fs_intrinsic_default_prototype(global_iterator_constructor as Function);
+                prototype = fs_intrinsic_default_for(global_iterator_constructor as Function, metadata.new_target);
             }
             initialize_instance_prototype(instance, prototype);
             return instance;
@@ -10385,6 +10419,18 @@ pub fn generate_module() -> WatModule {
             return ToString(value);
         }
 
+        // A compound assignment or update reads and then writes one reference,
+        // so an object key is converted once, after the base is known to be
+        // object-coercible (ToObject precedes ToPropertyKey). Primitive keys
+        // are left alone: their conversion is unobservable and the array index
+        // path depends on keeping numbers as numbers.
+        fn fs_reference_key(receiver: anyref, key: anyref) -> anyref {
+            if is_primitive(key) != 0 || is_null_or_undefined(receiver) != 0 {
+                return key;
+            }
+            return ToPropertyKey(key);
+        }
+
         fn JAWSM_ToObject(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             return ToObject(first_argument_or_null(arguments));
         }
@@ -11371,6 +11417,16 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Object_constructor(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // A NewTarget other than Object itself (a subclass, or Reflect.construct)
+            // creates an ordinary object from NewTarget.prototype, ignoring the value.
+            if is_new_target(meta) {
+                let new_target: anyref = (meta as FunctionMetadata).new_target;
+                if ref_test!(new_target, Function) && fs_same_constructor(fs_object_constructor as Function, new_target as Function) == 0 {
+                    let object: Object = create_object();
+                    object.own_prototype = fs_binary_prototype(meta, global_object_prototype);
+                    return object;
+                }
+            }
             let value: anyref = first_argument_or_null(arguments);
 
             if is_null_or_undefined(value) {
@@ -12278,18 +12334,31 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Built-in methods carry their own length and name, and no prototype
+        // (see fs_named_builtin), as ECMAScript requires of built-in functions.
+        // Code references stay out of helper parameters: only new_function and
+        // create_property_function may take one (src/function_tables.rs).
         fn create_function_prototype() -> Function {
             let object: Function = global_function_prototype as Function;
 
-            set_property(object, data!("toString"),
-                create_property_function(global_scope as Scope, Function_toString, null));
+            set_property(object, data!("toString"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_toString, null), data!("toString"), 0),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("call"),
-                create_property_function(global_scope as Scope, Function_call, null));
+            set_property(object, data!("call"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_call, null), data!("call"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
 
-            set_property(object, data!("bind"),
-                create_property_function(global_scope as Scope, Function_bind, null));
-            let apply_property: Property = create_property_function(global_scope as Scope, Function_apply, null);
+            set_property(object, data!("bind"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_bind, null), data!("bind"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            });
+            let apply_property: Property = Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Function_apply, null), data!("apply"), 2),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0,
+            };
             fs_builtin_apply = apply_property.value as Function;
             set_property(object, data!("apply"), apply_property);
 
@@ -12579,6 +12648,11 @@ pub fn generate_module() -> WatModule {
         }
 
         fn Function_toString(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            // Only callable objects (functions, and proxies that wrap them,
+            // which are Function values here) have a source text to report.
+            if !ref_test!(this, Function) {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Function.prototype.toString requires that 'this' be a Function")));
+            }
             return new_static_string(data!("function () { [native code] }"), 29);
         }
 
@@ -16594,6 +16668,16 @@ pub fn generate_module() -> WatModule {
             return result.result;
         }
 
+        // OrdinaryCreateFromConstructor(newTarget, "%Object.prototype%"), given
+        // newTarget.prototype. Only the fallback looks at newTarget's realm.
+        fn fs_initialize_from_constructor(instance: Object, prototype: anyref, new_target: anyref) {
+            if is_object(prototype) {
+                instance.own_prototype = prototype;
+            } else {
+                instance.own_prototype = fs_realm_intrinsic_for(global_object_prototype, new_target);
+            }
+        }
+
         fn initialize_instance_prototype(instance: Object, prototype: anyref) {
             if is_object(prototype) {
                 instance.own_prototype = prototype;
@@ -16622,7 +16706,7 @@ pub fn generate_module() -> WatModule {
                // BindThisValue rejects the second binding. The original
                // construction placeholder is intentionally never exposed.
                let instance: Object = create_object();
-               initialize_instance_prototype(instance, fs_reflect_new_target_prototype(super_target, target));
+               fs_initialize_from_constructor(instance, fs_reflect_new_target_prototype(super_target, target), target);
                return instance;
            }
 
@@ -16868,7 +16952,80 @@ pub fn generate_module() -> WatModule {
             fs_define_literal_accessor(target, offset_to_string(key), callable, is_set);
         }
 
+        // DefinePropertyOrThrow for a class element: an existing
+        // non-configurable own property, such as a class constructor's
+        // `prototype`, rejects a static method or accessor with the same key.
+        fn fs_class_element_key_check(target: anyref, key: anyref) {
+            let previous: Nullable<Property> = null;
+            if ref_test!(key, Symbol) { previous = get_own_property_sym(target, key as Symbol); }
+            else { previous = get_own_property_str(target, key); }
+            if !ref_test!(previous, null) {
+                if (previous as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            }
+        }
+
+        // ClassDefinitionEvaluation: the constructor's [[Prototype]] is the heritage,
+        // or Function.prototype when the heritage is null.
+        fn fs_set_class_heritage_prototype(constructor: anyref, heritage: anyref) {
+            if is_null(heritage) != 0 {
+                set_own_prototype(constructor, global_function_prototype);
+                return;
+            }
+            set_own_prototype(constructor, heritage);
+        }
+
+        // CreateDataPropertyOrThrow for an instance field: an own writable,
+        // enumerable, configurable data property on the receiver, so an
+        // inherited setter is not called. A proxy receiver keeps its traps.
+        fn fs_define_field(target: anyref, name: i32, value: anyref) {
+            if !ref_test!(fs_proxy_record(target), null) {
+                set_property_value(target, name, value);
+                return;
+            }
+            // CreateDataPropertyOrThrow fails for an existing non-configurable own
+            // property, and for a new property on a non-extensible object (a frozen
+            // `this`, for example). Strict class code therefore throws a TypeError.
+            let existing: Nullable<Property> = get_own_property_str(target, offset_to_string(name));
+            if !ref_test!(existing, null) {
+                if (existing as Property).flags & PROPERTY_CONFIGURABLE == 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot redefine property")));
+                }
+            } else if fs_is_extensible(target) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot define property on a non-extensible object")));
+            }
+            set_property(target, name, Property {
+                value: value, flags: PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+        }
+
+        // CreateMethodProperty(prototype, "constructor", F): an own writable,
+        // configurable, non-enumerable data property. It must not run a setter
+        // inherited from the heritage's prototype, so define it directly.
+        fn fs_define_class_constructor_link(prototype: anyref, constructor: anyref) {
+            if ref_test!(prototype, Object) {
+                propertymap_set((prototype as Object).properties, data!("constructor"), Property {
+                    value: constructor, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+                });
+                return;
+            }
+            set_property_value(prototype, data!("constructor"), constructor);
+        }
+
+        // MakeConstructor for a class: the "prototype" property is not writable,
+        // enumerable or configurable.
+        fn fs_class_prototype_readonly(constructor: anyref) {
+            if !ref_test!(constructor, Function) { return; }
+            let properties: PropertyMap = fs_function_properties(constructor as Function);
+            let prototype: Nullable<Property> = propertymap_get(properties, data!("prototype"));
+            if !ref_test!(prototype, null) {
+                (prototype as Property).flags = 0;
+            }
+        }
+
         fn fs_define_class_method(target: anyref, key: anyref, callable: Function) {
+            fs_class_element_key_check(target, key);
             fs_literal_function_name(callable, key, 0);
             callable.home_object = target;
             let property: Property = Property { value: callable, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 };
@@ -16877,6 +17034,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_define_class_accessor(target: anyref, key: anyref, callable: Function, is_set: i32) {
+            fs_class_element_key_check(target, key);
             fs_define_accessor(target, key, callable, is_set, 0);
         }
 
@@ -17113,11 +17271,35 @@ pub fn generate_module() -> WatModule {
             return (function.builtin & 2 == 0) as i32;
         }
 
+        // ClassDefinitionEvaluation: a non-null heritage must be a constructor
+        // whose "prototype" is an object or null.
+        fn fs_check_superclass(superclass: anyref) {
+            if fs_is_constructor(superclass) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value is not a constructor or null")));
+            }
+        }
+
+        fn fs_check_superclass_prototype(prototype: anyref) {
+            if is_object(prototype) == 0 && is_null(prototype) == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Class extends value does not have valid prototype property")));
+            }
+        }
+
         // Direct new on a bound constructor delegates allocation to the
         // target; a bound function's own prototype property is irrelevant.
         fn fs_constructor_prototype(function: Function) -> anyref {
             let target: Function = fs_unwrap_bound_constructor(function);
+            if fs_realm_count != 0 { return fs_realm_constructor_prototype(target); }
             return get_property_value(target, data!("prototype"));
+        }
+
+        // OrdinaryCreateFromConstructor falls back to %Object.prototype% of the
+        // constructor's realm. Intrinsic constructors' prototypes are objects,
+        // so every caller of fs_constructor_prototype wants this fallback.
+        fn fs_realm_constructor_prototype(target: Function) -> anyref {
+            let prototype: anyref = get_property_value(target, data!("prototype"));
+            if is_object(prototype) { return prototype; }
+            return fs_realm_intrinsic_for(global_object_prototype, target);
         }
 
         fn fs_reflect_new_target_prototype(target: Function, new_target: Function) -> anyref {
@@ -17139,6 +17321,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_is_error_constructor(constructor: Function) -> i32 {
+            if fs_realm_count != 0 {
+                if fs_is_foreign_function(constructor) { return fs_foreign_error_constructor(constructor); }
+            }
             return constructor == fs_error_constructor as Function ||
                 constructor == fs_reference_error_constructor as Function ||
                 constructor == fs_type_error_constructor as Function ||
@@ -17157,6 +17342,9 @@ pub fn generate_module() -> WatModule {
             // side table or an allocation.
             if fs_intrinsic_registry_ready != 0 && constructor.strict & 4 != 0 {
                 return ((constructor.strict & 8) != 0) as i32;
+            }
+            if fs_realm_count != 0 {
+                if fs_is_foreign_function(constructor) { return fs_foreign_intrinsic_constructor(constructor); }
             }
             let intrinsic: i32 = constructor == fs_object_constructor as Function ||
                 constructor == fs_proxy_constructor as Function ||
@@ -17193,6 +17381,24 @@ pub fn generate_module() -> WatModule {
         // Ordinary user functions fall back to Object.prototype when
         // newTarget.prototype is not an object. Supported intrinsic
         // constructors have their own specification default prototype.
+        // GetPrototypeFromConstructor's fallback for an intrinsic constructor:
+        // its default prototype, taken from newTarget's realm.
+        fn fs_intrinsic_default_for(constructor: Function, new_target: anyref) -> anyref {
+            if fs_realm_count == 0 { return fs_intrinsic_default_prototype(constructor); }
+            let running: Realm = fs_realm as Realm;
+            let source: Realm = running;
+            let own: Nullable<Realm> = fs_function_own_realm(constructor);
+            if !ref_test!(own, null) { source = own as Realm; }
+            fs_realm_enter(source);
+            let fallback: anyref = fs_intrinsic_default_prototype(constructor);
+            fs_realm_enter(running);
+            let target: Realm = fs_get_function_realm(new_target);
+            if target == source { return fallback; }
+            let other: anyref = fs_realm_counterpart(fallback, source, target);
+            if ref_test!(other, null) { return fallback; }
+            return other;
+        }
+
         fn fs_intrinsic_default_prototype(constructor: Function) -> anyref {
             if constructor == fs_object_constructor as Function { return global_object_prototype; }
             if constructor == fs_function_constructor as Function { return global_function_prototype; }
@@ -17298,6 +17504,12 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_function_with_strict(function: Function, strict: i32) -> Function {
+            // A fresh closure holds only new_function's realm tag (bits 8..31),
+            // which is still the running realm's; it is 0 in the first realm.
+            if fs_realm_count != 0 {
+                function.strict = fs_realm_tag | strict;
+                return function;
+            }
             function.strict = strict;
             return function;
         }
@@ -17344,13 +17556,25 @@ pub fn generate_module() -> WatModule {
                 properties: null,
                 own_prototype: global_function_prototype,
                 builtin: 0,
-                strict: 0,
+                // The running realm's tag (docs/realms.md); 0 in the first.
+                strict: fs_realm_tag,
             };
         }
 
         // Calls need only code, scope and receiver. Create the property map and
         // constructor prototype on the first property observation or mutation.
         // Publish the map first and use raw maps to avoid recursive lookup.
+        // Ordinary sloppy functions own `arguments` and `caller`, both undefined
+        // (the implementation does not track callers). Reading them then does not
+        // reach the throwing accessors inherited from Function.prototype. Strict
+        // functions, built-ins and non-constructible functions keep inheriting.
+        fn fs_add_sloppy_function_caller_properties(function: Function, properties: PropertyMap) {
+            if function.builtin & 15 == 0 && function.strict & 1 == 0 {
+                propertymap_set(properties, data!("arguments"), Property { value: null, flags: 0, key: 0 });
+                propertymap_set(properties, data!("caller"), Property { value: null, flags: 0, key: 0 });
+            }
+        }
+
         fn fs_function_properties(function: Function) -> PropertyMap {
             if !ref_test!(function.properties, PropertyMap) {
                 let lazy_name: anyref = function.properties;
@@ -17370,6 +17594,7 @@ pub fn generate_module() -> WatModule {
                     prototype.own_prototype = fs_generator_instance_prototype(function);
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                 } else if function.builtin & 4 == 0 && function.builtin & 8 == 0 {
+                    fs_add_sloppy_function_caller_properties(function, properties);
                     let prototype: Object = create_object();
                     propertymap_set(properties, data!("prototype"), Property { value: prototype, flags: PROPERTY_WRITABLE, key: 0 });
                     let constructor_flags: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
@@ -17390,6 +17615,7 @@ pub fn generate_module() -> WatModule {
                         let constructor_flags_deferred: i32 = PROPERTY_WRITABLE | PROPERTY_ENUMERABLE | PROPERTY_CONFIGURABLE;
                         if function.builtin & 2 == 0 { constructor_flags_deferred = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE; }
                         propertymap_set(prototype.properties, data!("constructor"), Property { value: function, flags: constructor_flags_deferred, key: 0 });
+                        fs_add_sloppy_function_caller_properties(function, properties);
                     }
                 }
             }
@@ -17519,6 +17745,11 @@ pub fn generate_module() -> WatModule {
             // Generated lexical and suspension callbacks execute the source
             // function's body. Preserve its strict receiver semantics as
             // well as its [[HomeObject]] when they are invoked later.
+            // Keep the realm tag (always 0 while only the first realm exists).
+            if fs_realm_count != 0 {
+                callable.strict = (callable.strict & -256) | global_strict_mode;
+                return callable;
+            }
             callable.strict = global_strict_mode;
             return callable;
         }
@@ -17601,6 +17832,12 @@ pub fn generate_module() -> WatModule {
                         throw!(JSException, create_reference_error(name));
                     }
                     if flags & VARIABLE_CONST != 0 {
+                        // A named function expression's own-name binding is
+                        // const and also carries VARIABLE_FUNC. Sloppy-mode
+                        // assignment to it is silently ignored.
+                        if flags & VARIABLE_FUNC != 0 && global_strict_mode == 0 {
+                            return;
+                        }
                         throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
                     }
                     fs_scope_write(current_scope as Scope, slot, value);
@@ -18903,6 +19140,12 @@ pub fn generate_module() -> WatModule {
                 }
             }
             return null;
+        }
+
+        // A snapshot key is visited only while it is still an own enumerable
+        // property of the object being enumerated.
+        fn fs_for_in_snapshot_key_live(target: anyref, key: anyref) -> i32 {
+            return fs_is_own_enumerable_string(target, key as String);
         }
 
         fn fs_for_in_iterator_array_length(keys_value: anyref) -> i32 {
@@ -20831,7 +21074,12 @@ pub fn generate_module() -> WatModule {
 
         // Report the deletion status independently of the caller's strictness.
         // Reflect.deleteProperty returns false; the delete operator may throw.
+        fn fs_property_delete_epoch_now() -> i32 {
+            return fs_property_delete_epoch;
+        }
+
         fn fs_delete_property_raw(target: anyref, input_key: anyref) -> i31ref {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot delete property of null or undefined")));
             }
@@ -21720,6 +21968,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn propertymap_delete(map: PropertyMap, key: i32) {
+            fs_property_delete_epoch = fs_property_delete_epoch + 1;
             if !ref_test!(map.shape, null) && fs_compact_slot(map, key) < 0 { return; }
             fs_materialize_propertymap(map);
             let entries: PropertyEntriesArray = map.entries;
@@ -21862,6 +22111,12 @@ pub fn generate_module() -> WatModule {
 
         fn fs_call_explicit(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let current_this: anyref = this;
+            // A function of another realm runs with that realm's intrinsics.
+            if fs_realm_count != 0 {
+                if ((function.strict ^ fs_realm_tag) & -256) != 0 {
+                    return fs_call_in_function_realm(function, this, arguments, meta);
+                }
+            }
             let previous_function: Nullable<Function> = current_function;
             let previous_home_object: anyref = current_home_object;
             let previous_generator_function: Nullable<Function> = null;
@@ -21918,6 +22173,239 @@ pub fn generate_module() -> WatModule {
                 current_generator_function = previous_generator_function;
             }
             return result;
+        }
+
+        // The slow path of fs_call_explicit: the callee's tag differs from the
+        // running realm's. Switch to its realm for the call and back on every
+        // exit; realm-less functions run in the running realm.
+        fn fs_call_in_function_realm(function: Function, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            let previous: Realm = fs_realm as Realm;
+            let target: Nullable<Realm> = fs_function_own_realm(function);
+            // The DSL's || evaluates both operands; never cast a null.
+            let detached: i32 = ref_test!(target, null);
+            if !detached { detached = (target as Realm) == previous; }
+            if detached {
+                // Callable proxies, bound functions and other functions with a
+                // detached scope have no [[Realm]] of their own: adopt the
+                // running realm's tag so that fs_call_explicit runs them here.
+                function.strict = (function.strict & 255) | fs_realm_tag;
+                return fs_call_explicit(function, this, arguments, meta);
+            }
+            let result: anyref;
+            fs_realm_enter(target as Realm);
+            try {
+                result = fs_call_explicit(function, this, arguments, meta);
+            } catch(JSException, exception: anyref) {
+                fs_realm_enter(previous);
+                throw!(JSException, exception);
+            } catch(GeneratorReturn, return_value: anyref) {
+                fs_realm_enter(previous);
+                throw!(GeneratorReturn, return_value);
+            }
+            fs_realm_enter(previous);
+            return result;
+        }
+
+        // [[Realm]] of a function object: the record linked beneath the root of
+        // its scope chain (fs_realm_link), or null for a detached scope.
+        fn fs_function_own_realm(function: Function) -> Nullable<Realm> {
+            let scope: Scope = function.scope;
+            while !ref_test!(scope.parent, null) { scope = scope.parent as Scope; }
+            if scope.size == 0 {
+                let entries: EntriesArray = scope.entries;
+                if len!(entries) == 1 {
+                    if ref_test!(entries[0], Realm) { return entries[0] as Realm; }
+                }
+            }
+            return null;
+        }
+
+        // GetFunctionRealm. Only meaningful while fs_realm_count != 0; callers
+        // in single-realm programs keep their current-realm fast paths.
+        fn fs_get_function_realm(value: anyref) -> Realm {
+            let current: anyref = value;
+            while ref_test!(current, Function) {
+                let function: Function = current as Function;
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(function);
+                if !ref_test!(proxy, null) {
+                    if ref_test!((proxy as ProxyRecord).handler, null) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot get the realm of a revoked Proxy")));
+                    }
+                    current = (proxy as ProxyRecord).target;
+                } else if function.builtin & 16 != 0 {
+                    let entries: EntriesArray = function.scope.entries;
+                    current = (entries[0] as BoundFunctionRecord).target;
+                } else {
+                    let own: Nullable<Realm> = fs_function_own_realm(function);
+                    if ref_test!(own, null) { return fs_realm as Realm; }
+                    return own as Realm;
+                }
+            }
+            if ref_test!(current, Object) {
+                let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
+                if !ref_test!(proxy, null) {
+                    if ref_test!((proxy as ProxyRecord).handler, null) {
+                        throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot get the realm of a revoked Proxy")));
+                    }
+                }
+            }
+            return fs_realm as Realm;
+        }
+
+        // GetPrototypeFromConstructor's fallback: `fallback` is an intrinsic of
+        // the running realm; use the same intrinsic of newTarget's realm.
+        fn fs_realm_intrinsic_for(fallback: anyref, new_target: anyref) -> anyref {
+            if fs_realm_count == 0 { return fallback; }
+            let running: Realm = fs_realm as Realm;
+            let target: Realm = fs_get_function_realm(new_target);
+            if target == running { return fallback; }
+            let other: anyref = fs_realm_counterpart(fallback, running, target);
+            if ref_test!(other, null) { return fallback; }
+            return other;
+        }
+
+        // The value that realm `to` keeps in the per-realm global that holds
+        // the object `value` in realm `from`, or null when none does.
+        fn fs_realm_counterpart(value: anyref, from: Realm, to: Realm) -> anyref {
+            if from == to { return value; }
+            // The running realm's record is stale while it runs.
+            fs_realm_save(fs_realm as Realm);
+            return fs_realm_find(value, from, to);
+        }
+
+        // Whether `value` is the %Array% of a realm other than the running one
+        // (ArraySpeciesCreate). GetFunctionRealm may throw for a revoked Proxy.
+        fn fs_is_foreign_array_constructor(value: anyref) -> i32 {
+            if fs_realm_count == 0 { return 0; }
+            if fs_is_constructor(value) == 0 { return 0; }
+            let running: Realm = fs_realm as Realm;
+            let realm: Realm = fs_get_function_realm(value);
+            if realm == running { return 0; }
+            let array: anyref = fs_realm_counterpart(fs_array_constructor, running, realm);
+            if !ref_test!(array, Function) { return 0; }
+            return (array as Function) == (value as Function);
+        }
+
+        // Whether a function belongs to a realm other than the running one.
+        fn fs_is_foreign_function(function: Function) -> i32 {
+            let own: Nullable<Realm> = fs_function_own_realm(function);
+            if ref_test!(own, null) { return 0; }
+            return !((own as Realm) == (fs_realm as Realm));
+        }
+
+        // Identity predicates on another realm's constructor: evaluate them in
+        // that realm, against its intrinsics.
+        fn fs_foreign_intrinsic_constructor(constructor: Function) -> i32 {
+            let running: Realm = fs_realm as Realm;
+            fs_realm_enter(fs_function_own_realm(constructor) as Realm);
+            let result: i32 = fs_is_intrinsic_constructor(constructor);
+            fs_realm_enter(running);
+            return result;
+        }
+
+        fn fs_foreign_error_constructor(constructor: Function) -> i32 {
+            let running: Realm = fs_realm as Realm;
+            fs_realm_enter(fs_function_own_realm(constructor) as Realm);
+            let result: i32 = fs_is_error_constructor(constructor);
+            fs_realm_enter(running);
+            return result;
+        }
+
+        // Make `realm` the running realm: save the running realm's globals into
+        // its record and load the target's. A record of a realm that is not
+        // running is therefore always current.
+        fn fs_realm_enter(realm: Realm) {
+            let running: Realm = fs_realm as Realm;
+            if running == realm { return; }
+            fs_realm_save(running);
+            fs_realm_load(realm);
+            fs_realm = realm;
+            fs_realm_tag = realm.tag;
+        }
+
+        // Put the realm record beneath the root of the running realm's global
+        // scope, where fs_function_own_realm finds it. Name resolution passes
+        // through this empty scope only for unresolvable references.
+        fn fs_realm_link(realm: Realm) {
+            let sentinel: Scope = new_scope(null);
+            sentinel.entries = [realm; 1];
+            (global_scope as Scope).parent = sentinel;
+        }
+
+        // src/realms.rs replaces these stubs in the separately compiled
+        // runtime and in whole modules with a host hook that creates realms.
+        fn fs_realm_supported() -> i32 { return 0; }
+        fn fs_realm_prelude() { }
+        fn fs_realm_allocate(tag: i32) -> Realm {
+            return Realm { tag: tag, values: null };
+        }
+        fn fs_realm_find(value: anyref, from: Realm, to: Realm) -> anyref { return null; }
+        fn fs_realm_save(realm: Realm) { }
+        fn fs_realm_load(realm: Realm) { }
+        fn fs_realm_reset() { }
+
+        fn fs_realm_unsupported() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("This program cannot create realms")));
+            return null;
+        }
+
+        // A host hook for fs_realm_create; hosts decide whether and how to
+        // expose it (the Test262 executor binds it for $262.createRealm).
+        fn fs_create_realm_builtin(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            return fs_realm_create();
+        }
+
+        // Create a realm with its own intrinsics, global object and global
+        // environment in this agent, and return its global object. The
+        // running realm is unchanged afterwards.
+        fn fs_realm_create() -> anyref {
+            if fs_realm_supported() == 0 {
+                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("This program cannot create realms")));
+            }
+            if fs_realm_count >= 16777214 {
+                throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Too many realms")));
+            }
+            if ref_test!(fs_realm, null) {
+                // The first realm's record exists only once a second one does.
+                let first: Realm = fs_realm_allocate(0);
+                fs_realm = first;
+                fs_realm_link(first);
+            }
+            let previous: Realm = fs_realm as Realm;
+            fs_realm_save(previous);
+            fs_realm_count += 1;
+            // Holes no longer trust one realm's intrinsic prototypes.
+            fs_array_indexed_prototype_clean = 0;
+            let realm: Realm = fs_realm_allocate(fs_realm_count << 8);
+            fs_realm = realm;
+            fs_realm_tag = realm.tag;
+            fs_realm_reset();
+            let ready: i32 = fs_intrinsic_registry_ready;
+            // The preludes set the strictness of each of their scripts.
+            let strict: i32 = global_strict_mode;
+            let global: anyref = null;
+            try {
+                // Intrinsic identity caches must not observe a partial realm.
+                fs_intrinsic_registry_ready = 0;
+                install_globals();
+                fs_realm_link(realm);
+                fs_intrinsic_registry_ready = ready;
+                fs_realm_prelude();
+                global = global_this;
+            } catch(JSException, exception: anyref) {
+                fs_intrinsic_registry_ready = ready;
+                global_strict_mode = strict;
+                fs_realm_load(previous);
+                fs_realm = previous;
+                fs_realm_tag = previous.tag;
+                throw!(JSException, exception);
+            }
+            fs_realm_save(realm);
+            fs_realm_load(previous);
+            fs_realm = previous;
+            fs_realm_tag = previous.tag;
+            global_strict_mode = strict;
+            return global;
         }
 
         fn add_strings(str1: String, str2: String) -> String {
@@ -23372,7 +23860,7 @@ pub fn generate_module() -> WatModule {
                 return new_static_string(data!("number"), 6);
             }
 
-            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) {
+            if ref_test!(arg, Object) || ref_test!(arg, ArgumentsObject) || ref_test!(arg, Promise) || ref_test!(arg, Array) || ref_test!(arg, Generator) || ref_test!(arg, AsyncGenerator) || ref_test!(arg, GlobalThis) {
                 return new_static_string(data!("object"), 6);
             }
 
@@ -24450,6 +24938,8 @@ pub fn generate_module() -> WatModule {
                 create_property_function(global_scope as Scope, JAWSM_TrySetArrayLength, null));
             set_property(JAWSM, data!("ArraySpeciesIsDefault"),
                 create_property_function(global_scope as Scope, JAWSM_ArraySpeciesIsDefault, null));
+            set_property(JAWSM, data!("ArraySpeciesForeignArray"),
+                create_property_function(global_scope as Scope, JAWSM_ArraySpeciesForeignArray, null));
             set_property(JAWSM, data!("ArraySpeciesDirect"),
                 create_property_function(global_scope as Scope, JAWSM_ArraySpeciesDirect, null));
             set_property(JAWSM, data!("ArrayReserve"),
@@ -24579,16 +25069,17 @@ pub fn generate_module() -> WatModule {
             fs_function_constructor = function_constructor;
             function_constructor.properties = create_propertymap();
             function_constructor.builtin = 1;
-            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             let constructor_property: Property = create_property(function_constructor);
             constructor_property.flags = PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE;
             set_property(global_function_prototype, data!("constructor"), constructor_property);
-            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
-            name_property.flags = PROPERTY_CONFIGURABLE;
-            set_property(function_constructor, data!("name"), name_property);
+            // Own-key order is length, name, then prototype, as on every built-in constructor.
             let length_property: Property = create_bare_property(new_number(1 as f64));
             length_property.flags = PROPERTY_CONFIGURABLE;
             set_property(function_constructor, data!("length"), length_property);
+            let name_property: Property = create_bare_property(new_static_string(data!("Function"), 8));
+            name_property.flags = PROPERTY_CONFIGURABLE;
+            set_property(function_constructor, data!("name"), name_property);
+            set_property(function_constructor, data!("prototype"), create_bare_property(global_function_prototype));
             declare_variable(global_scope as Scope, data!("Function"), function_constructor, VARIABLE_VAR);
             let async_function_constructor: Function = fs_named_builtin(
                 new_function(global_scope as Scope, Function_constructor, null),
@@ -24907,7 +25398,8 @@ pub fn generate_module() -> WatModule {
             fs_aggregate_error_prototype = aggregate_error_prototype;
             fs_suppressed_error_prototype = suppressed_error_prototype;
             fs_error_prototype = error_prototype;
-            fs_error_data_marker = create_object();
+            // [[ErrorData]] is one brand for every realm of the agent.
+            if ref_test!(fs_error_data_marker, null) { fs_error_data_marker = create_object(); }
             set_property(error_constructor, data!("isError"), Property {
                 value: fs_named_builtin(new_function(global_scope as Scope, Error_isError, null), data!("isError"), 1),
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
