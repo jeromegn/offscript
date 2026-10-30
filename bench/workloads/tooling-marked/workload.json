@@ -1,0 +1,26 @@
+{
+  "group": "tooling",
+  "description": "marked 18.1.2 (UMD build) renders Terser's README.md plus CHANGELOG.md (97 KB of real-world GFM markdown) to HTML; digest is the length and an FNV hash of the HTML",
+  "iterations": 2,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "marked.js", "url": "https://registry.npmjs.org/marked/-/marked-18.1.2.tgz",
+     "sha256": "9e3e0f5beb9c15a671025eb588c64dc8078a529121d1de809f8752bc422ad09d",
+     "extract": "package/lib/marked.umd.js", "license": "MIT", "version": "18.1.2"},
+    {"name": "terser-README.md", "url": "https://registry.npmjs.org/terser/-/terser-5.51.2.tgz",
+     "sha256": "e861b3a42eef7477ba7df38483fd0b802b4954637d396ca04316f26e30996d89",
+     "extract": "package/README.md", "license": "BSD-2-Clause", "version": "5.51.2"},
+    {"name": "terser-CHANGELOG.md", "url": "https://registry.npmjs.org/terser/-/terser-5.51.2.tgz",
+     "sha256": "e861b3a42eef7477ba7df38483fd0b802b4954637d396ca04316f26e30996d89",
+     "extract": "package/CHANGELOG.md", "license": "BSD-2-Clause", "version": "5.51.2"}
+  ],
+  "parts": [
+    {"file": "marked.js", "wrap": "cjs", "as": "marked"},
+    "input-begin.js",
+    {"file": "terser-README.md", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    {"file": "terser-CHANGELOG.md", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

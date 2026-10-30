@@ -1,0 +1,13 @@
+{
+  "group": "zoo",
+  "description": "Octane deltablue from vendor/javascript-zoo/bench, one run() per iteration",
+  "iterations": 200,
+  "parts": [
+    {
+      "file": "@root/vendor/javascript-zoo/bench/deltablue.js",
+      "cut": "BenchmarkSuite.RunSuites("
+    },
+    "@lib/octane-suite.js"
+  ],
+  "iterations_quick": 30
+}

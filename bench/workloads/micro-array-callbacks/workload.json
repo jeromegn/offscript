@@ -1,0 +1,7 @@
+{
+  "group": "micro",
+  "description": "Array built-ins that take callbacks: map, filter, forEach, reduce, some, find, sort with a comparator",
+  "iterations": 100,
+  "iterations_quick": 10,
+  "parts": ["bench.js"]
+}

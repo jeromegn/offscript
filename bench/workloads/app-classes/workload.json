@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "Class-heavy OOP: 3-4 level inheritance with super calls, accessors, statics, private fields and methods, polymorphic dispatch over mixed populations, instanceof, Symbol.iterator collections and mixins",
+  "iterations": 50,
+  "iterations_quick": 17,
+  "parts": [
+    "bench.js"
+  ]
+}

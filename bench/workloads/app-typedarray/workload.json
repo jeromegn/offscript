@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "Canvas-like numeric kernels on typed arrays: 512x512 RGBA grayscale/convolution/box blur/histogram equalization on Uint8ClampedArray, Float64Array matrix multiply, murmur3 and CRC32 over bytes, DataView record parsing and serialization",
+  "iterations": 12,
+  "iterations_quick": 4,
+  "parts": [
+    "bench.js"
+  ]
+}

@@ -610,6 +610,12 @@ pub fn runtime_config() -> Config {
         // Hosts call guest functions only through exports, so other functions
         // need no host entry trampolines (docs/large-scripts.md).
         .ferroscript_host_entries_for_exports_only(true);
+    // FERROSCRIPT_PERF_MAP=1 writes /tmp/perf-<pid>.map, so `perf record` can
+    // name the Wasm functions of the program and runtime it samples
+    // (scripts/bench.py profile).
+    if std::env::var_os("FERROSCRIPT_PERF_MAP").is_some_and(|value| value != "0") {
+        config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+    }
     config
 }
 

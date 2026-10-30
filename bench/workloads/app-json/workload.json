@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "API-response style JSON: stringify/parse of a ~1 MB nested dataset, replacer and reviver passes, then a group/sort/aggregate transform",
+  "iterations": 20,
+  "iterations_quick": 7,
+  "parts": [
+    "bench.js"
+  ],
+  "notes": "Ferroscript digest agrees but is ~14x slower than QuickJS per iteration (about 1.25 s vs 87 ms). Per pass (3 iterations summed, ms, Ferro vs QJS): JSON.parse of 1 MB 1624 vs 47 (34x), parse with reviver 3048 vs 115 (26x), stringify 415 vs 79, stringify with replacer 610 vs 110, stringify with indent 54 vs 8."
+}

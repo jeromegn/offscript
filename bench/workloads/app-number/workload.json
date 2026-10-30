@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "Numeric code: float and integer loops, sieve/gcd/collatz/modpow, Math functions, bit ops, BigInt arithmetic of moderate size, number formatting and parsing (toString(radix), toFixed, parseInt/parseFloat), UTC Date arithmetic with fixed timestamps",
+  "iterations": 18,
+  "iterations_quick": 6,
+  "parts": [
+    "bench.js"
+  ]
+}

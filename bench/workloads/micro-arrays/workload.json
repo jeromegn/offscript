@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Arrays: push/pop, indexed reads and writes, length loops, for-of, splice, sort of numbers",
+  "iterations": 200,
+  "iterations_quick": 20,
+  "parts": [
+    "bench.js"
+  ]
+}

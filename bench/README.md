@@ -1,0 +1,217 @@
+# Ferroscript benchmark suite
+
+`scripts/bench.py` measures Ferroscript, QuickJS-NG built like Bowser's page
+engine, V8 without its JIT (Node.js `--jitless`) and Hermes with ahead-of-time
+bytecode on the workloads under `bench/workloads/`, and writes a JSON
+scoreboard (full-JIT V8 through Deno stays as a reference column). `bench/RESULTS.md` holds the latest baseline and the ranked
+list of where Ferroscript loses.
+
+```sh
+scripts/agent-cargo.sh build --bin ferroscript   # target/test262/ferroscript (the `ferro-t262` engine)
+# the scoreboard's Ferroscript is a release build (jemalloc's build needs `make` on PATH):
+cargo build --release --bin ferroscript                          # target/release/ferroscript
+cargo build --release --features bench-tools --bin qjs-wasm-host  # the QuickJS-in-Wasm host (feature `bench-tools`, off by default)
+bench/qjs-wasm/build.sh                          # QuickJS-NG compiled to Wasm, like Bowser's (needs clang with wasm32)
+scripts/bench.py tools                           # QuickJS-NG (bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
+scripts/bench.py fetch                           # third-party sources, verified by SHA-256
+scripts/bench.py run --output /tmp/new.json      # ferro,qjs,qjs-wasm,v8-jitless,hermes
+scripts/bench.py report /tmp/new.json            # markdown tables
+scripts/bench.py compare bench/results/baseline.json /tmp/new.json
+scripts/bench.py profile zoo-splay               # perf record of a Ferroscript run
+```
+
+`run --engines ferro --jobs 4 --quick zoo-richards ...` is the cheap loop for
+a lane: Ferroscript only, `iterations_quick` where a workload has it.
+
+## What is measured
+
+Each workload becomes one classic script (prelude, the workload's parts, a
+driver) that every engine runs unchanged. The script reports, through one
+`BENCH {...}` line, how long its top level took (`init`), the workload's
+`setup()`, and every iteration of `run()`, using `performance.now()` where the
+engine has it and `Date.now()` otherwise (Ferroscript has no `performance`).
+
+The primary metric is **user-space instructions** (`perf stat -e instructions:u`,
+all threads), the second **user-space cycles** (`cycles:u`, closer to time across
+engines with different IPC and less sensitive to preemption than wall time).
+Both are the median over the runs of the N-iteration script minus the median of
+the zero-iteration script, per iteration, so each engine's start-up, Wasmtime's
+compile and the setup cancel. Wall time is reported only as a column, with its
+minimum and spread; it is the noisiest metric on a shared host.
+
+| Metric | How |
+| --- | --- |
+| Instructions, cycles | `perf stat -e instructions:u,cycles:u` of every run; at least five N-iteration runs per engine (three for a Ferroscript unit whose Wasmtime compile takes over 20 s, which each run repeats), and two zero-iteration runs. |
+| Wall time | the sum of the iterations measured inside the script, median, minimum and relative range of the same runs; the start-up time is the process wall time of five plain zero-iteration runs (no `perf`). |
+| Compile (AoT engines) | Ferroscript: `FERROSCRIPT_TIMINGS=1 compile --link runtime`, warm runtime cache: CPU seconds, peak RSS, the compiler's phase report, unit size; then Wasmtime's compile of the unit (the `Wasmtime compile` phase of `run unit.wasm`, ms and phase peak RSS) and the serialized native code size. Hermes: `hermesc` CPU seconds, peak RSS, `.hbc` size. Median of 3 (one for compiles over 15 s). |
+| Start-up | the same script with 0 iterations: process wall time (QuickJS, V8, Hermes) or, for Ferroscript and QuickJS-Wasm, the host's `load runtime and instantiate` + `run` phases, with a unit's native code assumed cached; the empty script's cost is subtracted. |
+| Memory | peak RSS of the whole process during the runs, taken from `wait4` by `bench/rsswrap.c` so that neither `perf` nor the Python harness (about 30 MiB) is counted; Ferroscript includes Wasmtime's compile of the unit and the loaded runtime, and the compile table gives the run-phase peak without the compile. |
+| Correctness | every workload returns a digest of its result; digests must agree across engines. A mismatch is reported. |
+
+**Scheduling.** One workload at a time runs on one pinned core (`taskset`; never
+the merge gate's CPUs 2, 3 or their SMT siblings 18, 19; the idlest other cores
+are picked), and the engines are interleaved: every repetition runs each engine
+once, starting from a different one, so that a burst of load on the host hits all
+of them. `--jobs N` measures N workloads at once on N cores. The host is shared
+with other lanes' builds, so wall-clock numbers are noisy; the instruction
+counts repeat to within 0.1% whatever the load, and cycles to within a few
+percent.
+
+## Engines
+
+`bench.py run --engines` takes any of: `ferro`, `qjs`, `qjs-wasm`, `v8-jitless`,
+`hermes` (the default set), `v8`, `ferro-t262`.
+
+* **`ferro`: Ferroscript**, the release build (`target/release/ferroscript`,
+  `cargo build --release`, thin LTO, jemalloc): `ferroscript run unit.wasm` on a
+  unit compiled with `compile --link runtime` against the executable's cached
+  runtime (the default path of `ferroscript run script.js`). Default GC heap
+  settings (2 MiB initial). The compile cost is `compile --link runtime`
+  (compiler CPU time and peak RSS) plus Wasmtime's compile of the unit.
+  `ferro-t262` is the same with `target/test262/ferroscript` (the profile the
+  merge gate and the agents build; Wasmtime and the host at opt-level 2, no
+  LTO), kept as a secondary column.
+* **`qjs`: QuickJS-NG**, `scripts/build-quickjs-ng.sh --bowser`: Bowser's
+  patched `quickjs.c` with its `-DEMSCRIPTEN=1`, frame cap and musl libm, but a
+  *native* x86-64 build (`cc -O2`), run as `qjs -C script.js`. Bowser itself
+  runs QuickJS compiled to Wasm inside Wasmtime with fuel metering, which is
+  slower than native, so native numbers understate what Bowser pays.
+* **`qjs-wasm`: QuickJS-NG as Bowser runs it**: the same sources compiled to
+  `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (Bowser's flags, shim and
+  wasi-libc, a minimal embedding in `bench/qjs-wasm/runtime.c`), hosted by
+  `src/bin/qjs-wasm-host.rs` (built only with `--features bench-tools`, so no other
+  target depends on it) on Ferroscript's own Wasmtime configuration with
+  its native code cached beside the module. No fuel metering
+  (`QJS_WASM_FUEL=1` adds it).
+* **`v8-jitless`: V8 without JIT**: Node.js v26.13.0 (V8 14.6) as
+  `node --jitless bench/lib/node-launch.js script.js`: Ignition only, no
+  Sparkplug, Maglev or TurboFan; `node-launch.js` evaluates the text as a global
+  classic script. No other V8 flags.
+* **`hermes`: Hermes ahead of time**: Hermes v0.13.0, each script precompiled
+  with `hermesc -O -emit-binary -out x.hbc x.js` and run as `hermes x.hbc`, with
+  no lazy, eager or GC flags. hermesc's CPU time, peak RSS and the `.hbc` size are
+  the AoT compile cost shown next to Ferroscript's. Features Hermes lacks
+  (`for await`, private fields `#x`, ...) make `hermesc` fail; those workloads
+  are marked unsupported, not patched. Static Hermes (`shermes`) is not in any
+  prebuilt release (v0.13.0's tarball has `hermes`, `hermesc`, `hvm`, `hbcdump`,
+  `hdb`), so it is not measured.
+* **`v8`: V8 with its JIT** (Deno 2.9.8, `bench/lib/deno-launch.js`), a reference
+  only.
+
+Fetched engines (`scripts/bench.py tools`, checked against these SHA-256 values,
+cached in `target/bench/cache`, unpacked into `target/tools`):
+
+| Engine | Version | URL | SHA-256 |
+| --- | --- | --- | --- |
+| Node.js (V8 jitless) | v26.13.0 | https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz | `d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997` (nodejs.org SHASUMS256.txt) |
+| Hermes (`hermes`, `hermesc`) | v0.13.0 | https://github.com/facebook/hermes/releases/download/v0.13.0/hermes-cli-linux.tar.gz | `aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae` |
+| Deno (V8 JIT, reference) | v2.9.8 | https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip | `e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609` (the release's .sha256sum) |
+| QuickJS-NG | 0.16.2 (Bowser's patched copy) | built from `vendor/rquickjs-sys` and Bowser's `vendor/page-quickjs` by `scripts/build-quickjs-ng.sh --bowser` | n/a (source build) |
+
+## Workload format
+
+`bench/workloads/<id>/workload.json`:
+
+```json
+{
+  "group": "octane",
+  "description": "one line",
+  "iterations": 20,
+  "iterations_quick": 3,
+  "async": false,
+  "timeout": 300,
+  "fetch": [
+    {"name": "lib.js", "url": "https://...", "sha256": "<hash of the downloaded file>",
+     "extract": "package/dist/lib.js"}
+  ],
+  "parts": [
+    {"file": "lib.js", "wrap": "cjs", "as": "lib"},
+    {"file": "input.js"},
+    "bench.js"
+  ]
+}
+```
+
+* `fetch` entries are downloaded to `target/bench/cache/<sha256>` and copied to
+  `target/bench/src/<id>/<name>`; `sha256` is that of the URL's content (the
+  `.tgz` or `.zip` when `extract` names a member). Nothing third-party is
+  committed unless it is small and licensed for it.
+* `parts` are concatenated in order after the prelude. A part is a file name
+  (looked up in the workload directory, then the fetched sources) or
+  `@lib/x.js` (`bench/lib`), `@root/path` (repository), `@external/path` (a
+  directory named by `external_dir` or `BENCH_EXTERNAL_<ID>`). Options:
+  `cut` (drop everything from the last occurrence of the text), `replace`
+  (`[[old, new], ...]`, each must match), `wrap: "cjs"` with `as` (CommonJS
+  wrapper that binds `module.exports` to a variable) or `wrap: "iife"`.
+* The parts must define `__bench`:
+
+  ```js
+  var __bench = {
+    setup() {},          // optional, once, not timed per iteration
+    run() { ... },       // one iteration of deterministic work; returns a value
+    check(last) { ... }  // optional; returns a string digest of the result
+  };
+  ```
+
+  With `"async": true`, `setup`, `run` and `check` may return promises, which
+  the driver awaits. `check` should return something that depends on the
+  computed result (a checksum), the same on every engine; `run` must be
+  repeatable (state it keeps must not change its result or its cost).
+* `bench/lib/octane-suite.js` adapts Octane's `BenchmarkSuite`; use it as a
+  part after `base.js` and the benchmark file.
+* `Math.random` is replaced by a fixed generator in the prelude, so every
+  engine sees the same stream.
+* Choose `iterations` so the run takes about one to three seconds on
+  QuickJS-NG (or one iteration if one is already longer), and keep one
+  iteration at least 5 ms (the timers of Ferroscript have millisecond
+  resolution).
+
+Authoring loop:
+
+```sh
+scripts/bench.py fetch <id>
+scripts/bench.py try <id> --iterations 2     # all engines, digests compared
+```
+
+## Reading the numbers
+
+* **Instructions vs cycles vs time.** Ferroscript executes more, simpler
+  instructions at a higher IPC than the interpreters (about 3 against about 2.5 on
+  `zoo-richards`), so its instruction ratio overstates its cycle and time ratios.
+  Instructions are the number to track between commits (they do not move with
+  load); cycles say how big the loss is in time without the host's noise; wall
+  time is what a user would see on a quiet machine.
+* **Native vs Wasm QuickJS.** `qjs` is a native build and the fast reference;
+  `qjs-wasm` is the same engine compiled like Bowser's page engine, which is what
+  Bowser pays today (about 1.3x the instructions of native). It runs without fuel
+  metering; Bowser meters its page engine, which costs QuickJS more than the
+  numbers here show.
+* **Compile and the cached start-up.** `ferroscript run unit.wasm` compiles the
+  unit with Wasmtime on every run (no native-code cache for units in the CLI),
+  so "cached start" adds the runtime load and instantiation to the `run` phase
+  and leaves that compile out, which is what a host that caches native code
+  pays. The compile table gives both costs, and the serialized native code
+  size.
+* **Memory.** For Ferroscript it includes the loaded runtime (about 41 MiB for an
+  empty script: the runtime's native code, its heap, Wasmtime, and about 14 MiB of
+  the CLI binary's own text) and, in the whole-process figure, the compile of the
+  unit.
+* **Hermes.** Hermes v0.13.0 has no ES6 classes (`class` is an invalid
+  statement), private fields, `for await`, async generators or async functions
+  in some positions; workloads using them are marked unsupported, not patched.
+
+## Adding a workload to the scoreboard
+
+Add `bench/workloads/<id>/workload.json` (and a `bench.js` that defines
+`__bench`), check it with `scripts/bench.py try <id>` (all engines, digests
+compared), regenerate `bench/sources.md` with `scripts/bench.py sources`, and
+run `scripts/bench.py run <id> --output ...` to see it on every engine.
+
+## Third-party sources
+
+URLs, versions, licenses and SHA-256 hashes of everything fetched (or read
+from outside the repository) are in `bench/sources.md`, generated from the
+workload manifests by `scripts/bench.py sources`. Nothing third-party is
+committed. The YouTube scripts are read from `/data/ferro-agents/bench/youtube`
+(override with `BENCH_EXTERNAL_PAGE_YOUTUBE_ALL` / `..._BASE`); they are Google's
+and are not redistributed.

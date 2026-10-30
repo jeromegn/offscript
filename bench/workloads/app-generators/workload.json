@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "Generators and iterators: lazy pipelines, recursive yield* tree traversal, for-of over built-in and custom iterables, spread/Array.from/Set/Map construction from iterables, iterator close semantics, two-way generators (coroutines), destructuring from iterators",
+  "iterations": 40,
+  "iterations_quick": 13,
+  "parts": [
+    "bench.js"
+  ],
+  "notes": "Ferroscript digest agrees but is ~6.7x slower. Per section (3 iterations summed, ms, Ferro vs QJS): chained generator pipeline 479 vs 36, built-in iterables with spread/Array.from/destructuring 181 vs 10, recursive yield* tree walk 341 vs 71, permutations 304 vs 46, coroutines 138 vs 21."
+}

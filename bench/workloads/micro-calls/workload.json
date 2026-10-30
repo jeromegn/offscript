@@ -1,0 +1,9 @@
+{
+  "group": "micro",
+  "description": "Calls: plain functions, closures, methods, apply/call, default and rest parameters, recursion",
+  "iterations": 200,
+  "iterations_quick": 20,
+  "parts": [
+    "bench.js"
+  ]
+}

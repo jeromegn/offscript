@@ -1,0 +1,24 @@
+{
+  "group": "tooling",
+  "description": "terser 5.51.2 minifies Backbone 1.6.0 (80 KB) with compress and mangle (minify_sync); digest is the length and an FNV hash of the minified code",
+  "notes": "Ferroscript (target/test262/ferroscript of 2026-10-30): compiles (2.3 s CPU, 303 MiB peak, 2.7 MB unit) but every run dies with 'error encountered Cannot read property of null or undefined' / 'guest execution ... thrown Wasm exception'. Cause, reduced: iterating a RegExp exec()/String.match() result array yields undefined elements (destructuring, spread, for-of and Array.from see [undefined, ...]; m[1] and m.length work): `var [_, a, b] = '/x/g'.match(/^\\/(.*)\\/(\\w*)$/)` gives undefined, and terser's tokenizer does exactly that for every regex literal (`const [_, source, flags] = tok.value.match(...)`). With that one line rewritten to index access Ferroscript runs the workload with the same digest at about 1.7 s per iteration against 0.46 s on QuickJS-NG.",
+  "iterations": 3,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "terser.js", "url": "https://registry.npmjs.org/terser/-/terser-5.51.2.tgz",
+     "sha256": "e861b3a42eef7477ba7df38483fd0b802b4954637d396ca04316f26e30996d89",
+     "extract": "package/dist/bundle.min.js", "license": "BSD-2-Clause", "version": "5.51.2"},
+    {"name": "backbone.js", "url": "https://registry.npmjs.org/backbone/-/backbone-1.6.0.tgz",
+     "sha256": "6e0001cd0ee3ec26622497333c7ca03fb7217241f0dffbc2eea7f3ee33aa7d3c",
+     "extract": "package/backbone.js", "license": "MIT", "version": "1.6.0"}
+  ],
+  "parts": [
+    {"file": "terser.js", "wrap": "cjs", "as": "Terser",
+     "replace": [["factory(exports, require('@jridgewell/source-map'))", "factory(exports, {})"]]},
+    "input-begin.js",
+    {"file": "backbone.js", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

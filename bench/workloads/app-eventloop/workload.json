@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "Browser-like event loop written in JS: virtual-clock timers on a heap (setTimeout/setInterval/clear, nesting clamp), requestAnimationFrame, microtask checkpoints, an EventTarget with capture/bubble/once/passive listeners over a node tree, and a MutationObserver-style record batcher",
+  "iterations": 20,
+  "iterations_quick": 7,
+  "parts": [
+    "bench.js"
+  ]
+}

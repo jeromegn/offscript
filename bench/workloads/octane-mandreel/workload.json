@@ -1,0 +1,31 @@
+{
+  "group": "octane",
+  "description": "Octane Mandreel: a 5 MB Mandreel-compiled (C++ to JS) 3D physics/render demo with mocked browser APIs; setup() initialises the app, run() renders 20 frames",
+  "notes": "5 MB source. setup() starts the app (2.7 s on QuickJS) and is not timed per iteration; run() restores the heap and renders 20 frames; Mandreel_checkState() validates. Uses base.js's performance.now (Date.now where the engine has no performance). Ferroscript (authoring run, one attempt): compile 16.9 s cpu, 793 MiB peak, 12.2 MB unit, then 1 iteration 4.0 s after a 3.1 s setup, peak RSS 546 MiB; QuickJS 3.5 s (setup 2.7 s); V8 0.09 s.",
+  "iterations": 1,
+  "iterations_quick": 1,
+  "timeout": 900,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "mandreel.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/mandreel.js",
+      "sha256": "fc4a9516e8899bb33df63a69db30797959a138d33233e9fb1ccc57cb91dcd164",
+      "license": "BSD-3-Clause (Onan Games, Google; compiled by Mandreel)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "base.js",
+    "mandreel.js",
+    "@lib/octane-suite.js"
+  ]
+}

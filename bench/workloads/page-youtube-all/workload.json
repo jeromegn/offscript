@@ -1,0 +1,22 @@
+{
+  "group": "page",
+  "description": "YouTube watch page scripts in page order (config, initial data, base.js, network, scheduler, spf, intersection observer) with the inert DOM shim: top-level execution only",
+  "iterations": 1,
+  "run_once": true,
+  "timeout": 900,
+  "external_dir": "/data/ferro-agents/bench/youtube",
+  "external_sha256": {
+    "dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+    "inline0.js": "a97e96077a88e31742ec2895944ea0cc8d13f39273e096f9e503132740d0ccb7",
+    "inline1.js": "08a92215ecd07d2de5f470a1c8dafc8d27cc45f8d1d02804b4b2a7b8a1bb27a4",
+    "inline2.js": "9d16c255bcee5382c64a6fcc921afe7e3ea5ef3adf108f803ef0e87b9ea2832b",
+    "base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3",
+    "network.js": "ea57553d39978e3271c92c5db4763409ba6e2aa5bef7e87c831bdf33c9ee16de",
+    "scheduler.js": "b85fb979e1e75b8111baa6b5535cf27d8952b9a16c29ac0345ad7344902de260",
+    "spf.js": "f3cd4c97600c9d9ae8a6b26201686cc40e81fcad5479e18afd2ee55d39b57c24",
+    "intersection-observer.min.js": "028e3ef4c97c6a1cef02cbb4c688a15bf5b730e96932d19d8ec682e865d27abb"
+  },
+  "parts": ["@external/dom-shim.js", "@external/inline0.js", "@external/inline1.js", "@external/inline2.js",
+            "@external/base.js", "@external/network.js", "@external/scheduler.js", "@external/spf.js",
+            "@external/intersection-observer.min.js", "bench.js"]
+}

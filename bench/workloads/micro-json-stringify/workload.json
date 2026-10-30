@@ -1,0 +1,7 @@
+{
+  "group": "micro",
+  "description": "JSON.stringify of the same document, plain and with an indent",
+  "iterations": 60,
+  "iterations_quick": 6,
+  "parts": ["bench.js"]
+}

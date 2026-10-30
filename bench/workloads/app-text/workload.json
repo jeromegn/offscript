@@ -1,0 +1,9 @@
+{
+  "group": "app",
+  "description": "String processing over ~200 KB of generated text: split/join/indexOf/slice/charCodeAt loops, global/named-group/sticky/lookahead regexps with replace callbacks, word frequency, a CSV parser and a markdown-ish converter",
+  "iterations": 12,
+  "iterations_quick": 4,
+  "parts": [
+    "bench.js"
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "group": "micro",
+  "description": "JSON.parse of a 120 KB document of nested objects, arrays, strings and numbers",
+  "iterations": 20,
+  "iterations_quick": 3,
+  "parts": ["bench.js"]
+}

@@ -1,0 +1,30 @@
+{
+  "group": "octane",
+  "description": "Octane PdfJS: pdf.js parsing and \"rendering\" a PDF into a mocked canvas (the benchmark mocks window, timers and XHR itself), one run per iteration",
+  "notes": "Self-validating: tearDownPdfJS checks every canvas log (length 36788, hash 939524096); the adapter's check() runs it. canvas_logs keeps one log per run until then. The benchmark mocks window/timers/XHR itself (Object.create(this)). Ferroscript (authoring run): compile 10.1 s cpu, 400 MiB, 4.0 MB unit; 8 iterations at 751-854 ms, peak RSS 266 MiB; QuickJS 240-350 ms; V8 26-87 ms.",
+  "iterations": 8,
+  "iterations_quick": 2,
+  "fetch": [
+    {
+      "name": "base.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/base.js",
+      "sha256": "216612c2e7096a02b3e52b57e9cf9351bbaf180d60938d5c60b85fd756232733",
+      "license": "BSD-3-Clause (the V8 project authors / Octane benchmark project authors)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    },
+    {
+      "name": "pdfjs.js",
+      "url": "https://raw.githubusercontent.com/chromium/octane/570ad1ccfe86e3eecba0636c8f932ac08edec517/pdfjs.js",
+      "sha256": "ced89e66a178a4b63a69ea33fc6f47d405bf9bd379817be25f060a4b2dcce351",
+      "license": "GPL-2.0-or-later (per the file header; the Mozilla pdf.js code is Apache-2.0 upstream; portions copyright 2012 Google, Inc.)",
+      "version": "chromium/octane@570ad1ccfe (Octane 2.0)",
+      "commit": "570ad1ccfe86e3eecba0636c8f932ac08edec517"
+    }
+  ],
+  "parts": [
+    "base.js",
+    "pdfjs.js",
+    "@lib/octane-suite.js"
+  ]
+}

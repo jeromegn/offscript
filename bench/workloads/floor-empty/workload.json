@@ -1,0 +1,7 @@
+{
+  "group": "floor",
+  "description": "An empty script: the fixed cost of starting the engine (and for Ferroscript, loading the cached runtime)",
+  "iterations": 1,
+  "run_once": true,
+  "parts": ["bench.js"]
+}

@@ -1,0 +1,13 @@
+{
+  "group": "page",
+  "description": "YouTube watch-page player script (base.js, 2.6 MB) with the inert DOM shim: top-level execution only, as a browser runs a page script once",
+  "iterations": 1,
+  "run_once": true,
+  "timeout": 900,
+  "external_dir": "/data/ferro-agents/bench/youtube",
+  "external_sha256": {
+    "dom-shim.js": "8edb868578e4e5ffa2f072cde87e4dde750005c576e42fe507313e4a7ca6ad89",
+    "base.js": "f3107859577bc3227f8127ebce7e2baeae3e506a555ef28835f6f4be892784c3"
+  },
+  "parts": ["@external/dom-shim.js", "@external/base.js", "bench.js"]
+}

@@ -1,0 +1,10 @@
+{
+  "group": "app",
+  "description": "Proxy/Reflect-based application state: a Vue-3-style reactive store with dependency tracking, validating and default-value proxies, array change tracking and revocable proxies",
+  "iterations": 30,
+  "iterations_quick": 10,
+  "parts": [
+    "bench.js"
+  ],
+  "notes": "Ferroscript produces WRONG RESULTS (digest mismatch, no trap) and is ~10x slower (about 500 ms vs 48 ms per iteration). Property keys that reach Proxy traps from computed strings/numbers are corrupt: with a Proxy whose set trap calls Reflect.set(t, k, v, receiverProxy), `var k = 'i' + 0; p[k] = 1; Object.keys(target).join()` gives 'undefined' and delete cannot remove it; a default-dictionary get trap `if (!(k in t)) t[k] = f(k)` creates 2 keys instead of 23; a get trap doing `+k` on arr[-1] yields NaN; list[list.length - 1] through a get trap with Reflect.get is undefined. A Proxy set trap whose handler has a get trap but no set trap and calls Reflect.set with a receiver can also trap: `wasm trap: cast failure` in fs_reflect_set (seen when removing the set trap from the reactive handler). The same reactive store inside app-objects made that workload's digest differ, so it was split out."
+}

@@ -1,0 +1,22 @@
+{
+  "group": "tooling",
+  "description": "esprima 4.0.1 tokenizes and parses jQuery 3.7.1 (285 KB of real-world ES5) with ranges, locations and comments; digest is an FNV hash over the AST and token stream",
+  "iterations": 3,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "esprima.js", "url": "https://registry.npmjs.org/esprima/-/esprima-4.0.1.tgz",
+     "sha256": "d8a1910e9cbecc95b4c5df75376c46a7a9261859c294ef91505c1442e093cc74",
+     "extract": "package/dist/esprima.js", "license": "BSD-2-Clause", "version": "4.0.1"},
+    {"name": "jquery.js", "url": "https://registry.npmjs.org/jquery/-/jquery-3.7.1.tgz",
+     "sha256": "68a9f787516da47c680e09c187bcbac4536b6f85d90eb882844e12919e583f53",
+     "extract": "package/dist/jquery.js", "license": "MIT", "version": "3.7.1"}
+  ],
+  "parts": [
+    {"file": "esprima.js", "wrap": "cjs", "as": "esprima"},
+    "input-begin.js",
+    {"file": "jquery.js", "replace": [["\\", "\\\\"], ["`", "\\`"]]},
+    "input-end.js",
+    "bench.js"
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "group": "tooling",
+  "description": "csso 5.0.5 (bundled css-tree 3.2.1) minifies Bootstrap 5.3.3's bootstrap.css (281 KB) with restructuring: CSS parse, compress, generate; digest is the length and an FNV hash of the minified CSS",
+  "iterations": 2,
+  "iterations_quick": 1,
+  "timeout": 300,
+  "fetch": [
+    {"name": "csso.js", "url": "https://registry.npmjs.org/csso/-/csso-5.0.5.tgz",
+     "sha256": "f7605918aff2de20dd00b741edbc888f0f8ec0f79c060745c987a1ef50e54fd8",
+     "extract": "package/dist/csso.js", "license": "MIT", "version": "5.0.5"},
+    {"name": "bootstrap.css", "url": "https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.3.tgz",
+     "sha256": "38cee936dbd80138de6775683149f22e9226fc2d654392337a921f53000c789e",
+     "extract": "package/dist/css/bootstrap.css", "license": "MIT", "version": "5.3.3"}
+  ],
+  "parts": [
+    "csso.js",
+    "input-begin.js",
+    "bootstrap.css",
+    "input-end.js",
+    "bench.js"
+  ]
+}
