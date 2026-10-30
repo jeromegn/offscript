@@ -4627,16 +4627,17 @@ impl WasmTranslator {
                     let key = self
                         .current_function()
                         .add_local("$super_key", WasmType::Anyref);
+                    // The receiver is read back below; leave nothing on the stack.
                     let mut instructions = if self.uses_derived_lexical_this_cell() {
                         vec![
                             ..self.derived_this_value(),
-                            W::local_tee(&receiver),
+                            W::local_set(&receiver),
                         ]
                     } else {
                         vec![
                             ..self.derived_this_access_guard(),
                             W::local_get("$this"),
-                            W::local_tee(&receiver),
+                            W::local_set(&receiver),
                         ]
                     };
                     instructions.extend(self.translate_expression(expression, true));
