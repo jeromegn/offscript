@@ -58,9 +58,9 @@ zone names are about half of it. Word segmentation dictionaries would add
 another 3.07 MB. A browser whose text layout links ICU4X's segmenter
 (Blitz/Parley do) already carries those dictionaries.
 
-Missing offline: icu_collator, icu_list, icu_experimental, icu_casemap,
-icu_provider_blob, icu_provider_adapters, databake and the data pipeline,
-plus 2.3 releases of icu_segmenter and icu_locale ("Crates to fetch").
+When this was measured, icu_collator, icu_list, icu_experimental,
+icu_casemap and 2.3 releases of icu_segmenter and icu_locale were missing
+from the offline cache. They have since been fetched ("Fetched crates").
 
 ## How it was measured
 
@@ -446,28 +446,65 @@ ICU4X's provider modules guarantee that the serde representation of data
 structs is stable, and incompatible changes get a new marker version, so a
 2.4 host can serve a 2.3 guest the markers they share.
 
-## Crates to fetch
+## Fetched crates
 
-None of these are in `~/.cargo/registry`. Items 3-7 have no entries in the
-local index cache either, so their exact dependency trees can only be
-resolved online (`cargo update` on a branch).
+Fetched on 2026-10-30 with network access, after the user approved it. Each
+version is pinned exactly in the 2.3 family. Utility crates the cache
+already had stay at the versions every other lockfile uses (icu_provider
+2.4.0, icu_locale_core 2.4.0, zerovec 0.11.9); `icu_pattern` and
+`fixed_decimal` were pinned back to the cached 0.5.0 and 0.7.2 with
+`cargo update -p NAME --precise`. Afterwards everything builds with
+`--offline --locked`.
 
-| Crate(s) | Needed for | Notes |
+The 17 downloaded crates (sha256 as in the lockfiles, verified against the
+`.crate` files):
+
+| Crate | Version | sha256 |
 | --- | --- | --- |
-| 1. `icu_segmenter` 2.3.x, `icu_segmenter_data` 2.3.x | Intl.Segmenter on the 2.3 family | 2.3.0 is published (index). The cached 2.4.0 pins icu_collections and icu_locale_fallback `~2.4`, so it cannot share a graph with icu_normalizer 2.3. Without it, move everything to 2.4, which brings Unicode 18 normalization data (docs/string-normalize.md). |
-| 2. `icu_locale` 2.3.x, `icu_locale_data` 2.3.x | canonicalization, maximize/minimize, script direction (Intl.Locale, getCanonicalLocales, every constructor's CanonicalizeLocaleList) | 2.3.0 and 2.3.1 published. The cached 2.2.0 pins icu_collections `~2.2`. Needed in whichever graph does locale services; recommended in the host. |
-| 3. `icu_collator` 2.3, `icu_collator_data` 2.3 | Intl.Collator, `localeCompare` with locales | |
-| 4. `icu_list` 2.3, `icu_list_data` 2.3 | Intl.ListFormat, list patterns in DurationFormat | |
-| 5. `icu_experimental` (the release paired with 2.3), `icu_experimental_data` | RelativeTimeFormat, DisplayNames, NumberFormat units and currencies, DurationFormat | Compact notation is already in icu_decimal 2.3 behind `unstable` (offline). |
-| 6. `icu_casemap` 2.3, `icu_casemap_data` 2.3 | locale-sensitive `toLocaleUpperCase` / `toLocaleLowerCase` (tr, az, lt) | blitz-dom 0.3.0-beta.4 also names it as an optional dependency. |
-| 7. `icu_provider_blob` 2.3, `icu_provider_adapters` 2.3, `icu_provider_export` 2.3 (or the `icu4x-datagen` 2.3 CLI) with `icu_provider_source` 2.3, `databake` and `databake-derive` 0.2 | the data pipeline: generating and serving blobs, and every component's `datagen` feature (`Serialize` derives) | erased-serde (0.4.10, 0.4.11), postcard 1.1.3 and serde are cached. `icu_provider_source` reads CLDR 48 JSON and ICU 78 icuexport archives, which are downloads, not crates. |
+| `databake` | 0.2.1 | `74d4b1db5ca40636726f1f73daff0d626accbd49bcd8136fcade87d7cf1e6bbb` |
+| `databake-derive` | 0.2.2 | `495503291b258422ea2bb9863d9f4e31eadbc5bcbdbe8b721769fa2c98dc4d41` |
+| `icu_casemap` | 2.3.0 | `f2edfd120d8445de853cf53a1abec916f638f933a70a6f4bf8f7e2d7b7f884e9` |
+| `icu_casemap_data` | 2.3.0 | `059fcda0fc8d33effc6633a8cf0d8a3c17caf7d7c91918fba9918744f501e4e8` |
+| `icu_collator` | 2.3.1 | `08984ed58ac439ebf3e13d2cf26b0c46a60afcd21721c1d14087c0b240344dda` |
+| `icu_collator_data` | 2.3.0 | `f7d7e54efdddeb1208c08dd5d32b53a879ac00d2d3d051b2255fd26821d16368` |
+| `icu_experimental` | 0.6.0 | `7c09609ad18e249b97a0afa20e19502c4d11ab039e6e35f5ecf48bebd4eedd7e` |
+| `icu_experimental_data` | 0.6.0 | `377481a8935d6774f410424d79a6dc8a09d9bd8def9560cff17abe755a246280` |
+| `icu_list` | 2.3.0 | `5a5c625125085fac4bf9ad111888a90c6ab9dc7bcaec392ca79cab417f46e3fb` |
+| `icu_list_data` | 2.3.0 | `4ffef91ee351bd195a803115615a034dfb9f02bb48850980548c31cb78568a91` |
+| `icu_locale` | 2.3.1 | `785f595c61ef57169a467eeed7b4b6936a66f6cacbb116a96ee86da983251bf4` |
+| `icu_locale_data` | 2.3.0 | `d37d91460e362a5cf58907cd7ce871411775ee6294e49a5cc8e6cec16dfa75ea` |
+| `icu_segmenter` | 2.3.0 | `82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db` |
+| `icu_segmenter_data` | 2.3.0 | `ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad` |
+| `utf16_iter` | 1.1.0 | `1c7de35d9d8757dbc1f5125dc8b51438c68b4430546a735c3a9b91aaaaf9a18a` |
+| `utf_types` | 1.0.0 | `3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6` |
+| `write16` | 1.0.0 | `d1890f4022759daae28ed4fe62859b1236caebfc61ede2f63ed4e695f3f6d936` |
 
-Offline and used here: icu_decimal, icu_plurals, icu_datetime,
-icu_calendar, icu_time (2.3.0, with their `_data` crates), fixed_decimal
-0.7.2, icu_pattern 0.5.0, calendrical_calculations 0.2.4, ixdtf 0.6.5,
-icu_locale_fallback 2.3.0 and 2.4.0, icu_provider 2.4.0, postcard 1.1.3.
-temporal_rs 0.2.6 is cached too; it depends on icu_calendar `^2.2.1` with
-compiled data, so a Temporal built on it would share icu_calendar 2.3.
+The other new lockfile entries were already cached: the 2.3 components and
+their `_data` crates, `icu_locale_fallback` 2.3.0, `erased-serde` 0.4.11,
+`typeid`, `num-rational`, `calendrical_calculations`, `core_maths`,
+`regex-automata`, `thiserror`. The main `Cargo.lock` only gains entries (37
+packages, none changed). `crates/intl/Cargo.lock` starts from the
+normalizer's.
+
+To reproduce in another checkout, run `cargo fetch --locked` once with
+network access in the repository root and in `crates/intl`. Cargo checks
+every download against these checksums.
+
+**Not fetched, because the design does not need them.** The host serves
+payloads by serializing ICU4X's compiled data (`datagen` features, which
+need only databake). So the blob pipeline (`icu_provider_blob`,
+`icu_provider_adapters`, `icu_provider_export`, `icu4x-datagen`,
+`icu_provider_source`) and the CLDR and ICU archives it reads are not
+needed. The compiled data crates were generated from CLDR 48.2.1, ICU
+release-78.1rc and LSTM segmenter models v0.1.0 (their crate docs). If the
+blob pipeline is wanted later (smaller host binaries, no relocations), those
+are the source versions to download:
+
+- cldr-json `48.2.1` (github.com/unicode-org/cldr-json/releases);
+- icuexport `release-78.1rc` (github.com/unicode-org/icu/releases);
+- the segmenter LSTM models `v0.1.0` (github.com/unicode-org/lstm_word_segmentation/releases).
+
+Record their hashes when that happens.
 
 ## Design
 
