@@ -18586,22 +18586,12 @@ pub fn generate_module() -> WatModule {
                 return generator_result.result;
             }
 
-            let result: Object = create_object();
-
-            let done: i31ref;
-            if generator_result.done {
-                done = 1 as i31ref;
-            } else {
-                done = 0 as i31ref;
-            }
-            set_property_value(result, data!("done"), done);
-
-            set_property_value(result, data!("value"), generator_result.result);
-
             generator.next_callback = generator_result.next_callback;
             if generator_result.done { generator.completed = 1; }
 
-            return result;
+            // CreateIterResultObject: `value` then `done`, as data
+            // properties, with the shape every other iterator result uses.
+            return fs_iterator_result(generator_result.result, generator_result.done);
         }
 
         fn Promise_resolve(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -18743,12 +18733,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_generator_result(value: anyref, done: i32) -> anyref {
-            let result: Object = create_object();
-            let done_value: i31ref;
-            if done != 0 { done_value = 1 as i31ref; } else { done_value = 0 as i31ref; }
-            set_property_value(result, data!("value"), value);
-            set_property_value(result, data!("done"), done_value);
-            return result;
+            return fs_iterator_result(value, done);
         }
 
         fn return_generator_callback(return_value: anyref) -> anyref {

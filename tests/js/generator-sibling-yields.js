@@ -27,6 +27,6 @@ function* guarded(flags) {
 check(all(guarded(5)) === 'a,b', 'try then sibling');
 var it = guarded(7);
 it.next();
-check(JSON.stringify(it.throw('x')) === '{"done":false,"value":"caught"}', 'catch branch');
-check(JSON.stringify(it.next()) === '{"done":false,"value":"b"}', 'sibling after catch');
+check(JSON.stringify(it.throw('x')) === '{"value":"caught","done":false}', 'catch branch');
+check(JSON.stringify(it.next()) === '{"value":"b","done":false}', 'sibling after catch');
 console.log('generator sibling yields ok');
