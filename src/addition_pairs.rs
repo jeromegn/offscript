@@ -22,6 +22,11 @@ pub(crate) enum Repr {
     /// An element read's split result (src/element_reads.rs): a Number when
     /// `other` is null, otherwise `other`, with undefined as a private marker.
     Element,
+    /// A pair local's value (src/numeric_locals.rs): a Number when `other`
+    /// is null or a Number box (holding the same value, kept so that generic
+    /// reads need no new box), otherwise `other`, with undefined as the
+    /// element marker.
+    Lazy,
 }
 
 /// The struct type of the one object that marks a `Tagged` number.
@@ -37,6 +42,7 @@ impl Repr {
             Self::Sum => 's',
             Self::Tagged => 't',
             Self::Element => 'e',
+            Self::Lazy => 'l',
         }
     }
 
@@ -49,7 +55,7 @@ impl Repr {
                 T::F64
             },
         );
-        if matches!(self, Self::Sum | Self::Tagged | Self::Element) {
+        if matches!(self, Self::Sum | Self::Tagged | Self::Element | Self::Lazy) {
             function.add_param(format!("{name}_other"), &T::Anyref);
         }
     }
@@ -65,6 +71,10 @@ impl Repr {
             Self::Tagged => vec![
                 W::local_get(format!("{name}_other")),
                 W::ref_test(T::r#ref(NUMBER_TAG_TYPE)),
+            ],
+            Self::Lazy => vec![
+                W::local_get(format!("{name}_other")),
+                W::ref_test(T::ref_null("$Number")),
             ],
         }
     }
@@ -84,6 +94,23 @@ impl Repr {
         match self {
             Self::Boxed => vec![W::local_get(name)],
             Self::Number => vec![W::local_get(name), W::call("$new_number")],
+            Self::Lazy => {
+                // A Number's box, when the pair keeps one, is the value.
+                let other = format!("{name}_other");
+                vec![
+                    W::local_get(&other),
+                    W::ref_test(T::NullRef),
+                    W::r#if(
+                        vec![W::local_get(name), W::call("$new_number"), W::local_set("$boxed")],
+                        Some(vec![
+                            W::local_get(&other),
+                            W::call("$fs_element_value"),
+                            W::local_set("$boxed"),
+                        ]),
+                    ),
+                    W::local_get("$boxed"),
+                ]
+            }
             Self::Sum | Self::Tagged | Self::Element => {
                 let mut code = self.check(name);
                 let mut other = vec![W::local_get(format!("{name}_other"))];
