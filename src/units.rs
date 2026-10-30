@@ -1709,6 +1709,15 @@ mod tests {
                class C { x = () => eval("arguments"); }
                try { new C().x(); } catch (e) { caught += " " + e.constructor.name; }
                print((new F() === F) + " " + derived.m() + " " + caught);"#,
+            // Literal eval code compiles no unit, and errors still come from
+            // the unit compiler; a shadowed undefined is not a literal.
+            r#"var o = { lit: 1 }, e = eval;
+               function u() { var undefined = 5; return eval("undefined"); }
+               var errors = "";
+               try { eval("08n"); } catch (x) { errors += x.constructor.name; }
+               (function () { "use strict"; try { eval("'\\08'"); } catch (x) { errors += " " + x.constructor.name; } })();
+               print([eval(" -2.5 ") + eval("(3);"), Object.is(eval("-0"), -0), eval("true"), eval("null"),
+                      o[eval("'lit'")], e("'s'") + e("1"), u(), errors].join());"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1722,6 +1731,7 @@ mod tests {
                 "6 true undefined Object 3 1undefined\n",
                 "11 SyntaxError SyntaxError 6 undefined\n",
                 "true base! SyntaxError SyntaxError\n",
+                "0.5,true,true,,1,s1,5,SyntaxError SyntaxError\n",
                 "EvalError\n",
             ]
         );

@@ -87,6 +87,9 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::Identifier("ref.null func".into()),
     );
     global(module, "$fs_dynamic_error", T::I32, true, W::I32Const(0));
+    // A literal's value, which the host computes without compiling a unit;
+    // fs_dynamic_literal hands it over as an entry would.
+    global(module, "$fs_dynamic_value", T::Anyref, true, W::ref_null_any());
     global(module, "$fs_interned_filter", T::I32, false, W::I32Const(0));
     // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
     // and function bindings, which become deletable global properties.
@@ -195,6 +198,16 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
              local.get $strict global.set $global_strict_mode
              local.get $result"
         ),
+    );
+    crate::ecmascript::raw(
+        module,
+        "fs_dynamic_literal",
+        &[],
+        Some(T::Anyref),
+        &[("$value", T::Anyref)],
+        "global.get $fs_dynamic_value local.set $value
+         ref.null any global.set $fs_dynamic_value
+         local.get $value",
     );
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
     let (prototype, _) = module.add_data(utf16("prototype"));
@@ -681,6 +694,11 @@ fn compile(
     if let Some(entry) = caller.data().dynamic.as_ref().unwrap().linked.get(&key) {
         return Ok(*entry);
     }
+    if matches!(kind, DynamicKind::Eval | DynamicKind::DirectEval) {
+        if let Some(literal) = literal(&body, kind == DynamicKind::DirectEval, flags & 1 != 0) {
+            return literal_entry(caller, runtime, literal);
+        }
+    }
     let names = link_names(caller, runtime, memory)?;
     let table_length = runtime
         .get_table(&mut *caller, "table/fs_js_code_table")
@@ -770,6 +788,125 @@ fn compile(
     state.linked_order.push_back(key.clone());
     state.linked.insert(key, entry);
     Ok(entry)
+}
+
+/// The value of eval code that is one literal expression statement.
+enum Literal {
+    Number(f64),
+    String(Vec<u16>),
+    Boolean(bool),
+    Null,
+    Undefined,
+}
+
+/// Eval code that is a single literal (optionally negated or parenthesized)
+/// has no effects and a known completion value, so it needs no unit. This
+/// parses exactly as the unit compiler would, so errors still go there.
+fn literal(source: &str, direct: bool, strict: bool) -> Option<Literal> {
+    use boa_ast::{
+        Expression as E, StatementListItem,
+        expression::{literal::Literal as L, operator::unary::UnaryOp},
+        statement::Statement,
+    };
+    // Cheap rejection before parsing: most eval code is not a literal.
+    let first = source.trim_start().chars().next()?;
+    if !(first.is_ascii_digit() || "'\"-.(tfn".contains(first)) {
+        return None;
+    }
+    let mut interner = boa_interner::Interner::default();
+    let mut parser = boa_parser::Parser::new(boa_parser::Source::from_bytes(source));
+    if strict {
+        parser.set_strict();
+    }
+    let script = parser.parse_eval(direct, &mut interner).ok()?;
+    let [StatementListItem::Statement(Statement::Expression(expression))] =
+        script.statements().statements()
+    else {
+        return None;
+    };
+    let mut expression = expression;
+    let mut negate = false;
+    loop {
+        match expression {
+            E::Parenthesized(inner) => expression = inner.expression(),
+            E::Unary(unary) if !negate && matches!(unary.op(), UnaryOp::Minus) => {
+                negate = true;
+                expression = unary.target();
+            }
+            _ => break,
+        }
+    }
+    let E::Literal(literal) = expression else { return None };
+    let value = match literal {
+        L::Num(number) => Literal::Number(*number),
+        L::Int(integer) => Literal::Number(f64::from(*integer)),
+        L::String(sym) if !negate => Literal::String(interner.resolve_expect(*sym).utf16().to_vec()),
+        L::Bool(value) if !negate => Literal::Boolean(*value),
+        L::Null if !negate => Literal::Null,
+        L::Undefined if !negate => Literal::Undefined,
+        _ => return None,
+    };
+    Some(match value {
+        Literal::Number(number) if negate => Literal::Number(-number),
+        value => value,
+    })
+}
+
+/// Hand a literal's value to the runtime through `fs_dynamic_literal`.
+fn literal_entry(
+    caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+    runtime: wasmtime::Instance,
+    literal: Literal,
+) -> std::result::Result<wasmtime::Func, Failure> {
+    let convert = |error: wasmtime::Error| Failure::Trap(anyhow::anyhow!("{error:#}"));
+    let call = |caller: &mut wasmtime::Caller<'_, crate::host::Host>,
+                name: &str,
+                arguments: &[wasmtime::Val]|
+     -> std::result::Result<wasmtime::Val, Failure> {
+        let function = runtime
+            .get_func(&mut *caller, name)
+            .with_context(|| format!("runtime {name}"))?;
+        let mut result = [wasmtime::Val::AnyRef(None)];
+        function.call(&mut *caller, arguments, &mut result).map_err(convert)?;
+        Ok(result[0].clone())
+    };
+    let i31 = |caller: &mut wasmtime::Caller<'_, crate::host::Host>, value: u32| {
+        wasmtime::AnyRef::from_i31(&mut *caller, wasmtime::I31::wrapping_u32(value))
+    };
+    let value = match literal {
+        Literal::Number(number) => call(caller, "func/new_number", &[wasmtime::Val::F64(number.to_bits())])?,
+        Literal::String(units) => {
+            // A heap string, so a distinct literal retains nothing once its
+            // value is unreachable (unit data lives as long as the store).
+            let create = runtime
+                .get_func(&mut *caller, "func/create_string_from_array")
+                .context("runtime create_string_from_array")?;
+            let Some(wasmtime::ValType::Ref(parameter)) = create.ty(&*caller).params().next() else {
+                return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array parameter")));
+            };
+            let wasmtime::HeapType::ConcreteArray(array) = parameter.heap_type().clone() else {
+                return Err(Failure::Trap(anyhow::anyhow!("create_string_from_array array type")));
+            };
+            let elements: Vec<wasmtime::Val> =
+                units.iter().map(|unit| wasmtime::Val::I32(i32::from(*unit))).collect();
+            let allocator = wasmtime::ArrayRefPre::new(&mut *caller, array);
+            let data = wasmtime::ArrayRef::new_fixed(&mut *caller, &allocator, &elements).map_err(convert)?;
+            call(caller, "func/create_string_from_array", &[wasmtime::Val::AnyRef(Some(data.to_anyref()))])?
+        }
+        // The runtime's encoding: false 0, true 1, null 2 (i31); undefined null.
+        Literal::Boolean(value) => wasmtime::Val::AnyRef(Some(i31(caller, u32::from(value)))),
+        Literal::Null => wasmtime::Val::AnyRef(Some(i31(caller, 2))),
+        Literal::Undefined => wasmtime::Val::AnyRef(None),
+    };
+    runtime
+        .get_global(&mut *caller, "global/fs_dynamic_value")
+        .context("runtime literal value")?
+        .set(&mut *caller, value)
+        .map_err(convert)?;
+    runtime
+        .get_func(&mut *caller, "func/fs_dynamic_literal")
+        .context("runtime literal entry")
+        .map_err(Failure::Trap)
 }
 
 /// Make sure the arena has `bytes` free, growing memory for a new region.
