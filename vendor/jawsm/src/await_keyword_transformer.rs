@@ -52,17 +52,35 @@ fn transform_inner<'a>(cursor: &mut InstructionsCursor<'a>, key: FunctionKey) {
     }
 }
 
-/// Splitting turns every block and loop of a coroutine into functions that
-/// start with an empty operand stack, so operands live beneath a block (as
-/// with `yield*` in an initializer or argument) would be lost. Move them into
-/// locals around such a block; the state record then preserves them across
-/// suspensions. Only operand stacks whose shape is known exactly are moved.
+/// Splitting turns every block, loop and suspension of a coroutine into
+/// functions that start with an empty operand stack, so operands live beneath
+/// a structured instruction containing one (as with `yield*` in an
+/// initializer or argument, or a suspension in a conditional operand) would be
+/// lost. Move them into locals around such an instruction; the state record
+/// then preserves them. Only operand stacks whose shape is known exactly are
+/// moved.
 fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
     struct Spill {
         list: Rc<RefCell<InstructionsList>>,
         index: usize,
-        stack: Vec<WasmType>,
-        result: Option<WasmType>,
+        beneath: Vec<WasmType>,
+        consumed: Vec<WasmType>,
+        results: Vec<WasmType>,
+    }
+    fn splits(list: &[W]) -> bool {
+        list.iter().any(|instruction| match instruction {
+            W::Block { .. } | W::Loop { .. } => true,
+            W::Call(name) => is_generator_suspension(name) || name == "$__await__" || name == "$__await_drop__",
+            W::If { then, r#else } => {
+                splits(&then.borrow()) || r#else.as_ref().is_some_and(|arm| splits(&arm.borrow()))
+            }
+            W::Try { try_block, catches, catch_all } => {
+                splits(&try_block.borrow())
+                    || catches.iter().any(|(_, arm)| splits(&arm.borrow()))
+                    || catch_all.as_ref().is_some_and(|arm| splits(&arm.borrow()))
+            }
+            _ => false,
+        })
     }
     fn plan(
         module: &WatModule,
@@ -74,38 +92,23 @@ fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
         let instructions = list.borrow();
         let mut stack = Shape::Known(entry);
         for (index, instruction) in instructions.iter().enumerate() {
-            match instruction {
+            let consumed = match instruction {
                 W::Block { instructions: inner, signature, .. } => {
                     plan(module, function, inner, vec![], spills);
-                    if let Shape::Known(operands) = &stack {
-                        if !operands.is_empty() && signature.params.is_empty() {
-                            spills.push(Spill {
-                                list: list.clone(),
-                                index,
-                                stack: operands.clone(),
-                                result: signature.result.clone(),
-                            });
-                        }
-                    }
+                    signature.params.is_empty().then_some(0)
                 }
                 W::Loop { instructions: inner, .. } => {
                     plan(module, function, inner, vec![], spills);
-                    if let Shape::Known(operands) = &stack {
-                        if !operands.is_empty() {
-                            spills.push(Spill {
-                                list: list.clone(),
-                                index,
-                                stack: operands.clone(),
-                                result: None,
-                            });
-                        }
-                    }
+                    Some(0)
                 }
                 W::If { then, r#else } => {
                     plan(module, function, then, vec![], spills);
                     if let Some(r#else) = r#else {
                         plan(module, function, r#else, vec![], spills);
                     }
+                    let nested = splits(&then.borrow())
+                        || r#else.as_ref().is_some_and(|arm| splits(&arm.borrow()));
+                    nested.then_some(1)
                 }
                 W::Try { try_block, catches, catch_all } => {
                     plan(module, function, try_block, vec![], spills);
@@ -116,8 +119,24 @@ fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
                     if let Some(catch_all) = catch_all {
                         plan(module, function, catch_all, vec![], spills);
                     }
+                    splits(std::slice::from_ref(instruction)).then_some(0)
                 }
-                _ => {}
+                _ => None,
+            };
+            if let (Some(consumed), Shape::Known(operands)) = (consumed, &stack) {
+                if operands.len() > consumed {
+                    let mut after = operands.clone();
+                    if stack_effect(module, function, instruction, &mut after) == Some(true) {
+                        let base = operands.len() - consumed;
+                        spills.push(Spill {
+                            list: list.clone(),
+                            index,
+                            beneath: operands[..base].to_vec(),
+                            consumed: operands[base..].to_vec(),
+                            results: after.get(base..).map(<[WasmType]>::to_vec).unwrap_or_default(),
+                        });
+                    }
+                }
             }
             if let Shape::Known(operands) = &mut stack {
                 stack = match stack_effect(module, function, instruction, operands) {
@@ -139,29 +158,34 @@ fn spill_block_operands(module: &mut WatModule, key: FunctionKey) {
     // Later positions first, so earlier indexes in the same list stay valid.
     spills.sort_by(|a, b| b.index.cmp(&a.index));
     for spill in spills {
-        let locals: Vec<(String, WasmType)> = spill
-            .stack
-            .iter()
-            .map(|ty| (function.add_local("$block_operand", spilled_type(ty)), ty.clone()))
-            .collect();
-        let result = spill
-            .result
-            .as_ref()
-            .map(|ty| (function.add_local("$block_result", spilled_type(ty)), ty.clone()));
-        let mut restore = Vec::new();
-        if let Some((name, _)) = &result {
-            restore.push(W::local_set(name));
-        }
-        for (name, ty) in locals.iter().chain(result.iter()) {
-            restore.push(W::local_get(name));
-            if spilled_type(ty) != *ty {
-                restore.push(W::ref_cast(ty.clone()));
+        let mut locals = |types: &[WasmType], name: &str| -> Vec<(String, WasmType)> {
+            types.iter().map(|ty| (function.add_local(name, spilled_type(ty)), ty.clone())).collect()
+        };
+        let beneath = locals(&spill.beneath, "$block_operand");
+        let consumed = locals(&spill.consumed, "$block_input");
+        let results = locals(&spill.results, "$block_result");
+        let save = |values: &[(String, WasmType)]| -> Vec<W> {
+            values.iter().rev().map(|(name, _)| W::local_set(name)).collect()
+        };
+        let restore = |values: &[(String, WasmType)]| -> Vec<W> {
+            let mut code = Vec::new();
+            for (name, ty) in values {
+                code.push(W::local_get(name));
+                if spilled_type(ty) != *ty {
+                    code.push(W::ref_cast(ty.clone()));
+                }
             }
-        }
-        let save: Vec<W> = locals.iter().rev().map(|(name, _)| W::local_set(name)).collect();
+            code
+        };
+        let mut before = save(&consumed);
+        before.extend(save(&beneath));
+        before.extend(restore(&consumed));
+        let mut after = save(&results);
+        after.extend(restore(&beneath));
+        after.extend(restore(&results));
         let mut list = spill.list.borrow_mut();
-        list.splice(spill.index + 1..spill.index + 1, restore);
-        list.splice(spill.index..spill.index, save);
+        list.splice(spill.index + 1..spill.index + 1, after);
+        list.splice(spill.index..spill.index, before);
     }
 }
 
@@ -683,8 +707,12 @@ impl<'a, 'b> FunctionTranformer<'a, 'b> {
                     };
                     if unreachable {
                         // The Wasm validator still treats code after the
-                        // try as reachable, so end it with `unreachable`.
-                        self.cursor.replace_till_the_end_of_the_block(vec![W::Identifier("unreachable".into())]);
+                        // try as reachable, so end it with a throw that
+                        // never runs.
+                        self.cursor.replace_till_the_end_of_the_block(vec![
+                            W::ref_null_any(),
+                            W::throw("$JSException"),
+                        ]);
                         continue;
                     }
                     let function = self.split_at_yield(name);

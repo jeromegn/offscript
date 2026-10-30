@@ -24,6 +24,17 @@ it.next();
 check(it.next(['x', 'y']).value === 2, 'spread suspension');
 check(it.next('-').value === 'p-xy', 'receiver operand');
 
+// Operands beneath a conditional that suspends or contains a block.
+function* conditional(flag) {
+  var joined = ['a', flag ? yield 'asked' : 'skipped', 'z'].join('');
+  for (const { named = function inner() {} } of [{}]) joined += named.name;
+  return joined;
+}
+it = conditional(true);
+check(it.next().value === 'asked', 'conditional suspension');
+check(it.next('-').value === 'a-zinner', 'conditional operands');
+check(conditional(false).next().value === 'askippedzinner', 'conditional without suspension');
+
 async function* asyncInner(value) { var sent = yield value; return 'a' + sent; }
 async function* outer() {
   var first = yield* asyncInner(1);
