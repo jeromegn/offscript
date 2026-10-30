@@ -8468,29 +8468,44 @@ pub fn generate_module() -> WatModule {
             if view.length_tracking & 768 != 0 { return fs_bigint_from_64_bits(bits, view.length_tracking & 2 != 0); }
             return new_number(fs_typedarray_bits_number(bits, view.length_tracking));
         }
-        // Element `i` of a view with a non-BigInt kind as a Number, or NaN when
-        // `index` is not a valid integer index (fs_typedarray_index_valid
-        // distinguishes a NaN element). The common cases need no calls: a
-        // fixed-length view of 8- or 4-byte elements over wide storage, and
-        // one-byte elements over bytes.
+        // Element `index` of a view with a non-BigInt kind as a Number, or NaN
+        // when `index` is not a valid integer index (fs_typedarray_index_valid
+        // distinguishes a NaN element). This fast path is small enough for
+        // Wasmtime to inline: a fixed-length view of 8- or 4-byte elements
+        // over wide storage of that width. Wide storage has a fixed length and
+        // a detached buffer holds empty bytes, so such a view is in bounds.
         fn fs_typedarray_get_f64(view: Uint8ArrayRecord, index: f64) -> f64 {
+            if view.length_tracking & 129 == 128 {
+                // A SharedArrayBuffer's record is not an ArrayBufferRecord.
+                let buffer: Object = view.buffer;
+                let owner: anyref = buffer.value;
+                if ref_test!(owner, ArrayBufferRecord) {
+                    let storage: anyref = (owner as ArrayBufferRecord).storage;
+                    if ref_test!(storage, I64Array) {
+                        if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                            let i: i32 = index as i32;
+                            if (i as f64) == index {
+                                let words: I64Array = storage as I64Array;
+                                return f64_from_bits!(words[(view.byte_offset >> 3) + i]);
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_typedarray_get_f64_slow(view, index);
+        }
+        fn fs_typedarray_get_f64_slow(view: Uint8ArrayRecord, index: f64) -> f64 {
             if index >= 0.0 && index < 2147483647.0 {
                 let i: i32 = index as i32;
                 if (i as f64) == index {
                     let flags: i32 = view.length_tracking;
-                    // A SharedArrayBuffer's record is the detached sentinel
-                    // (docs/atomics.md): its views take the shared paths.
-                    let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
-                    let storage: anyref = record.storage;
-                    if flags & 1 == 0 {
-                        // Wide storage has a fixed length; a detached buffer
-                        // holds empty bytes, so these views are in bounds.
-                        if ref_test!(storage, I64Array) {
-                            if flags & 128 != 0 && i < (view.byte_length >> 3) {
-                                let words: I64Array = storage as I64Array;
-                                return f64_from_bits!(words[(view.byte_offset >> 3) + i]);
-                            }
-                        } else if ref_test!(storage, I32Array) {
+                    let buffer: Object = view.buffer;
+                    let owner: anyref = buffer.value;
+                    // A SharedArrayBuffer's record is not an ArrayBufferRecord;
+                    // its views take the general path below.
+                    if flags & 1 == 0 && ref_test!(owner, ArrayBufferRecord) {
+                        let storage: anyref = (owner as ArrayBufferRecord).storage;
+                        if ref_test!(storage, I32Array) {
                             if flags & 96 != 0 && i < (view.byte_length >> 2) {
                                 let quads: I32Array = storage as I32Array;
                                 let quad: i32 = quads[(view.byte_offset >> 2) + i];
@@ -8500,17 +8515,20 @@ pub fn generate_module() -> WatModule {
                                 return ((quad as i64) & low_bits) as f64;
                             }
                         } else if flags & 1008 == 0 {
-                            let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
-                            let size: i32 = len!(bytes);
-                            if view.byte_offset <= size && view.byte_length <= size - view.byte_offset {
-                                if i < view.byte_length {
-                                    let byte: i32 = bytes[view.byte_offset + i];
-                                    if flags & 2 != 0 { return ((byte << 24) >> 24) as f64; }
-                                    return byte as f64;
+                            if ref_test!(storage, ArrayBufferBytes) {
+                                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
+                                let size: i32 = len!(bytes);
+                                if view.byte_offset <= size && view.byte_length <= size - view.byte_offset {
+                                    if i < view.byte_length {
+                                        let byte: i32 = bytes[view.byte_offset + i];
+                                        if flags & 2 != 0 { return ((byte << 24) >> 24) as f64; }
+                                        return byte as f64;
+                                    }
                                 }
                             }
                         }
                     }
+                    let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
                     if i < length {
                         let element_size: i32 = fs_uint8array_element_size(view);
@@ -8548,37 +8566,57 @@ pub fn generate_module() -> WatModule {
         }
         // TypedArraySetElement with an already converted Number, for a view
         // with a non-BigInt kind: stores when `index` is a valid integer index
-        // and does nothing otherwise.
+        // and does nothing otherwise. The inlinable fast path is a fixed-length
+        // Float64Array view over wide storage (see fs_typedarray_get_f64).
         fn fs_typedarray_set_f64(view: Uint8ArrayRecord, index: f64, value: f64) {
-            if index >= 0.0 && index < 2147483647.0 {
-                let i: i32 = index as i32;
-                if (i as f64) == index {
-                    let flags: i32 = view.length_tracking;
-                    // A SharedArrayBuffer's record is the detached sentinel
-                    // (docs/atomics.md): its views take the shared paths.
-                    let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
-                    let storage: anyref = record.storage;
-                    if flags & 1 == 0 {
-                        if ref_test!(storage, I64Array) {
-                            if flags & 128 != 0 && i < (view.byte_length >> 3) {
+            if view.length_tracking & 129 == 128 {
+                // A SharedArrayBuffer's record is not an ArrayBufferRecord.
+                let buffer: Object = view.buffer;
+                let owner: anyref = buffer.value;
+                if ref_test!(owner, ArrayBufferRecord) {
+                    let storage: anyref = (owner as ArrayBufferRecord).storage;
+                    if ref_test!(storage, I64Array) {
+                        if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                            let i: i32 = index as i32;
+                            if (i as f64) == index {
                                 let words: I64Array = storage as I64Array;
                                 words[(view.byte_offset >> 3) + i] = f64_to_bits!(value);
                                 return;
                             }
-                        } else if ref_test!(storage, I32Array) {
+                        }
+                    }
+                }
+            }
+            fs_typedarray_set_f64_slow(view, index, value);
+        }
+        fn fs_typedarray_set_f64_slow(view: Uint8ArrayRecord, index: f64, value: f64) {
+            if index >= 0.0 && index < 2147483647.0 {
+                let i: i32 = index as i32;
+                if (i as f64) == index {
+                    let flags: i32 = view.length_tracking;
+                    let buffer: Object = view.buffer;
+                    let owner: anyref = buffer.value;
+                    // A SharedArrayBuffer's record is not an ArrayBufferRecord;
+                    // its views take the general path below.
+                    if flags & 1 == 0 && ref_test!(owner, ArrayBufferRecord) {
+                        let storage: anyref = (owner as ArrayBufferRecord).storage;
+                        if ref_test!(storage, I32Array) {
                             if flags & 96 != 0 && i < (view.byte_length >> 2) {
                                 let quads: I32Array = storage as I32Array;
                                 quads[(view.byte_offset >> 2) + i] = fs_typedarray_number_bits(value, flags) as i32;
                                 return;
                             }
                         } else if flags & 1008 == 0 {
-                            let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
-                            let size: i32 = len!(bytes);
-                            if view.byte_offset <= size && view.byte_length <= size - view.byte_offset {
-                                if i < view.byte_length { bytes[view.byte_offset + i] = fs_typedarray_number_bits(value, flags) as i32; return; }
+                            if ref_test!(storage, ArrayBufferBytes) {
+                                let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
+                                let size: i32 = len!(bytes);
+                                if view.byte_offset <= size && view.byte_length <= size - view.byte_offset {
+                                    if i < view.byte_length { bytes[view.byte_offset + i] = fs_typedarray_number_bits(value, flags) as i32; return; }
+                                }
                             }
                         }
                     }
+                    let record: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
                     let length: i32 = fs_uint8array_length_for(view, record);
                     if i < length {
                         let element_size: i32 = fs_uint8array_element_size(view);

@@ -96,10 +96,13 @@ one. No view or buffer record grew.
   `fs_typedarray_set_f64(view, index, value)` are the element primitives for
   non-BigInt kinds (the ts-hints lane uses them for statically typed code).
   The get returns NaN for an invalid index; `fs_typedarray_index_valid` tells
-  that apart from a NaN element. Their common cases make no calls: a
-  fixed-length view over wide storage of its width, or a one-byte view over
-  bytes. Other cases use `fs_storage_load`/`fs_storage_store`, which handle
-  every storage kind.
+  that apart from a NaN element. Each is a small function (about 130 Wasm
+  bytes) for a fixed-length Float64Array over wide storage, which Wasmtime
+  inlines (its limit for small callees is 250 bytes,
+  vendor/wasmtime/src/compile.rs), plus an out-of-line `_slow` function. That
+  one handles 4-byte views over wide storage and one-byte views over bytes
+  without further calls, and everything else through
+  `fs_storage_load`/`fs_storage_store`, which handle every storage kind.
 - `fs_get_numeric_index`/`fs_set_numeric_index` (keys proven to be Numbers)
   dispatch typed arrays inline before the generic path.
 - `get/set_property_or_array_value` index typed arrays directly when the key
@@ -168,3 +171,55 @@ boxing.
   `-1 as f64`.
 - An integer literal above `i32::MAX` needs a typed binding:
   `let low: i64 = 4294967295 as i64;`.
+
+## Measurements
+
+Instructions in user space (`perf stat -e instructions:u`) minus a zero-work
+run of the same program (benchmarks/typedarray/measure.py, CPU 16 of a
+shared Ryzen 9 7950X; Wasmtime compiles about 34 G instructions per run, so
+results below 100 M carry about ±10% noise; these are all larger). Trunk is
+`1287ed3`.
+
+| Benchmark | Trunk | This lane |
+| --- | ---: | ---: |
+| f64 (`a[i] = a[i] * 0.5 + b[i]`, bound `a.length`) | 962 M | 403 M |
+| i32 | 953 M | 491 M |
+| u8 | 799 M | 440 M |
+| stencil (`x[at + w]`, `w` a parameter) | 1,077 M | 284 M |
+| image (Uint8ClampedArray RGBA pass) | 1,206 M | 754 M |
+| gather (`out[i] = src[idx[i]]`) | 1,451 M | 512 M |
+| navier (typed-array NavierStokes, 6 frames) | 57.9 G | 29.4 G |
+
+Per element operation, Float64Array in a loop with a proven Number index,
+1.6 M operations (each read still allocates the box its anyref result
+needs): read 908 -> 372, write 964 -> 360. Uint8Array read 719 -> 444,
+write 805 -> 440. Plain Array read, for comparison: 196.
+
+Zoo instruction counts (perf-gate drivers): navier-stokes 4,874 M -> 4,503 M
+(-7.6%, from its plain Array element reads), crypto 2,761 M -> 2,643 M
+(-4.3%), richards -0.6%, deltablue +0.4%, raytrace +0.2%, splay +0.3%.
+
+Minimal program output: 885,431 -> 889,839 bytes (+0.5%), from the wide
+storage helpers and the split producers. Compile instructions +0.5%.
+
+About half of the typed-array navier port's remaining cost is reading its
+top-level `const` bindings (`WIDTH`, `STRIDE`) through `get_variable` on
+every loop iteration. With those constants inlined by hand it measures
+28.0 G on trunk and 10.4 G with this lane. Removing that cost is the binding
+optimizer's work (performance lane), not element access.
+
+## Remaining costs
+
+- A read whose value is not consumed by arithmetic still allocates a Number
+  box (about 30% of a Float64Array read above); stores box their value.
+  Unboxed stores need the temporary-use analysis described above.
+- `length` on a typed array costs about 1,100 instructions: the
+  per-read prototype validation (about 600) and the named-read slow path plus
+  a box. Comparison operands (`i < a.length`) pass through `$lhs`/`$rhs`
+  temporaries, which the element split does not see through yet; an Array's
+  `length` in the same position costs about 800 on trunk too.
+- Uint16Array/Int16Array and views on buffers made by `new ArrayBuffer` use
+  byte storage, so their multi-byte elements are assembled from bytes.
+- Each check of a GC reference type in Wasmtime costs about ten instructions
+  (null, i31 and header tests); the DSL's `ref_test!` followed by `as` checks
+  twice.
