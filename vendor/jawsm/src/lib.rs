@@ -1175,6 +1175,9 @@ pub struct EvalEnvironment {
     pub new_target: String,
     /// Whether the variable environment is the global one.
     pub global: bool,
+    /// Whether the eval is in the parameter expressions of a function or
+    /// arrow, where its var names may not be bound parameters.
+    pub parameter_expressions: bool,
 }
 
 #[derive(Clone)]
@@ -1642,9 +1645,13 @@ impl WasmTranslator {
         ]);
         if !self.strict && has_annex_b_block_function(script.statements()) {
             self.current_function().add_local_exact("$annex_b_var_scope", WasmType::r#ref("$Scope"));
-            self.current_function().add_instructions(vec![
-                W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
-            ]);
+            // Eval code sets it at its declaration marker: until then its $scope
+            // is the caller's lexical environment, not the variable environment.
+            if !self.eval_code {
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
+                ]);
+            }
         }
         self.annex_b_lexical_scopes.push(lexical_names_in_statement_list(script.statements()));
         let mut lexical_names = Vec::new();
@@ -1701,11 +1708,16 @@ impl WasmTranslator {
                 // lexical declaration in between has the name; new ones are
                 // deletable.
                 let mut code = vec![W::i32_const(4), W::global_set("$fs_eval_configurable")];
+                let check = if environment.parameter_expressions {
+                    "$fs_eval_check_parameter"
+                } else {
+                    "$fs_eval_check_var"
+                };
                 for name in var_names.iter().chain(&function_names) {
                     let offset = self.add_identifier(name);
                     code.extend(caller_scope(&environment.scope));
                     code.extend(caller_scope(&environment.var_scope));
-                    code.extend([W::i32_const(offset), W::call("$fs_eval_check_var")]);
+                    code.extend([W::i32_const(offset), W::call(check)]);
                 }
                 code.extend(caller_scope(&environment.var_scope));
                 code.push(W::local_set("$scope"));
@@ -1738,6 +1750,13 @@ impl WasmTranslator {
             }
             // Hoisting places var and function bindings after this marker.
             self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
+            if !self.strict && has_annex_b_block_function(script.statements()) {
+                // Annex B.3.3 copies of block functions go to the variable
+                // environment, where the hoisted var declarations were made.
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::local_set("$annex_b_var_scope"),
+                ]);
+            }
             if !self.strict {
                 let mut code = vec![W::i32_const(0), W::global_set("$fs_eval_configurable")];
                 code.extend(match &environment {
@@ -2216,7 +2235,8 @@ impl WasmTranslator {
             | (i32::from(self.in_field_initializer) << 4)
             | (i32::from(new_target.is_some()) << 5)
             | (i32::from(in_class) << 7)
-            | (i32::from(self.with_depth > 0) << 8);
+            | (i32::from(self.with_depth > 0) << 8)
+            | (i32::from(self.parameter_context.is_some()) << 9);
         instructions.push(W::local_get(&callee));
         instructions.extend(receiver.clone());
         instructions.extend([
@@ -3573,7 +3593,9 @@ impl WasmTranslator {
         // functions but follows arrows which close over this binding. Direct
         // eval can also resolve the binding dynamically, so conservatively
         // retain mapping for that case.
-        self.parameter_context = outer_parameter_context;
+        // The body is not a parameter expression, even when this function is
+        // a default value inside another function's parameters.
+        self.parameter_context = None;
         let mapping_eligible = own_arguments
             && strict == 0
             && params.is_simple()
@@ -3806,6 +3828,7 @@ impl WasmTranslator {
         self.annex_b_lexical_scopes = outer_annex_b_lexical_scopes;
         self.strict = enclosing_strict;
         self.in_field_initializer = enclosing_field_initializer;
+        self.parameter_context = outer_parameter_context;
 
         let site = match (source_span, self.function_sources.as_mut()) {
             (Some(span), Some(sources)) => {
@@ -6060,7 +6083,10 @@ impl WasmTranslator {
                 }
                 ClassElement::PrivateFieldDefinition(private_field_definition) => {
                     let assign = if let Some(expr) = private_field_definition.field() {
-                        self.translate_expression_in_function(&constructor_function_name, expr)
+                        let enclosing = std::mem::replace(&mut self.in_field_initializer, true);
+                        let assign = self.translate_expression_in_function(&constructor_function_name, expr);
+                        self.in_field_initializer = enclosing;
+                        assign
                     } else {
                         vec![W::ref_null_any()]
                     };

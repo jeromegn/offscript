@@ -1171,6 +1171,8 @@ pub struct DynamicRequest {
     pub in_class: bool,
     /// The call is inside `with`: names resolve through object environments.
     pub in_with: bool,
+    /// The eval is in the parameter expressions of a function or arrow.
+    pub in_parameter_expressions: bool,
     pub parameters: String,
     pub body: String,
     /// Names the program has already made canonical: its units' and earlier
@@ -1252,6 +1254,20 @@ impl Runtime {
             let script = parser
                 .parse_eval(true, &mut interner)
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
+            // A using declaration may not be a direct child of eval code: its
+            // resources belong to a block or function body (ScriptBody has no
+            // resource scope of its own).
+            if script.statements().statements().iter().any(|statement| {
+                matches!(
+                    statement,
+                    boa_ast::StatementListItem::Declaration(boa_ast::Declaration::Lexical(
+                        boa_ast::declaration::LexicalDeclaration::Using(_)
+                            | boa_ast::declaration::LexicalDeclaration::AwaitUsing(_)
+                    ))
+                )
+            }) {
+                return Err(DynamicError::Syntax("using declaration at the top level of eval".into()));
+            }
             // PerformEval's early errors for the caller's context.
             if contains(&script, ContainsSymbol::NewTarget) && !request.in_function {
                 return Err(DynamicError::Syntax("new.target outside a function".into()));
@@ -1419,6 +1435,7 @@ fn compile_dynamic_unit(
             this: EVAL_ENVIRONMENT[2].into(),
             new_target: EVAL_ENVIRONMENT[3].into(),
             global: !request.in_function || scoped,
+            parameter_expressions: request.in_parameter_expressions,
         });
     }
     // Its functions report the text they were parsed from. A module's
