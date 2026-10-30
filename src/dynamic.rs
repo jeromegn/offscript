@@ -1281,6 +1281,7 @@ pub fn compile_script_unit(
             in_method: false,
             in_class: false,
             in_with: false,
+            in_parameter_expressions: false,
             parameters: String::new(),
             body: source.to_owned(),
             names,
