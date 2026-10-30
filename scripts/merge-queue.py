@@ -35,6 +35,7 @@ ROOT = agents.AGENT_ROOT
 TRUNK = Path(os.environ.get('FERROSCRIPT_TRUNK_WORKTREE', ROOT / 'trunk'))
 STATUSES = ROOT / 'trunk-status.json'
 LOG = ROOT / 'merges.jsonl'
+NATIVE_TESTS = ('pipeline', 'retained', 'buffers', 'modules', 'cli', 'benchmark')
 
 
 def run(*command, env=None, check=True):
@@ -72,9 +73,14 @@ def gates(head, paths, work, skip_perf, budgets, reference, allowed, accepted):
         raise Rejected(f'protected paths changed: {", ".join(blocked)}')
     if run(TRUNK / 'scripts/agent-cargo.sh', 'build', '--bin', 'ferroscript', check=False).returncode:
         raise Rejected('build failed')
+    # The native TypeScript path shares the runtime but none of the Test262 or
+    # js_regressions coverage, so its integration tests always run.
     tests = ['--lib', '--test', 'js_regressions']
+    for name in NATIVE_TESTS:
+        tests += ['--test', name]
     for name in changed:
-        if name.startswith('tests/') and name.count('/') == 1 and name.endswith('.rs') and (TRUNK / name).exists():
+        if (name.startswith('tests/') and name.count('/') == 1 and name.endswith('.rs') and (TRUNK / name).exists()
+                and Path(name).stem not in NATIVE_TESTS):
             tests += ['--test', Path(name).stem]
     if run(TRUNK / 'scripts/agent-cargo.sh', 'test', *tests,
            env={'FERROSCRIPT_JS_VARIANTS': 'default,unoptimized'}, check=False).returncode:
