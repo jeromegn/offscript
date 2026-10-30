@@ -102,6 +102,8 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
             && !name.starts_with("$iteration_scope-")
             && !name.starts_with("$block_scope-")
             && !name.starts_with("$for_lexical_outer-")
+            && !name.starts_with("$for_of_scope-")
+            && !name.starts_with("$for_in_scope-")
         {
             return;
         }
