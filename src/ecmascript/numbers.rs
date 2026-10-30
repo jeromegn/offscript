@@ -5,6 +5,18 @@ use tarnik_ast::{Signature, WasmType as T, WatInstruction as W, WatModule};
 use wasmtime::{Caller, Linker, error::Context};
 
 pub(crate) fn install(module: &mut WatModule) {
+    // The table of 10^q for Eisel-Lemire decimal conversion in StringToNumber
+    // (scripts/generate_pow10_table.py). The DSL reads it through the address
+    // returned here, since it cannot load a binary segment by name.
+    let (pow10_offset, _) = module.add_data(include_bytes!("pow10_table.bin").to_vec());
+    raw(
+        module,
+        "fs_decimal_pow10_base",
+        &[],
+        Some(T::I32),
+        &[],
+        &format!("i32.const {pow10_offset}"),
+    );
     for (name, parameters, result) in [
         ("parse_decimal", vec![T::I32, T::I32], T::F64),
         ("format_decimal", vec![T::F64, T::I32], T::I32),

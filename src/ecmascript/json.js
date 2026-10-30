@@ -11,7 +11,6 @@ JSON.parse = (function () {
   var defineProperty = Reflect.defineProperty, deleteProperty = Reflect.deleteProperty;
   var objectCreate = Object.create, arrayIsArray = Array.isArray;
   var floor = Math.floor;
-  var parseDecimal = __es.parse_decimal;
   function append(list, value) { defineArrayDataProperty(list, list.length, value); }
   return ({ parse(source, reviver) {
   var text = toString(source), at = 0, depth = 0;
@@ -76,9 +75,10 @@ JSON.parse = (function () {
       if (text[at] === '.') { at++; if (!(text[at] >= '0' && text[at] <= '9')) fail(); while (text[at] >= '0' && text[at] <= '9') at++; }
       if (text[at] === 'e' || text[at] === 'E') { at++; if (text[at] === '+' || text[at] === '-') at++; if (!(text[at] >= '0' && text[at] <= '9')) fail(); while (text[at] >= '0' && text[at] <= '9') at++; }
       if (at - start > 16384) throw new RangeError('JSON number length limit');
+      // The token is a JSON number, a subset of the decimal literal grammar, so
+      // ToNumber gives the same exact value as Number(text) (StringToNumber).
       var token = invoke(stringSlice, text, start, at);
-      result = token.length <= 15 && invoke(stringIndexOf, token, '.') < 0 && invoke(stringIndexOf, token, 'e') < 0 && invoke(stringIndexOf, token, 'E') < 0
-        ? +token : parseDecimal(token);
+      result = +token;
     }
     depth--;
     if (trackNodes) {

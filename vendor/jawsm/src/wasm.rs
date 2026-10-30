@@ -11476,114 +11476,145 @@ pub fn generate_module() -> WatModule {
             return value;
         }
 
-        fn fs_decimal_bit_length(value: i64) -> i32 {
-            let mut bits: i32 = 0;
-            let mut v: i64 = value;
-            while v > (0 as i64) {
-                bits += 1;
-                v = v >> (1 as i64);
-            }
-            return bits;
+        // Leading zeros of a 32-bit value held in an i64 (0 for zero is 32).
+        fn fs_decimal_clz32(value: i64) -> i64 {
+            if value == (0 as i64) { return 32 as i64; }
+            let mut n: i64 = 0 as i64;
+            let mut x: i64 = value;
+            if x <= (65535 as i64) { n += 16 as i64; x = x << (16 as i64); }
+            if x <= (16777215 as i64) { n += 8 as i64; x = x << (8 as i64); }
+            if x <= (268435455 as i64) { n += 4 as i64; x = x << (4 as i64); }
+            if x <= (1073741823 as i64) { n += 2 as i64; x = x << (2 as i64); }
+            if x <= (2147483647 as i64) { n += 1 as i64; }
+            return n;
         }
 
-        // Exact conversion when the significant digits fit an i64 (count <= 18)
-        // and the exponent keeps the result in 64-bit range: -18 <= E and
-        // E <= 18 - count. The quotient is computed by 64 restoring division
-        // steps on a 128-bit numerator, then rounded to 53 bits. Returns NaN if
-        // the caller must use the BigInt path.
-        fn fs_decimal_small_to_number(digits: I32Array, count: i32, decimal_exponent: i32) -> f64 {
-            let mut value: i64 = 0 as i64;
-            let mut k: i32 = 0;
-            while k < count {
-                value = value * (10 as i64) + (digits[k] as i64);
-                k += 1;
+        // 2^exponent as a binary64 value, exact for -1074 <= exponent <= 1023.
+        fn fs_decimal_pow2(exponent: i32) -> f64 {
+            let mut n: i32 = exponent;
+            let mut base: f64 = 2.0;
+            if n < 0 {
+                n = 0 - n;
+                base = 0.5;
             }
-            if decimal_exponent >= 0 {
-                let mut scaled: i64 = value;
-                let mut e: i32 = 0;
-                while e < decimal_exponent {
-                    scaled = scaled * (10 as i64);
-                    e += 1;
-                }
-                // scaled < 10^18, so the conversion rounds once, to nearest even.
-                return scaled as f64;
-            }
-
-            let mut power: i64 = 1 as i64;
-            let mut e2: i32 = 0;
-            while e2 < 0 - decimal_exponent {
-                power = power * (10 as i64);
-                e2 += 1;
-            }
-            // Choose s so that floor(value * 2^s / power) has 53 bits.
-            let mut s: i32 = 52 - (fs_decimal_bit_length(value) - fs_decimal_bit_length(power));
-            let mut divisor: i64 = power;
-            let mut quotient: i64 = 0 as i64;
-            let mut remainder: i64 = 0 as i64;
-            let mut attempts: i32 = 0;
-            let two_53: i64 = 9007199254740992;
-            let two_52: i64 = 4503599627370496;
-            while attempts < 4 {
-                attempts += 1;
-                // The numerator value * 2^s is the pair (high, low) of 64-bit halves.
-                let mut high: i64 = 0 as i64;
-                let mut low: i64 = value;
-                divisor = power;
-                if s > 0 {
-                    if s < 64 {
-                        low = value << (s as i64);
-                        high = value >> ((64 - s) as i64);
-                    } else {
-                        low = 0 as i64;
-                        high = value << ((s - 64) as i64);
-                    }
-                } else if s < 0 {
-                    divisor = power << ((0 - s) as i64);
-                }
-                // The quotient fits in 64 bits only when high < divisor.
-                if high >= divisor {
-                    return f64::NAN;
-                }
-                remainder = high;
-                quotient = 0 as i64;
-                let mut bit: i32 = 63;
-                while bit >= 0 {
-                    remainder = remainder * (2 as i64) + ((low >> (bit as i64)) & (1 as i64));
-                    quotient = quotient * (2 as i64);
-                    if remainder >= divisor {
-                        remainder -= divisor;
-                        quotient += 1;
-                    }
-                    bit -= 1;
-                }
-                if quotient >= two_53 {
-                    s -= 1;
-                } else if quotient < two_52 {
-                    s += 1;
-                } else {
-                    break;
-                }
-            }
-            if quotient >= two_53 { return f64::NAN; }
-            if quotient < two_52 { return f64::NAN; }
-
-            // Ties to even: twice the remainder against the divisor.
-            let twice: i64 = remainder * (2 as i64);
-            if twice > divisor || (twice == divisor && (quotient & (1 as i64)) == (1 as i64)) {
-                quotient += 1;
-            }
-            // quotient <= 2^53 converts exactly; scaling by 2^-s is exact here.
-            let mut result: f64 = quotient as f64;
-            let mut shift: i32 = s;
-            while shift > 0 {
-                result = result / (2 as f64);
-                shift -= 1;
-            }
-            while shift < 0 {
-                result = result * (2 as f64);
-                shift += 1;
+            let mut result: f64 = 1.0;
+            while n > 0 {
+                if (n & 1) != 0 { result = result * base; }
+                n = n >> 1;
+                if n > 0 { base = base * base; }
             }
             return result;
+        }
+
+        // Eisel-Lemire conversion of w * 10^q, where w = w_high * 2^32 + w_low is
+        // a 64-bit integer (w < 10^19) and -342 <= q <= 308. The table holds 10^q as
+        // T * 2^E with a 128-bit T; the product of the normalized w with T is
+        // exact up to less than 2^64 in the lowest word, so its top 64 bits are
+        // known unless the bits below them are within 2^64 of a boundary. Those
+        // cases, and results outside the normal binary64 range, return NaN and take
+        // the exact big-number path. Everything here is a 16-bit limb or a 32-bit
+        // half held in a non-negative i64, so no operation depends on unsigned
+        // comparisons.
+        fn fs_decimal_eisel_lemire(w_high: i64, w_low: i64, q: i32) -> f64 {
+            let mask32: i64 = 4294967295;
+            let mut lz: i64 = 0 as i64;
+            if w_high != (0 as i64) {
+                lz = fs_decimal_clz32(w_high);
+            } else {
+                lz = (32 as i64) + fs_decimal_clz32(w_low);
+            }
+            // w normalized so that its top bit is set, as 32-bit halves.
+            let mut high: i64 = w_high;
+            let mut low: i64 = w_low;
+            if lz > (0 as i64) {
+                if lz < (32 as i64) {
+                    high = ((w_high << lz) | (w_low >> ((32 as i64) - lz))) & mask32;
+                    low = (w_low << lz) & mask32;
+                } else {
+                    high = (w_low << (lz - (32 as i64))) & mask32;
+                    low = 0 as i64;
+                }
+            }
+
+            // 16-bit limbs, least significant first: a has 4, b has 8 (from 128 bits of T).
+            let a: I32Array = [0; 4];
+            a[0] = (low & (65535 as i64)) as i32;
+            a[1] = ((low >> (16 as i64)) & (65535 as i64)) as i32;
+            a[2] = (high & (65535 as i64)) as i32;
+            a[3] = ((high >> (16 as i64)) & (65535 as i64)) as i32;
+
+            let table: i32 = fs_decimal_pow10_base();
+            let record: i32 = table + (q + 342) * 16;
+            let b: I32Array = [0; 8];
+            let mut word: i32 = 0;
+            while word < 4 {
+                let value: i64 = (memory::<i32>[record + word * 4] as i64) & mask32;
+                b[word * 2] = (value & (65535 as i64)) as i32;
+                b[word * 2 + 1] = ((value >> (16 as i64)) & (65535 as i64)) as i32;
+                word += 1;
+            }
+
+            // Schoolbook product into 12 limbs; the columns fit an i64 easily.
+            let r: I32Array = [0; 12];
+            let mut carry: i64 = 0 as i64;
+            let mut k: i32 = 0;
+            while k < 12 {
+                let total: i64 = carry;
+                let mut i: i32 = 0;
+                while i < 4 {
+                    let j: i32 = k - i;
+                    if j >= 0 && j < 8 {
+                        total += (a[i] as i64) * (b[j] as i64);
+                    }
+                    i += 1;
+                }
+                r[k] = (total & (65535 as i64)) as i32;
+                carry = total >> (16 as i64);
+                k += 1;
+            }
+
+            // The product is word2 * 2^128 + word1 * 2^64 + word0 with word2 in
+            // [2^62, 2^64). word1 near 0 or 2^64 leaves the top bits undecided.
+            // word1_bits is the OR of word1's limbs: zero means word1 == 0.
+            let word1_bits: i32 = r[4] | r[5] | r[6] | r[7];
+            let word1_ones: i32 = r[4] & r[5] & r[6] & r[7];
+            let word1_one: i32 = 0;
+            if r[4] == 1 && (r[5] | r[6] | r[7]) == 0 && (r[0] | r[1] | r[2] | r[3]) == 0 {
+                word1_one = 1;
+            }
+            if word1_bits == 0 || word1_ones == 65535 || word1_one == 1 {
+                return f64::NAN;
+            }
+
+            let hi32: i64 = ((r[11] as i64) << (16 as i64)) | (r[10] as i64);
+            let lo32: i64 = ((r[9] as i64) << (16 as i64)) | (r[8] as i64);
+            let mut shift: i64 = 10 as i64;
+            if r[11] >= 32768 { shift = 11 as i64; }
+            // The 53 bits of word2 above the rounding bit, then round half to even.
+            // word1 is not zero, so the sticky bit below is set.
+            let mut m: i64 = (hi32 << ((32 as i64) - shift)) + (lo32 >> shift);
+            let round_bit: i64 = (lo32 >> (shift - (1 as i64))) & (1 as i64);
+            m += round_bit;
+
+            // E(q): floor(q log2 10) - 127 for q >= 0, else -128 - floor(-q log2 10).
+            let e_q: i64 = 0 as i64;
+            if q >= 0 {
+                e_q = (((217706 as i64) * (q as i64)) >> (16 as i64)) - (127 as i64);
+            } else {
+                e_q = ((0 as i64) - (128 as i64)) - (((217706 as i64) * ((0 as i64) - (q as i64))) >> (16 as i64));
+            }
+            let mut x: i64 = shift + (128 as i64) + e_q - lz;
+            let two_53: i64 = 9007199254740992;
+            if m == two_53 {
+                m = m >> (1 as i64);
+                x += 1;
+            }
+            // The result's leading bit is 2^(x + 52); keep it in the normal range.
+            if x + (52 as i64) < (0 as i64) - (1022 as i64) || x + (52 as i64) > (1023 as i64) {
+                return f64::NAN;
+            }
+            // With x + 52 in the normal range, 2^x is exact and so is m * 2^x.
+            return (m as f64) * fs_decimal_pow2(x as i32);
         }
 
         fn fs_decimal_to_number(data: I32Array, start: i32, end: i32) -> f64 {
@@ -11647,10 +11678,18 @@ pub fn generate_module() -> WatModule {
             if magnitude >= 310 { return f64::INFINITY; }
             if magnitude <= -324 { return 0.0; }
 
-            if count <= 18 && decimal_exponent >= -18 && decimal_exponent <= 18 - count {
-                let small: f64 = fs_decimal_small_to_number(digits, count, decimal_exponent);
-                if small == small {
-                    return small;
+            // Eisel-Lemire covers up to 19 digits and the table's exponent range.
+            if count <= 19 && decimal_exponent >= -342 && decimal_exponent <= 308 {
+                let mut w_value: i64 = 0 as i64;
+                let mut k: i32 = 0;
+                while k < count {
+                    w_value = w_value * (10 as i64) + (digits[k] as i64);
+                    k += 1;
+                }
+                let mask32: i64 = 4294967295;
+                let eisel: f64 = fs_decimal_eisel_lemire((w_value >> (32 as i64)) & mask32, w_value & mask32, decimal_exponent);
+                if eisel == eisel {
+                    return eisel;
                 }
             }
 
