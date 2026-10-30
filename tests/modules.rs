@@ -762,10 +762,11 @@ console.log(total(shared, 4), total(shared, 5), Array.from(copy).join(), wrap(by
 #[test]
 fn const_snapshot_hints_hold_or_fall_back() {
     // `const data = this.data` and `const k = this.scale` at the top of a
-    // method carry their types: the guard runs after the last snapshot. A
-    // field that is an Array, a string, a Proxy, a getter or a BigInt64Array,
-    // a snapshot returned as is, declared after control flow, in a nested
-    // block or captured by a closure all behave as without hints.
+    // method carry their types: the guard runs after the last snapshot
+    // before the first loop (`later`'s follows an `if`). A field that is an
+    // Array, a string, a Proxy, a getter or a BigInt64Array, a snapshot
+    // returned as is, declared in a nested block or captured by a closure
+    // all behave as without hints.
     let p = Project::new(&[(
         "main.ts",
         r#"
@@ -839,7 +840,7 @@ console.log(out.join("\n"));
         &bundle.hints,
     )
     .unwrap();
-    assert_eq!(reported(&hinted.wat, "hinted_functions"), 2, "total and smooth");
+    assert_eq!(reported(&hinted.wat, "hinted_functions"), 3, "total, smooth and later");
     assert!(reported(&hinted.wat, "element_accesses") >= 4);
     let (output, _) = hinted_and_plain(&p, "main.ts");
     // QuickJS's output for the emitted JavaScript.
@@ -905,4 +906,41 @@ console.log(results.join(" | "));
     let (output, _) = hinted_and_plain(&p, "main.ts");
     // QuickJS's output for the emitted JavaScript.
     assert_eq!(output, "1.5,2.5,3.5 | 1.5,2.5 | 0.5,NaN,NaN | 1.5,2.5,3.5 | x0.5,y0.5,z0.5 | 2,-56,0\n");
+}
+
+#[test]
+fn const_typed_array_locals_take_facts_unless_replaced() {
+    // `const p = new Float64Array(3)` locals (the `new` lowering branches
+    // before the loop) take the fact; with the global replaced, the
+    // constructed values are Arrays and the generic body runs.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function step(n: number): string {
+    const p = new Float64Array(3), v = new Float64Array([1, 2, 3]), t = new Float64Array(3);
+    for (let i = 0; i < n; i++) {
+        p[0] = p[0]! + v[0]! * 0.5; p[1] = p[1]! + v[1]! * 0.5; p[2] = p[2]! + v[2]! * 0.5;
+        t[0] = t[0]! + p[0]!; t[1] = t[1]! + p[1]!; t[2] = t[2]! + p[2]!;
+    }
+    return Array.from(t).join() + ";" + Array.from(p).join();
+}
+const before = step(4);
+const original = Float64Array;
+(globalThis as any).Float64Array = function (init: any) { return Array.isArray(init) ? init.map(String) : [0, 0, 0]; };
+const replaced = step(2);
+(globalThis as any).Float64Array = original;
+console.log(before + " | " + replaced + " | " + step(1));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert!(reported(&hinted.wat, "element_accesses") >= 12);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "5,10,15;2,4,6 | 1.5,3,4.5;1,2,3 | 0.5,1,1.5;0.5,1,1.5\n");
 }

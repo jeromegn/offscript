@@ -749,8 +749,10 @@ pub(crate) fn specialize(
             }
         }
     }
-    // Top-level `const` snapshots right after the prologue, before any
-    // control flow, extend it: the guard then runs after the last of them.
+    // Top-level `const` snapshots after the prologue and before the first
+    // top-level loop extend it: the guard then runs after the last of them,
+    // and the loops after it run typed. Their initializers may branch
+    // (`new` does); only top-level writes of the locals count.
     let mut split = entry;
     if let Some(offsets) = constants {
         let wanted: HashMap<i32, Fact> = hint
@@ -761,15 +763,7 @@ pub(crate) fn specialize(
         for (at, w) in body.iter().enumerate().skip(entry) {
             if matches!(
                 w,
-                W::Block { .. }
-                    | W::Loop { .. }
-                    | W::If { .. }
-                    | W::Try { .. }
-                    | W::Br(_)
-                    | W::BrIf(_)
-                    | W::Return
-                    | W::ReturnCall(_)
-                    | W::Throw(_)
+                W::Loop { .. } | W::Br(_) | W::Return | W::ReturnCall(_) | W::Throw(_)
             ) {
                 break;
             }
