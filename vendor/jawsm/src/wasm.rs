@@ -23932,7 +23932,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
             if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_get(target, offset_to_string(name), target);
+                return fs_proxy_get(target, fs_name_text(name), target);
             }
             if fs_lookup_cache_enabled && name != 0 && ref_test!(target, Object) {
                 let object: Object = target as Object;
@@ -23953,11 +23953,16 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_value_ordinary(target, name);
         }
 
+        // The key text of a property name: 0 is a name outside the module's
+        // index, which its caller left in current_string_lookup.
+        fn fs_name_text(name: i32) -> Nullable<String> {
+            if name == 0 { return current_string_lookup; }
+            return offset_to_string(name);
+        }
+
         fn get_property_value(target: anyref, offset: i32) -> anyref {
             if !ref_test!(fs_proxy_record(target), null) {
-                let proxy_text: Nullable<String> = current_string_lookup;
-                if offset != 0 { proxy_text = offset_to_string(offset); }
-                return fs_proxy_get(target, proxy_text as String, target);
+                return fs_proxy_get(target, fs_name_text(offset), target);
             }
             return fs_get_property_value_ordinary(target, offset);
         }
@@ -24157,9 +24162,7 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
             }
             if !ref_test!(fs_proxy_record(target), null) {
-                let proxy_text: Nullable<String> = current_string_lookup;
-                if offset != 0 { proxy_text = offset_to_string(offset); }
-                return fs_proxy_get(target, proxy_text as String, receiver);
+                return fs_proxy_get(target, fs_name_text(offset), receiver);
             }
             let property: Nullable<Property> = get_property(target, offset);
             if !ref_test!(property, null) {
@@ -24188,9 +24191,7 @@ pub fn generate_module() -> WatModule {
 
         fn fs_reflect_set_named(target: anyref, name: i32, value: anyref, receiver: anyref) -> i32 {
             if !ref_test!(fs_proxy_record(target), null) {
-                let set_text: Nullable<String> = current_string_lookup;
-                if name != 0 { set_text = offset_to_string(name); }
-                return fs_proxy_set(target, set_text as String, value, receiver);
+                return fs_proxy_set(target, fs_name_text(name), value, receiver);
             }
             let mut current: anyref = target;
             let mut descriptor: Nullable<Property> = null;
@@ -24215,7 +24216,7 @@ pub fn generate_module() -> WatModule {
             // GetOwnProperty and DefineOwnProperty of OrdinarySet through its
             // traps, which the generic path performs.
             if !ref_test!(fs_proxy_record(receiver), null) {
-                return fs_reflect_set(target, offset_to_string(name), value, receiver);
+                return fs_reflect_set(target, fs_name_text(name), value, receiver);
             }
             let own: Nullable<Property> = get_own_property(receiver, name);
             if !ref_test!(own, null) {
