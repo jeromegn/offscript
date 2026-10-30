@@ -8566,7 +8566,6 @@ impl WasmTranslator {
         );
         let pending_loop_labels = std::mem::take(&mut self.pending_loop_labels);
         let outer = self.current_function().add_local("$for_lexical_outer", WasmType::r#ref("$Scope"));
-        let previous = self.current_function().add_local("$for_lexical_previous", WasmType::ref_null("$Scope"));
         // using and await using declarations are immutable bindings that own
         // a resource stack for the whole loop.
         let is_resource = declaration.is_using() || declaration.is_await_using();
@@ -8585,6 +8584,9 @@ impl WasmTranslator {
                 W::i32_const(kind.to_i32()), W::call("$fs_predeclare_lexical"),
             ]);
         }
+        // CreatePerIterationEnvironment copies each binding into a fresh
+        // scope. Reading through `$scope` before replacing it keeps every
+        // binding access relative to the current scope.
         let mut next_iteration = vec![];
         if let Some(resource_stack) = &resource_stack {
             predeclared.extend([
@@ -8599,19 +8601,23 @@ impl WasmTranslator {
             self.resource_stack_async.push(async_resources);
         }
         if !declaration.is_const() && !is_resource {
-            next_iteration.extend([
-                W::local_get("$scope"), W::local_set(&previous),
-                W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope"),
-            ]);
-            for offset in offsets {
+            let copies: Vec<String> = offsets.iter()
+                .map(|_| self.current_function().add_local("$for_lexical_copy", WasmType::Anyref))
+                .collect();
+            for (offset, copy) in offsets.iter().zip(&copies) {
                 next_iteration.extend([
-                    W::local_get("$scope"), W::i32_const(offset),
-                    W::local_get(&previous), W::ref_cast(WasmType::r#ref("$Scope")),
-                    W::i32_const(offset), W::call("$get_variable"),
-                    W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable"),
+                    W::local_get("$scope"), W::i32_const(*offset), W::call("$get_variable"),
+                    W::local_set(copy),
                 ]);
             }
-            next_iteration.extend([W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous)]);
+            next_iteration.extend([W::local_get(&outer), W::call("$new_scope"), W::local_set("$scope")]);
+            for (offset, copy) in offsets.iter().zip(&copies) {
+                next_iteration.extend([
+                    W::local_get("$scope"), W::i32_const(*offset), W::local_get(copy),
+                    W::i32_const(VarType::Let.to_i32()), W::call("$declare_variable"),
+                    W::ref_null_any(), W::local_set(copy),
+                ]);
+            }
         }
         let initializer = self.translate_lexical(declaration);
         let current_loop_break_name = self.current_loop_break_name();
@@ -8647,15 +8653,14 @@ impl WasmTranslator {
                 ],
             )]),
         ];
-        let cleanup = vec![
-            W::local_get(&outer), W::local_set("$scope"),
-            W::ref_null(WasmType::ref_null("$Scope")), W::local_set(&previous),
-        ];
+        let cleanup = vec![W::local_get(&outer), W::local_set("$scope")];
         self.annex_b_lexical_scopes.pop();
-        let evaluation = if let Some(resource_stack) = resource_stack {
+        let mut result = vec![W::local_get("$scope"), W::local_set(&outer)];
+        let suspendable = self.suspendable_function_scopes.last().copied().unwrap_or(false);
+        if let Some(resource_stack) = resource_stack {
             // The loop ends, or the head or body completes abruptly: dispose
             // the head's resources with that completion, then restore scope.
-            finally::lower_with_completion_and_value(
+            result.extend(finally::lower_with_completion_and_value(
                 self.current_function(),
                 evaluation,
                 |function, kind, value| {
@@ -8673,11 +8678,20 @@ impl WasmTranslator {
                     cleanup.extend([W::ref_null_any(), W::local_set(&resource_stack)]);
                     finally::lower(function, disposal, cleanup)
                 },
-            )
+            ));
+        } else if suspendable || finally::branches_out(&evaluation) {
+            // As for var loops: an outer break or continue expects this loop's
+            // scopes to have been exited, and suspension lowering relies on
+            // the protected region.
+            result.extend(finally::lower(self.current_function(), evaluation, cleanup));
         } else {
-            finally::lower(self.current_function(), evaluation, cleanup)
-        };
-        vec![W::local_get("$scope"), W::local_set(&outer), ..evaluation]
+            // A break reaches the cleanup, a return leaves the function, and
+            // an exception is handled only by an enclosing try statement,
+            // which restores the scope it saved.
+            result.extend(evaluation);
+            result.extend(cleanup);
+        }
+        result
     }
 
     fn translate_for_loop(&mut self, for_loop: &ForLoop) -> InstructionsList {
