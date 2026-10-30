@@ -1177,9 +1177,12 @@ fn compile(
         .get_table(&mut *caller, "table/fs_js_code_table")
         .map_or(0, |table| table.size(&*caller) as usize);
     // Dynamic data goes to the arena: memory the host grows, beyond anything
-    // the runtime's allocators hand out. Reserve generously first; a unit
-    // that does not fit is compiled again for a larger region.
-    let mut reserve = 16 * 1024;
+    // the runtime's allocators hand out. Reserve generously first: a unit's
+    // data (its names, strings and literal texts as UTF-16) took 1.6-2 times
+    // its source's UTF-8 bytes for the YouTube inline scripts, and pages it
+    // leaves untouched cost no memory. A unit that does not fit is compiled
+    // again for a larger region.
+    let mut reserve = 16 * 1024 + 3 * body.len();
     let unit = loop {
         let data_start = arena(caller, memory, reserve)?;
         let request = DynamicRequest {
@@ -1216,8 +1219,9 @@ fn compile(
                 return Err(Failure::Report(UNSUPPORTED));
             }
         };
-        let state = caller.data().dynamic.as_ref().unwrap();
-        if unit.data.len() as u64 <= u64::from(state.arena.1 - state.arena.0) {
+        crate::timings::size("dynamic unit data", unit.data.len());
+        let (start, end) = caller.data().dynamic.as_ref().unwrap().arena;
+        if unit.data.len() as u64 <= u64::from(end - start) {
             break unit;
         }
         reserve = unit.data.len() + 4096;

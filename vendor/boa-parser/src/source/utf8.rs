@@ -1,25 +1,57 @@
 use super::ReadChar;
-use std::io::{self, Bytes, Read};
+use std::io::{self, Read};
 
 /// Input for UTF-8 encoded sources.
+///
+/// FerroScript: reads the input a block at a time instead of through
+/// `Read::bytes`, which made a `read` call for every byte of a script.
 #[derive(Debug)]
 pub struct UTF8Input<R> {
-    input: Bytes<R>,
+    input: R,
+    buffer: Box<[u8]>,
+    position: usize,
+    filled: usize,
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Creates a new `UTF8Input` from a UTF-8 encoded source.
     pub(crate) fn new(iter: R) -> Self {
         Self {
-            input: iter.bytes(),
+            input: iter,
+            buffer: vec![0; 8192].into_boxed_slice(),
+            position: 0,
+            filled: 0,
         }
     }
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Retrieves the next byte
+    #[inline]
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
-        self.input.next().transpose()
+        if self.position == self.filled && !self.fill()? {
+            return Ok(None);
+        }
+        let byte = self.buffer[self.position];
+        self.position += 1;
+        Ok(Some(byte))
+    }
+
+    /// Reads the next block; `false` at the end of the input. Like
+    /// `Read::bytes`, an interrupted read is retried.
+    #[cold]
+    fn fill(&mut self) -> io::Result<bool> {
+        loop {
+            match self.input.read(&mut self.buffer) {
+                Ok(filled) => {
+                    self.position = 0;
+                    self.filled = filled;
+                    return Ok(filled != 0);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 

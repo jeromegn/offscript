@@ -700,6 +700,7 @@ pub(crate) fn finish_with_partition(
                 options.optimize_additions,
                 &Default::default(),
                 &Default::default(),
+                None,
             )?;
         }
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
@@ -718,6 +719,7 @@ pub(crate) fn finish_with_partition(
                 options.optimize_additions,
                 &translator.translated_function_hints,
                 &translator.strict_hinted_functions,
+                None,
             )
         })
         .transpose()?
