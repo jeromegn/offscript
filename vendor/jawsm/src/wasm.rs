@@ -17830,7 +17830,15 @@ pub fn generate_module() -> WatModule {
             let first: i32 = 1;
             while !ref_test!(current, null) {
                 let proxy: Nullable<ProxyRecord> = null;
-                if !first { proxy = fs_proxy_record(current); }
+                if !first {
+                    // An Object is a Proxy only through its internal value.
+                    if ref_test!(current, Object) {
+                        let internal: anyref = (current as Object).value;
+                        if ref_test!(internal, ProxyRecord) { proxy = internal as ProxyRecord; }
+                    } else {
+                        proxy = fs_proxy_record(current);
+                    }
+                }
                 first = 0;
                 if !ref_test!(proxy, null) {
                     if !key_ready {
@@ -19542,9 +19550,11 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(fs_string_exotic_named_property(target, name), null) { fs_assignment_rejected(); return 1; }
                 }
             }
-            fs_invalidate_array_indexed_prototype(target, name);
             let map: PropertyMap = target.properties;
-            if ref_test!(map.shape, null) { return 0; }
+            // Array.prototype and Object.prototype hold non-enumerable
+            // built-ins, so their maps are never compact: only the general
+            // path below can add an index property to them.
+            if ref_test!(map.shape, null) { fs_invalidate_array_indexed_prototype(target, name); return 0; }
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 { let values: PropertyValuesArray = map.values; values[slot] = value; return 1; }
