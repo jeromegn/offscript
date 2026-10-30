@@ -10,6 +10,7 @@ mod bindings;
 mod bounds;
 mod buffers;
 mod call_arguments;
+mod call_protocol;
 mod construction;
 mod collections;
 #[cfg(test)]

@@ -14744,9 +14744,15 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // Also the scalar entry's (src/call_arguments.rs, fs_scalar_function_call).
+        fn fs_call_target_not_callable() -> anyref {
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("call target is not callable")));
+            return null;
+        }
+
         fn Function_call(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             if !ref_test!(this, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("call target is not callable")));
+                fs_call_target_not_callable();
             }
             let mut new_this: anyref = null;
             let mut rest: JSArgs = [null; 0];
@@ -28854,6 +28860,30 @@ pub fn generate_module() -> WatModule {
             return create_error(data!("TypeError"), create_string_from_array("TypeError: Can't call a non-function object"));
         }
 
+        // A sloppy function's receiver (OrdinaryCallBindThis), as
+        // fs_call_explicit converts it. Marked sloppy functions that read their
+        // receiver call this in their prologue (src/call_protocol.rs); it is
+        // idempotent, so a receiver the protocol converted is unchanged.
+        fn fs_sloppy_receiver(this: anyref) -> anyref {
+            if is_null_or_undefined(this) { return global_this; }
+            if ref_test!(this, Object) { return this; }
+            if is_object(this) { return this; }
+            return ToObject(this);
+        }
+
+        // A built-in whose body cannot observe the call protocol
+        // (src/call_protocol.rs marks its creation in the install code).
+        fn fs_plain_builtin(callable: Function) -> Function {
+            callable.strict = callable.strict | 32;
+            return callable;
+        }
+
+        // The scalar call frontend's cold exit (src/call_arguments.rs).
+        fn fs_throw_not_callable() -> anyref {
+            throw!(JSException, fs_not_callable_error());
+            return null;
+        }
+
         fn call_function(func: anyref, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let function: Function;
             let current_this: anyref;
@@ -28868,6 +28898,20 @@ pub fn generate_module() -> WatModule {
                 current_this = function.this;
             } else {
                 current_this = this;
+            }
+
+            // Bit 5 of the strictness word marks a function whose body cannot
+            // observe the execution-context protocol (src/call_protocol.rs).
+            // Called in its own realm (tag, bits 8..31) by code of its own
+            // strictness (bit 0), it needs none of fs_call_explicit's globals,
+            // so it runs without them and without a try region. A sloppy one
+            // converts its own receiver. -223 keeps bits 0, 5 and 8..31.
+            if ((function.strict ^ (fs_realm_tag | 32 | global_strict_mode)) & -223) == 0 {
+                if (function.builtin & (1 << 31)) != 0 {
+                    current_this = function.this;
+                }
+                let js_func: JSFunc = function.func;
+                return js_func(function.scope, current_this, arguments, meta);
             }
 
             return fs_call_explicit(function, current_this, arguments, meta);
@@ -28890,8 +28934,12 @@ pub fn generate_module() -> WatModule {
                 }
             }
             let previous_budget: i32 = fs_call_budget;
-            if previous_budget <= 0 { return fs_call_depth_exceeded(); }
-            fs_call_budget = previous_budget - 1;
+            // A function marked protocol-free (bit 5, src/call_protocol.rs)
+            // takes its level in its own prologue.
+            if (function.strict & 32) == 0 {
+                if previous_budget <= 0 { return fs_call_depth_exceeded(); }
+                fs_call_budget = previous_budget - 1;
+            }
             let previous_function: Nullable<Function> = current_function;
             let previous_home_object: anyref = current_home_object;
             let previous_generator_function: Nullable<Function> = null;

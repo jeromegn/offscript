@@ -815,6 +815,11 @@ pub(crate) fn finish_with_partition(
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
+    // Code indices are final: mark closures that need no call protocol.
+    let call_protocol_stats = function_table_stats
+        .is_some()
+        .then(|| time("call protocol", || crate::call_protocol::mark(&mut module, None, &Default::default())))
+        .transpose()?;
     let typed_call_stats = (call_argument_stats.is_some()
         && matches!(partition, Partition::Whole))
     .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
@@ -825,6 +830,8 @@ pub(crate) fn finish_with_partition(
         crate::late_cleanup::check_markers(&module)?;
     }
     let cleanup_stats = time("late cleanup", || crate::late_cleanup::run(&mut module))?;
+    // After every pass that adds or moves code (docs/call-protocol.md).
+    let pad_stats = time("landing pads", || crate::call_protocol::landing_pads(&mut module, false));
     finish(&mut module)?;
     drop(late);
     let regexp_engine = link_engine(
@@ -920,6 +927,9 @@ pub(crate) fn finish_with_partition(
         }
         if let Some(stats) = construction_stats.filter(|stats| stats.constructors + stats.sites != 0) {
             header.push(format!(";; JS class construction: {stats:?}\n"));
+        }
+        if let Some(stats) = call_protocol_stats {
+            header.push(format!(";; JS call protocol: {stats:?}; {pad_stats:?}\n"));
         }
         if let Some(stats) = binding_stats {
             header.push(format!(";; JS binding pass: {stats:?}\n"));

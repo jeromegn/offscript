@@ -11,7 +11,14 @@ use tarnik_ast::{
 
 const WIDTH: usize = 4;
 const COUNT: &str = "$fs_scalar_count";
+/// The callee's code index, for the shared fallback: set by each dispatch
+/// through the scalar table instead of passed, so that scalar calls keep one
+/// stack argument fewer (`fs_call_scalar`'s tail call needs no larger frame).
 const CODE: &str = "$fs_scalar_code";
+const THROW: &str = "$fs_throw_not_callable_ref";
+const THROW_TYPE: &str = "$fs_throw_type";
+const FLIP: &str = "$fs_call_scalar_flip_ref";
+const FLIP_TYPE: &str = "$fs_call_scalar_flip_type";
 const TABLE: &str = "$fs_scalar_code_table";
 const SIGNATURE: &str = "$fs_scalar_signature";
 const FALLBACK: &str = "$fs_scalar_fallback";
@@ -196,10 +203,11 @@ fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
                 cursor.replace_current(vec![W::call("$fs_call_scalar_in_function_realm")]);
             }
             W::CallIndirect { table, .. } if explicit && table == "$fs_js_code_table" => {
-                // The original code index becomes a normal parameter for the
-                // shared fallback, followed by the scalar table's dispatch index.
+                // The code index is the scalar table's dispatch index, and
+                // the shared fallback's (CODE).
                 cursor.replace_current(vec![
                     W::local_get("$js_func"),
+                    W::global_set(CODE),
                     W::CallIndirect {
                         table: TABLE.into(),
                         signature: SIGNATURE.into(),
@@ -218,14 +226,11 @@ fn replace_dispatch(cursor: &mut InstructionsCursor<'_>, explicit: bool) {
     }
 }
 
-fn change_params(function: &mut WatFunction, code: bool) {
+fn change_params(function: &mut WatFunction) {
     let meta = function.params.pop().unwrap();
     function.params.pop(); // arguments
     scalar_params(function);
     function.params.push(meta);
-    if code {
-        function.add_param(CODE, &T::I32);
-    }
 }
 
 fn contains_self_return_call(body: &[W], function_name: &str) -> bool {
@@ -317,6 +322,11 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     let mut table = Vec::new();
     for (index, (name, parameter, eligible, used)) in candidates.into_iter().enumerate() {
         let index = index + base.unwrap_or(0);
+        if base.is_none() && name == "$Function_call" {
+            stats.fallback += 1;
+            table.push(format!("${CALL_ENTRY}"));
+            continue;
+        }
         let Some(read_count) = eligible else {
             stats.fallback += 1;
             table.push(FALLBACK.into());
@@ -325,7 +335,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         let mut scalar = module.get_function(&name).unwrap().clone();
         let scalar_name = format!("fs_scalar_body_{}", scalar.name);
         scalar.name = scalar_name.clone();
-        change_params(&mut scalar, true);
+        change_params(&mut scalar);
         // Move the sole implementation to the scalar entry. The generic entry
         // now reads the first four elements (missing => undefined) and length.
         let original = module.get_function_mut(&name).unwrap();
@@ -348,7 +358,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             W::local_get(&parameter),
             W::ArrayLen,
             W::local_get(original.params[3].0.as_ref().unwrap()),
-            W::i32_const(index as i32),
+            // Its own entry is never the fallback, which alone reads CODE.
             W::i32_const(index as i32),
             // Keep one machine-code implementation too: a direct adapter call
             // lets Wasmtime inline the whole scalar body into the legacy entry.
@@ -388,8 +398,16 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
     fallback.add_param("$this", &T::Anyref);
     scalar_params(&mut fallback);
     fallback.add_param("$meta", &T::Anyref);
-    fallback.add_param(CODE, &T::I32);
     fallback.add_result(T::Anyref);
+    module.globals.insert(
+        CODE.into(),
+        tarnik_ast::Global {
+            name: CODE.into(),
+            ty: T::I32,
+            init: vec![W::I32Const(0)],
+            mutable: true,
+        },
+    );
     module.add_type(
         SIGNATURE,
         T::Func {
@@ -407,7 +425,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         W::local_get("$fs_scalar_buffer"),
         W::ref_cast(T::r#ref("$JSArgs")),
         W::local_get("$meta"),
-        W::local_get(CODE),
+        W::global_get(CODE),
         W::CallIndirect {
             table: "$fs_js_code_table".into(),
             signature: "$JSFunc".into(),
@@ -422,8 +440,56 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
             functions: table,
         },
     );
+    module.add_type(
+        THROW_TYPE,
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: Vec::new(),
+                result: Some(T::Anyref),
+            }),
+        },
+    );
+    for (global, function) in [
+        (THROW, "$fs_throw_not_callable"),
+        ("$fs_call_target_not_callable_ref", "$fs_call_target_not_callable"),
+    ] {
+        module.globals.insert(
+            global.into(),
+            tarnik_ast::Global {
+                name: global.into(),
+                ty: T::r#ref(THROW_TYPE),
+                init: vec![W::RefFunc(function.into())],
+                mutable: false,
+            },
+        );
+    }
+    let flip = flip();
+    module.add_type(
+        FLIP_TYPE,
+        T::Func {
+            name: None,
+            signature: Box::new(Signature {
+                params: flip.params.clone(),
+                result: Some(T::Anyref),
+            }),
+        },
+    );
+    module.globals.insert(
+        FLIP.into(),
+        tarnik_ast::Global {
+            name: FLIP.into(),
+            ty: T::r#ref(FLIP_TYPE),
+            init: vec![W::RefFunc("$fs_call_scalar_flip".into())],
+            mutable: false,
+        },
+    );
+    module.add_function(flip);
+    let frontend = frontend();
+    module.get_function_mut("fs_call_scalar").unwrap().replace(frontend);
+    module.add_function(frontend_named("fs_call_scalar_this", false));
+    module.add_function(call_entry());
     for (old, new, explicit) in [
-        ("call_function", "fs_call_scalar", false),
         ("fs_call_explicit", "fs_call_scalar_explicit", true),
         // The cross-realm slow path of fs_call_explicit (docs/realms.md).
         ("fs_call_in_function_realm", "fs_call_scalar_in_function_realm", false),
@@ -434,7 +500,7 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         // some modern instructions. Instead detach each block recursively.
         let body = detach(&function.body.borrow());
         function.set_body(body);
-        change_params(&mut function, false);
+        change_params(&mut function);
         if let Some(existing) = module.get_function_mut(new) {
             existing.replace(function);
         } else {
@@ -445,6 +511,219 @@ pub(crate) fn lower(module: &mut WatModule, base: Option<usize>) -> Result<Stats
         replace_dispatch(&mut cursor, explicit);
     }
     Ok(stats)
+}
+
+/// The scalar call frontend: `call_function` for four argument slots. A
+/// callee marked by `call_protocol` that runs in the caller's realm (and
+/// strictness, unless it never reads it) is entered directly by a tail call;
+/// any other callee gets `fs_call_scalar_explicit`, also by a tail call. One
+/// cast tests the callee, and no path keeps a frame of its own.
+fn frontend() -> WatFunction {
+    frontend_named("fs_call_scalar", true)
+}
+
+/// `missing`: whether a missing receiver (null) is the function's own, as in
+/// `call_function`; `fs_call_explicit` passes it on (`fs_call_scalar_this`).
+fn frontend_named(name: &str, missing: bool) -> WatFunction {
+    let mut function = WatFunction::new(name);
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$function", T::r#ref("$Function"));
+    function.add_local_exact("$strict", T::I32);
+    function.add_local_exact("$code", T::I32);
+    let arguments = "local.get $fs_scalar_arg0 local.get $fs_scalar_arg1 \
+                     local.get $fs_scalar_arg2 local.get $fs_scalar_arg3 \
+                     local.get $fs_scalar_count local.get $meta";
+    let missing = if missing {
+        "local.get $this\n           ref.is_null"
+    } else {
+        "i32.const 0"
+    };
+    let plain = crate::call_protocol::PLAIN;
+    // `strict ^ (tag | PLAIN | strictness)` is zero in the bits kept by
+    // -224 (the realm tag and the marker) for a marked callee of this realm;
+    // its bit 0 then says whether the strictness differs (bits 1..4 are the
+    // callee's other flags).
+    let mask = !(0xff ^ plain);
+    // Small enough for Wasmtime to inline at call sites: sloppy marked
+    // callees convert their own receiver (`call_protocol`), and every exit
+    // is a tail call.
+    function.add_instruction(W::Identifier(format!(
+        "block $fs_call_not_function (result anyref)
+           local.get $func
+           br_on_cast_fail $fs_call_not_function anyref (ref $Function)
+           local.set $function
+           ;; As call_function and fs_call_explicit compute it: a missing
+           ;; receiver, and an arrow's (bit 31), is the function's own.
+           {missing}
+           local.get $function
+           struct.get $Function $builtin
+           i32.const 0
+           i32.lt_s
+           i32.or
+           if
+             local.get $function
+             struct.get $Function $this
+             local.set $this
+           end
+           local.get $function
+           struct.get $Function $strict
+           global.get $fs_realm_tag
+           global.get $global_strict_mode
+           i32.or
+           i32.const {plain}
+           i32.or
+           i32.xor
+           local.tee $strict
+           i32.const {mask}
+           i32.and
+           if
+             local.get $function
+             local.get $this
+             {arguments}
+             return_call $fs_call_scalar_explicit
+           end
+           local.get $strict
+           i32.const 1
+           i32.and
+           if
+             local.get $function
+             local.get $this
+             {arguments}
+             global.get {FLIP}
+             return_call_ref {FLIP_TYPE}
+           end
+           local.get $function
+           struct.get $Function $scope
+           local.get $this
+           {arguments}
+           local.get $function
+           struct.get $Function $func
+           local.tee $code
+           global.set {CODE}
+           local.get $code
+           return_call_indirect {TABLE} (type {SIGNATURE})
+         end
+         drop
+         ;; Cold paths go through references, which Wasmtime cannot inline:
+         ;; the throw's allocation would otherwise give the hot path a frame.
+         global.get {THROW}
+         return_call_ref {THROW_TYPE}
+"
+    )));
+    function
+}
+
+/// `Function.prototype.call`'s scalar entry: `Function_call` (the receiver
+/// is the target, the first argument its receiver, the others its
+/// arguments) without a `JSArgs` list or the protocol for itself. The target
+/// gets the call `fs_call_explicit` would give it, through the frontend.
+const CALL_ENTRY: &str = "fs_scalar_function_call";
+
+fn call_entry() -> WatFunction {
+    let mut function = WatFunction::new(CALL_ENTRY);
+    function.add_param("$scope", &T::r#ref("$Scope"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    // Function_call is a counted call (docs/stack-overflow.md): take its
+    // level, as fs_call_explicit would, and give it back on return.
+    function.add_local_exact("$fs_call_level", T::I32);
+    function.add_instruction(W::Identifier(
+        "call $fs_call_enter
+         local.set $fs_call_level
+         local.get $this
+         ref.test (ref $Function)
+         i32.eqz
+         if
+           ;; A reference: inlined, the throw's allocation needs a frame.
+           global.get $fs_call_target_not_callable_ref
+           return_call_ref $fs_throw_type
+         end
+         local.get $this
+         local.get $fs_scalar_arg0
+         local.get $fs_scalar_arg1
+         local.get $fs_scalar_arg2
+         local.get $fs_scalar_arg3
+         ref.null any
+         local.get $fs_scalar_count
+         i32.const 1
+         i32.sub
+         i32.const 0
+         local.get $fs_scalar_count
+         select
+         ref.null any
+         call $fs_call_scalar_this
+         local.get $fs_call_level
+         call $fs_call_leave
+"
+        .into(),
+    ));
+    function
+}
+
+/// A marked callee (`call_protocol`) whose strictness differs from the
+/// caller's: the call with only the strictness switched, and restored on
+/// every exit as `fs_call_explicit` restores it.
+fn flip() -> WatFunction {
+    let mut function = WatFunction::new("fs_call_scalar_flip");
+    function.add_param("$function", &T::r#ref("$Function"));
+    function.add_param("$this", &T::Anyref);
+    scalar_params(&mut function);
+    function.add_param("$meta", &T::Anyref);
+    function.add_result(T::Anyref);
+    function.add_local_exact("$previous", T::I32);
+    function.add_local_exact("$code", T::I32);
+    function.add_local_exact("$result", T::Anyref);
+    function.add_local_exact("$exception", T::Anyref);
+    let strictness = "$global_strict_mode";
+    let restore = || vec![W::local_get("$previous"), W::global_set(strictness)];
+    let mut call = vec![
+        W::local_get("$function"),
+        W::struct_get("$Function", "$scope"),
+        W::local_get("$this"),
+    ];
+    call.extend(values());
+    call.extend([
+        W::local_get(COUNT),
+        W::local_get("$meta"),
+        W::local_get("$function"),
+        W::struct_get("$Function", "$func"),
+        W::local_tee("$code"),
+        W::global_set(CODE),
+        W::local_get("$code"),
+        W::CallIndirect {
+            table: TABLE.into(),
+            signature: SIGNATURE.into(),
+        },
+        W::local_set("$result"),
+    ]);
+    // An AST try (raw text may not hold legacy exception instructions): the
+    // handlers restore the strictness and rethrow, as fs_call_explicit's do.
+    let rethrow = |tag: &str| {
+        let mut handler = vec![W::local_set("$exception")];
+        handler.extend(restore());
+        handler.extend([W::local_get("$exception"), W::throw(tag)]);
+        (tag.to_owned(), handler)
+    };
+    let mut body = vec![
+        W::global_get(strictness),
+        W::local_set("$previous"),
+        W::local_get("$function"),
+        W::struct_get("$Function", "$strict"),
+        W::i32_const(1),
+        W::I32And,
+        W::global_set(strictness),
+        W::r#try(call, vec![rethrow("$JSException"), rethrow("$GeneratorReturn")], None),
+    ];
+    body.extend(restore());
+    body.push(W::local_get("$result"));
+    function.set_body(body);
+    function
 }
 
 pub(crate) fn detach(body: &[W]) -> Vec<W> {

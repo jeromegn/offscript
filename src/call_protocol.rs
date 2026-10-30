@@ -1,0 +1,820 @@
+//! Calls without the execution-context protocol (docs/call-protocol.md).
+//!
+//! `fs_call_explicit` saves four globals (the current function, its
+//! [[HomeObject]], the current generator function and the strictness), sets
+//! them for its callee, calls it inside a try region and restores them on
+//! every exit. Most functions never read them. This pass finds the functions
+//! whose bodies cannot observe them and marks those functions' closures at
+//! their creation sites with bit 5 of the strictness word (`PLAIN`). The call
+//! frontends (`fs_call_scalar`, `call_function`) test the bit, the strictness
+//! and the realm tag in one comparison and call such a closure directly, or,
+//! when only the strictness differs, with nothing but the strictness switched
+//! (`fs_call_scalar_flip`, which restores it on every exit).
+//!
+//! Skipping the protocol is unobservable when, during the call:
+//! - nothing reads the protocol's globals before setting them: the callee
+//!   does not, and neither does any function it calls directly; dynamic calls
+//!   go through the frontends, which give every unmarked callee the protocol;
+//! - the strictness global holds the callee's strictness, and the callee
+//!   belongs to the running realm;
+//! - and nothing changes the globals without restoring them: only the
+//!   protocol's own functions (and class static blocks, which restore in a
+//!   finally) write them, and a marked body writes none.
+//!
+//! Exceptions need no handler: the protocol's handlers only restore globals
+//! that a marked call never changes.
+//!
+//! The protocol also converts a sloppy function's receiver (globalThis for
+//! undefined, a wrapper for a primitive). A marked sloppy function that reads
+//! its receiver converts it in its own prologue instead (`fs_sloppy_receiver`),
+//! which keeps the frontend small enough to inline; the conversion is
+//! idempotent, so a protocol call that has already converted it is unchanged.
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use anyhow::Result;
+use tarnik_ast::{WatInstruction as W, WatModule};
+
+use crate::type_hints::PROTOCOL_GLOBALS;
+
+/// The marker bit in `Function.strict` (bits 0..4 are taken, 8..31 hold the
+/// realm tag; see `call_arguments::frontend`).
+pub(crate) const PLAIN: i32 = 32;
+
+const RECEIVER: &str = "$fs_sloppy_receiver_ref";
+/// The call budget (docs/stack-overflow.md), and the local that holds a
+/// frame's level: what the budget is while the frame runs, between calls.
+const BUDGET: &str = "$fs_call_budget";
+const LEVEL: &str = "$fs_frame_budget";
+const DEPTH: &str = "$fs_call_depth_exceeded_ref";
+const DEPTH_TYPE: &str = "$fs_call_depth_type";
+const RECEIVER_TYPE: &str = "$fs_sloppy_receiver_type";
+
+/// Dispatchers whose indirect calls reach only marked callees (others go
+/// through `fs_call_explicit`, which sets the globals).
+const DISPATCHERS: [&str; 4] = [
+    "call_function",
+    "fs_call_scalar",
+    "fs_call_scalar_this",
+    "fs_call_scalar_flip",
+];
+
+#[derive(Debug, Default)]
+pub(crate) struct Stats {
+    /// Functions whose closures are created marked.
+    pub plain: usize,
+    /// Sloppy marked functions that convert their own receiver.
+    pub receivers: usize,
+    /// Functions created by the generic creation sequence that stay unmarked.
+    pub protocol: usize,
+    /// Creation sites marked.
+    pub sites: usize,
+    /// Built-ins (created by the runtime's install code) marked.
+    pub builtins: usize,
+}
+
+/// What `landing_pads` changed.
+#[derive(Debug, Default)]
+pub(crate) struct PadStats {
+    /// Marked bodies that count their own call.
+    pub counted: usize,
+    /// Functions whose handlers restore the call budget.
+    pub functions: usize,
+    /// Host entry points given a handler.
+    pub exports: usize,
+}
+
+/// What one body does with the protocol's globals.
+#[derive(Default)]
+struct Facts {
+    /// Reads one, or calls code this analysis cannot follow.
+    observes: bool,
+    /// Writes one: one of the protocol's own functions.
+    sets: bool,
+    /// Direct callees, as indices into the module's functions.
+    callees: Vec<usize>,
+}
+
+/// The module's direct call graph and each function's own facts, from one
+/// scan of every body; names map to indices without per-edge allocations.
+struct Graph {
+    index: HashMap<String, usize>,
+    facts: Vec<Facts>,
+    /// Whether each function can observe the protocol's state for its caller.
+    observer: Vec<bool>,
+    /// Whether each function is called directly by another one.
+    called: Vec<bool>,
+}
+
+impl Graph {
+    /// `imported` adds a unit's runtime functions, whose bodies it does not see.
+    fn new(module: &WatModule, imported: &BTreeSet<String>) -> Self {
+        let functions = module.all_functions();
+        let index: HashMap<String, usize> = functions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (format!("${}", f.name), i))
+            .collect();
+        let mut facts: Vec<Facts> = functions
+            .iter()
+            .map(|function| {
+                let mut facts = Facts::default();
+                scan(&function.body.borrow(), &index, &mut facts);
+                facts
+            })
+            .collect();
+        let mut observer = vec![false; functions.len()];
+        let mut callers = vec![Vec::new(); functions.len()];
+        let mut direct = vec![false; functions.len()];
+        for own in &facts {
+            for &callee in &own.callees {
+                direct[callee] = true;
+            }
+        }
+        for (i, function) in functions.iter().enumerate() {
+            let own = &mut facts[i];
+            // The protocol's own functions set the globals for their callees
+            // and restore them; nothing observes the caller's state through
+            // them. The frontends give every unmarked callee the protocol.
+            if own.sets {
+                continue;
+            }
+            observer[i] = own.observes && !DISPATCHERS.contains(&function.name.as_str());
+            for &callee in &own.callees {
+                callers[callee].push(i);
+            }
+        }
+        for name in imported {
+            if let Some(&i) = index.get(name) {
+                observer[i] = true;
+            }
+        }
+        let mut pending: Vec<usize> = (0..functions.len()).filter(|&i| observer[i]).collect();
+        while let Some(i) = pending.pop() {
+            for &caller in &callers[i] {
+                if !observer[caller] {
+                    observer[caller] = true;
+                    pending.push(caller);
+                }
+            }
+        }
+        Graph { index, facts, observer, called: direct }
+    }
+
+    /// Whether running `body` (a function name without `$`) can observe the
+    /// protocol: its own facts, or a direct callee that observes it.
+    fn called(&self, body: &str) -> bool {
+        self.index.get(&format!("${body}")).is_none_or(|&i| self.called[i])
+    }
+
+    fn observes(&self, body: &str) -> bool {
+        let Some(&i) = self.index.get(&format!("${body}")) else {
+            return true;
+        };
+        let facts = &self.facts[i];
+        facts.observes || facts.sets || facts.callees.iter().any(|&c| self.observer[c])
+    }
+}
+
+fn scan(list: &[W], index: &HashMap<String, usize>, facts: &mut Facts) {
+    for w in list {
+        match w {
+            W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.observes = true,
+            W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str()) => facts.sets = true,
+            W::Call(name) | W::ReturnCall(name) => {
+                if let Some(&callee) = index.get(name) {
+                    facts.callees.push(callee);
+                }
+            }
+            W::CallRef(signature) => facts.observes |= enters_code(signature),
+            W::CallIndirect { table, signature } => {
+                facts.observes |= enters_code(table) && enters_code(signature)
+            }
+            W::Identifier(text) => raw(text, index, facts),
+            _ => {}
+        }
+        children(w, |block| scan(&block.borrow(), index, facts));
+    }
+}
+
+/// Whether an indirect call through this table or signature can enter code
+/// that observes the protocol: JS functions' signatures and code tables, and
+/// dynamically compiled units. The RegExp, normalizer and Temporal engines,
+/// the shared-memory host, the dynamic compiler and the frontends' cold
+/// helpers run no JS code.
+fn enters_code(name: &str) -> bool {
+    !(name.starts_with("$fs_engine")
+        || name.starts_with("$fs_shared_")
+        || name == "$fs_dynamic_compile_type"
+        || name == "$fs_throw_type"
+        || name == RECEIVER_TYPE
+        || name == DEPTH_TYPE)
+}
+
+/// Raw instruction text (`ecmascript::raw` bodies and fragments).
+fn raw(text: &str, index: &HashMap<String, usize>, facts: &mut Facts) {
+    let mut tokens = text
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .filter(|t| !t.is_empty())
+        .peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            "call" | "return_call" => {
+                if let Some(&callee) = tokens.peek().and_then(|name| index.get(*name)) {
+                    facts.callees.push(callee);
+                }
+            }
+            "global.get" | "global.set" => {
+                if tokens.peek().is_some_and(|name| PROTOCOL_GLOBALS.contains(name)) {
+                    if token == "global.get" {
+                        facts.observes = true;
+                    } else {
+                        facts.sets = true;
+                    }
+                }
+            }
+            "call_ref" | "return_call_ref" => {
+                facts.observes |= tokens.peek().is_none_or(|name| enters_code(name))
+            }
+            "call_indirect" | "return_call_indirect" => {
+                // `$table (type $signature)`; either may be absent.
+                let names: Vec<&str> = tokens.clone().take(3).collect();
+                let table = names.first().copied().filter(|n| n.starts_with('$'));
+                let signature = names.iter().skip_while(|n| **n != "type").nth(1).copied();
+                facts.observes |=
+                    table.is_none_or(enters_code) && signature.is_none_or(enters_code);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The protocol observers of a compiled runtime, for its units.
+pub(crate) fn runtime_observers(module: &WatModule) -> BTreeSet<String> {
+    let graph = Graph::new(module, &BTreeSet::new());
+    graph
+        .index
+        .iter()
+        .filter(|(_, i)| graph.observer[**i])
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The function that runs for a code-table entry: `call_arguments` turns an
+/// eligible function into an adapter that dispatches to `fs_scalar_body_*`,
+/// which holds the original body.
+fn executed(module: &WatModule, name: &str) -> Option<String> {
+    let bare = name.trim_start_matches('$');
+    let scalar = format!("fs_scalar_body_{bare}");
+    if module.get_function(&scalar).is_some() {
+        Some(scalar)
+    } else {
+        module.get_function(bare).map(|_| bare.to_owned())
+    }
+}
+
+/// Mark the creation sites of functions that cannot observe the protocol.
+/// Runs after `function_tables` (creation sites hold code indices) and
+/// `call_arguments`. For a unit, `base` is the code table's runtime length
+/// and `imported` the runtime's observers (`runtime_observers`).
+pub(crate) fn mark(
+    module: &mut WatModule,
+    base: Option<usize>,
+    imported: &BTreeSet<String>,
+) -> Result<Stats> {
+    let Some(table) = module.function_tables.get("$fs_js_code_table") else {
+        return Ok(Stats::default());
+    };
+    let entries = table.functions.clone();
+    let base = base.unwrap_or(0);
+    if base == 0 {
+        install_budget_helpers(module);
+        // A runtime's (or a whole program's); its units import them.
+        module.add_type(
+            RECEIVER_TYPE,
+            tarnik_ast::WasmType::Func {
+                name: None,
+                signature: Box::new(tarnik_ast::Signature {
+                    params: vec![(Some("$this".into()), tarnik_ast::WasmType::Anyref)],
+                    result: Some(tarnik_ast::WasmType::Anyref),
+                }),
+            },
+        );
+        module.globals.insert(
+            RECEIVER.into(),
+            tarnik_ast::Global {
+                name: RECEIVER.into(),
+                ty: tarnik_ast::WasmType::r#ref(RECEIVER_TYPE),
+                init: vec![W::RefFunc("$fs_sloppy_receiver".into())],
+                mutable: false,
+            },
+        );
+    }
+    let mut stats = Stats::default();
+    // Code index -> strictness constants of its creation sites, and the
+    // built-ins created by a runtime's install code: one walk.
+    let mut sites: BTreeMap<i32, BTreeSet<i32>> = BTreeMap::new();
+    let mut builtins: BTreeMap<i32, bool> = BTreeMap::new();
+    // The functions holding sites: only they are changed (a module's
+    // functions may be shared with another until one changes).
+    let mut holders = Vec::new();
+    for function in module.all_functions() {
+        let before = (sites.len(), builtins.len());
+        let mut found = false;
+        collect(&function.body.borrow(), &mut sites, &mut builtins, &mut found);
+        if found || (sites.len(), builtins.len()) != before {
+            holders.push(function.name.clone());
+        }
+    }
+    if base != 0 {
+        builtins.clear();
+    }
+    if sites.is_empty() && builtins.is_empty() {
+        return Ok(stats);
+    }
+    let graph = Graph::new(module, imported);
+    // Code index -> bits to add to its creation sites.
+    let mut marks = BTreeMap::new();
+    let mut receivers = Vec::new();
+    // The bodies of marked functions and built-ins.
+    let mut counted = BTreeSet::new();
+    for (code, constants) in &sites {
+        let name = usize::try_from(*code)
+            .ok()
+            .and_then(|code| code.checked_sub(base))
+            .and_then(|index| entries.get(index));
+        // One strictness per body: the receiver conversion depends on it.
+        let Some(body) = name
+            .and_then(|name| executed(module, name))
+            .filter(|_| constants.len() == 1)
+        else {
+            stats.protocol += 1;
+            continue;
+        };
+        if graph.observes(&body) || !countable(module, &graph, &body) {
+            stats.protocol += 1;
+            continue;
+        }
+        stats.plain += 1;
+        if constants.first().is_some_and(|strict| strict & 1 == 0) {
+            receivers.push(body.clone());
+        }
+        counted.insert(body);
+        marks.insert(*code, PLAIN);
+    }
+    // The conversion runs in the callee's prologue instead of the protocol.
+    if graph.index.get("$fs_sloppy_receiver").is_some_and(|&i| graph.observer[i]) {
+        anyhow::bail!("the sloppy receiver conversion observes the call protocol");
+    }
+    for body in receivers {
+        let function = module.get_function_mut(&body).unwrap();
+        let this = function.params[1].0.clone().unwrap();
+        if reads_local(&function.body.borrow(), &this) {
+            // Calls without a receiver pass none (null), and method calls
+            // usually an ordinary object, which stays.
+            function.prepend_instructions(vec![
+                W::local_get(&this),
+                W::ref_test(tarnik_ast::WasmType::NullRef),
+                W::r#if(
+                    vec![W::global_get("$global_this"), W::local_set(&this)],
+                    Some(vec![
+                        W::local_get(&this),
+                        W::ref_test(tarnik_ast::WasmType::r#ref("$Object")),
+                        W::I32Eqz,
+                        // Through a reference, which Wasmtime cannot inline:
+                        // the conversion is rare, and inlining it would use
+                        // the caller's inlining budget.
+                        W::r#if(
+                            vec![
+                                W::local_get(&this),
+                                W::global_get(RECEIVER),
+                                W::CallRef(RECEIVER_TYPE.into()),
+                                W::local_set(&this),
+                            ],
+                            None,
+                        ),
+                    ]),
+                ),
+            ]);
+            stats.receivers += 1;
+        }
+    }
+    for (code, plain) in builtins.iter_mut() {
+        let body = usize::try_from(*code)
+            .ok()
+            .and_then(|index| entries.get(index))
+            .and_then(|name| executed(module, name));
+        *plain = body.as_ref().is_some_and(|body| !graph.observes(body) && countable(module, &graph, body));
+        if *plain {
+            counted.insert(body.unwrap());
+        }
+        stats.builtins += usize::from(*plain);
+    }
+    // Marked functions skip fs_call_explicit, which counts calls: they count
+    // themselves (docs/stack-overflow.md), once every pass that moves code
+    // has run (`landing_pads`). The level's local marks them until then.
+    for body in &counted {
+        module
+            .get_function_mut(body)
+            .unwrap()
+            .add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
+    }
+    for name in holders {
+        let body = module.get_function_mut(&name).unwrap().body.clone();
+        stats.sites += patch(&mut body.borrow_mut(), &marks, &builtins);
+    }
+    Ok(stats)
+}
+
+/// Whether a marked body can count its own call: it is entered only through
+/// the code tables (nothing calls it directly, which would count a call
+/// that `fs_call_explicit` does not), and every return is an instruction
+/// `count` can see.
+fn countable(module: &WatModule, graph: &Graph, body: &str) -> bool {
+    let Some(function) = module.get_function(body) else {
+        return false;
+    };
+    !graph.called(body)
+        && function.results.len() == 1
+        && !function.params.iter().any(|(name, _)| name.as_deref() == Some(LEVEL))
+        && !function.locals.contains_key(LEVEL)
+        && !raw_returns(&function.body.borrow())
+}
+
+fn raw_returns(list: &[W]) -> bool {
+    list.iter().any(|w| {
+        (match w {
+            W::Identifier(text) => text
+                .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+                .any(|token| token.starts_with("return")),
+            _ => false,
+        }) || {
+            let mut found = false;
+            children(w, |block| found |= raw_returns(&block.borrow()));
+            found
+        }
+    })
+}
+
+/// Take one level of the call budget at entry, throwing the RangeError when
+/// none is left, and give it back on every normal return. Exceptions leave it
+/// taken: every landing pad restores its frame's level (`landing_pads`).
+fn count(function: &mut tarnik_ast::WatFunction) {
+    let body = std::mem::take(&mut *function.body.borrow_mut());
+    let mut counted = vec![W::call("$fs_call_enter"), W::local_set(LEVEL)];
+    let ends = matches!(body.last(), Some(W::Return | W::ReturnCall(_)));
+    counted.extend(leave_before_returns(body));
+    // A body that falls through returns its last value.
+    if !ends {
+        counted.extend(leave());
+    }
+    function.set_body(counted);
+}
+
+fn leave() -> Vec<W> {
+    vec![W::local_get(LEVEL), W::call("$fs_call_leave")]
+}
+
+/// The list again with the level given back before each `return` and
+/// `return_call`, nested lists included. A list is rebuilt only if it holds
+/// one, since rebuilding costs an allocation of its length (as
+/// `tarnik_ast::rewrite::rewrite_where`).
+fn leave_before_returns(list: Vec<W>) -> Vec<W> {
+    let returns = |w: &W| matches!(w, W::Return | W::ReturnCall(_));
+    let nested = |w: &W| {
+        children(w, |block| {
+            let inner = std::mem::take(&mut *block.borrow_mut());
+            *block.borrow_mut() = leave_before_returns(inner);
+        })
+    };
+    if !list.iter().any(returns) {
+        list.iter().for_each(nested);
+        return list;
+    }
+    let mut out = Vec::with_capacity(list.len() + 4);
+    for w in list {
+        if returns(&w) {
+            out.extend(leave());
+        }
+        nested(&w);
+        out.push(w);
+    }
+    out
+}
+
+/// The helpers `count` calls, defined by a runtime or a whole program (units
+/// import them). Both are small enough for Wasmtime to inline; the throw is
+/// reached through a reference, so it is not.
+fn install_budget_helpers(module: &mut WatModule) {
+    module.add_type(
+        DEPTH_TYPE,
+        tarnik_ast::WasmType::Func {
+            name: None,
+            signature: Box::new(tarnik_ast::Signature {
+                params: Vec::new(),
+                result: Some(tarnik_ast::WasmType::Anyref),
+            }),
+        },
+    );
+    module.globals.insert(
+        DEPTH.into(),
+        tarnik_ast::Global {
+            name: DEPTH.into(),
+            ty: tarnik_ast::WasmType::r#ref(DEPTH_TYPE),
+            init: vec![W::RefFunc("$fs_call_depth_exceeded".into())],
+            mutable: false,
+        },
+    );
+    let mut enter = tarnik_ast::WatFunction::new("fs_call_enter");
+    enter.add_result(tarnik_ast::WasmType::I32);
+    enter.add_local_exact("$level", tarnik_ast::WasmType::I32);
+    enter.add_instruction(W::Identifier(format!(
+        "global.get {BUDGET}
+         local.tee $level
+         i32.const 0
+         i32.le_s
+         if
+           global.get {DEPTH}
+           call_ref {DEPTH_TYPE}
+           drop
+           unreachable
+         end
+         local.get $level
+         i32.const 1
+         i32.sub
+         local.tee $level
+         global.set {BUDGET}
+         local.get $level
+"
+    )));
+    module.add_function(enter);
+    let mut exit = tarnik_ast::WatFunction::new("fs_call_leave");
+    exit.add_param("$level", &tarnik_ast::WasmType::I32);
+    exit.add_instruction(W::Identifier(format!(
+        "local.get $level
+         i32.const 1
+         i32.add
+         global.set {BUDGET}
+"
+    )));
+    module.add_function(exit);
+}
+
+/// Give every landing pad its frame's call level back (docs/call-protocol.md):
+/// marked calls do not restore the budget when an exception leaves them, so
+/// each function with a try region saves the budget at entry (a counted body
+/// already holds it) and every handler writes it back before anything else.
+/// The host's entry points get a handler that does the same and rethrows.
+/// Runs after every pass that adds or moves code.
+pub(crate) fn landing_pads(module: &mut WatModule, unit_counts: bool) -> PadStats {
+    let mut stats = PadStats::default();
+    // Only marked calls skip the protocol's handlers: a runtime or a whole
+    // program has the helpers `mark` installs; a unit's are the runtime's.
+    if module.get_function("fs_call_enter").is_none() && !unit_counts {
+        return stats;
+    }
+    let exports: BTreeSet<String> = module
+        .exports
+        .iter()
+        .filter(|(name, kind, _)| kind == "func" && host_entry(name))
+        .map(|(_, _, function)| function.trim_start_matches('$').to_owned())
+        .collect();
+    // Decided with shared access: a function is copied only if it changes.
+    let names: Vec<String> = module
+        .all_functions()
+        .iter()
+        .filter(|function| !module.is_frozen(&function.name))
+        .filter(|function| {
+            function.locals.contains_key(LEVEL)
+                || exports.contains(&function.name)
+                || has_try(&function.body.borrow())
+        })
+        .map(|function| function.name.clone())
+        .collect();
+    for name in names {
+        let function = module.get_function_mut(&name).unwrap();
+        // Marked by `mark`: its level's local, and not counting yet.
+        if function.locals.contains_key(LEVEL)
+            && !matches!(function.body.borrow().first(), Some(W::Call(name)) if name == "$fs_call_enter")
+        {
+            count(function);
+            stats.counted += 1;
+        }
+        let export = exports.contains(&name);
+        if !export && !has_try(&function.body.borrow()) {
+            continue;
+        }
+        if export {
+            wrap_entry(function);
+            stats.exports += 1;
+        }
+        let held = function.locals.contains_key(LEVEL)
+            || function.params.iter().any(|(param, _)| param.as_deref() == Some(LEVEL));
+        if !held {
+            function.add_local_exact(LEVEL, tarnik_ast::WasmType::I32);
+            function.prepend_instructions(vec![W::global_get(BUDGET), W::local_set(LEVEL)]);
+        }
+        restore_in_handlers(&function.body.borrow());
+        stats.functions += 1;
+    }
+    stats
+}
+
+/// Exports the host calls to run guest code; the engines' exports, memory
+/// management and settings are not.
+fn host_entry(name: &str) -> bool {
+    !(name.starts_with("fs-") || name.contains(':') && !name.starts_with("wasi:") && !name.starts_with("repl:")
+        || matches!(name, "cabi_realloc" | "canonical_abi_free" | "ferroscript.max_call_depth" | "ferroscript.microtask_budget" | "code_constructor"))
+}
+
+fn has_try(list: &[W]) -> bool {
+    list.iter().any(|w| {
+        matches!(w, W::Try { .. }) || {
+            let mut found = false;
+            children(w, |block| found |= has_try(&block.borrow()));
+            found
+        }
+    })
+}
+
+fn restore_in_handlers(list: &[W]) {
+    for w in list {
+        if let W::Try { catches, catch_all, .. } = w {
+            let restore = |handler: &tarnik_ast::InstructionsListWrapped| {
+                let old = std::mem::take(&mut *handler.borrow_mut());
+                let mut new = Vec::with_capacity(old.len() + 2);
+                new.extend([W::local_get(LEVEL), W::global_set(BUDGET)]);
+                new.extend(old);
+                *handler.borrow_mut() = new;
+            };
+            catches.iter().for_each(|(_, handler)| restore(handler));
+            catch_all.iter().for_each(restore);
+        }
+        children(w, |block| restore_in_handlers(&block.borrow()));
+    }
+}
+
+/// An entry point's body inside a handler for the guest's exception tags,
+/// which `restore_in_handlers` completes; the exception goes on to the host.
+fn wrap_entry(function: &mut tarnik_ast::WatFunction) {
+    let result = function.results.first().cloned();
+    let mut body = function.body.borrow().clone();
+    if let Some(ty) = &result {
+        function.add_local_exact("$fs_entry_result", ty.clone());
+        body.push(W::local_set("$fs_entry_result"));
+    }
+    function.add_local_exact("$fs_entry_exception", tarnik_ast::WasmType::Anyref);
+    let rethrow = |tag: &str| {
+        vec![
+            W::local_set("$fs_entry_exception"),
+            W::local_get("$fs_entry_exception"),
+            W::throw(tag),
+        ]
+    };
+    let mut wrapped = vec![W::r#try(
+        body,
+        vec![
+            ("$JSException".into(), rethrow("$JSException")),
+            ("$GeneratorReturn".into(), rethrow("$GeneratorReturn")),
+        ],
+        None,
+    )];
+    if result.is_some() {
+        wrapped.push(W::local_get("$fs_entry_result"));
+    }
+    function.set_body(wrapped);
+}
+
+fn reads_local(list: &[W], name: &str) -> bool {
+    list.iter().any(|w| {
+        (match w {
+            W::LocalGet(local) | W::LocalTee(local) => local == name,
+            W::Identifier(text) => text.contains(name),
+            _ => false,
+        }) || {
+            let mut found = false;
+            children(w, |block| found |= reads_local(&block.borrow(), name));
+            found
+        }
+    })
+}
+
+/// The generic creation sequence emitted by JAWSM (`translate_function_generic`):
+/// `i32.const code`, `ref.null any`, `call $new_function`, `i32.const strict`,
+/// then `fs_function_with_site` (after its site operand) or
+/// `fs_function_with_strict`. Returns the code and the strictness constant,
+/// at position 3.
+fn creation(window: &[W]) -> Option<(i32, i32)> {
+    match window {
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(strict), rest @ ..]
+            if new == "$new_function" =>
+        {
+            match rest {
+                [W::I32Const(_), W::Call(with), ..] if with == "$fs_function_with_site" => {
+                    Some((*code, *strict))
+                }
+                [W::Call(with), ..] if with == "$fs_function_with_strict" => {
+                    Some((*code, *strict))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A built-in's creation by the runtime: `i32.const code`, `ref.null any`,
+/// `call $new_function`, then `fs_named_builtin` or `fs_lazy_builtin` with
+/// two constants. Both set bit 0 of `builtin`: no receiver conversion, as in
+/// `fs_call_explicit`. Returns the code and the position of that call.
+fn builtin(window: &[W]) -> Option<(i32, usize)> {
+    match window {
+        [W::I32Const(code), W::RefNull(_), W::Call(new), W::I32Const(_), W::I32Const(_), W::Call(with), ..]
+            if new == "$new_function"
+                && matches!(with.as_str(), "$fs_named_builtin" | "$fs_lazy_builtin") =>
+        {
+            Some((*code, 5))
+        }
+        _ => None,
+    }
+}
+
+fn collect(
+    list: &[W],
+    sites: &mut BTreeMap<i32, BTreeSet<i32>>,
+    builtins: &mut BTreeMap<i32, bool>,
+    found: &mut bool,
+) {
+    for (index, w) in list.iter().enumerate() {
+        if let Some((code, strict)) = creation(&list[index..]) {
+            sites.entry(code).or_default().insert(strict);
+            *found = true;
+        } else if let Some((code, _)) = builtin(&list[index..]) {
+            builtins.entry(code).or_insert(false);
+            *found = true;
+        }
+        children(w, |block| collect(&block.borrow(), sites, builtins, found));
+    }
+}
+
+/// Add the marks to creation sites, and mark plain built-ins after their
+/// creation (`fs_plain_builtin`). Returns the creation sites marked.
+fn patch(list: &mut Vec<W>, marks: &BTreeMap<i32, i32>, builtins: &BTreeMap<i32, bool>) -> usize {
+    let mut count = 0;
+    // Where a plain built-in's creation ends: the call that follows goes
+    // after it. Collected first, so the list is rebuilt once, not spliced.
+    let mut after = Vec::new();
+    for index in 0..list.len() {
+        if let Some((code, _)) = creation(&list[index..])
+            && let Some(bits) = marks.get(&code)
+            && let W::I32Const(strict) = &mut list[index + 3]
+        {
+            *strict |= bits;
+            count += 1;
+        } else if let Some((code, offset)) = builtin(&list[index..])
+            && builtins.get(&code) == Some(&true)
+        {
+            after.push(index + offset);
+        }
+        children(&list[index], |block| count += patch(&mut block.borrow_mut(), marks, builtins));
+    }
+    if !after.is_empty() {
+        let old = std::mem::take(list);
+        list.reserve(old.len() + after.len());
+        let mut next = after.into_iter().peekable();
+        for (index, w) in old.into_iter().enumerate() {
+            list.push(w);
+            if next.peek() == Some(&index) {
+                next.next();
+                list.push(W::call("$fs_plain_builtin"));
+            }
+        }
+    }
+    count
+}
+
+/// Call `f` with each instruction list nested directly in `w`.
+fn children(w: &W, mut f: impl FnMut(&tarnik_ast::InstructionsListWrapped)) {
+    match w {
+        W::Block { instructions, .. } | W::Loop { instructions, .. } => f(instructions),
+        W::If { then, r#else } => {
+            f(then);
+            if let Some(otherwise) = r#else {
+                f(otherwise);
+            }
+        }
+        W::Try {
+            try_block,
+            catches,
+            catch_all,
+        } => {
+            f(try_block);
+            for (_, handler) in catches {
+                f(handler);
+            }
+            if let Some(handler) = catch_all {
+                f(handler);
+            }
+        }
+        _ => {}
+    }
+}
