@@ -15,6 +15,7 @@ Usage:
                     [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
                     [--no-type-hints]
+  ferroscript run SCRIPT.js [SCRIPT.js | --inline SCRIPT.js] ... [--gc-heap-mib N] [--fuel N]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--embed-source]
                       [--no-type-hints]
@@ -38,7 +39,15 @@ Run links JavaScript-mode programs (.js, .mjs, .ts --mode js) against this
 executable's cached runtime by default; --link whole compiles them as one module
 (native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
 The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
-~/.cache/ferroscript; an unusable cache only costs time.
+~/.cache/ferroscript; an unusable cache only costs time. Run also keeps each
+.js script's unit and native code there by its text, and each .wasm program's
+native code, so an unchanged program is not compiled again.
+Run with several .js scripts runs them as one page, in order: each declares its
+functions and vars when it runs, an uncaught exception is reported and the next
+script still runs, and microtasks run after each script. Each external script
+is its own cached unit, linked (largest first) before any script runs, so a
+page reuses the units of scripts it shares with pages seen before; --inline
+scripts are compiled when their turn comes, not cached.
 A .mjs input, or any JavaScript input with --module, is an ES module loaded
 without the TypeScript front end: run loads its graph (relative paths and file:
 URLs, JSON modules) from the file system as linked units; compile bundles it.
@@ -94,6 +103,9 @@ enum Runtime {
 
 struct Options {
     input: Option<PathBuf>,
+    /// `run`'s scripts in document order when there are several, or inline
+    /// ones (`--inline`): a page. The flag marks inline scripts.
+    page: Vec<(PathBuf, bool)>,
     output: Option<PathBuf>,
     language: Option<Language>,
     mode: Option<Mode>,
@@ -108,6 +120,9 @@ struct Options {
     link_explicit: bool,
     /// The command is `run`.
     run: bool,
+    /// Set by `compile` when it compiled the input file's own text as a
+    /// script unit, which the private cache may then keep by that text.
+    plain_script: std::cell::Cell<bool>,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
@@ -131,6 +146,7 @@ impl Options {
     fn parse(command: &str, args: impl Iterator<Item = String>) -> Result<Self> {
         let mut result = Self {
             input: None,
+            page: Vec::new(),
             output: None,
             language: None,
             mode: None,
@@ -143,6 +159,7 @@ impl Options {
             module: false,
             link_explicit: false,
             run: command == "run",
+            plain_script: std::cell::Cell::new(false),
             regexp_engine: None,
             normalizer: None,
             embed_source: false,
@@ -265,15 +282,33 @@ impl Options {
                     result.input = Some(value()?.into());
                     ensure!(args.next().is_none(), "expected one input file");
                 }
+                "--inline" if command == "run" => result.page.push((value()?.into(), true)),
                 _ if !arg.starts_with('-') && result.input.is_none() && command != "repl" => {
-                    result.input = Some(arg.into())
+                    result.input = Some(arg.clone().into());
+                    result.page.push((arg.into(), false));
                 }
+                _ if !arg.starts_with('-') && command == "run" => result.page.push((arg.into(), false)),
                 _ => bail!("unexpected argument {arg}; see ferroscript --help"),
             }
         }
         ensure!(
             command == "repl" || result.input.is_some(),
             "{command} requires an input file"
+        );
+        if result.page.len() == 1 && !result.page[0].1 {
+            result.page.clear();
+        }
+        ensure!(
+            result.page.is_empty()
+                || result.page.iter().all(|(path, _)| path.extension().is_some_and(|e| e == "js"))
+                    && result.mode.is_none()
+                    && result.language.is_none()
+                    && !result.module
+                    && !result.link_explicit
+                    && result.regexp_engine.is_none()
+                    && result.normalizer.is_none()
+                    && result.runtime == Runtime::Script,
+            "several inputs are a page: classic .js scripts linked against the runtime"
         );
         if result.is_wasm() {
             ensure!(
@@ -289,6 +324,19 @@ impl Options {
             );
         }
         Ok(result)
+    }
+    /// The input's text, when `run` would compile it as a linked JavaScript
+    /// script unit and its native code may be in the private cache.
+    fn cacheable_script(&self) -> Result<Option<String>> {
+        if !self.run || self.is_wasm() || self.is_module() || self.language()? != Language::Js {
+            return Ok(None);
+        }
+        let linked = self.link_runtime || (!self.link_explicit && self.regexp_engine.is_none() && self.normalizer.is_none());
+        if !linked || self.mode.is_some_and(|mode| mode != Mode::Js) || self.runtime != Runtime::Script {
+            return Ok(None);
+        }
+        let path = self.input.as_ref().context("missing input")?;
+        Ok(Some(fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?))
     }
     fn is_wasm(&self) -> bool {
         self.input
@@ -439,6 +487,11 @@ impl Options {
             }
         }
         if link {
+            // run keeps the unit by source hash; compile always compiles.
+            if self.run {
+                self.plain_script.set(language == Language::Js);
+                return ferroscript::units::compile_program_cached(&[&javascript], Default::default());
+            }
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
         ferroscript::compile_javascript_with_hints(
@@ -576,15 +629,59 @@ pub fn run() -> Result<()> {
     }
     match command.as_str() {
         "run" => {
+            ferroscript::load_timings::start();
+            let run_options = || ferroscript::RunOptions {
+                initial_heap_bytes: Some(options.heap),
+                fuel: options.fuel,
+                stream_output: true,
+                microtask_budget: Some(options.microtask_budget),
+            };
+            // A page: its external scripts as one page unit, in order, with
+            // inline scripts compiled when their turn comes.
+            if !options.page.is_empty() {
+                let texts = options
+                    .page
+                    .iter()
+                    .map(|(path, _)| fs::read_to_string(path).with_context(|| format!("reading {}", path.display())))
+                    .collect::<Result<Vec<_>>>()?;
+                let external: Vec<&str> = texts
+                    .iter()
+                    .zip(&options.page)
+                    .filter(|(_, (_, inline))| !inline)
+                    .map(|(text, _)| text.as_str())
+                    .collect();
+                ensure!(!external.is_empty(), "a page needs at least one external (not --inline) script");
+                let mut next = 0;
+                let order: Vec<_> = texts
+                    .iter()
+                    .zip(&options.page)
+                    .map(|(text, (_, inline))| {
+                        if *inline {
+                            ferroscript::PageScript::Inline(text)
+                        } else {
+                            next += 1;
+                            ferroscript::PageScript::External(next - 1)
+                        }
+                    })
+                    .collect();
+                ferroscript::run_page(&external, &order, run_options())?;
+                return Ok(());
+            }
+            // A cached visit: the script's native code is mapped by its text.
+            let source = options.cacheable_script()?;
+            if let Some(source) = &source {
+                if ferroscript::run_cached_program(&[source], Default::default(), run_options())?.is_some() {
+                    return Ok(());
+                }
+            }
             let wasm = ferroscript::timings::time("compile", || options.wasm())?;
-            ferroscript::run_program(
+            ferroscript::load_timings::mark("ferroscript");
+            let keyed = source.as_deref().filter(|_| options.plain_script.get());
+            let keyed_sources = keyed.map(|source| [source]);
+            ferroscript::run_program_for(
                 &wasm,
-                ferroscript::RunOptions {
-                    initial_heap_bytes: Some(options.heap),
-                    fuel: options.fuel,
-                    stream_output: true,
-                    microtask_budget: Some(options.microtask_budget),
-                },
+                keyed_sources.as_ref().map(|sources| (&sources[..], ferroscript::JavascriptOptions::default())),
+                run_options(),
             )?;
             Ok(())
         }

@@ -221,8 +221,9 @@ pub(crate) fn small_index_names(module: &mut WatModule) -> Result<Vec<u8>> {
 pub(crate) fn read_sites(module: &mut WatModule, functions: &[String]) -> Result<usize> {
     let start = module.data_offset.checked_add(3).context("read site alignment overflow")? & !3;
     let mut next = start;
+    let top = crate::backend::top_level(module);
     let mut cursor = module.cursor();
-    for name in functions.iter().map(String::as_str).chain(["init"]) {
+    for name in functions.iter().chain(&top).map(String::as_str) {
         if cursor.set_current_function(name).is_err() {
             continue;
         }

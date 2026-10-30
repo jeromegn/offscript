@@ -971,3 +971,17 @@ mod tagged_template_unit_tests {
         }).unwrap().join().unwrap();
     }
 }
+
+/// A page unit's scripts each run in their own top-level function
+/// (`units::compile_page`), named with this prefix and their index.
+pub(crate) const SCRIPT_PREFIX: &str = "fs_script_";
+
+/// The functions that run top-level code: `init`, and a page unit's
+/// per-script functions, which passes treat as they treat `init`.
+pub(crate) fn top_level(module: &tarnik_ast::WatModule) -> Vec<String> {
+    let mut names = vec!["init".to_owned()];
+    while module.get_function(&format!("{SCRIPT_PREFIX}{}", names.len() - 1)).is_some() {
+        names.push(format!("{SCRIPT_PREFIX}{}", names.len() - 1));
+    }
+    names
+}

@@ -27,6 +27,7 @@ mod empty_arguments;
 mod exceptions;
 mod feature_use;
 mod frontend;
+mod function_probe;
 mod function_splitting;
 mod function_tables;
 mod host;
@@ -38,6 +39,7 @@ mod ir;
 mod javascript;
 mod late_cleanup;
 mod lexical_locals;
+pub mod load_timings;
 mod lookups;
 mod lower;
 pub mod modules;
@@ -74,7 +76,7 @@ pub use benchmark::{Benchmark, BenchmarkOptions, WorkMetrics, benchmark};
 pub use deno::{DenoBenchmark, benchmark_deno};
 pub use host::{
     Execution, MICROTASK_BUDGET_EXPORT, RunOptions, execute, execute_javascript,
-    execute_javascript_module, run_program, set_microtask_budget,
+    execute_javascript_module, run_cached_program, run_page, run_program, run_program_for, set_microtask_budget, PageScript,
     runtime_config,
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};

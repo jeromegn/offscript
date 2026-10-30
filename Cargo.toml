@@ -11,6 +11,7 @@ anyhow = "1"
 ferroscript-intl-host = { path = "crates/intl-host" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 num-bigint = "0.4.8"
 rand = "0.8.5"
 boa_ast = "0.20"

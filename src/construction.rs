@@ -432,7 +432,8 @@ fn sites(module: &mut WatModule, functions: &[String], stats: &mut Stats) {
         return;
     };
     let mut next = 0;
-    for name in functions.iter().map(String::as_str).chain(["init"]) {
+    let top = crate::backend::top_level(module);
+    for name in functions.iter().chain(&top).map(String::as_str) {
         if let Some(function) = module.get_function_mut(name) {
             rewrite_sites(&function.body, &ids, &mut next);
         }

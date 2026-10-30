@@ -408,3 +408,108 @@ fn typescript_graphs_run_cycles_top_level_await_and_import_on_module_records() {
         assert!(!output.status.success());
     }
 }
+
+#[test]
+fn run_maps_cached_native_code_by_script_text() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let script = "function twice(n) { return n * 2; }\nconsole.log(twice(21), String(twice).length, typeof eval('twice'));\n";
+    fs::write(dir.0.join("app.js"), script).unwrap();
+    let expected = format!("42 {} function\n", "function twice(n) { return n * 2; }".len());
+    // The first run compiles and stores the unit and its native code; the
+    // second maps the native code by the script's text, toString included.
+    assert_eq!(success(run(&["run", "app.js"])), expected);
+    let stored = |suffix: &str| {
+        fs::read_dir(cache.join("runtimes"))
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name().into_string().unwrap();
+                name.starts_with("unit-") && name.ends_with(suffix)
+            })
+            .count()
+    };
+    assert!(stored(".cwasm") >= 2 && stored(".wasm") == 1);
+    assert_eq!(success(run(&["run", "app.js"])), expected);
+    // Another text is another entry.
+    fs::write(dir.0.join("app.js"), script.replace("21", "4")).unwrap();
+    assert_eq!(success(run(&["run", "app.js"])), expected.replace("42", "8"));
+    assert_eq!(stored(".wasm"), 2);
+    // compile still compiles, and a compiled unit runs from its native code
+    // (another process needs the embedded text for toString).
+    success(run(&["compile", "app.js", "--link", "runtime", "--embed-source", "-o", "app.wasm"]));
+    assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
+    assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
+}
+
+#[test]
+fn run_runs_several_scripts_as_a_page_of_cached_script_units() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .env("FERROSCRIPT_LOAD_TIMINGS", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let write = |name: &str, text: &str| fs::write(dir.0.join(name), text).unwrap();
+    let links = || {
+        fs::read_dir(cache.join("runtimes"))
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(".link"))
+            .count()
+    };
+    let mapped = |output: &std::process::Output| {
+        String::from_utf8_lossy(&output.stderr).matches("script unit: mapped from the cache").count()
+    };
+    // a.js is the largest script, so it is linked first on every page.
+    write(
+        "a.js",
+        "// The page's library.\nvar shared = 'a';\nconsole.log('a', typeof fromB);\nfunction fromA() { return 'A'; }\nPromise.resolve().then(() => { console.log('a microtask'); });\n",
+    );
+    write("inline.js", "console.log('inline', fromA(), typeof fromB);\nvar fromInline = 'i';\n");
+    write("b.js", "console.log('b', fromB(), shared);\nfunction fromB() { return 'B'; }\nthrow new Error('b fails');\n");
+    write("c.js", "console.log('c', fromInline, typeof later, String(fromA));\nvar later = 1;\nlet lexical = 'c';\nsetTimeout(() => { console.log('timer', lexical); }, 0);\n");
+    write("d.js", "let shared = 2;\nconsole.log('d is not run');\n");
+    write("bad.js", "syntax error here(\n");
+    // Each script declares its functions when it runs, an uncaught
+    // exception (b's, d's conflicting declaration, bad's SyntaxError) is
+    // reported and the next script still runs, and microtasks run after each
+    // script (as does c's zero-delay timer: the runtime drains timers with
+    // them).
+    let expected = "a undefined\na microtask\ninline A undefined\nb B a\nerror encountered b fails\n\
+                    error encountered SyntaxError: expected token ';', got 'error' in expression statement at line 1, col 8\n\
+                    c i undefined function fromA() { return 'A'; }\ntimer c\nerror encountered Duplicate global declaration\n";
+    let page = ["run", "a.js", "--inline", "inline.js", "b.js", "bad.js", "c.js", "d.js"];
+    for visit in 0..2 {
+        let output = run(&page);
+        assert!(!output.status.success());
+        assert_eq!(String::from_utf8(output.stdout.clone()).unwrap(), expected);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("3 of the page's scripts threw"));
+        // Every external script is its own unit: compiled on the first
+        // visit, mapped from the cache on the next.
+        assert_eq!(mapped(&output), if visit == 0 { 0 } else { 4 });
+    }
+    assert_eq!(links(), 4);
+    // Another page with the same library reuses its unit and compiles only
+    // its own script.
+    write("e.js", "console.log('e', fromA(), shared);\n");
+    let output = run(&["run", "a.js", "e.js"]);
+    assert_eq!(success(output.clone()), "a undefined\na microtask\ne A a\n");
+    assert_eq!((mapped(&output), links()), (1, 5));
+    // A changed script is compiled again; the scripts linked before it are not.
+    write("e.js", "console.log('e2', fromA());\n");
+    let output = run(&["run", "a.js", "e.js"]);
+    assert_eq!(success(output.clone()), "a undefined\na microtask\ne2 A\n");
+    assert_eq!((mapped(&output), links()), (1, 6));
+}

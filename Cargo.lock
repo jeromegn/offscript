@@ -787,6 +787,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tarnik-ast",
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
