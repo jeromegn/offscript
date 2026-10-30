@@ -17291,6 +17291,18 @@ pub fn generate_module() -> WatModule {
             return String { data: chars, info: 0, length: length };
         }
 
+        // `text` itself when its array holds just its units, otherwise an
+        // exact copy, for strings that are kept long-term.
+        fn fs_string_compact(text: String) -> String {
+            let data: anyref = fs_string_flat(text);
+            let start: i32 = text.info & FS_STRING_START;
+            let length: i32 = text.length;
+            if start == 0 && fs_units_capacity(data) == length { return text; }
+            let output: anyref = fs_string_alloc(length, ref_test!(data, StringChars));
+            fs_string_write(output, 0, text, 0, length);
+            return fs_string_wrap(output, length, (text.info & FS_STRING_ASCII) != 0 && ref_test!(data, StringBytes));
+        }
+
         // Units [start, end) of `text` as a new string, one-byte when they
         // allow it.
         fn fs_string_substring(text: String, start: i32, end: i32) -> String {
@@ -17525,7 +17537,12 @@ pub fn generate_module() -> WatModule {
             if left_flat && right_length <= left_length {
                 // Appending: start an owned array with room to grow, so the
                 // next appends are in place and a run of them is linear.
-                let capacity: i32 = total + (total >> 1) + 16;
+                // 50% spare capacity, 25% from 64 Ki units: a long-lived
+                // builder result wastes at most a quarter of its units, and a
+                // run of appends still copies O(n) units in all.
+                let spare: i32 = total >> 1;
+                if total >= 65536 { spare = total >> 2; }
+                let capacity: i32 = total + spare + 16;
                 if capacity < total { capacity = total; }
                 let grown: anyref = fs_string_alloc(capacity, kind == 2);
                 fs_string_write(grown, 0, left, 0, left_length);
@@ -22398,8 +22415,10 @@ pub fn generate_module() -> WatModule {
             }
 
             interner.current_offset = interner.current_offset - 1;
+            // An interned name lives as long as its object: drop an
+            // append buffer's spare capacity or a slice's larger array.
             entries[length] = InternedString {
-                value: name,
+                value: fs_string_compact(name),
                 offset: interner.current_offset,
                 hash: hash,
             };
