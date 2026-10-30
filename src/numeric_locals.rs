@@ -7,7 +7,7 @@
 //! paths that read a var before initializing it. No facts flow out of blocks.
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -30,6 +30,16 @@ pub(crate) struct Stats {
     pub integer_conversions: usize,
     pub removed_boxes: usize,
     pub unboxed_sums: usize,
+    /// Operations whose operands are all proven Numbers (no guard).
+    pub direct: usize,
+    /// Functions given a typed entry from TypeScript parameter hints.
+    pub hinted_functions: usize,
+    /// Instructions those typed entries copied.
+    pub hinted_instructions: usize,
+    /// Of those, separate functions in the typed-call ABI.
+    pub typed_functions: usize,
+    /// Call sites passing proven Numbers through the typed-call ABI.
+    pub typed_calls: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +47,12 @@ struct Value {
     number: bool,
     producer: usize,
     addition: Option<(&'static str, [Repr; 2])>,
+    /// The name id of the binding or property this value was read from,
+    /// when it could be a function a typed call reaches.
+    callee: Option<i32>,
+    /// A typed call's result, whose producer can leave the tagged pair
+    /// instead (`representation`).
+    tagged: bool,
 }
 
 struct Pass<'a> {
@@ -53,6 +69,31 @@ struct Pass<'a> {
     stats: Stats,
     returns: usize,
     sharing: Sharing,
+    /// Hinted parameters of a typed entry, held as `(ref $Number)`. Their
+    /// presence also lets a successful `ref.cast (ref $Number)` prove a
+    /// Number; only typed entries introduce such casts into a body.
+    boxed: Option<&'a BTreeSet<String>>,
+    /// Pass proven Number arguments unboxed through the typed-call ABI
+    /// (a strict caller in a program with type hints).
+    typed_calls: bool,
+    /// Typed call variants used, by their masks of tagged slots.
+    needed_calls: BTreeSet<u8>,
+    /// The function returns a tagged pair (a typed entry).
+    tagged_return: bool,
+    /// Name ids of functions with typed entries: only calls through these
+    /// names try the typed-call ABI.
+    typed_names: &'a BTreeSet<i32>,
+    /// The name id each local last received (flow-insensitive: this only
+    /// selects which call sites try a typed call).
+    callee_locals: BTreeMap<String, i32>,
+}
+
+/// The name id in a JS binding local's name, as the binding passes number it.
+fn binding_name(local: &str) -> Option<i32> {
+    let rest = local
+        .strip_prefix("$fs_binding_")
+        .or_else(|| local.strip_prefix("$fs_lexical_"))?;
+    rest.split('_').next()?.parse().ok()
 }
 
 #[derive(Default)]
@@ -225,6 +266,12 @@ impl Pass<'_> {
         if producer.last() == Some(&W::call("$new_number")) {
             producer.pop();
             self.stats.removed_boxes += 1;
+        } else if self.boxed.is_some()
+            && (producer.last() == Some(&W::ref_cast(T::r#ref("$Number")))
+                || matches!(producer.as_slice(), [W::LocalGet(name)]
+                    if self.boxed.is_some_and(|boxed| boxed.contains(name))))
+        {
+            producer.push(W::struct_get("$Number", "$value"));
         } else {
             producer.extend([
                 W::ref_cast(T::r#ref("$Number")),
@@ -250,6 +297,16 @@ impl Pass<'_> {
             self.needed_pairs.insert(helper);
             self.stats.unboxed_sums += 1;
             Repr::Sum
+        } else if value.tagged {
+            // The call's single consumer takes the tagged pair itself.
+            let [W::Call(name)] = groups[value.producer].as_slice() else {
+                unreachable!("typed call producer");
+            };
+            let (false, mask) = parse_typed_call(name).expect("typed call") else {
+                unreachable!("typed call result already tagged");
+            };
+            groups[value.producer] = vec![W::call(typed_call_name(true, mask))];
+            Repr::Tagged
         } else {
             Repr::Boxed
         }
@@ -344,6 +401,7 @@ impl Pass<'_> {
             let mut code = vec![w.clone()];
             let mut number = false;
             let mut addition = None;
+            let mut tagged = false;
             let mut alias_producer = None;
             match w {
                 W::LocalGet(name) => {
@@ -405,6 +463,7 @@ impl Pass<'_> {
                             }
                             code = vec![operation, conversion, W::call("$new_number")];
                             self.stats.integer_conversions += 2;
+                            self.stats.direct += 1;
                         } else {
                             for value in args.iter().filter(|v| v.number) {
                                 self.unbox(*value, &mut groups);
@@ -427,6 +486,7 @@ impl Pass<'_> {
                             W::call("$new_number"),
                         ];
                         self.stats.integer_conversions += 1;
+                        self.stats.direct += 1;
                         self.stats.arithmetic += 1;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
@@ -435,6 +495,7 @@ impl Pass<'_> {
                         self.unbox(args[0], &mut groups);
                         code = vec![W::call("$fs_number_to_int32")];
                         self.stats.integer_conversions += 1;
+                        self.stats.direct += 1;
                     } else if self.rewrite
                         && operation(name).is_some()
                         && (self.additions
@@ -446,7 +507,7 @@ impl Pass<'_> {
                             self.representation(args[1], &mut groups),
                         ];
                         let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
-                        if representations.contains(&Repr::Sum) {
+                        if representations.iter().any(|r| matches!(r, Repr::Sum | Repr::Tagged)) {
                             let helper = PairHelper {
                                 operation: name.clone(),
                                 inputs: representations,
@@ -468,6 +529,7 @@ impl Pass<'_> {
                                 if !arithmetic(name) {
                                     code.push(W::RefI31);
                                 }
+                                self.stats.direct += 1;
                             } else {
                                 self.needed.insert((name.clone(), mask));
                                 code = vec![W::call(helper_name(name, mask))];
@@ -507,6 +569,40 @@ impl Pass<'_> {
                             W::call("$new_number"),
                         ];
                         self.stats.arithmetic += 1;
+                        self.stats.direct += 1;
+                    } else if self.rewrite
+                        && self.typed_calls
+                        && name == "$fs_call_scalar"
+                        && args[0].callee.is_some_and(|id| self.typed_names.contains(&id))
+                        && args[2..2 + crate::type_hints::TYPED_SLOTS]
+                            .iter()
+                            .any(|value| value.tagged || value.number)
+                    {
+                        // A typed call passes each argument as a tagged pair:
+                        // Numbers and typed call results unboxed, anything
+                        // else as itself. A callee without a typed entry
+                        // receives the values boxed and runs exactly as
+                        // before.
+                        // Slots known to hold a tagged Number need no test
+                        // at the call; the rest are tested when required.
+                        let mut mask = 0u8;
+                        for (index, value) in
+                            args[2..2 + crate::type_hints::TYPED_SLOTS].iter().enumerate()
+                        {
+                            if value.tagged {
+                                self.representation(*value, &mut groups);
+                            } else if value.number {
+                                self.unbox(*value, &mut groups);
+                                groups[value.producer].push(W::global_get(NUMBER_TAG));
+                                mask |= 1 << index;
+                            } else {
+                                groups[value.producer].push(W::call(TAG_VALUE));
+                            }
+                        }
+                        self.needed_calls.insert(mask);
+                        code = vec![W::call(typed_call_name(false, mask))];
+                        tagged = true;
+                        self.stats.typed_calls += 1;
                     } else if self.rewrite
                         && matches!(
                             name.as_str(),
@@ -521,11 +617,48 @@ impl Pass<'_> {
                             "$fs_set_numeric_index"
                         })];
                         self.stats.indices += 1;
+                        self.stats.direct += 1;
                     }
                 }
                 W::Drop if self.rewrite && args[0].number => self.unbox(args[0], &mut groups),
+                W::Return if self.rewrite && self.tagged_return => {
+                    // A typed entry returns Numbers unboxed, through the
+                    // typed result global and the tag object.
+                    match self.representation(args[0], &mut groups) {
+                        Repr::Number => groups[args[0].producer].push(W::call(RETURN_NUMBER)),
+                        Repr::Sum => groups[args[0].producer].push(W::call(RETURN_SUM)),
+                        Repr::Tagged => groups[args[0].producer].push(W::call(RETURN_TAGGED)),
+                        Repr::Boxed => {}
+                    }
+                }
+                W::RefCast(ty) if self.boxed.is_some() && *ty == T::r#ref("$Number") => {
+                    number = true;
+                }
                 _ => {}
             }
+            // Only typed callers need to know which name a callee came from.
+            let callee = match w {
+                _ if !self.typed_calls => None,
+                W::Call(name) if matches!(name.as_str(), "$get_variable" | "$fs_get_call_property") => {
+                    match groups[args[1].producer].as_slice() {
+                        [W::I32Const(id)] => Some(*id),
+                        _ => None,
+                    }
+                }
+                W::LocalGet(name) => self
+                    .callee_locals
+                    .get(name)
+                    .copied()
+                    .or_else(|| binding_name(name)),
+                W::LocalSet(name) | W::LocalTee(name) => {
+                    match args[0].callee {
+                        Some(id) => self.callee_locals.insert(name.clone(), id),
+                        None => self.callee_locals.remove(name),
+                    };
+                    args[0].callee
+                }
+                _ => None,
+            };
             let producer = alias_producer.unwrap_or(groups.len());
             groups.push(code);
             if produces == 1 {
@@ -533,6 +666,8 @@ impl Pass<'_> {
                     number,
                     producer,
                     addition,
+                    callee,
+                    tagged,
                 });
             }
             // Do not derive initialization facts from unreachable instructions.
@@ -797,7 +932,146 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool) -> Result<Stats> {
+/// One function's analysis and rewrite.
+struct Outcome {
+    output: InstructionsList,
+    numbers: BTreeSet<String>,
+    unboxed: BTreeSet<String>,
+    stats: Stats,
+    needed: BTreeSet<(String, u8)>,
+    needed_bitwise: BTreeSet<(String, u8)>,
+    needed_pairs: BTreeSet<PairHelper>,
+    needed_calls: BTreeSet<u8>,
+}
+
+impl Outcome {
+    /// Work the rewrite removed: unguarded operations, eliminated boxes and
+    /// unboxed locals.
+    fn score(&self) -> usize {
+        self.stats.direct + self.stats.removed_boxes + self.unboxed.len()
+    }
+}
+
+struct Context<'a> {
+    calls: &'a BTreeMap<String, (usize, usize)>,
+    structs: &'a BTreeMap<String, usize>,
+    additions: bool,
+    typed_names: &'a BTreeSet<i32>,
+}
+
+impl Context<'_> {
+    fn pass<'b>(
+        &'b self,
+        numbers: &'b BTreeSet<String>,
+        unboxed: &'b BTreeSet<String>,
+        rewrite: bool,
+        returns: usize,
+        boxed: Option<&'b BTreeSet<String>>,
+        typed_calls: bool,
+        tagged_return: bool,
+    ) -> Pass<'b> {
+        Pass {
+            calls: self.calls,
+            structs: self.structs,
+            numbers,
+            unboxed,
+            bad: BTreeSet::new(),
+            rewrite,
+            needed: BTreeSet::new(),
+            needed_bitwise: BTreeSet::new(),
+            needed_pairs: BTreeSet::new(),
+            additions: self.additions,
+            stats: Stats::default(),
+            returns,
+            sharing: Sharing::default(),
+            boxed,
+            typed_calls,
+            needed_calls: BTreeSet::new(),
+            tagged_return,
+            typed_names: self.typed_names,
+            callee_locals: BTreeMap::new(),
+        }
+    }
+
+    /// Find the numeric locals of a body and rewrite it. `boxed` names
+    /// hinted parameters of a typed entry: proven Numbers that keep their
+    /// incoming box, so generic uses need no new allocation.
+    fn analyze(
+        &self,
+        locals: &tarnik_ast::IndexMap<String, T>,
+        returns: usize,
+        input: &[W],
+        boxed: Option<&BTreeSet<String>>,
+        typed_calls: bool,
+        tagged_return: bool,
+    ) -> std::result::Result<Outcome, String> {
+        let mut numbers: BTreeSet<_> = locals
+            .iter()
+            .filter(|(name, ty)| **ty == T::Anyref || boxed.is_some_and(|b| b.contains(*name)))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let sharing = loop {
+            let (bad, sharing) = {
+                let mut analysis = self.pass(&numbers, &numbers, false, returns, boxed, typed_calls, tagged_return);
+                analysis
+                    .list(input, BTreeSet::new())
+                    .map_err(|error| error.to_string())?;
+                (analysis.bad, analysis.sharing)
+            };
+            let previous = numbers.len();
+            numbers.retain(|n| !bad.contains(n));
+            if numbers.len() == previous {
+                break sharing;
+            }
+        };
+        // JAWSM's assignment-result temporaries feeding property stores need
+        // a box anyway. Preserve it along their copy chain so the expression
+        // result can share it. Purely numeric compound assignments still use
+        // f64 storage. Numeric facts are independent of this storage choice.
+        let shared = sharing.connected();
+        let unboxed: BTreeSet<_> = numbers
+            .iter()
+            .filter(|name| !shared.contains(*name) && !boxed.is_some_and(|b| b.contains(*name)))
+            .cloned()
+            .collect();
+        let (output, stats, needed, needed_bitwise, needed_pairs, needed_calls) = {
+            let mut rewrite = self.pass(&numbers, &unboxed, true, returns, boxed, typed_calls, tagged_return);
+            let output = rewrite
+                .list(input, BTreeSet::new())
+                .map_err(|error| error.to_string())?;
+            (
+                output,
+                rewrite.stats,
+                rewrite.needed,
+                rewrite.needed_bitwise,
+                rewrite.needed_pairs,
+                rewrite.needed_calls,
+            )
+        };
+        Ok(Outcome {
+            output,
+            numbers,
+            unboxed,
+            stats,
+            needed,
+            needed_bitwise,
+            needed_pairs,
+            needed_calls,
+        })
+    }
+}
+
+/// Numeric locals for each translated function. With type hints (docs/
+/// typescript-hints.md), also typed entries for hinted Number parameters and
+/// typed calls from strict hinted callers; returns the typed functions
+/// (callee, typed entry) for `typed_calls::install`.
+pub(crate) fn optimize(
+    module: &mut WatModule,
+    names: &[String],
+    additions: bool,
+    hints: &HashMap<String, crate::type_hints::FunctionHint>,
+    strict: &std::collections::HashSet<String>,
+) -> Result<(Stats, Vec<(String, String, u8)>)> {
     if additions {
         crate::addition_pairs::check_runtime(module)?;
     }
@@ -831,6 +1105,16 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
         );
     }
     check_bitwise_runtime(module)?;
+    // Typed calls need the scalar call frontend (a whole-module code table
+    // is checked when they are installed).
+    let typed_calls = !hints.is_empty()
+        && module.get_function("fs_call_scalar").is_some()
+        && install_tagged_helpers(module);
+    let readers = if typed_calls {
+        crate::type_hints::protocol_readers(module)
+    } else {
+        BTreeSet::new()
+    };
     let calls = module
         .all_functions()
         .iter()
@@ -852,95 +1136,186 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     let mut needed = BTreeSet::new();
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
+    // Decide first which functions get a separate typed entry, so that only
+    // calls through their names try the typed-call ABI: a call to any other
+    // function would pay for the test and gain nothing.
+    let mut decided = BTreeSet::new();
+    if typed_calls {
+        let context = Context {
+            calls: &calls,
+            structs: &structs,
+            additions,
+            typed_names: &BTreeSet::new(),
+        };
+        for name in names {
+            let (Some(function), Some(hint)) = (module.get_function(name), hints.get(name)) else {
+                continue;
+            };
+            if !strict.contains(name) || hint.constructor || hint.name.is_none() {
+                continue;
+            }
+            let Some(typed) = crate::type_hints::specialize(function, hint, true, &readers) else {
+                continue;
+            };
+            if typed.separate.is_none() {
+                continue;
+            }
+            let input = function.body.borrow().clone();
+            let Ok(plain) =
+                context.analyze(&function.locals, function.results.len(), &input, None, false, false)
+            else {
+                continue;
+            };
+            if context
+                .analyze(&function.locals, function.results.len(), &typed.body, None, false, true)
+                .is_ok_and(|specialized| {
+                    specialized.score().saturating_sub(typed.setup_score)
+                        >= plain.score() + size_margin(typed.copied)
+                })
+            {
+                decided.insert(name.clone());
+            }
+        }
+    }
+    // Names through which calls may reach a typed entry: data offsets of
+    // those functions' names (JAWSM passes names as UTF-16 data).
+    let typed_names: BTreeSet<i32> = if typed_calls {
+        let wanted: BTreeSet<&str> = decided
+            .iter()
+            .filter_map(|name| hints[name].name.as_deref())
+            .collect();
+        module
+            .data
+            .iter()
+            .filter(|(_, bytes)| bytes.len() % 2 == 0)
+            .filter(|(_, bytes)| {
+                let units: Vec<u16> = bytes
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect();
+                String::from_utf16(&units).is_ok_and(|name| wanted.contains(name.as_str()))
+            })
+            .filter_map(|(offset, _)| i32::try_from(*offset).ok())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let context = Context {
+        calls: &calls,
+        structs: &structs,
+        additions,
+        typed_names: &typed_names,
+    };
+    let mut typed_functions = Vec::new();
+    let mut typed_entries: Vec<(String, String, u8)> = Vec::new();
+    let mut needed_calls = BTreeSet::new();
     for name in names {
         let Some(function) = module.get_function_mut(name) else {
             continue;
         };
-        let mut numbers: BTreeSet<_> = function
-            .locals
-            .iter()
-            .filter(|(_, ty)| **ty == T::Anyref)
-            .map(|(n, _)| n.clone())
-            .collect();
+        let typed_caller = typed_calls && strict.contains(name);
         let input = function.body.borrow().clone();
-        let mut supported = true;
-        let mut sharing = Sharing::default();
-        loop {
-            let mut pass = Pass {
-                calls: &calls,
-                structs: &structs,
-                numbers: &numbers,
-                unboxed: &numbers,
-                bad: BTreeSet::new(),
-                rewrite: false,
-                needed: BTreeSet::new(),
-                needed_bitwise: BTreeSet::new(),
-                needed_pairs: BTreeSet::new(),
-                additions,
-                stats: Stats::default(),
-                returns: function.results.len(),
-                sharing: Sharing::default(),
-            };
-            if let Err(error) = pass.list(&input, BTreeSet::new()) {
-                *stats.skipped_reasons.entry(error.to_string()).or_default() += 1;
-                supported = false;
-                break;
+        let mut outcome = match context.analyze(
+            &function.locals,
+            function.results.len(),
+            &input,
+            None,
+            typed_caller,
+            false,
+        ) {
+            Ok(outcome) => outcome,
+            Err(reason) => {
+                *stats.skipped_reasons.entry(reason).or_default() += 1;
+                stats.skipped += 1;
+                continue;
             }
-            let previous = numbers.len();
-            let bad = pass.bad;
-            let iteration_sharing = pass.sharing;
-            numbers.retain(|n| !bad.contains(n));
-            if numbers.len() == previous {
-                sharing = iteration_sharing;
-                break;
-            }
-        }
-        if !supported {
-            stats.skipped += 1;
-            continue;
-        }
-        // JAWSM's assignment-result temporaries feeding property stores need
-        // a box anyway. Preserve it along their copy chain so the expression
-        // result can share it. Purely numeric compound assignments still use
-        // f64 storage. Numeric facts are independent of this storage choice.
-        let shared = sharing.connected();
-        let unboxed: BTreeSet<_> = numbers
-            .iter()
-            .filter(|name| !shared.contains(*name))
-            .cloned()
-            .collect();
-        let mut pass = Pass {
-            calls: &calls,
-            structs: &structs,
-            numbers: &numbers,
-            unboxed: &unboxed,
-            bad: BTreeSet::new(),
-            rewrite: true,
-            needed: BTreeSet::new(),
-            needed_bitwise: BTreeSet::new(),
-            needed_pairs: BTreeSet::new(),
-            additions,
-            stats: Stats::default(),
-            returns: function.results.len(),
-            sharing: Sharing::default(),
         };
-        let output = pass.list(&input, BTreeSet::new())?;
-        function.set_body(output);
-        for name in &unboxed {
+        let mut separate = None;
+        if let Some(hint) = hints.get(name)
+            && let Some(typed) =
+                crate::type_hints::specialize(function, hint, decided.contains(name), &readers)
+        {
+            if let Some(entry) = &typed.separate {
+                // The function keeps its body; the typed function is
+                // another entry to the same code.
+                if let Ok(specialized) = context.analyze(
+                    &function.locals,
+                    function.results.len(),
+                    &typed.body,
+                    None,
+                    typed_caller,
+                    true,
+                ) {
+                    let gain = specialized.score().saturating_sub(typed.setup_score);
+                    let mut typed_function = WatFunction::new(format!("{}_typed", function.name));
+                    typed_function.params = entry.params.clone();
+                    typed_function.results = function.results.clone();
+                    typed_function.locals = function.locals.clone();
+                    typed_function.locals.extend(typed.locals.iter().cloned());
+                    typed_function.set_body(specialized.output.clone());
+                    for local in &specialized.unboxed {
+                        typed_function.locals.insert(local.clone(), T::F64);
+                    }
+                    let typed_name = format!("${}", typed_function.name);
+                    // Untyped callers pass Numbers boxed; forwarding them
+                    // costs a call (about a hundred instructions), so only
+                    // for a clear gain in a body that repeats work.
+                    if gain >= outcome.score() + FORWARD_GAIN
+                        && crate::type_hints::contains_loop(&typed.body)
+                    {
+                        forward(&mut outcome.output, entry, &typed_name);
+                    }
+                    typed_entries.push((format!("${name}"), typed_name, entry.required));
+                    stats.hinted_functions += 1;
+                    stats.hinted_instructions += typed.copied;
+                    stats.typed_functions += 1;
+                    add_stats(&mut stats, &specialized);
+                    needed.extend(specialized.needed);
+                    needed_bitwise.extend(specialized.needed_bitwise);
+                    needed_pairs.extend(specialized.needed_pairs);
+                    needed_calls.extend(specialized.needed_calls);
+                    separate = Some(typed_function);
+                }
+            } else {
+                let mut locals = function.locals.clone();
+                locals.extend(typed.locals.iter().cloned());
+                // The typed copy must do better than a plain copy of the body
+                // would, by a margin that grows with its size: compare its
+                // share of the work with the plain analysis of the same code.
+                if let Ok(specialized) = context.analyze(
+                    &locals,
+                    function.results.len(),
+                    &typed.body,
+                    Some(&typed.boxed),
+                    typed_caller,
+                    false,
+                ) && specialized.score() >= 2 * outcome.score() + size_margin(typed.copied)
+                {
+                    stats.hinted_functions += 1;
+                    stats.hinted_instructions += typed.copied;
+                    function.locals = locals;
+                    outcome = specialized;
+                }
+            }
+        }
+        typed_functions.extend(separate);
+        stats.functions += 1;
+        add_stats(&mut stats, &outcome);
+        function.set_body(outcome.output);
+        for name in &outcome.unboxed {
             function.locals.insert(name.clone(), T::F64);
         }
-        stats.functions += 1;
-        stats.locals += unboxed.len();
-        stats.shared_box_locals += numbers.len() - unboxed.len();
-        stats.arithmetic += pass.stats.arithmetic;
-        stats.comparisons += pass.stats.comparisons;
-        stats.indices += pass.stats.indices;
-        stats.integer_conversions += pass.stats.integer_conversions;
-        stats.removed_boxes += pass.stats.removed_boxes;
-        stats.unboxed_sums += pass.stats.unboxed_sums;
-        needed.extend(pass.needed);
-        needed_bitwise.extend(pass.needed_bitwise);
-        needed_pairs.extend(pass.needed_pairs);
+        needed.extend(outcome.needed);
+        needed_bitwise.extend(outcome.needed_bitwise);
+        needed_pairs.extend(outcome.needed_pairs);
+        needed_calls.extend(outcome.needed_calls);
+    }
+    for function in typed_functions {
+        module.add_function(function);
+    }
+    for mask in needed_calls {
+        module.add_function(typed_call(false, mask));
+        module.add_function(typed_call(true, mask));
     }
     for (name, mask) in needed {
         module.add_function(helper(&name, mask));
@@ -954,5 +1329,270 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     if stats.integer_conversions != 0 {
         module.add_function(integer_conversion_helper(module)?);
     }
-    Ok(stats)
+    Ok((stats, typed_entries))
+}
+
+/// How much more a typed function must do than the plain body before the
+/// original function forwards Number boxes to it.
+const FORWARD_GAIN: usize = 4;
+
+/// How much more work a typed copy must remove than a plain copy of the
+/// same code, for its size: one more unguarded operation, removed box or
+/// unboxed local per 64 copied instructions, and at least one.
+fn size_margin(copied: usize) -> usize {
+    (copied / 64).max(1)
+}
+
+fn add_stats(stats: &mut Stats, outcome: &Outcome) {
+    stats.locals += outcome.unboxed.len();
+    stats.shared_box_locals += outcome.numbers.len() - outcome.unboxed.len();
+    stats.arithmetic += outcome.stats.arithmetic;
+    stats.comparisons += outcome.stats.comparisons;
+    stats.indices += outcome.stats.indices;
+    stats.integer_conversions += outcome.stats.integer_conversions;
+    stats.removed_boxes += outcome.stats.removed_boxes;
+    stats.unboxed_sums += outcome.stats.unboxed_sums;
+    stats.direct += outcome.stats.direct;
+    stats.typed_calls += outcome.stats.typed_calls;
+}
+
+/// After the prologue of a function with a typed function: when the
+/// hinted arguments are Number boxes, return what the typed function
+/// returns for their values.
+fn forward(body: &mut InstructionsList, entry: &crate::type_hints::Separate, typed: &str) {
+    let Some(at) = body.iter().position(|w| *w == W::call("$arguments_declared")) else {
+        return;
+    };
+    let mut call = entry.arguments.clone();
+    call.extend([W::call(typed), W::call(TYPED_RESULT), W::Return]);
+    let mut code = entry.guard.clone();
+    code.push(W::r#if(call, None));
+    body.splice(at + 1..at + 1, code);
+}
+
+/// A typed call: `fs_call_scalar`'s operands, each argument as a tagged
+/// pair (docs/typescript-hints.md); `mask` marks the slots known to hold
+/// tagged Numbers. Returns the result as a value, or with `tagged` as the
+/// tagged pair.
+pub(crate) fn typed_call_name(tagged: bool, mask: u8) -> String {
+    format!(
+        "$fs_call_typed{}_{mask}",
+        if tagged { "_tagged" } else { "" }
+    )
+}
+
+/// The `(tagged, mask)` of a typed call's name.
+pub(crate) fn parse_typed_call(name: &str) -> Option<(bool, u8)> {
+    let rest = name.strip_prefix("$fs_call_typed")?;
+    let (tagged, mask) = match rest.strip_prefix("_tagged") {
+        Some(mask) => (true, mask),
+        None => (false, rest),
+    };
+    Some((tagged, mask.strip_prefix('_')?.parse().ok()?))
+}
+use crate::addition_pairs::{NUMBER_TAG, NUMBER_TAG_TYPE};
+/// `anyref -> (f64, anyref)`: a value as a tagged pair, itself.
+pub(crate) const TAG_VALUE: &str = "$fs_tag_value";
+/// `(f64, anyref) -> anyref`: the value of a tagged pair.
+pub(crate) const TAGGED_VALUE: &str = "$fs_tagged_value";
+/// A typed entry's Number result: set by the entry, which returns the tag
+/// object, and read by its caller right after the call returns.
+pub(crate) const TYPED_RESULT_NUMBER: &str = "$fs_typed_result_number";
+/// `f64 -> anyref`, `(f64, anyref) -> anyref` (an addition pair) and
+/// `(f64, anyref) -> anyref` (a tagged pair): a typed entry's return value.
+const RETURN_NUMBER: &str = "$fs_return_number";
+const RETURN_SUM: &str = "$fs_return_sum";
+const RETURN_TAGGED: &str = "$fs_return_tagged";
+/// `anyref -> anyref`: a typed entry's result as a value.
+pub(crate) const TYPED_RESULT: &str = "$fs_typed_result";
+/// `anyref -> (f64, anyref)`: a typed entry's result as a tagged pair.
+pub(crate) const TYPED_RESULT_TAGGED: &str = "$fs_typed_result_tagged";
+
+/// A typed call's operands: callee, receiver, tagged argument pairs, count
+/// and metadata.
+pub(crate) fn typed_call_params(function: &mut WatFunction) {
+    function.add_param("$func", &T::Anyref);
+    function.add_param("$this", &T::Anyref);
+    for index in 0..crate::type_hints::TYPED_SLOTS {
+        function.add_param(format!("$f{index}"), &T::F64);
+        function.add_param(format!("$r{index}"), &T::Anyref);
+    }
+    function.add_param("$count", &T::I32);
+    function.add_param("$meta", &T::Anyref);
+}
+
+/// The ordinary call a typed call makes for a callee without a typed
+/// entry: the arguments as values, then `fs_call_scalar`.
+pub(crate) fn ordinary_call(argument: impl Fn(&str) -> W) -> Vec<W> {
+    let mut body = vec![argument("$func"), argument("$this")];
+    for index in 0..crate::type_hints::TYPED_SLOTS {
+        body.extend([
+            argument(&format!("$f{index}")),
+            argument(&format!("$r{index}")),
+            W::call(TAGGED_VALUE),
+        ]);
+    }
+    body.extend([argument("$count"), argument("$meta"), W::call("$fs_call_scalar")]);
+    body
+}
+
+/// A typed call's dispatcher. This version makes the ordinary call;
+/// `typed_calls::install` adds the direct path to typed entries once code
+/// indices are assigned, inlined at each call site.
+fn typed_call(tagged: bool, mask: u8) -> WatFunction {
+    let name = typed_call_name(tagged, mask);
+    let mut function = WatFunction::new(name.trim_start_matches('$'));
+    typed_call_params(&mut function);
+    let mut body = ordinary_call(|name| W::local_get(name));
+    if tagged {
+        function.results = vec![T::F64, T::Anyref];
+        body.push(W::call(TAG_VALUE));
+    } else {
+        function.add_result(T::Anyref);
+    }
+    function.set_body(body);
+    function
+}
+
+/// Whether a struct type with these fields could already exist: struct
+/// types are structural, so the number tag's must be unique.
+fn tag_fields() -> Vec<tarnik_ast::StructField> {
+    vec![
+        tarnik_ast::StructField {
+            name: Some("$fs_number_tag_bits".into()),
+            ty: T::I64,
+            mutable: false,
+        },
+        tarnik_ast::StructField {
+            name: Some("$fs_number_tag_check".into()),
+            ty: T::F32,
+            mutable: false,
+        },
+    ]
+}
+
+/// Install the number tag and the tagged-pair helpers. Returns false when
+/// the tag's type would not be unique, which disables typed calls.
+fn install_tagged_helpers(module: &mut WatModule) -> bool {
+    if module.get_function(TAG_VALUE.trim_start_matches('$')).is_some() {
+        return true;
+    }
+    let fields = tag_fields();
+    let shape: Vec<_> = fields.iter().map(|f| (f.ty.clone(), f.mutable)).collect();
+    for definition in &module.types {
+        let types = match definition {
+            TypeDefinition::Type(n, t) => vec![(n, t)],
+            TypeDefinition::Rec(ts) => ts.iter().map(|(n, t)| (n, t)).collect(),
+        };
+        for (_, ty) in types {
+            if let T::Struct(existing) = ty
+                && existing.iter().map(|f| (f.ty.clone(), f.mutable)).eq(shape.iter().cloned())
+            {
+                return false;
+            }
+        }
+    }
+    module.add_type(NUMBER_TAG_TYPE, T::Struct(fields));
+    module.globals.insert(
+        NUMBER_TAG.into(),
+        tarnik_ast::Global {
+            name: NUMBER_TAG.into(),
+            ty: T::r#ref(NUMBER_TAG_TYPE),
+            init: vec![
+                W::I64Const(0),
+                W::F32Const(0.0),
+                W::StructNew(NUMBER_TAG_TYPE.into()),
+            ],
+            mutable: false,
+        },
+    );
+    let is_tag = |name: &str| vec![W::local_get(name), W::ref_test(T::r#ref(NUMBER_TAG_TYPE))];
+    let mut tag = WatFunction::new(TAG_VALUE.trim_start_matches('$'));
+    tag.add_param("$value", &T::Anyref);
+    tag.results = vec![T::F64, T::Anyref];
+    tag.set_body(vec![W::F64Const(0.0), W::local_get("$value")]);
+    module.add_function(tag);
+    module.globals.insert(
+        TYPED_RESULT_NUMBER.into(),
+        tarnik_ast::Global {
+            name: TYPED_RESULT_NUMBER.into(),
+            ty: T::F64,
+            init: vec![W::F64Const(0.0)],
+            mutable: true,
+        },
+    );
+    let returned = || vec![W::global_set(TYPED_RESULT_NUMBER), W::global_get(NUMBER_TAG)];
+    let mut number = WatFunction::new(RETURN_NUMBER.trim_start_matches('$'));
+    number.add_param("$number", &T::F64);
+    number.add_result(T::Anyref);
+    let mut body = vec![W::local_get("$number")];
+    body.extend(returned());
+    number.set_body(body);
+    module.add_function(number);
+    for (name, test) in [(RETURN_SUM, T::NullRef), (RETURN_TAGGED, T::r#ref(NUMBER_TAG_TYPE))] {
+        let mut function = WatFunction::new(name.trim_start_matches('$'));
+        function.add_param("$number", &T::F64);
+        function.add_param("$other", &T::Anyref);
+        function.add_result(T::Anyref);
+        let mut number = vec![W::local_get("$number")];
+        number.extend(returned());
+        number.push(W::Return);
+        function.set_body(vec![
+            W::local_get("$other"),
+            W::ref_test(test),
+            W::r#if(number, None),
+            W::local_get("$other"),
+        ]);
+        module.add_function(function);
+    }
+    let mut value = WatFunction::new(TYPED_RESULT.trim_start_matches('$'));
+    value.add_param("$value", &T::Anyref);
+    value.add_result(T::Anyref);
+    value.set_body(vec![
+        W::local_get("$value"),
+        W::ref_test(T::r#ref(NUMBER_TAG_TYPE)),
+        W::r#if(
+            vec![
+                W::global_get(TYPED_RESULT_NUMBER),
+                W::call("$new_number"),
+                W::Return,
+            ],
+            None,
+        ),
+        W::local_get("$value"),
+    ]);
+    module.add_function(value);
+    let mut pair = WatFunction::new(TYPED_RESULT_TAGGED.trim_start_matches('$'));
+    pair.add_param("$value", &T::Anyref);
+    pair.results = vec![T::F64, T::Anyref];
+    pair.set_body(vec![
+        W::local_get("$value"),
+        W::ref_test(T::r#ref(NUMBER_TAG_TYPE)),
+        W::r#if(
+            vec![
+                W::global_get(TYPED_RESULT_NUMBER),
+                W::local_get("$value"),
+                W::Return,
+            ],
+            None,
+        ),
+        W::F64Const(0.0),
+        W::local_get("$value"),
+    ]);
+    module.add_function(pair);
+    let mut value = WatFunction::new(TAGGED_VALUE.trim_start_matches('$'));
+    value.add_param("$number", &T::F64);
+    value.add_param("$value", &T::Anyref);
+    value.add_result(T::Anyref);
+    let mut body = is_tag("$value");
+    body.extend([
+        W::r#if(
+            vec![W::local_get("$number"), W::call("$new_number"), W::Return],
+            None,
+        ),
+        W::local_get("$value"),
+    ]);
+    value.set_body(body);
+    module.add_function(value);
+    true
 }

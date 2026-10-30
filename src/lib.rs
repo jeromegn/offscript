@@ -50,6 +50,8 @@ mod shapes;
 mod stateful;
 mod string_lengths;
 mod syntax_support;
+mod type_hints;
+mod typed_calls;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
 mod test262_cache;
 #[cfg(target_os = "linux")]
@@ -66,6 +68,7 @@ pub use host::{
 };
 pub use quickjs::{QuickJsBenchmark, benchmark_quickjs};
 pub use stateful::{StateSnapshot, capture_state};
+pub use type_hints::TypeHints;
 
 use anyhow::{Context, Result};
 
@@ -186,6 +189,18 @@ pub fn compile_javascript_with_options(
     source: &str,
     options: JavascriptOptions,
 ) -> Result<Artifact> {
+    compile_javascript_with_hints(source, options, &TypeHints::default())
+}
+
+/// Compile JavaScript emitted from checked TypeScript, using the checker's
+/// types as guarded hints (docs/typescript-hints.md). The program behaves
+/// exactly as `compile_javascript_with_options` would compile it, whether or
+/// not the hints hold at run time.
+pub fn compile_javascript_with_hints(
+    source: &str,
+    options: JavascriptOptions,
+    hints: &TypeHints,
+) -> Result<Artifact> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("ferroscript-javascript".into())
@@ -199,11 +214,13 @@ pub fn compile_javascript_with_options(
                     source,
                     "__fsDrain();",
                 ];
-                let mut translator = backend::start_scripts(
+                let mut translator = backend::start_scripts_with_hints(
                     &sources,
                     options.optimize_forwarding && options.optimize_bindings,
                     options.optimize_call_arguments && options.optimize_function_tables,
                     true,
+                    4,
+                    hints,
                 )?;
                 javascript::install(&mut translator)?;
                 ecmascript::install(&mut translator, false)?;
@@ -320,6 +337,12 @@ pub fn compile_native(source: &str) -> Result<Artifact> {
 /// TypeScript 7 checking followed by JavaScript emission for the generic backend.
 /// This does not apply the native subset's representation or bounds proofs.
 pub fn checked_javascript(source: &str, http: bool) -> Result<String> {
+    Ok(checked_javascript_with_hints(source, http)?.0)
+}
+
+/// `checked_javascript`, also returning the checker's facts about the
+/// emitted functions for `compile_javascript_with_hints`.
+pub fn checked_javascript_with_hints(source: &str, http: bool) -> Result<(String, TypeHints)> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("ferroscript-check".into())
@@ -336,7 +359,14 @@ pub fn checked_javascript(source: &str, http: bool) -> Result<String> {
                 } else {
                     include_str!("script.d.ts").to_owned()
                 };
-                frontend::check_with_host(source, &host, true)?.javascript()
+                let checked = frontend::check_with_host(source, &host, true)?;
+                let hints = {
+                    let mut checker = checked
+                        .program
+                        .get_type_checker_for_file(&checked.context, checked.file);
+                    type_hints::collect(checked.file, &mut checker)
+                };
+                Ok((checked.javascript()?, hints))
             })?
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p))

@@ -211,3 +211,245 @@ fn classes_are_local_to_their_modules_and_generator_declarations_are_hoisted() {
     ]);
     assert_eq!(p.run("main.js"), "7\nundefined\n9\n");
 }
+
+/// A count in the numeric locals report of a compiled module.
+fn reported(wat: &str, field: &str) -> usize {
+    wat.split(&format!("{field}: "))
+        .nth(1)
+        .and_then(|rest| rest.split([',', ' ']).next())
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or_else(|| panic!("no {field} in the numeric locals report"))
+}
+
+/// Compile a TypeScript program with and without its type hints and require
+/// identical output. Returns the output and how many functions the hints
+/// gave a typed entry, so tests also show that the guarded code runs.
+fn hinted_and_plain(p: &Project, name: &str) -> (String, usize) {
+    let (output, functions, _) = hinted_calls_and_plain(p, name);
+    (output, functions)
+}
+
+/// `hinted_and_plain`, also returning the number of typed call sites.
+fn hinted_calls_and_plain(p: &Project, name: &str) -> (String, usize, usize) {
+    let bundle = p.bundle(name).unwrap();
+    assert!(!bundle.hints.is_empty(), "no hints for {name}");
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    let plain = ferroscript::compile_javascript(&bundle.javascript).unwrap();
+    let functions = reported(&hinted.wat, "hinted_functions");
+    let calls = reported(&hinted.wat, "typed_calls");
+    assert_eq!(reported(&plain.wat, "hinted_functions"), 0, "plain build used hints");
+    let output = ferroscript::execute_javascript(&hinted.wasm).unwrap();
+    assert_eq!(output, ferroscript::execute_javascript(&plain.wasm).unwrap());
+    (output, functions, calls)
+}
+
+#[test]
+fn type_hints_that_do_not_hold_leave_behavior_unchanged() {
+    // Each line passes values that contradict a `number` parameter: through
+    // `any`, an assertion, an out-of-bounds read, an untyped caller, an
+    // object with valueOf, JSON.parse, and a bivariant method parameter.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function add(x: number, y: number): number { return x + y; }
+function scale(v: number, k: number): number { let r = v * k; r = r + v; return r - k; }
+function count(n: number): number { let t = 0; for (let i = 0; i < n; i++) { t += i; } return t; }
+function shift(x: number): number { x = x + 1; return x * 2; }
+function index(values: number[], at: number): number { return values[at]! + at; }
+const s: any = "a";
+console.log(add(1, 2), add(s, 1), add("2" as unknown as number, 3));
+const arr: number[] = [1];
+console.log(add(arr[5]!, 1), index([4, 5, 6], 1), index([4, 5, 6], 1.5), index([4], "0" as any));
+const untyped: any = add;
+let calls = 0;
+console.log(untyped({ valueOf() { calls++; return 5; } }, 1), calls, untyped(), untyped(1n as any, 2n));
+const parsed = JSON.parse('{"a":"x","b":4}') as { a: number; b: number };
+console.log(add(parsed.a, 1), add(parsed.b, 1));
+console.log(scale(s, 2), scale(3, 2), scale(true as any, 2), scale(null as any, 2));
+console.log(count(3), count("3" as any), count(undefined as any), count(2.5));
+console.log(shift(1), shift("1" as any), shift([] as any));
+console.log(add(-0, -0), 1 / add(-0, -0), add(NaN, 1), add(1e308, 1e308), add(0.1, 0.2));
+class Base { take(v: number | string): string { return "base " + v; } }
+class Child extends Base { take(v: number): string { return "child " + (v * 2); } }
+const base: Base = new Child();
+console.log(base.take("q"), base.take(4));
+"#,
+    )]);
+    let (output, functions) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(
+        output,
+        "3 a1 23\nNaN 6 NaN 40\n6 1 NaN 3n\nx1 5\nNaN 7 1 -2\n3 3 0 3\n4 22 2\n0 -Infinity NaN Infinity 0.30000000000000004\nchild NaN child 8\n"
+    );
+    assert!(functions >= 4, "{functions} typed entries");
+}
+
+#[test]
+fn type_hints_follow_functions_across_typed_and_untyped_modules() {
+    let p = Project::new(&[
+        (
+            "math.ts",
+            "export function mix(a: number, b: number): number { const m = a * 0.5 + b; return m * m; }\nexport const half = (x: number): number => x / 2;\nexport class Meter { constructor(public at: number) {} step(by: number): number { this.at = this.at + by; return this.at; } }",
+        ),
+        (
+            "untyped.js",
+            "import {mix, half, Meter} from './math.ts'; export function run(){ const m = new Meter('m'); return [mix('1', 2), half('8'), m.step(1), m.step('x'), mix(2, 3)].join(','); }",
+        ),
+        (
+            "main.ts",
+            "import {run} from './untyped.js'; import {mix, half, Meter} from './math.ts'; enum E { A = 1, B = 2 } function e(v: E): number { return v + 3; }\nconsole.log(run()); console.log(mix(1, 2), half(9), new Meter(1).step(2), e(E.B));",
+        ),
+    ]);
+    let (output, functions) = hinted_and_plain(&p, "main.ts");
+    assert_eq!(output, "6.25,4,m1,m1x,16\n6.25 4.5 3 5\n");
+    assert!(functions >= 2, "{functions} typed entries");
+}
+
+#[test]
+fn typed_calls_keep_receivers_exceptions_and_untyped_callers_intact() {
+    // Typed calls skip the execution-context protocol only where it is
+    // unobservable: arrow and method receivers, exceptions, constructors,
+    // defaults, `arguments`, closures, `super`, generators, reassigned and
+    // bound callees, and calls from the runtime must all behave as before.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function mix(a: number, b: number): number { return a * 0.5 + b; }
+function fib(n: number): number { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+function thrower(x: number): number { if (x > 2) { throw new Error("big " + x); } return x * 2; }
+function defaulted(x: number = 5): number { return x * 3; }
+function viaArguments(x: number): number { return x + arguments.length; }
+function maker(k: number): (x: number) => number { return (x: number): number => x * k; }
+class Counter {
+    total = 0;
+    step = (by: number): number => { this.total = this.total + by * 2; return this.total; };
+    add(by: number): number { this.total = this.total + by; return this.total; }
+}
+class Base { scale(v: number): number { return v * 10; } }
+class Derived extends Base { scale(v: number): number { return super.scale(v) + 1; } }
+function* gen(n: number) { yield n * 2; }
+function run(n: number): string {
+    const out: (number | string)[] = [];
+    for (let i = 0; i < n; i++) { out.push(mix(i, i + 1)); }
+    out.push(fib(15));
+    try { thrower(1); thrower(5); } catch (e) { out.push(String(e)); }
+    out.push(thrower(2));
+    out.push(defaulted(), defaulted(2), defaulted(undefined));
+    out.push(viaArguments(1), (viaArguments as any)(1, 2, 3));
+    const triple = maker(3);
+    out.push(triple(4), maker(0.5)(3));
+    const c = new Counter();
+    out.push(c.add(2), c.step(3), c.add(1));
+    const detached = c.step;
+    out.push(detached(1), c.total);
+    out.push(new Derived().scale(2), new Base().scale(2));
+    out.push(gen(4).next().value as number);
+    let f = mix;
+    out.push(f(2, 2));
+    f = ((a: number, b: number): number => a - b) as typeof mix;
+    out.push(f(2, 2));
+    const viaNew: any = new (mix as any)(1, 2);
+    out.push(typeof viaNew, viaNew instanceof (mix as any) ? "instance" : "not");
+    const loose: any = mix;
+    out.push(loose("a", 1), loose(), loose({ valueOf() { return 4; } }, 1));
+    const bound = mix.bind(null, 10);
+    out.push(bound(1));
+    out.push([1, 2, 3].map((x: number): number => mix(x, x)).join("/"));
+    return out.join(",");
+}
+console.log(run(3));
+console.log(run(1));
+"#,
+    )]);
+    let (output, functions, calls) = hinted_calls_and_plain(&p, "main.ts");
+    assert!(calls >= 3, "{calls} typed call sites");
+    // The expected output is QuickJS's for the emitted JavaScript.
+    let tail = "610,Error: big 5,4,15,6,15,2,4,12,1.5,2,8,9,11,11,21,20,8,3,0,object,instance,NaN,NaN,3,6,1.5/3/4.5";
+    assert_eq!(output, format!("1,2.5,4,{tail}\n1,{tail}\n"));
+    assert!(functions >= 3, "{functions} typed entries");
+}
+
+#[test]
+fn type_hints_skip_parameter_shapes_they_cannot_read_directly() {
+    // Defaults (including ones reading earlier parameters), rest, patterns,
+    // optional, more than four, reassigned, captured and shadowed parameters,
+    // and TypeScript's `this` parameter, each with values that contradict
+    // their types.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function later(a: number, b: number = a * 2): number { return a + b; }
+function rest(a: number, ...more: number[]): number { return a + more.length; }
+function pattern({ x }: { x: number }, y: number): number { return x * y; }
+function pair([p, q]: [number, number], s: number): number { return (p + q) * s; }
+function optional(a: number, b?: number): number { return b === undefined ? a : a + b; }
+function five(a: number, b: number, c: number, d: number, e: number): number { return a + b + c + d + e; }
+function reassign(a: number): number { a = a * 2; if (a > 10) { a = 0; } return a + 1; }
+function captured(a: number): () => number { return () => a * 3; }
+function shadow(a: number): number { { const a = 7; return a; } }
+function sloppyThis(this: { k: number } | void, a: number): number { return a + (this ? (this as { k: number }).k : 0); }
+const out: (number | string)[] = [];
+out.push(later(1), later(1, 5), later("1" as any));
+out.push(rest(1), rest(1, 2, 3), rest("1" as any, 2));
+out.push(pattern({ x: 2 }, 3), pattern({ x: "2" as any }, 3));
+out.push(pair([1, 2], 3), pair([1, "2" as any], 3));
+out.push(optional(1), optional(1, 2), optional("1" as any, 2));
+out.push(five(1, 2, 3, 4, 5), five(1, 2, 3, 4, "5" as any));
+out.push(reassign(3), reassign(6), reassign("3" as any));
+out.push(captured(2)(), captured("2" as any)());
+out.push(shadow(1));
+out.push(sloppyThis(1), sloppyThis.call({ k: 4 }, 1));
+for (let i = 0; i < 3; i++) { out.push(later(i), five(i, i, i, i, i), reassign(i)); }
+console.log(out.join(","));
+"#,
+    )]);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(
+        output,
+        "3,6,12,1,3,11,6,6,9,36,1,3,12,15,105,7,1,7,6,6,7,1,5,0,0,1,3,5,3,6,10,5\n"
+    );
+}
+
+#[test]
+fn hinted_functions_print_their_source_text() {
+    // `add` gets an inline typed entry, `sum` a separate typed function that
+    // `add`'s typed call site reaches, and `maker`'s arrow is created on both
+    // the typed and the generic path. Each prints the emitted JavaScript's
+    // slice, with its arity, as it does without hints (docs/function-tostring.md).
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function add(x: number, y: number): number { return x + y; }
+function sum(n: number): number {
+    let t = 0;
+    for (let i = 0; i < n; i++) { t = add(t, i); }
+    return t;
+}
+function maker(k: number): (v: number) => number {
+    const inner = (v: number): number => v * k;
+    return inner;
+}
+const loose: any = "s";
+console.log(add(1, 2), sum(10), add(loose, 1), maker(3)(4));
+console.log(add.toString());
+console.log(String(sum));
+console.log(maker(2).toString(), maker(loose).toString());
+console.log(add.length, sum.length, maker.length, maker(1).length);
+"#,
+    )]);
+    let (output, functions, calls) = hinted_calls_and_plain(&p, "main.ts");
+    assert!(functions >= 3 && calls >= 1, "{functions} typed functions, {calls} typed calls");
+    assert_eq!(
+        output,
+        "3 45 s1 12\n\
+         function add(x, y) { return x + y; }\n\
+         function sum(n) {\n    let t = 0;\n    for (let i = 0; i < n; i++) {\n        t = add(t, i);\n    }\n    return t;\n}\n\
+         (v) => v * k (v) => v * k\n\
+         2 1 1 1\n"
+    );
+}

@@ -246,6 +246,20 @@ pub(crate) fn start_scripts_with_hook(
     start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, before_script)
 }
 
+/// Like `start_scripts`, attaching TypeScript hints (src/type_hints.rs) to
+/// the functions of `sources[source]`.
+pub(crate) fn start_scripts_with_hints(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    source: usize,
+    hints: &crate::type_hints::TypeHints,
+) -> Result<WasmTranslator> {
+    let hints = (!hints.is_empty()).then_some((source + 1, hints));
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, |_, _| {}, hints)
+}
+
 /// `start_scripts_with_hook`, also lowering the async generator driver when
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
@@ -255,7 +269,19 @@ pub(crate) fn start_scripts_with_driver(
     scalar_arguments: bool,
     legacy_timers: bool,
     async_iteration: bool,
+    before_script: impl FnMut(&mut WasmTranslator, usize),
+) -> Result<WasmTranslator> {
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, before_script, None)
+}
+
+fn start_scripts_hinted(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    async_iteration: bool,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
+    hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
     let mut interner = Interner::default();
     let mut scripts = Vec::new();
@@ -343,7 +369,13 @@ pub(crate) fn start_scripts_with_driver(
             }
         }
         before_script(&mut translator, index);
+        if let Some((_, hints)) = hints.filter(|&(target, _)| target == index) {
+            // Keyed by body address: attach to `script` where it is translated.
+            translator.function_hints =
+                crate::type_hints::attach(&script, &translator.interner, hints);
+        }
         translate_script(&mut translator, &script, texts[index], retained[index])?;
+        translator.function_hints.clear();
         if index == 0 {
             if let Some(prelude) = &async_iteration {
                 translator
@@ -548,16 +580,19 @@ pub(crate) fn finish_with_partition(
     }
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
-    let number_stats = options
+    let (number_stats, typed_entries) = options
         .optimize_numbers
         .then(|| {
             crate::numeric_locals::optimize(
                 &mut module,
                 &translator.translated_functions,
                 options.optimize_additions,
+                &translator.translated_function_hints,
+                &translator.strict_hinted_functions,
             )
         })
-        .transpose()?;
+        .transpose()?
+        .unzip();
     let numeric_stats = crate::numeric_helpers::inline(&mut module)?;
     let constant_stats = options
         .optimize_constants
@@ -575,7 +610,15 @@ pub(crate) fn finish_with_partition(
         crate::string_lengths::install(&mut module)?;
     }
     if options.optimize_lookups {
-        crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
+        // Typed functions (docs/typescript-hints.md) are translated code too.
+        let typed = typed_entries.iter().flatten();
+        if typed.clone().next().is_none() {
+            crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
+        } else {
+            let mut functions = translator.translated_functions.clone();
+            functions.extend(typed.map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+            crate::lookups::read_sites(&mut module, &functions)?;
+        }
     }
     let small_indices = options
         .optimize_lookups
@@ -641,6 +684,10 @@ pub(crate) fn finish_with_partition(
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
+    .transpose()?;
+    let typed_call_stats = (call_argument_stats.is_some()
+        && matches!(partition, Partition::Whole))
+    .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
     finish(&mut module)?;
     let regexp_engine = link_engine(
@@ -727,6 +774,9 @@ pub(crate) fn finish_with_partition(
     }
     if let Some(stats) = call_argument_stats {
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
+    }
+    if let Some(Some(stats)) = typed_call_stats {
+        wat.insert_str(0, &format!(";; JS typed calls: {stats:?}\n"));
     }
     let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
     let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());

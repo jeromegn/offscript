@@ -13,7 +13,16 @@ pub(crate) enum Repr {
     Boxed,
     Number,
     Sum,
+    /// A typed call's `(number, value)` result (docs/typescript-hints.md):
+    /// a Number when `value` is the tag object, otherwise `value` itself,
+    /// which may be any JS value, including `undefined`.
+    Tagged,
 }
+
+/// The struct type of the one object that marks a `Tagged` number.
+pub(crate) const NUMBER_TAG_TYPE: &str = "$fs_number_tag";
+/// That object.
+pub(crate) const NUMBER_TAG: &str = "$fs_number_tag_value";
 
 impl Repr {
     fn code(self) -> char {
@@ -21,6 +30,7 @@ impl Repr {
             Self::Boxed => 'r',
             Self::Number => 'n',
             Self::Sum => 's',
+            Self::Tagged => 't',
         }
     }
 
@@ -33,7 +43,7 @@ impl Repr {
                 T::F64
             },
         );
-        if self == Self::Sum {
+        if matches!(self, Self::Sum | Self::Tagged) {
             function.add_param(format!("{name}_other"), &T::Anyref);
         }
     }
@@ -45,6 +55,10 @@ impl Repr {
             Self::Sum => vec![
                 W::local_get(format!("{name}_other")),
                 W::ref_test(T::NullRef),
+            ],
+            Self::Tagged => vec![
+                W::local_get(format!("{name}_other")),
+                W::ref_test(T::r#ref(NUMBER_TAG_TYPE)),
             ],
         }
     }
@@ -64,7 +78,7 @@ impl Repr {
         match self {
             Self::Boxed => vec![W::local_get(name)],
             Self::Number => vec![W::local_get(name), W::call("$new_number")],
-            Self::Sum => {
+            Self::Sum | Self::Tagged => {
                 let mut code = self.check(name);
                 code.push(W::r#if(
                     vec![
