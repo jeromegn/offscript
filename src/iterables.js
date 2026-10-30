@@ -847,9 +847,9 @@ __fsFlatDefineProperty(__fsArrayFlat, 'name', { value: 'flat', configurable: tru
 __fsFlatDefineProperty(__fsArrayFlat, 'length', { value: 0, configurable: true });
 __fsFlatDefineProperty(__fsFlatArrayPrototype, 'flat', { value: __fsArrayFlat, writable: true, enumerable: false, configurable: true });
 
-// Use a private source-level method name to avoid colliding with the older
-// flatMap function in the prepended compatibility shim. The observable name
-// below is still the required builtin name.
+// The complete flatMap, which the installed native method (Array_flatMap in
+// vendor/jawsm/src/wasm.rs) calls for anything but an Array with the default
+// species and a callable mapper.
 var __fsArrayFlatMap = ({ __fsFlatMapMethod(callbackfn) {
   'use strict';
   if (this === null || this === undefined) throw new __fsFlatTypeError('Array.prototype.flatMap called on null or undefined');
@@ -863,7 +863,7 @@ var __fsArrayFlatMap = ({ __fsFlatMapMethod(callbackfn) {
   return target;
 }}).__fsFlatMapMethod;
 __fsFlatDefineProperty(__fsArrayFlatMap, 'name', { value: 'flatMap', configurable: true });
-__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flatMap', { value: __fsArrayFlatMap, writable: true, enumerable: false, configurable: true });
+__fsFlatDefineProperty(__fsFlatArrayPrototype, 'flatMap', { value: JAWSM.ArrayNativeMethod(18, __fsArrayFlatMap), writable: true, enumerable: false, configurable: true });
 })();
 __es.each = __fsEach;
 __es.is_object = __fsObject;
