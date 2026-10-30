@@ -3815,13 +3815,16 @@ impl ToTokens for OurWatFunction {
             quote! { function.add_local_exact(#name.to_string(), #ty) }
         });
 
+        // `body` is the generated builder's parameter (`keep_body`).
         tokens.extend(quote! {
             let mut function = tarnik_ast::WatFunction::new(#name);
 
             #(#params);*;
             #(#results);*;
-            #(#locals);*;
-            #(#instructions);*;
+            if body {
+                #(#locals);*;
+                #(#instructions);*;
+            }
         });
     }
 }
@@ -4492,13 +4495,14 @@ pub fn wasm(input: TokenStream) -> TokenStream {
                 None
             } else {
                 let our = OurWatFunction(f.clone());
+                let name = &f.name;
                 Some(quote! {{
                     #[inline(never)]
-                    fn build_wasm_function() -> tarnik_ast::WatFunction {
+                    fn build_wasm_function(body: bool) -> tarnik_ast::WatFunction {
                         #our
                         function
                     }
-                    module.add_function(build_wasm_function());
+                    module.add_function(build_wasm_function(tarnik_ast::keep_body(#name)));
                 }})
             }
         })

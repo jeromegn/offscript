@@ -14,6 +14,31 @@ slotmap::new_key_type! {
 pub type InstructionsList = Vec<WatInstruction>;
 pub type InstructionsListWrapped = Rc<RefCell<InstructionsList>>;
 
+thread_local! {
+    static BODY_FILTER: std::cell::Cell<Option<fn(&str) -> bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `build` with `wasm!`-generated functions getting their locals and
+/// bodies only when `keep` accepts their name; the others keep their
+/// signatures with empty bodies. For callers that need a module's
+/// interface rather than its code.
+pub fn with_body_filter<T>(keep: fn(&str) -> bool, build: impl FnOnce() -> T) -> T {
+    struct Reset(Option<fn(&str) -> bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            BODY_FILTER.with(|filter| filter.set(self.0));
+        }
+    }
+    let _reset = Reset(BODY_FILTER.with(|filter| filter.replace(Some(keep))));
+    build()
+}
+
+/// Whether a `wasm!`-generated function gets its body (`with_body_filter`).
+#[doc(hidden)]
+pub fn keep_body(name: &str) -> bool {
+    BODY_FILTER.with(|filter| filter.get().is_none_or(|keep| keep(name)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Nullable {
     True,

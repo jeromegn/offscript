@@ -261,18 +261,53 @@ fn install(translator: &mut WasmTranslator, variant: Variant) -> Result<()> {
     Ok(())
 }
 
+/// Runtime functions whose bodies the installers read or patch. The unit
+/// baseline regenerates bodies only for these and `READ_BODIES`, so the
+/// installers see what they see in a complete runtime and install the same
+/// interface; every other body would be dropped unread
+/// (`tests::baseline_regenerates_the_bodies_it_needs` checks both).
+const INSTALL_BODIES: &[&str] = &[
+    "install_globals",
+    "NumberToString",
+    "exp",
+    "get_or_create_interned_string",
+    "fs_scope_read",
+    "fs_declare_binding",
+    "fs_delete_identifier",
+    "Function_constructor",
+    "Generator_constructor",
+    // The conformance instrumentation.
+    "type_of",
+    "loose_equal",
+    "cast_ref_to_i32_bool",
+    "fs_dynamic_compile",
+];
+
+fn baseline_body(name: &str) -> bool {
+    READ_BODIES.contains(&name) || INSTALL_BODIES.contains(&name)
+}
+
 /// What a unit is compiled against, without lowering the JavaScript
 /// preludes again: unit code never refers to their functions, only to the
-/// `wasm!` runtime and the installed helpers, which are regenerated here.
-/// Names, data and counters come from the manifest. Must run on a compiler
-/// thread.
+/// `wasm!` runtime and the installed helpers, which are regenerated here,
+/// with the few bodies anything reads. Names, data and counters come from
+/// the manifest. Must run on a compiler thread.
 fn unit_baseline(
     variant: Variant,
     options: crate::JavascriptOptions,
     manifest: &Manifest,
 ) -> Result<WasmTranslator> {
+    let module = tarnik_ast::with_body_filter(baseline_body, jawsm::wasm::generate_module);
+    unit_baseline_from(module, variant, options, manifest)
+}
+
+fn unit_baseline_from(
+    mut module: WatModule,
+    variant: Variant,
+    options: crate::JavascriptOptions,
+    manifest: &Manifest,
+) -> Result<WasmTranslator> {
     let (forwarding, scalar) = call_options(variant, options);
-    let mut module = jawsm::wasm::generate_module();
     if scalar {
         crate::call_arguments::install_stub(&mut module);
     }
@@ -616,11 +651,12 @@ fn detach_runtime_bodies(module: &mut WatModule) {
 /// The stripped runtime bodies are shared with the baseline; a pass that
 /// wrote into one would change later units' view of the runtime.
 fn check_runtime_bodies(module: &WatModule) -> Result<()> {
+    // Nearly every frozen body is empty: check that first.
     for function in module.all_functions() {
         ensure!(
-            READ_BODIES.contains(&function.name.as_str())
-                || !module.is_frozen(&function.name)
-                || function.body.borrow().is_empty(),
+            function.body.borrow().is_empty()
+                || READ_BODIES.contains(&function.name.as_str())
+                || !module.is_frozen(&function.name),
             "a unit pass rewrote runtime function {}",
             function.name
         );
@@ -2577,6 +2613,70 @@ mod tests {
                 stdout
             })
             .collect()
+    }
+
+    /// Everything of a baseline that forking a unit reads.
+    fn baseline_state(translator: &WasmTranslator) -> String {
+        let module = &translator.module;
+        let mut text = String::new();
+        for function in module.all_functions() {
+            let _ = writeln!(
+                text,
+                "{} {:?} {:?} {:?} {:?} {:?}",
+                function.name,
+                function.params,
+                function.results,
+                function.locals,
+                function.locals_counters,
+                function.body.borrow()
+            );
+        }
+        for definition in &module.types {
+            text.push_str(&definition.to_string());
+        }
+        let mut globals: Vec<_> = module.globals.values().map(|global| format!("{global:?}")).collect();
+        globals.sort();
+        let mut offsets: Vec<_> = module.data_offsets.iter().collect();
+        offsets.sort();
+        let mut memories: Vec<_> = module.memories.iter().collect();
+        memories.sort();
+        let mut counters: Vec<_> = translator.function_name_counters.iter().collect();
+        counters.sort();
+        let _ = write!(
+            text,
+            "{globals:?} {:?} {:?} {:?} {} {offsets:?} {memories:?} {:?} {:?} {} {counters:?} {:?} {}",
+            module.imports,
+            module.tags,
+            module.data,
+            module.data_offset,
+            module.exports,
+            module.function_tables,
+            module.growable_tables,
+            translator.functions,
+            translator.tagged_template_source,
+        );
+        text
+    }
+
+    #[test]
+    fn baseline_regenerates_the_bodies_it_needs() {
+        on_compiler_thread(|| {
+            for (variant, options) in [
+                (Variant::Script, crate::JavascriptOptions::default()),
+                (Variant::Script, crate::JavascriptOptions::UNOPTIMIZED),
+                (Variant::Test262, crate::JavascriptOptions::default()),
+            ] {
+                let manifest = &runtime(variant, options)?.manifest;
+                let full = unit_baseline_from(jawsm::wasm::generate_module(), variant, options, manifest)?;
+                let filtered = unit_baseline(variant, options, manifest)?;
+                assert!(
+                    baseline_state(&full) == baseline_state(&filtered),
+                    "{variant:?}: the installers read a body that INSTALL_BODIES does not keep"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
