@@ -172,16 +172,17 @@ that with Wasmtime's `externref` finalization: when the collector finds an
 
 | Import | Signature | Meaning |
 | --- | --- | --- |
-| `sentinel` | `(kind i32, id f64, order f64) -> anyref` | Create an `externref` whose host data is `(kind, id, order)` and return it converted to `anyref`. `kind` 0: a weak collection with slot `id`. `kind` 1 plus the realm's number: a `FinalizationRegistry` cell with id `id`, registered in order `order`. The guest keeps the value reachable exactly as long as the collection (or the target) is. |
+| `sentinel` | `(kind i32, id f64, order f64) -> anyref` | Create an `externref` whose host data is `(kind, id, order)` and return it converted to `anyref`. `kind` 0: a weak collection with slot `id`. `kind` 1 plus the realm's number: a `FinalizationRegistry` cell with id `id`, registered in order `order`. `kind` -1: the linear-memory run of a large ArrayBuffer, `id` its first 64 KiB page times 2^17 plus its page count (`docs/memory.md`). The guest keeps the value reachable exactly as long as the collection (or the target, or the buffer's data) is. |
 | `pop_slot` | `() -> i32` | A queued dead-collection slot, or `-1`. The host's `Drop` for a kind-0 sentinel queues its `id` here. |
-| `pop_cell` | `(kind i32) -> f64` | A queued dead-target cell id of that kind (earliest registration first), or `-1`. |
+| `pop_cell` | `(kind i32) -> f64` | A queued dead-target cell id of that kind (earliest registration first), or `-1`. The runtime also pops kind -1 for dead ArrayBuffer data. |
 | `collect` | `()` | Run a full collection now (`JAWSM.collectGarbage()`, used by tests only). |
 
 Without death notification (return `null` from `sentinel`, `-1` from both
 pops, make `collect` a no-op) everything stays correct and nothing is freed
 early: dead collections keep their entries on live keys until the key dies,
 and `FinalizationRegistry` callbacks never run, which the specification
-allows. `WeakRef` always holds its target strongly. The mechanism needs a
+allows. The linear memory of dead ArrayBuffers of 256 KiB or more is then
+never reused, so it grows with every such buffer the program allocates. `WeakRef` always holds its target strongly. The mechanism needs a
 host whose collector drops `externref` data on collection; a host built on a
 JavaScript engine's `FinalizationRegistry` would have to answer `pop_*` from
 its own callbacks (that has not been built).

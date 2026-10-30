@@ -485,11 +485,22 @@ pub fn generate_module() -> WatModule {
         type ArrayBufferBytes = [mut i8];
         struct ArrayBufferRecord {
             // ArrayBufferBytes, or wide storage for a buffer that a typed-array
-            // constructor allocated (fs_buffer_bytes, fs_view_storage).
+            // constructor allocated (fs_buffer_bytes, fs_view_storage), or
+            // LinearBytes for a large fixed-length buffer.
             storage: mut anyref,
             max_byte_length: i32,
             resizable: i32,
             detached: mut i32,
+        }
+        // The data of a large fixed-length buffer (docs/memory.md): `length`
+        // bytes at `address` in the runtime's linear memory, a run of whole
+        // 64 KiB pages, so that pages the program never writes are never
+        // resident and the copying collector never copies the data. The
+        // sentinel frees the run when this record dies (fs_linear_reclaim).
+        struct LinearBytes {
+            address: i32,
+            length: i32,
+            sentinel: anyref,
         }
         // Wasm GC canonicalizes structurally identical types. Bit 3 of the
         // shared flags field distinguishes DataView from byte-array records
@@ -7272,17 +7283,9 @@ pub fn generate_module() -> WatModule {
             if count == 0 { return null; }
             // Copying out of wide storage leaves the source's representation
             // alone; the target (normally a new ArrayBuffer) takes bytes.
-            let target_bytes: ArrayBufferBytes = fs_buffer_bytes(target);
-            let source_storage: anyref = source.storage;
-            if ref_test!(source_storage, ArrayBufferBytes) {
-                array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, target_start, source_storage as ArrayBufferBytes, source_start, count);
-                return null;
-            }
-            let i: i32 = 0;
-            while i < count {
-                target_bytes[target_start + i] = fs_storage_byte(source_storage, source_start + i);
-                i += 1;
-            }
+            let target_storage: anyref = target.storage;
+            if !ref_test!(target_storage, LinearBytes) { target_storage = fs_buffer_bytes(target); }
+            fs_storage_copy_bytes(target_storage, target_start, source.storage, source_start, count);
             return null;
         }
 
@@ -7339,10 +7342,12 @@ pub fn generate_module() -> WatModule {
             }
             let prototype: anyref = fs_binary_prototype(meta, global_arraybuffer_prototype);
             if oversized != 0 { throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Array buffer allocation failed"))); }
-            let bytes: ArrayBufferBytes = [0; length];
+            let storage: anyref = fs_empty_binary_bytes;
+            if resizable == 0 { storage = fs_fixed_bytes(length); }
+            else { let bytes: ArrayBufferBytes = [0; length]; storage = bytes; }
             let result: Object = create_object();
             result.own_prototype = prototype;
-            result.value = ArrayBufferRecord { storage: bytes, max_byte_length: maximum, resizable: resizable, detached: 0 };
+            result.value = ArrayBufferRecord { storage: storage, max_byte_length: maximum, resizable: resizable, detached: 0 };
             return result;
         }
 
@@ -7393,10 +7398,9 @@ pub fn generate_module() -> WatModule {
                 // the target keeps resizability only from a resizable source.
                 target_storage = source.storage;
             } else if new_length != 0 {
-                let source_bytes: ArrayBufferBytes = fs_buffer_bytes(source);
-                let target_bytes: ArrayBufferBytes = [0; new_length];
-                if copy_length != 0 { array_copy(ArrayBufferBytes, ArrayBufferBytes, target_bytes, 0, source_bytes, 0, copy_length); }
-                target_storage = target_bytes;
+                if keep_resizable != 0 { let target_bytes: ArrayBufferBytes = [0; new_length]; target_storage = target_bytes; }
+                else { target_storage = fs_fixed_bytes(new_length); }
+                fs_storage_copy_bytes(target_storage, 0, source.storage, 0, copy_length);
             }
             let target: Object = create_object();
             target.own_prototype = global_arraybuffer_prototype;
@@ -7518,6 +7522,8 @@ pub fn generate_module() -> WatModule {
             if index >= available {
                 if available == SHARED_DATAVIEW { return fs_shared_dataview_get(view, index, 1, 1) as i32; }
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let storage: anyref = buffer.storage;
+            if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + view.byte_offset + index, 1) as i32; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             return bytes[view.byte_offset + index] as i32;
         }
@@ -7542,6 +7548,8 @@ pub fn generate_module() -> WatModule {
             if index >= available {
                 if available == SHARED_DATAVIEW { fs_shared_dataview_set(view, index, 1, 1, number as i64); return null; }
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
+            let storage: anyref = buffer.storage;
+            if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + view.byte_offset + index, 1, number as i64); return null; }
             let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             bytes[view.byte_offset + index] = number;
             return null;
@@ -7560,10 +7568,21 @@ pub fn generate_module() -> WatModule {
             if index > available - width {
                 if available == SHARED_DATAVIEW { return fs_shared_dataview_get(view, index, width, little); }
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
-            let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             let start: i32 = view.byte_offset + index;
             let result: i64 = 0 as i64;
             let i: i32 = 0;
+            let storage: anyref = buffer.storage;
+            if ref_test!(storage, LinearBytes) {
+                let address: i32 = (storage as LinearBytes).address + start;
+                while i < width {
+                    let source: i32 = i;
+                    if little { source = width - i - 1; }
+                    result = (result << (8 as i64)) | fs_linear_load(address + source, 1);
+                    i += 1;
+                }
+                return result;
+            }
+            let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             while i < width {
                 let source: i32 = i;
                 if little { source = width - i - 1; }
@@ -7586,9 +7605,20 @@ pub fn generate_module() -> WatModule {
             if index > available - width {
                 if available == SHARED_DATAVIEW { fs_shared_dataview_set(view, index, width, little, bits); return; }
                 throw!(JSException, create_error(data!("RangeError"), create_string_from_array("Invalid DataView access"))); }
-            let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             let start: i32 = view.byte_offset + index;
             let i: i32 = 0;
+            let storage: anyref = buffer.storage;
+            if ref_test!(storage, LinearBytes) {
+                let address: i32 = (storage as LinearBytes).address + start;
+                while i < width {
+                    let shift: i32 = (width - i - 1) * 8;
+                    if little { shift = i * 8; }
+                    fs_linear_store(address + i, 1, bits >> (shift as i64));
+                    i += 1;
+                }
+                return;
+            }
+            let bytes: ArrayBufferBytes = fs_buffer_bytes(buffer);
             while i < width {
                 let shift: i32 = (width - i - 1) * 8;
                 if little { shift = i * 8; }
@@ -8348,15 +8378,157 @@ pub fn generate_module() -> WatModule {
             if are_strings_eq(key, canonical) { return -2 as i64; }
             return -1 as i64;
         }
+        // Large fixed-length buffers keep their data in the runtime's linear
+        // memory (LinearBytes, docs/memory.md). The free runs form a list
+        // sorted by address; a run's first two words are its page count and
+        // the next run's address (0 ends the list: page 0 holds the
+        // runtime's data and is never free).
+        static mut fs_linear_threshold: i32 = 262144;
+        static mut fs_linear_free_head: i32 = 0;
+        // Pages taken since the last collection this allocator asked for:
+        // a dead buffer's pages return only after a collection finds it.
+        static mut fs_linear_pressure: i32 = 0;
+        // Raw memory operations on the runtime's memory, replaced by
+        // src/linear_buffers.rs: memory.grow, little-endian loads and stores
+        // of 1, 2, 4 or 8 bytes, memory.copy and memory.fill.
+        fn fs_linear_grow(pages: i32) -> i32 { return -1; }
+        fn fs_linear_load(address: i32, size: i32) -> i64 { return 0 as i64; }
+        fn fs_linear_store(address: i32, size: i32, bits: i64) { return; }
+        fn fs_linear_copy(destination: i32, source: i32, length: i32) { return; }
+        fn fs_linear_fill(address: i32, value: i32, length: i32) { return; }
+        fn fs_linear_f64(address: i32) -> f64 { return 0.0; }
+        fn fs_linear_set_f64(address: i32, value: f64) { return; }
+        fn fs_linear_i32(address: i32) -> i32 { return 0; }
+        fn fs_linear_set_i32(address: i32, value: i32) { return; }
+        fn fs_linear_u8(address: i32) -> i32 { return 0; }
+        fn fs_linear_set_u8(address: i32, value: i32) { return; }
+        // Linear storage for `length` (at least fs_linear_threshold, so at
+        // least 1) zero bytes, or null when it would reach past 2 GiB of
+        // memory (the caller then allocates a GC array).
+        fn fs_linear_bytes(length: i32) -> Nullable<LinearBytes> {
+            let pages: i32 = ((length - 1) >> 16) + 1;
+            fs_linear_reclaim();
+            let address: i32 = fs_linear_take(pages);
+            if address == 0 && fs_linear_pressure >= 1024 {
+                // 64 MiB of large buffers since the last such collection:
+                // find the dead ones before growing memory again.
+                fs_linear_pressure = 0;
+                fs_weak_collect();
+                fs_linear_reclaim();
+                address = fs_linear_take(pages);
+            }
+            if address == 0 {
+                let first: i32 = fs_linear_grow(pages);
+                // Addresses stay below 2 GiB, so they compare as signed i32.
+                if first < 0 || first > 32768 - pages { return null; }
+                address = first << 16;
+            } else {
+                fs_linear_fill(address, 0, length);
+            }
+            fs_linear_pressure += pages;
+            let id: f64 = ((address >> 16) as f64) * 131072.0 + (pages as f64);
+            return LinearBytes { address: address, length: length, sentinel: fs_weak_sentinel(-1, id, 0.0) };
+        }
+        // The first free run of at least `pages` pages, its head split off
+        // and taken, or 0.
+        fn fs_linear_take(pages: i32) -> i32 {
+            let previous: i32 = 0;
+            let run: i32 = fs_linear_free_head;
+            while run != 0 {
+                let size: i32 = memory::<i32>[run];
+                let next: i32 = memory::<i32>[run + 4];
+                if size >= pages {
+                    let rest: i32 = next;
+                    if size > pages {
+                        rest = run + (pages << 16);
+                        memory::<i32>[rest] = size - pages;
+                        memory::<i32>[rest + 4] = next;
+                    }
+                    if previous == 0 { fs_linear_free_head = rest; } else { memory::<i32>[previous + 4] = rest; }
+                    return run;
+                }
+                previous = run;
+                run = next;
+            }
+            return 0;
+        }
+        // Return a run to the list, merged with free neighbours. Its pages
+        // stay resident until they are reused.
+        fn fs_linear_release(address: i32, pages: i32) {
+            let previous: i32 = 0;
+            let next: i32 = fs_linear_free_head;
+            while next != 0 && next < address {
+                previous = next;
+                next = memory::<i32>[next + 4];
+            }
+            let size: i32 = pages;
+            if next != 0 && address + (pages << 16) == next {
+                size = size + memory::<i32>[next];
+                next = memory::<i32>[next + 4];
+            }
+            if previous != 0 && previous + (memory::<i32>[previous] << 16) == address {
+                memory::<i32>[previous] = memory::<i32>[previous] + size;
+                memory::<i32>[previous + 4] = next;
+                return;
+            }
+            memory::<i32>[address] = size;
+            memory::<i32>[address + 4] = next;
+            if previous == 0 { fs_linear_free_head = address; } else { memory::<i32>[previous + 4] = address; }
+        }
+        // Free the runs of the LinearBytes the collector found dead: their
+        // sentinels' kind is -1 and their id the first page times 2^17 plus
+        // the page count (docs/host-contract.md, `ferroscript:weak`).
+        fn fs_linear_reclaim() {
+            let id: f64 = fs_weak_pop_cell(-1);
+            while id >= 0.0 {
+                let quotient: f64 = id / 131072.0;
+                let page: i32 = floor!(quotient) as i32;
+                fs_linear_release(page << 16, (id - (page as f64) * 131072.0) as i32);
+                id = fs_weak_pop_cell(-1);
+            }
+        }
+        // Storage for a new fixed-length buffer of `length` zero bytes:
+        // LinearBytes when it is large, else ArrayBufferBytes.
+        fn fs_fixed_bytes(length: i32) -> anyref {
+            if length >= fs_linear_threshold {
+                let linear: Nullable<LinearBytes> = fs_linear_bytes(length);
+                if !ref_test!(linear, null) { return linear; }
+            }
+            let bytes: ArrayBufferBytes = [0; length];
+            return bytes;
+        }
+        // Copy `count` bytes between any two storages, as memmove when they
+        // are the same.
+        fn fs_storage_copy_bytes(target: anyref, target_offset: i32, source: anyref, source_offset: i32, count: i32) {
+            if count <= 0 { return; }
+            if ref_test!(target, ArrayBufferBytes) && ref_test!(source, ArrayBufferBytes) {
+                array_copy(ArrayBufferBytes, ArrayBufferBytes, target as ArrayBufferBytes, target_offset, source as ArrayBufferBytes, source_offset, count);
+                return;
+            }
+            if ref_test!(target, LinearBytes) && ref_test!(source, LinearBytes) {
+                fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, count);
+                return;
+            }
+            // Different storages: no overlap.
+            let i: i32 = 0;
+            while i < count {
+                fs_storage_store(target, target_offset + i, 1, fs_storage_byte(source, source_offset + i) as i64);
+                i += 1;
+            }
+        }
         // ArrayBuffer storage (docs/typedarray-storage.md): ArrayBufferBytes,
         // or, for a fixed-length buffer that a constructor of 8- or 4-byte
         // elements allocated, an I64Array or I32Array of little-endian
         // elements. Views with that element size use it directly; any other
         // access converts it to bytes once, and the buffer keeps bytes.
         fn fs_buffer_byte_length(record: ArrayBufferRecord) -> i32 {
+            // A fixed-length buffer's length is its maximum (every record is
+            // built so), whatever its storage holds it in.
+            if (record.resizable | record.detached) == 0 { return record.max_byte_length; }
             let storage: anyref = record.storage;
             if ref_test!(storage, ArrayBufferBytes) { let bytes: ArrayBufferBytes = storage as ArrayBufferBytes; return len!(bytes); }
             if ref_test!(storage, I64Array) { let words: I64Array = storage as I64Array; return len!(words) * 8; }
+            if ref_test!(storage, LinearBytes) { return (storage as LinearBytes).length; }
             let quads: I32Array = storage as I32Array;
             return len!(quads) * 4;
         }
@@ -8369,7 +8541,12 @@ pub fn generate_module() -> WatModule {
             let storage: anyref = record.storage;
             let bytes: ArrayBufferBytes = [0; fs_buffer_byte_length(record)];
             let i: i32 = 0;
-            if ref_test!(storage, I64Array) {
+            if ref_test!(storage, LinearBytes) {
+                // Operations without a linear path (DataView over shared
+                // memory, base64 and hex, host copies) take bytes; the
+                // pages return when the LinearBytes dies.
+                fs_storage_copy_bytes(bytes, 0, storage, 0, len!(bytes));
+            } else if ref_test!(storage, I64Array) {
                 let words: I64Array = storage as I64Array;
                 let count: i32 = len!(words);
                 while i < count {
@@ -8406,7 +8583,8 @@ pub fn generate_module() -> WatModule {
             let storage: anyref = fs_empty_binary_bytes;
             if byte_length != 0 {
                 let size: i32 = fs_typedarray_element_size(kind);
-                if size == 8 { let words: I64Array = [0 as i64; byte_length >> 3]; storage = words; }
+                if byte_length >= fs_linear_threshold { storage = fs_fixed_bytes(byte_length); }
+                else if size == 8 { let words: I64Array = [0 as i64; byte_length >> 3]; storage = words; }
                 else if size == 4 { let quads: I32Array = [0; byte_length >> 2]; storage = quads; }
                 else { let bytes: ArrayBufferBytes = [0; byte_length]; storage = bytes; }
             }
@@ -8419,6 +8597,7 @@ pub fn generate_module() -> WatModule {
         fn fs_view_storage(view: Uint8ArrayRecord, record: ArrayBufferRecord) -> anyref {
             let storage: anyref = record.storage;
             if ref_test!(storage, ArrayBufferBytes) { return storage; }
+            if ref_test!(storage, LinearBytes) { return storage; }
             let size: i32 = fs_uint8array_element_size(view);
             if size == 8 { if ref_test!(storage, I64Array) { return storage; } }
             if size == 4 { if ref_test!(storage, I32Array) { return storage; } }
@@ -8432,6 +8611,7 @@ pub fn generate_module() -> WatModule {
             } else if size == 4 {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; let low: i64 = 4294967295 as i64; return (quads[offset >> 2] as i64) & low; }
             }
+            if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, size); }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             let value: i64 = bytes[offset] as i64;
             if size >= 2 { value = value | ((bytes[offset + 1] as i64) << (8 as i64)); }
@@ -8457,6 +8637,7 @@ pub fn generate_module() -> WatModule {
                 let quads: I32Array = storage as I32Array;
                 return (quads[offset >> 2] >> ((offset & 3) * 8)) & 255;
             }
+            if ref_test!(storage, LinearBytes) { return fs_linear_load((storage as LinearBytes).address + offset, 1) as i32; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             return bytes[offset];
         }
@@ -8466,6 +8647,7 @@ pub fn generate_module() -> WatModule {
             } else if size == 4 {
                 if ref_test!(storage, I32Array) { let quads: I32Array = storage as I32Array; quads[offset >> 2] = bits as i32; return; }
             }
+            if ref_test!(storage, LinearBytes) { fs_linear_store((storage as LinearBytes).address + offset, size, bits); return; }
             let bytes: ArrayBufferBytes = storage as ArrayBufferBytes;
             bytes[offset] = bits as i32;
             if size >= 2 { bytes[offset + 1] = (bits >> (8 as i64)) as i32; }
@@ -8496,6 +8678,10 @@ pub fn generate_module() -> WatModule {
                 array_copy(I32Array, I32Array, target as I32Array, target_offset >> 2, source as I32Array, source_offset >> 2, byte_count >> 2);
                 return;
             }
+            if ref_test!(target, LinearBytes) && ref_test!(source, LinearBytes) {
+                fs_linear_copy((target as LinearBytes).address + target_offset, (source as LinearBytes).address + source_offset, byte_count);
+                return;
+            }
             // Different storage kinds are different arrays: no overlap.
             let i: i32 = 0;
             while i < byte_count {
@@ -8516,7 +8702,7 @@ pub fn generate_module() -> WatModule {
                 return quads;
             }
             let bytes: ArrayBufferBytes = [0; byte_count];
-            array_copy(ArrayBufferBytes, ArrayBufferBytes, bytes, 0, storage as ArrayBufferBytes, offset, byte_count);
+            fs_storage_copy_bytes(bytes, 0, storage, offset, byte_count);
             return bytes;
         }
         // The Number that an element of a non-BigInt kind holds.
@@ -8588,6 +8774,11 @@ pub fn generate_module() -> WatModule {
                                 return f64_from_bits!(words[(view.byte_offset >> 3) + i]);
                             }
                         }
+                    } else if ref_test!(storage, LinearBytes) {
+                        if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                            let j: i32 = index as i32;
+                            if (j as f64) == index { return fs_linear_f64((storage as LinearBytes).address + view.byte_offset + (j << 3)); }
+                        }
                     }
                 }
             }
@@ -8623,6 +8814,32 @@ pub fn generate_module() -> WatModule {
                                         if flags & 2 != 0 { return ((byte << 24) >> 24) as f64; }
                                         return byte as f64;
                                     }
+                                }
+                            } else if ref_test!(storage, LinearBytes) {
+                                // A fixed-length view of a fixed-length buffer;
+                                // a detached buffer has no linear storage.
+                                if i < view.byte_length {
+                                    let octet: i32 = fs_linear_u8((storage as LinearBytes).address + view.byte_offset + i);
+                                    if flags & 2 != 0 { return ((octet << 24) >> 24) as f64; }
+                                    return octet as f64;
+                                }
+                            }
+                        } else if ref_test!(storage, LinearBytes) {
+                            let base: i32 = (storage as LinearBytes).address + view.byte_offset;
+                            if flags & 96 != 0 {
+                                if i < (view.byte_length >> 2) {
+                                    let word: i32 = fs_linear_i32(base + (i << 2));
+                                    if flags & 64 != 0 { return f32_from_bits!(word) as f64; }
+                                    if flags & 2 != 0 { return word as f64; }
+                                    let word_bits: i64 = 4294967295 as i64;
+                                    return ((word as i64) & word_bits) as f64;
+                                }
+                            } else if flags & 128 != 0 {
+                                if i < (view.byte_length >> 3) { return fs_linear_f64(base + (i << 3)); }
+                            } else {
+                                let size: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / size {
+                                    return fs_typedarray_bits_number(fs_linear_load(base + i * size, size), flags);
                                 }
                             }
                         }
@@ -8683,6 +8900,11 @@ pub fn generate_module() -> WatModule {
                                 return;
                             }
                         }
+                    } else if ref_test!(storage, LinearBytes) {
+                        if (index >= (0 as f64)) & (index < (view.byte_length >> 3) as f64) {
+                            let j: i32 = index as i32;
+                            if (j as f64) == index { fs_linear_set_f64((storage as LinearBytes).address + view.byte_offset + (j << 3), value); return; }
+                        }
                     }
                 }
             }
@@ -8711,6 +8933,21 @@ pub fn generate_module() -> WatModule {
                                 let size: i32 = len!(bytes);
                                 if view.byte_offset <= size && view.byte_length <= size - view.byte_offset {
                                     if i < view.byte_length { bytes[view.byte_offset + i] = fs_typedarray_number_bits(value, flags) as i32; return; }
+                                }
+                            } else if ref_test!(storage, LinearBytes) {
+                                if i < view.byte_length { fs_linear_set_u8((storage as LinearBytes).address + view.byte_offset + i, fs_typedarray_number_bits(value, flags) as i32); return; }
+                            }
+                        } else if ref_test!(storage, LinearBytes) {
+                            let target: i32 = (storage as LinearBytes).address + view.byte_offset;
+                            if flags & 96 != 0 {
+                                if i < (view.byte_length >> 2) { fs_linear_set_i32(target + (i << 2), fs_typedarray_number_bits(value, flags) as i32); return; }
+                            } else if flags & 128 != 0 {
+                                if i < (view.byte_length >> 3) { fs_linear_set_f64(target + (i << 3), value); return; }
+                            } else {
+                                let size: i32 = fs_uint8array_element_size(view);
+                                if i < view.byte_length / size {
+                                    fs_linear_store(target + i * size, size, fs_typedarray_number_bits(value, flags));
+                                    return;
                                 }
                             }
                         }
@@ -10008,6 +10245,8 @@ pub fn generate_module() -> WatModule {
                 array_fill(I64Array, storage as I64Array, (view.byte_offset >> 3) + start_index, fill_bits, count);
             } else if ref_test!(storage, I32Array) {
                 array_fill(I32Array, storage as I32Array, (view.byte_offset >> 2) + start_index, fill_bits as i32, count);
+            } else if element_size == 1 && ref_test!(storage, LinearBytes) {
+                fs_linear_fill((storage as LinearBytes).address + view.byte_offset + start_index, fill_bits as i32, count);
             } else if element_size == 1 {
                 array_fill(ArrayBufferBytes, storage as ArrayBufferBytes, view.byte_offset + start_index, fill_bits as i32, count);
             } else {

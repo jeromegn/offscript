@@ -657,6 +657,7 @@ pub(crate) fn finish_with_partition(
     let mut module = time("copy module", || translator.module.clone());
     crate::allocator::install(&mut module);
     crate::shared_memory::install(&mut module)?;
+    crate::linear_buffers::install(&mut module)?;
     crate::realms::install(&mut module, matches!(partition, Partition::Runtime(_)))?;
     time("hoisting", || HoistingTransformer::new(&mut module).transform());
     let construction_stats = options.optimize_properties.then(|| {

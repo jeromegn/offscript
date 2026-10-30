@@ -90,6 +90,16 @@ Memory: wide storage has the same size as bytes (one 8- or 4-byte element
 per element). Converting allocates the byte array once and drops the wide
 one. No view or buffer record grew.
 
+A fixed-length buffer of 256 KiB or more holds `LinearBytes` instead: its
+bytes are a run of pages of the runtime's linear memory, outside the GC heap
+(docs/memory.md). Every storage helper (`fs_storage_load`, `_store`, `_byte`,
+`_copy`, `_snapshot`, `fs_view_storage`) and the element fast paths read it
+with memory loads and stores, and copies between two linear storages are a
+`memory.copy`. Operations without a linear path (base64 and hex, copies to and
+from shared memory, resizing, which needs a resizable buffer anyway) convert it
+to bytes as they convert wide storage. A fixed-length buffer's byte length is
+its record's `max_byte_length`, whatever the storage.
+
 ## Float16Array
 
 Float16Array (ES2025) is kind 1040: the two-byte width bit (16) plus bit 10
