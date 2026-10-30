@@ -98,7 +98,10 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
         let (W::LocalGet(name) | W::LocalSet(name) | W::LocalTee(name)) = &instruction else {
             return;
         };
-        if !name.starts_with("$try_scope-") && !name.starts_with("$iteration_scope-") {
+        if !name.starts_with("$try_scope-")
+            && !name.starts_with("$iteration_scope-")
+            && !name.starts_with("$block_scope-")
+        {
             return;
         }
         let list = cursor.current_instructions_list();
@@ -106,6 +109,13 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
         let at = cursor.current_position();
         let valid = match instruction {
             W::LocalSet(_) => at > 0 && list[at - 1] == W::local_get("$scope"),
+            // A block saves its outer scope while creating its own.
+            W::LocalTee(_) => {
+                at > 0
+                    && list[at - 1] == W::local_get("$scope")
+                    && list.get(at + 1) == Some(&W::call("$new_scope"))
+                    && list.get(at + 2) == Some(&W::local_set("$scope"))
+            }
             W::LocalGet(_) => {
                 list.get(at + 1) == Some(&W::local_set("$scope"))
                     || (list.get(at + 1) == Some(&W::call("$new_scope"))
@@ -127,7 +137,8 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
         W::LocalGet(name) if name == "$scope" => {
             info.scope_gets += 1;
             let list = cursor.current_instructions_list();
-            if let Some(W::LocalSet(local)) = list.borrow().get(cursor.current_position() + 1)
+            if let Some(W::LocalSet(local) | W::LocalTee(local)) =
+                list.borrow().get(cursor.current_position() + 1)
                 && info.scope_snapshots.contains(local)
             {
                 info.known_scope_gets += 1;
@@ -154,10 +165,29 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
         }
         W::Try { .. } => info.eligible = false,
         W::Call(name) => {
-            // Predeclared lexical bindings may hold a private uninitialized
-            // sentinel. Keep this function and its captures on checked scope
-            // access paths until the optimizer models lexical initialization.
-            if name == "$fs_predeclare_lexical" || name == "$fs_predeclare_parameter" || name == "$fs_predeclare_global_lexical" {
+            // A predeclared lexical binding holds a private uninitialized
+            // sentinel until its declaration runs. Like any lexical binding it
+            // stays in its Scope, read through the checked helpers: the function
+            // takes the fallback path, which never promotes or caches a shadowed
+            // name, so its var and parameter bindings can still become locals.
+            if name == "$fs_predeclare_lexical" {
+                let args = cursor.get_call_arguments().unwrap();
+                match identifier(&args).filter(|_| scope_argument(&args)) {
+                    Some(id) => {
+                        info.known_scope_gets += 1;
+                        info.eligible = false;
+                        info.shadowed.insert(id);
+                    }
+                    None => {
+                        info.eligible = false;
+                        info.opaque = true;
+                    }
+                }
+                return;
+            }
+            // Predeclared parameters are root bindings that read the sentinel
+            // before initialization; keep their checked scope access.
+            if name == "$fs_predeclare_parameter" || name == "$fs_predeclare_global_lexical" {
                 info.eligible = false;
                 info.opaque = true;
                 return;
@@ -211,7 +241,16 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
                 let snapshot_scope = name == "$new_scope"
                     && matches!(args.as_slice(), [arg] if matches!(arg.as_slice(),
                         [W::LocalGet(local)] if info.scope_snapshots.contains(local)));
-                if !entry_scope {
+                // A block saves its outer scope while creating its own; the
+                // `local.get $scope` was already counted with the snapshot.
+                // (The cursor lists an argument's instructions in either order.)
+                let block_scope = name == "$new_scope"
+                    && matches!(args.as_slice(), [arg] if matches!(arg.as_slice(),
+                        [W::LocalGet(scope), W::LocalTee(local)] | [W::LocalTee(local), W::LocalGet(scope)]
+                            if scope == "$scope" && info.scope_snapshots.contains(local)));
+                if block_scope {
+                    info.eligible = false;
+                } else if !entry_scope {
                     info.eligible = false;
                     info.opaque |= !snapshot_scope;
                 }
