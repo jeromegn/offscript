@@ -1,0 +1,140 @@
+# Typed-array element access
+
+Lane: typedarray-perf. Typed arrays drive canvas, WebGL, audio, image and
+physics code, and element access in the generic backend cost hundreds to
+thousands of instructions per element.
+
+## Costs before this lane
+
+Measured at trunk `1287ed3`, as instructions per operation inside a function
+(`perf stat -e instructions:u`, minus a zero-work run):
+
+| Operation | Instructions |
+| --- | ---: |
+| `a[i]` read, Float64Array, `i` a proven Number | 897 |
+| `a[i] = 0.5`, Float64Array | 964 |
+| `a[i]` read / write, Uint8Array | 714 / 800 |
+| `a[i]` read / write, plain Array (for comparison) | 183 / 200 |
+| `a.length`, Float64Array | 2,240 |
+| `a.foo` (absent), Float64Array | 1,495 |
+
+Causes:
+
+- The backing store was `[mut i8]`. A Float64Array element was assembled
+  from eight `array.get_u` and stored with eight `array.set`, each bounds
+  checked, through four or five helper calls.
+- A computed key that the numeric-locals pass could not prove to be a Number
+  (for example `x[at + STRIDE]` with a global `STRIDE`, or `src[idx[i]]`)
+  arrived as a boxed Number. `get/set_property_or_array_value` converted it
+  to a string and parsed it back as a canonical numeric index on every access.
+- Every named lookup on a typed array (`length`, `subarray`, `set`) went
+  through `get_own_property`, which rebuilt the name as a string (a linear
+  scan of the name table plus an allocation) to test it as a numeric index.
+  `length` then called its getter through the generic function-call path.
+- Each read allocated a Number box. With the copying collector, boxes cost
+  their allocation plus a share of the next collection, which copies the live
+  heap: in the measured loops collection was a large part of each box's cost.
+
+## Representation
+
+```
+struct ArrayBufferRecord {
+    storage: mut anyref,   // ArrayBufferBytes | I64Array | I32Array
+    max_byte_length: i32,
+    resizable: i32,
+    detached: mut i32,
+}
+```
+
+A buffer that a typed-array constructor allocates for 8-byte elements
+(Float64Array, BigInt64Array, BigUint64Array) holds an `I64Array` of
+little-endian elements, and one for 4-byte elements (Float32Array,
+Int32Array, Uint32Array) an `I32Array`. `new ArrayBuffer`, resizable buffers
+and every other byte producer use `ArrayBufferBytes` as before. Wide storage
+is only ever fixed-length.
+
+- A view whose element size equals the storage width reads and writes it
+  directly: one `array.get`/`array.set`, plus a reinterpretation for floats.
+  So Float64Array and BigInt64Array views of one buffer, or Float32Array,
+  Int32Array and Uint32Array views, share the fast path.
+- Anything else converts the storage to bytes once (`fs_buffer_materialize`):
+  a view of another element size, a DataView access, the Uint8Array
+  base64/hex methods, resizing. The buffer keeps bytes afterwards, so a
+  buffer converts at most once, in O(n), and both kinds of view keep
+  aliasing exactly. `fs_view_storage(view, record)` returns the storage a
+  view uses; two-view operations take the first view's storage again after
+  the second's, since the second may have converted a shared buffer.
+- Byte length, view length, DataView construction, `byteLength`,
+  `ArrayBuffer.prototype.slice` (which copies bytes out of wide storage) and
+  `transfer` to the same length (which moves the storage) do not convert.
+- Detaching stores the shared empty `ArrayBufferBytes`, so a detached buffer
+  never has wide storage and fixed-length views of wide storage are always
+  in bounds.
+
+A SharedArrayBuffer (docs/atomics.md) is never one of these storages: its
+views see the shared sentinel record (detached, empty bytes) from
+`fs_arraybuffer_record`, so every fast path here falls through to the
+out-of-range branches, where the shared handlers run. A fast path that
+reads `buffer.value` directly tests that it is an `ArrayBufferRecord` before
+reading its storage, and the `length` shortcuts report a shared view's live
+length.
+
+Semantics are unchanged: little-endian element encoding, NaN bit patterns
+(stores encode with `f64.reinterpret`/`f32.demote` exactly as the byte path
+did, and conversions preserve bits), conversion order (the value converts
+before the index is checked, even for invalid indices), detached and
+out-of-bounds views, length-tracking views (always byte storage), and BigInt
+kinds.
+
+Memory: wide storage has the same size as bytes (one 8- or 4-byte element
+per element). Converting allocates the byte array once and drops the wide
+one. No view or buffer record grew.
+
+## Element access
+
+- `fs_typedarray_get_f64(view, index) -> f64` and
+  `fs_typedarray_set_f64(view, index, value)` are the element primitives for
+  non-BigInt kinds (the ts-hints lane uses them for statically typed code).
+  The get returns NaN for an invalid index; `fs_typedarray_index_valid` tells
+  that apart from a NaN element. Their common cases make no calls: a
+  fixed-length view over wide storage of its width, or a one-byte view over
+  bytes. Other cases use `fs_storage_load`/`fs_storage_store`, which handle
+  every storage kind.
+- `fs_get_numeric_index`/`fs_set_numeric_index` (keys proven to be Numbers)
+  dispatch typed arrays inline before the generic path.
+- `get/set_property_or_array_value` index typed arrays directly when the key
+  is a Number at run time: a Number's canonical numeric index is the Number
+  itself (`-0` reads element 0), so no string is built or parsed.
+- Named reads: a compile-time name whose first unit is not a digit, `-`,
+  `I` or `N` cannot be a canonical numeric string, so it is an ordinary
+  property and the walk treats the typed array as an ordinary object.
+  Canonical numeric names (`NaN`, `Infinity`, `-0`, `1.5`) now end [[Get]]
+  and [[Set]] at the typed array, as specified, instead of reaching the
+  prototype chain.
+- `length`: the read computes the length directly when it would reach the
+  intrinsic `%TypedArray%.prototype` getter: the instance and its direct
+  prototype have no `length` (a clear key-filter bit or a lookup), the
+  direct prototype's prototype is `%TypedArray%.prototype`, and its `length`
+  property is still an accessor whose getter is the original function. This
+  is checked on every read, so redefining, deleting or shadowing `length`,
+  or changing prototypes, is observed at once. When a read does reach the
+  getter through the general path, the getter call is skipped too.
+
+## Bulk operations
+
+On wide storage, same-type `set`, `slice`, `subarray` (no data access),
+`copyWithin` and the copy constructor use `array.copy` on the wide arrays;
+`fill` uses `array.fill`; `reverse`, `toReversed`, `with` and iteration move
+whole elements. Conversions between types move one element at a time without
+boxing.
+
+## Wasm DSL notes
+
+- `!=` on references in the `wasm!` DSL lowers to `ref.eq`, which inverts
+  the test; write `!(a == b)`. Five existing sites use it
+  (`fs_proxy_compatible_descriptor`, `fs_proxy_define_property`,
+  `fs_string_flatten`), so the DSL was not changed in this lane.
+- A float literal such as `-1.0` passed as a call argument is an `f32`; use
+  `-1 as f64`.
+- An integer literal above `i32::MAX` needs a typed binding:
+  `let low: i64 = 4294967295 as i64;`.
