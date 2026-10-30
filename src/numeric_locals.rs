@@ -47,6 +47,7 @@ struct Pass<'a> {
     bad: BTreeSet<String>,
     rewrite: bool,
     needed: BTreeSet<(String, u8)>,
+    needed_bitwise: BTreeSet<(String, u8)>,
     needed_pairs: BTreeSet<PairHelper>,
     additions: bool,
     stats: Stats,
@@ -86,10 +87,35 @@ pub(crate) fn operation(name: &str) -> Option<W> {
         "$less_than_or_equal" => W::F64Le,
         "$greater_than" => W::F64Gt,
         "$greater_than_or_equal" => W::F64Ge,
-        "$strict_equal" => W::F64Eq,
-        "$strict_not_equal" => W::F64Ne,
+        "$strict_equal" | "$loose_equal" => W::F64Eq,
+        "$strict_not_equal" | "$loose_not_equal" => W::F64Ne,
         _ => return None,
     })
+}
+
+/// Compiled binary bitwise operators: the i32 operation and the conversion of
+/// its 32-bit result. `$fs_bit_ushr` produces an unsigned result.
+fn bitwise(name: &str) -> Option<(W, W)> {
+    Some(match name {
+        "$fs_bit_and" => (W::I32And, W::F64ConvertI32S),
+        "$fs_bit_or" => (W::I32Or, W::F64ConvertI32S),
+        "$fs_bit_xor" => (W::I32Xor, W::F64ConvertI32S),
+        "$fs_bit_shl" => (W::I32Shl, W::F64ConvertI32S),
+        "$fs_bit_shr" => (W::I32ShrS, W::F64ConvertI32S),
+        "$fs_bit_ushr" => (W::I32ShrU, W::F64ConvertI32U),
+        _ => return None,
+    })
+}
+
+/// A bitwise result is a Number unless both converted operands are BigInts;
+/// a proven Number operand rules that out, and `>>>` never returns a BigInt.
+fn bitwise_number(name: &str, args: &[Value]) -> bool {
+    (bitwise(name).is_some() && (name == "$fs_bit_ushr" || args.iter().any(|v| v.number)))
+        || (name == "$fs_bit_not" && args[0].number)
+}
+
+fn bitwise_helper_name(name: &str, mask: u8) -> String {
+    format!("$fs_unboxed_{}_{mask}", name.trim_start_matches('$'))
 }
 
 fn numeric_result(name: &str) -> bool {
@@ -350,13 +376,52 @@ impl Pass<'_> {
                         || (name == "$add" && args.iter().all(|v| v.number))
                         || (name == "$ToNumeric" && args[0].number)
                         || (matches!(name.as_str(), "$increment_number" | "$decrement_number")
-                            && args[0].number);
+                            && args[0].number)
+                        || bitwise_number(name, &args);
                     if self.rewrite && name == "$ToNumeric" && args[0].number {
                         // ToNumeric is identity on a proven Number. Keep its
                         // original producer so downstream unboxing can still
                         // eliminate the input box as it did before updates.
                         code.clear();
                         alias_producer = Some(args[0].producer);
+                    } else if self.rewrite
+                        && let Some((operation, conversion)) = bitwise(name)
+                        && args.iter().any(|v| v.number)
+                    {
+                        let mask = u8::from(args[0].number) | (u8::from(args[1].number) << 1);
+                        if mask == 3 {
+                            // Proven Numbers need neither the type checks nor
+                            // ToNumeric: convert each operand where it is
+                            // produced, keeping evaluation order.
+                            for value in &args {
+                                self.unbox(*value, &mut groups);
+                                groups[value.producer].push(W::call("$fs_number_to_int32"));
+                            }
+                            code = vec![operation, conversion, W::call("$new_number")];
+                            self.stats.integer_conversions += 2;
+                        } else {
+                            for value in args.iter().filter(|v| v.number) {
+                                self.unbox(*value, &mut groups);
+                            }
+                            self.needed_bitwise.insert((name.clone(), mask));
+                            code = vec![
+                                W::call(bitwise_helper_name(name, mask)),
+                                W::call("$new_number"),
+                            ];
+                            self.stats.integer_conversions += 1;
+                        }
+                        self.stats.arithmetic += 1;
+                    } else if self.rewrite && name == "$fs_bit_not" && args[0].number {
+                        self.unbox(args[0], &mut groups);
+                        groups[args[0].producer].push(W::call("$fs_number_to_int32"));
+                        code = vec![
+                            W::I32Const(-1),
+                            W::I32Xor,
+                            W::F64ConvertI32S,
+                            W::call("$new_number"),
+                        ];
+                        self.stats.integer_conversions += 1;
+                        self.stats.arithmetic += 1;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
                         // cannot invoke user code. Retain the exact integer
@@ -541,6 +606,52 @@ fn helper(name: &str, mask: u8) -> WatFunction {
     function
 }
 
+/// A bitwise operator with one proven Number operand (an f64 parameter). The
+/// other operand is tested; the general helper handles a non-Number, and its
+/// result is a Number because the proven operand is not a BigInt.
+fn bitwise_helper(name: &str, mask: u8) -> WatFunction {
+    let (operation, conversion) = bitwise(name).unwrap();
+    let mut function = WatFunction::new(bitwise_helper_name(name, mask).trim_start_matches('$'));
+    let params = ["$a", "$b"];
+    for (i, arg) in params.iter().enumerate() {
+        function.add_param(
+            *arg,
+            &if mask & (1 << i) != 0 {
+                T::F64
+            } else {
+                T::Anyref
+            },
+        );
+    }
+    function.add_result(T::F64);
+    let boxed = params[usize::from(mask & 1 != 0)];
+    let mut fast = Vec::new();
+    let mut slow = Vec::new();
+    for (i, arg) in params.iter().enumerate() {
+        fast.push(W::local_get(*arg));
+        slow.push(W::local_get(*arg));
+        if mask & (1 << i) == 0 {
+            fast.extend([
+                W::ref_cast(T::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+            ]);
+        } else {
+            slow.push(W::call("$new_number"));
+        }
+        fast.push(W::call("$fs_number_to_int32"));
+    }
+    fast.extend([operation, conversion, W::Return]);
+    slow.extend([
+        W::call(name),
+        W::ref_cast(T::r#ref("$Number")),
+        W::struct_get("$Number", "$value"),
+    ]);
+    function.add_instructions(vec![W::local_get(boxed), W::ref_test(T::r#ref("$Number"))]);
+    function.add_instruction(W::r#if(fast, None));
+    function.add_instructions(slow);
+    function
+}
+
 fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
     let original = module.get_function("ToInt32").unwrap();
     let body = original.body.borrow();
@@ -576,16 +687,17 @@ fn integer_conversion_helper(module: &WatModule) -> Result<WatFunction> {
 // proven Number; a BigInt/Number pair must throw, not reach that cast.
 fn check_numeric_returns(
     input: &[W],
-    bigint_return: Option<&str>,
+    number_calls: &[&str],
+    bigint_returns: &[&str],
     both_bigints: bool,
 ) -> Result<()> {
     for (i, w) in input.iter().enumerate() {
         match w {
             W::Return => ensure!(
                 i > 0
-                    && (input[i - 1] == W::call("$new_number")
+                    && (number_calls.iter().any(|name| input[i - 1] == W::call(*name))
                         || (both_bigints
-                            && bigint_return.is_some_and(|name| input[i - 1] == W::call(name)))),
+                            && bigint_returns.iter().any(|name| input[i - 1] == W::call(*name)))),
                 "numeric runtime result changed"
             ),
             W::If { then, r#else } => {
@@ -600,9 +712,14 @@ fn check_numeric_returns(
                     W::I32And,
                 ];
                 let guarded = i >= guard.len() && input[i - guard.len()..i] == guard;
-                check_numeric_returns(&then.borrow(), bigint_return, both_bigints || guarded)?;
+                check_numeric_returns(
+                    &then.borrow(),
+                    number_calls,
+                    bigint_returns,
+                    both_bigints || guarded,
+                )?;
                 if let Some(other) = r#else {
-                    check_numeric_returns(&other.borrow(), bigint_return, both_bigints)?;
+                    check_numeric_returns(&other.borrow(), number_calls, bigint_returns, both_bigints)?;
                 }
             }
             W::Block { .. } | W::Loop { .. } | W::Try { .. } | W::ReturnCall(_) => {
@@ -611,6 +728,48 @@ fn check_numeric_returns(
             _ => {}
         }
     }
+    Ok(())
+}
+
+// A bitwise result may be cast to Number when an operand is a proven Number
+// (or the operator is `>>>`): BigInt results need two BigInt operands.
+fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
+    let body = |name: &str| {
+        module
+            .get_function(name)
+            .map(|f| f.body.borrow().clone())
+            .ok_or_else(|| anyhow::anyhow!("missing {name}"))
+    };
+    check_numeric_returns(
+        &body("fs_bitwise")?,
+        &["$new_number"],
+        &["$fs_bigint_bitwise", "$fs_bigint_shift"],
+        false,
+    )?;
+    ensure!(
+        matches!(body("fs_bitwise")?.last(), Some(W::Throw(_))),
+        "bitwise runtime fallthrough changed"
+    );
+    for name in ["and", "or", "xor", "shl", "shr"] {
+        let helper = body(&format!("fs_bit_{name}"))?;
+        check_numeric_returns(&helper, &["$new_number", "$fs_bitwise"], &[], false)?;
+    }
+    // `>>>` throws for two BigInts, so the general helper returns a Number.
+    let ushr = body("fs_bit_ushr")?;
+    check_numeric_returns(&ushr, &["$new_number", "$fs_bitwise"], &[], false)?;
+    let bitwise = body("fs_bitwise")?;
+    let unsigned_bigint = bitwise.iter().any(|w| matches!(w, W::If { then, .. }
+        if then.borrow().iter().any(|w| matches!(w, W::If { .. }))));
+    ensure!(unsigned_bigint, "bitwise runtime control flow changed");
+    // With a Number operand, `~` returns before its BigInt path.
+    let not = body("fs_bit_not")?;
+    let guard = [W::local_get("$arg1"), W::ref_test(T::r#ref("$Number"))];
+    ensure!(
+        not.starts_with(&guard)
+            && matches!(&not[guard.len()], W::If { then, r#else: None }
+                if then.borrow().ends_with(&[W::call("$new_number"), W::Return])),
+        "bitwise not runtime changed"
+    );
     Ok(())
 }
 
@@ -626,7 +785,12 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
             "div" => Some("$fs_bigint_div"),
             _ => None,
         };
-        check_numeric_returns(&f.body.borrow(), bigint_return, false)?;
+        check_numeric_returns(
+            &f.body.borrow(),
+            &["$new_number"],
+            bigint_return.as_slice(),
+            false,
+        )?;
         if let Some(helper) = bigint_return {
             ensure!(
                 module
@@ -642,6 +806,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
             "numeric runtime fallthrough changed"
         );
     }
+    check_bitwise_runtime(module)?;
     let calls = module
         .all_functions()
         .iter()
@@ -661,6 +826,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     }
     let mut stats = Stats::default();
     let mut needed = BTreeSet::new();
+    let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
     for name in names {
         let Some(function) = module.get_function_mut(name) else {
@@ -684,6 +850,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
                 bad: BTreeSet::new(),
                 rewrite: false,
                 needed: BTreeSet::new(),
+                needed_bitwise: BTreeSet::new(),
                 needed_pairs: BTreeSet::new(),
                 additions,
                 stats: Stats::default(),
@@ -726,6 +893,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
             bad: BTreeSet::new(),
             rewrite: true,
             needed: BTreeSet::new(),
+            needed_bitwise: BTreeSet::new(),
             needed_pairs: BTreeSet::new(),
             additions,
             stats: Stats::default(),
@@ -747,6 +915,7 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
         stats.removed_boxes += pass.stats.removed_boxes;
         stats.unboxed_sums += pass.stats.unboxed_sums;
         needed.extend(pass.needed);
+        needed_bitwise.extend(pass.needed_bitwise);
         needed_pairs.extend(pass.needed_pairs);
     }
     for (name, mask) in needed {
@@ -754,6 +923,9 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     }
     for helper in needed_pairs {
         module.add_function(helper.function());
+    }
+    for (name, mask) in needed_bitwise {
+        module.add_function(bitwise_helper(&name, mask));
     }
     if stats.integer_conversions != 0 {
         module.add_function(integer_conversion_helper(module)?);

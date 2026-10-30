@@ -238,6 +238,9 @@ pub fn generate_module() -> WatModule {
                 key: i32,
                 keys: I32Array,
                 id: i32,
+                // The most recent child transition: constructors add the same
+                // keys in the same order, so this usually answers the lookup.
+                transition: mut Nullable<PropertyShape>,
             }
         }
         type PropertyShapes = [mut Nullable<PropertyShape>];
@@ -564,7 +567,7 @@ pub fn generate_module() -> WatModule {
         static fs_one_bigint: BigInt = BigInt { negative: 0, digits: [1] };
         static fs_negative_one_bigint: BigInt = BigInt { negative: 1, digits: [1] };
         static fs_empty_property_shape: PropertyShape = PropertyShape {
-            parent: null, key: 0, keys: [], id: 0
+            parent: null, key: 0, keys: [], id: 0, transition: null
         };
         // A fixed, non-evicting transition cache. Unknown shapes fall back when
         // full; ancestors cannot accumulate outside this bounded table.
@@ -678,6 +681,16 @@ pub fn generate_module() -> WatModule {
         // A false-positive-only filter lets cached object bindings avoid a
         // reverse scan when no global lexical binding can share their name.
         static mut fs_global_lexical_filter: i64 = 0;
+        // Open-addressed key -> slot+1 index of the global scope, which holds
+        // every prelude and script global. It reflects the scope's first
+        // fs_global_slot_count entries; any other size rebuilds it.
+        static mut fs_global_slot_table: I32Array = [];
+        static mut fs_global_slot_count: i32 = -1;
+        // Validated key -> entry index hints for the global object's property
+        // map. A stale or missing hint only costs one scan of that map.
+        static mut fs_global_property_table: I32Array = [];
+        static mut fs_global_property_map: Nullable<PropertyMap> = null;
+        static mut fs_global_property_hints: i32 = 0;
         static mut symbols: SymbolsMap = SymbolsMap {
             entries: [],
             length: 0
@@ -5903,16 +5916,22 @@ pub fn generate_module() -> WatModule {
             return get_own_prototype(current_home_object);
         }
 
+        // `||` evaluates every operand here, so test the common kinds first
+        // and return as soon as one matches.
         fn is_primitive(value: anyref) -> i32 {
-            return ref_test!(value, Number) || ref_test!(value, String) || ref_test!(value, StaticString) || ref_test!(value, i31ref) || ref_test!(value, BigInt) || ref_test!(value, null) || ref_test!(value, Symbol);
+            if ref_test!(value, null) || ref_test!(value, i31ref) { return 1; }
+            if ref_test!(value, Number) { return 1; }
+            if ref_test!(value, Object) { return 0; }
+            return ref_test!(value, String) || ref_test!(value, StaticString) || ref_test!(value, BigInt) || ref_test!(value, Symbol);
         }
 
         fn is_object(value: anyref) -> i32 {
             if ref_test!(value, null) {
                 return 0;
             }
-
-            if ref_test!(value, Object) || ref_test!(value, ArgumentsObject) || ref_test!(value, GlobalThis) || ref_test!(value, Function) || ref_test!(value, Promise) || ref_test!(value, Array) || ref_test!(value, AsyncGenerator) || ref_test!(value, Generator) {
+            if ref_test!(value, Object) { return 1; }
+            if ref_test!(value, Function) || ref_test!(value, Array) { return 1; }
+            if ref_test!(value, ArgumentsObject) || ref_test!(value, GlobalThis) || ref_test!(value, Promise) || ref_test!(value, AsyncGenerator) || ref_test!(value, Generator) {
                 return 1;
             }
 
@@ -16063,9 +16082,84 @@ pub fn generate_module() -> WatModule {
             return fs_binding_flags(entries[slot * 2]);
         }
 
+        // [[GetOwnProperty]] of the global object. It is never a Proxy or an
+        // exotic object, so this is the generic lookup without type dispatch.
+        // Callers fall back to get_property for inherited global properties.
+        fn fs_global_own_property(name: i32) -> Nullable<Property> {
+            let map: PropertyMap = (global_this as GlobalThis).properties;
+            if name == 0 || !ref_test!(map.shape, null) { return propertymap_get(map, name); }
+            let entries: PropertyEntriesArray = map.entries;
+            let size: i32 = map.size;
+            // The shared slot cache answers most reads without any probing.
+            let cache_slot: i32 = (name ^ (name >> 9)) & 511;
+            if fs_lookup_cache_enabled {
+                let cached: i32 = memory::<i32>[fs_property_slots_offset + cache_slot * 4];
+                if cached < size {
+                    let hit: Property = entries[cached] as Property;
+                    if hit.key == name { return hit; }
+                }
+            }
+            // Conditions are not short-circuiting: test for null before casting.
+            let reset: i32 = ref_test!(fs_global_property_map, null);
+            if !reset { reset = !((fs_global_property_map as PropertyMap) == map); }
+            if reset || fs_global_property_hints * 2 >= len!(fs_global_property_table) {
+                let capacity: i32 = 64;
+                while capacity < map.size * 4 { capacity = capacity * 2; }
+                fs_global_property_table = [0; capacity];
+                fs_global_property_map = map;
+                fs_global_property_hints = 0;
+            }
+            let table: I32Array = fs_global_property_table;
+            let mask: i32 = len!(table) - 1;
+            let at: i32 = fs_global_slot_hash(name) & mask;
+            while table[at] != 0 {
+                // Each hint names an entry index; validate its key, since
+                // entries move when an earlier property is deleted.
+                let index: i32 = table[at] - 1;
+                if index < size {
+                    let candidate: Property = entries[index] as Property;
+                    if candidate.key == name {
+                        if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = index; }
+                        return candidate;
+                    }
+                }
+                at = (at + 1) & mask;
+            }
+            let i: i32 = 0;
+            while i < size {
+                let entry: Property = entries[i] as Property;
+                if entry.key == name {
+                    table[at] = i + 1;
+                    fs_global_property_hints += 1;
+                    if fs_lookup_cache_enabled { memory::<i32>[fs_property_slots_offset + cache_slot * 4] = i; }
+                    return entry;
+                }
+                i += 1;
+            }
+            return null;
+        }
+
+        // The own global-object property backing a var/function binding of
+        // the global scope, or null when the general path must decide (no
+        // such own property, a TDZ marker, or a declarative binding).
+        fn fs_global_binding_property(scope: Scope, slot: i32, name: i32) -> Nullable<Property> {
+            let entries: EntriesArray = scope.entries;
+            let flags: i32 = fs_binding_flags(entries[slot * 2]);
+            if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) == 0 { return null; }
+            // `ref.test i31ref` accepts null; only a non-null i31 can be the TDZ marker.
+            let stored: anyref = entries[slot * 2 + 1];
+            if !ref_test!(stored, null) {
+                if ref_test!(stored, i31ref) {
+                    if (stored as i31ref) == (4 as i31ref) { return null; }
+                }
+            }
+            return fs_global_own_property(name);
+        }
+
         fn fs_binding_present(scope: Scope, slot: i32, name: i32) -> i32 {
             if scope == (global_scope as Scope) && fs_scope_flags(scope, slot) & VARIABLE_GLOBAL_OBJECT != 0 {
                 if ref_test!(global_this, null) { return 0; }
+                if !ref_test!(fs_global_own_property(name), null) { return 1; }
                 return !ref_test!(get_property(global_this, name), null);
             }
             return 1;
@@ -16087,7 +16181,8 @@ pub fn generate_module() -> WatModule {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    let property: Nullable<Property> = get_property(global_this, name);
+                    let property: Nullable<Property> = fs_global_own_property(name);
+                    if ref_test!(property, null) { property = get_property(global_this, name); }
                     if !ref_test!(property, null) { return get_value_of_property(property, global_this); }
                 }
             }
@@ -16205,7 +16300,20 @@ pub fn generate_module() -> WatModule {
                 let flags: i32 = fs_binding_flags(entries[slot * 2]);
                 if flags & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) != 0 && !ref_test!(global_this, null) {
                     let name: i32 = fs_binding_key(entries[slot * 2]);
-                    if !ref_test!(get_property(global_this, name), null) {
+                    // An own writable data property is the common var binding;
+                    // accessors, read-only and inherited properties use [[Set]].
+                    let own: Nullable<Property> = fs_global_own_property(name);
+                    if !ref_test!(own, null) {
+                        let property: Property = own as Property;
+                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0
+                            && property.flags & PROPERTY_WRITABLE != 0
+                            && !ref_test!(property.value, AccessorMethod)
+                        {
+                            property.value = value;
+                            return;
+                        }
+                    }
+                    if !ref_test!(own, null) || !ref_test!(get_property(global_this, name), null) {
                         set_property_value(global_this, name, value);
                         return;
                     }
@@ -16322,6 +16430,75 @@ pub fn generate_module() -> WatModule {
             entries[size * 2] = metadata;
             entries[size * 2 + 1] = value;
             map.size = size + 1;
+            if !ref_test!(global_scope, null) {
+                if map == (global_scope as Scope) {
+                    // Keep the index exact while it fits; otherwise the next
+                    // lookup rebuilds it at a larger capacity.
+                    if fs_global_slot_count == size && (size + 1) * 2 <= len!(fs_global_slot_table) {
+                        fs_global_slot_insert(fs_global_slot_table, entries, size);
+                        fs_global_slot_count = size + 1;
+                    } else {
+                        fs_global_slot_count = -1;
+                    }
+                }
+            }
+        }
+
+        // Interned names are nearby data offsets: mix every bit (the murmur3
+        // finalizer) so linear probing sees no clustering by address.
+        fn fs_global_slot_hash(key: i32) -> i32 {
+            let hash: i32 = key ^ ((key >> 16) & 65535);
+            hash = hash * -2048144789;
+            hash = hash ^ ((hash >> 13) & 524287);
+            hash = hash * -1028477387;
+            return hash ^ ((hash >> 16) & 65535);
+        }
+
+        // A later binding of the same name (a global lexical shadowing an
+        // object-backed binding) replaces the earlier slot, as a scan from
+        // the end of the scope would find it.
+        fn fs_global_slot_insert(table: I32Array, entries: EntriesArray, slot: i32) {
+            let mask: i32 = len!(table) - 1;
+            let key: i32 = fs_binding_key(entries[slot * 2]);
+            let at: i32 = fs_global_slot_hash(key) & mask;
+            while 1 {
+                let cell: i32 = table[at];
+                if cell == 0 { table[at] = slot + 1; return; }
+                if fs_binding_key(entries[(cell - 1) * 2]) == key { table[at] = slot + 1; return; }
+                at = (at + 1) & mask;
+            }
+        }
+
+        fn fs_global_slot_rebuild(scope: Scope) {
+            let size: i32 = scope.size;
+            let capacity: i32 = 64;
+            while capacity < size * 4 { capacity = capacity * 2; }
+            let table: I32Array = [0; capacity];
+            let entries: EntriesArray = scope.entries;
+            let i: i32 = 0;
+            while i < size {
+                fs_global_slot_insert(table, entries, i);
+                i += 1;
+            }
+            fs_global_slot_table = table;
+            fs_global_slot_count = size;
+        }
+
+        // The latest global-scope binding named `key`, in constant expected
+        // time independent of the number of globals.
+        fn fs_global_slot(scope: Scope, key: i32) -> i32 {
+            if fs_global_slot_count != scope.size { fs_global_slot_rebuild(scope); }
+            let table: I32Array = fs_global_slot_table;
+            let entries: EntriesArray = scope.entries;
+            let mask: i32 = len!(table) - 1;
+            let at: i32 = fs_global_slot_hash(key) & mask;
+            while 1 {
+                let cell: i32 = table[at];
+                if cell == 0 { return -1; }
+                if fs_binding_key(entries[(cell - 1) * 2]) == key { return cell - 1; }
+                at = (at + 1) & mask;
+            }
+            return -1;
         }
 
         fn variablemap_delete(map: Scope, key: i32) {
@@ -16340,6 +16517,10 @@ pub fn generate_module() -> WatModule {
                     entries[(size - 1) * 2] = null;
                     entries[(size - 1) * 2 + 1] = null;
                     map.size = size - 1;
+                    // Later slots moved down; rebuild the global index lazily.
+                    if !ref_test!(global_scope, null) {
+                        if map == (global_scope as Scope) { fs_global_slot_count = -1; }
+                    }
                     return;
                 }
                 i += 1;
@@ -16381,11 +16562,22 @@ pub fn generate_module() -> WatModule {
 
             while 1 {
                 slot = variablemap_get(current_scope as Scope, name);
+                // A var/function binding of the global scope is an own property
+                // of the global object: read it with one own lookup. Inherited
+                // properties, absent bindings and TDZ checks use the general path.
+                if slot >= 0 && !ref_test!(global_this, null) && !ref_test!(global_scope, null) {
+                    if (current_scope as Scope) == (global_scope as Scope) {
+                        let own: Nullable<Property> = fs_global_binding_property(current_scope as Scope, slot, name);
+                        if !ref_test!(own, null) { return get_value_of_property(own, global_this); }
+                    }
+                }
                 if slot >= 0 { if !fs_binding_present(current_scope as Scope, slot, name) { slot = -1; } }
                 if slot < 0 {
                     current_scope = current_scope.parent;
                     if ref_test!(current_scope, null) {
                         if !ref_test!(global_this, null) {
+                            let global_property: Nullable<Property> = fs_global_own_property(name);
+                            if !ref_test!(global_property, null) { return get_value_of_property(global_property, global_this); }
                             if !ref_test!(get_property(global_this, name), null) { return get_property_value(global_this, name); }
                         }
                         throw!(JSException, create_reference_error(name));
@@ -17490,7 +17682,45 @@ pub fn generate_module() -> WatModule {
         // Frontend literal reads can take the common own-data path without
         // entering the prototype walker and generic descriptor extractor.
         // This is an index hint only: validate the live entry and its flags.
+        // A compact own property found through the slot cache: small enough
+        // for the engine to inline at each read. Everything else, including
+        // prototype lookups, takes the complete path below.
         fn fs_read_named_property(target: anyref, name: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            let slot: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_slow(target, name);
+        }
+
+        fn fs_read_named_property_slow(target: anyref, name: i32) -> anyref {
+            // Ordinary Objects are the common receivers: no Proxy dispatch or
+            // primitive checks are needed before the walk's own lookup.
+            if ref_test!(target, Object) {
+                if fs_plain_object_value((target as Object).value) {
+                    return fs_get_property_value_walk(target, name);
+                }
+            } else if ref_test!(target, Function) {
+                // Non-Proxy functions: the walk handles their own properties.
+                if !ref_test!((target as Function).home_object, ProxyRecord) {
+                    return fs_get_property_value_walk(target, name);
+                }
+            }
             if is_null_or_undefined(target) {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read property of null or undefined")));
             }
@@ -17552,6 +17782,15 @@ pub fn generate_module() -> WatModule {
             return fs_get_property_value_walk(target, offset);
         }
 
+        // An Object with this internal value has ordinary own properties: no
+        // Proxy traps, string-wrapper indices or Uint8Array elements, and its
+        // stored prototype is its [[GetPrototypeOf]] result.
+        fn fs_plain_object_value(inner: anyref) -> i32 {
+            if ref_test!(inner, null) { return 1; }
+            if ref_test!(inner, ProxyRecord) || ref_test!(inner, Uint8ArrayRecord) { return 0; }
+            return !ref_test!(inner, String) && !ref_test!(inner, StaticString);
+        }
+
         // Named ordinary reads can use compact slots at each object in the
         // chain. If a Proxy appears, dispatch [[Get]] with the original
         // receiver; convert the integer key only on that uncommon path.
@@ -17587,6 +17826,26 @@ pub fn generate_module() -> WatModule {
                             return values[slot];
                         }
                         current = object.own_prototype;
+                        continue;
+                    }
+                    // Without a typed-array or Proxy record, an Object's own
+                    // properties are exactly its map (string wrappers were
+                    // checked above), and its prototype is the stored one.
+                    if fs_plain_object_value(inner) {
+                        let own: Nullable<Property> = propertymap_get(map, name);
+                        if !ref_test!(own, null) { return get_value_of_property(own, target); }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                } else if ref_test!(current, Function) && name != data!("name") {
+                    // Methods such as call/apply are inherited by functions.
+                    // Apart from a lazily stored name, a non-Proxy function's
+                    // own properties are its map.
+                    let function: Function = current as Function;
+                    if !ref_test!(function.home_object, ProxyRecord) {
+                        let own_function_property: Nullable<Property> = propertymap_get(fs_function_properties(function), name);
+                        if !ref_test!(own_function_property, null) { return get_value_of_property(own_function_property, target); }
+                        current = function.own_prototype;
                         continue;
                     }
                 }
@@ -18881,6 +19140,22 @@ pub fn generate_module() -> WatModule {
             let current: anyref = get_own_prototype(target);
             let inherited: Nullable<Property> = null;
             while !ref_test!(current, null) {
+                // Ordinary Objects need only their own map. A compact map holds
+                // only writable data properties, which allow the assignment.
+                if ref_test!(current, Object) {
+                    let object: Object = current as Object;
+                    if fs_plain_object_value(object.value) {
+                        let map: PropertyMap = object.properties;
+                        if !ref_test!(map.shape, null) {
+                            if fs_compact_slot(map, name) >= 0 { break; }
+                        } else {
+                            inherited = propertymap_get(map, name);
+                            if !ref_test!(inherited, null) { break; }
+                        }
+                        current = object.own_prototype;
+                        continue;
+                    }
+                }
                 let proxy: Nullable<ProxyRecord> = fs_proxy_record(current);
                 if !ref_test!(proxy, null) {
                     let key: anyref = null;
@@ -18925,7 +19200,11 @@ pub fn generate_module() -> WatModule {
                     return;
                 }
             }
-            if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            // A compact map belongs to the non-Proxy Object target, so its
+            // identity flag is that target's [[Extensible]] state.
+            if ref_test!(compact_map, null) {
+                if !fs_is_extensible(target) { fs_assignment_rejected(); return; }
+            }
             if !ref_test!(compact_map, null) {
                 let map: PropertyMap = compact_map as PropertyMap;
                 if map.identity < 0 { fs_assignment_rejected(); return; }
@@ -18941,14 +19220,24 @@ pub fn generate_module() -> WatModule {
         }
 
         fn set_property_value(target: anyref, name: i32, value: anyref) {
-            if is_null_or_undefined(target) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+            // An Object is never nullish and is a Proxy only through its
+            // internal value; test that directly before the generic checks.
+            let object_target: i32 = ref_test!(target, Object);
+            let proxy: Nullable<ProxyRecord> = null;
+            if object_target {
+                let inner: anyref = (target as Object).value;
+                if ref_test!(inner, ProxyRecord) { proxy = inner as ProxyRecord; }
+            } else {
+                if is_null_or_undefined(target) {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot set property of null or undefined")));
+                }
+                proxy = fs_proxy_record(target);
             }
-            if !ref_test!(fs_proxy_record(target), null) {
+            if !ref_test!(proxy, null) {
                 if !fs_proxy_set(target, offset_to_string(name), value, target) { fs_assignment_rejected(); }
                 return;
             }
-            if ref_test!(target, Object) {
+            if object_target {
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }
             if ref_test!(target, Array) && name == data!("length") {
@@ -19090,6 +19379,10 @@ pub fn generate_module() -> WatModule {
             let previous_keys: I32Array = parent.keys;
             let size: i32 = len!(previous_keys);
             if size >= 16 { return null; }
+            let recent: Nullable<PropertyShape> = parent.transition;
+            if !ref_test!(recent, null) {
+                if (recent as PropertyShape).key == key { return recent; }
+            }
             if len!(fs_property_shapes) == 0 {
                 fs_property_shapes = [null; 512];
                 fs_property_shape_hints = [null; 512];
@@ -19098,6 +19391,7 @@ pub fn generate_module() -> WatModule {
             let candidate: Nullable<PropertyShape> = fs_property_shape_hints[hint];
             if !ref_test!(candidate, null) {
                 if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
+                    parent.transition = candidate;
                     return candidate;
                 }
             }
@@ -19106,6 +19400,7 @@ pub fn generate_module() -> WatModule {
                 candidate = fs_property_shapes[i];
                 if ((candidate as PropertyShape).parent as PropertyShape) == parent && (candidate as PropertyShape).key == key {
                     fs_property_shape_hints[hint] = candidate;
+                    parent.transition = candidate;
                     return candidate;
                 }
                 i += 1;
@@ -19115,8 +19410,9 @@ pub fn generate_module() -> WatModule {
             array_copy(I32Array, I32Array, keys, 0, parent.keys, 0, size);
             keys[size] = key;
             let shape: PropertyShape = PropertyShape {
-                parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1
+                parent: parent, key: key, keys: keys, id: fs_property_shape_count + 1, transition: null
             };
+            parent.transition = shape;
             fs_property_shapes[fs_property_shape_count] = shape;
             fs_property_shape_count += 1;
             fs_property_shape_hints[hint] = shape;
@@ -19509,7 +19805,9 @@ pub fn generate_module() -> WatModule {
 
             if map == (global_scope as Scope) {
                 // Object and declarative global bindings may share a name.
-                // The lexical record, appended later, must take precedence.
+                // The lexical record, appended later, must take precedence;
+                // the index keeps it, and the slot cache only short-cuts names
+                // that cannot be shadowed.
                 if fs_lookup_cache_enabled {
                     cache_slot = (key ^ (key >> 9)) & 511;
                     i = memory::<i32>[fs_variable_slots_offset + cache_slot * 4];
@@ -19521,15 +19819,9 @@ pub fn generate_module() -> WatModule {
                         }
                     }
                 }
-                i = map.size;
-                while i > 0 {
-                    i -= 1;
-                    if fs_binding_key(entries[i * 2]) == key {
-                        if fs_lookup_cache_enabled { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
-                        return i;
-                    }
-                }
-                return -1;
+                i = fs_global_slot(map, key);
+                if fs_lookup_cache_enabled && i >= 0 { memory::<i32>[fs_variable_slots_offset + cache_slot * 4] = i; }
+                return i;
             }
             if fs_lookup_cache_enabled {
                 cache_slot = (key ^ (key >> 9)) & 511;
@@ -19617,8 +19909,9 @@ pub fn generate_module() -> WatModule {
                    && ((function.strict & 1) == 0) {
                 if is_null_or_undefined(current_this) {
                     current_this = global_this;
-                } else if !is_object(current_this) {
-                    current_this = ToObject(current_this);
+                } else if !ref_test!(current_this, Object) {
+                    // Most receivers are ordinary Objects; test them inline.
+                    if !is_object(current_this) { current_this = ToObject(current_this); }
                 }
             }
             let previous_strict: i32 = global_strict_mode;
@@ -19931,21 +20224,24 @@ pub fn generate_module() -> WatModule {
             return BigInt { negative: value.negative, digits: digits };
         }
 
-        fn fs_bitwise(left: anyref, right: anyref, operation: i32) -> anyref {
-            left = ToNumeric(left);
-            right = ToNumeric(right);
-            if ref_test!(left, BigInt) && ref_test!(right, BigInt) {
+        // Binary bitwise operators after ToNumeric of both operands. The
+        // numeric-locals pass relies on the result being a Number unless both
+        // converted operands are BigInts (checked by its runtime contract).
+        fn fs_bitwise(arg1: anyref, arg2: anyref, operation: i32) -> anyref {
+            arg1 = ToNumeric(arg1);
+            arg2 = ToNumeric(arg2);
+            if ref_test!(arg1, BigInt) && ref_test!(arg2, BigInt) {
                 if operation <= 2 {
-                    return fs_bigint_bitwise(left as BigInt, right as BigInt, operation);
+                    return fs_bigint_bitwise(arg1 as BigInt, arg2 as BigInt, operation);
                 }
-                if operation == 3 { return fs_bigint_shift(left as BigInt, right as BigInt, 1); }
-                if operation == 4 { return fs_bigint_shift(left as BigInt, right as BigInt, 0); }
+                if operation == 3 { return fs_bigint_shift(arg1 as BigInt, arg2 as BigInt, 1); }
+                if operation == 4 { return fs_bigint_shift(arg1 as BigInt, arg2 as BigInt, 0); }
                 let error: anyref = create_error(data!("TypeError"), create_string_from_array("BigInt unsigned right shift is not allowed"));
                 throw!(JSException, error);
             }
-            if ref_test!(left, Number) && ref_test!(right, Number) {
-                let a: i32 = ToInt32(left);
-                let b: i32 = ToInt32(right);
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let a: i32 = ToInt32(arg1);
+                let b: i32 = ToInt32(arg2);
                 let result: i32;
                 if operation == 0 { result = a & b; }
                 else if operation == 1 { result = a | b; }
@@ -19963,6 +20259,51 @@ pub fn generate_module() -> WatModule {
             }
             let error: anyref = create_error(data!("TypeError"), create_string_from_array("Cannot mix BigInt and other types"));
             throw!(JSException, error);
+        }
+
+        // Compiled binary bitwise operators receive both evaluated operands.
+        // Two Numbers convert without user code; anything else goes through
+        // fs_bitwise, which performs ToNumeric in operand order.
+        fn fs_bit_and(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) & ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 0);
+        }
+
+        fn fs_bit_or(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) | ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 1);
+        }
+
+        fn fs_bit_xor(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) ^ ToInt32(arg2)) as f64); }
+            return fs_bitwise(arg1, arg2, 2);
+        }
+
+        fn fs_bit_shl(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) << (ToInt32(arg2) & 31)) as f64); }
+            return fs_bitwise(arg1, arg2, 3);
+        }
+
+        fn fs_bit_shr(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) { return new_number((ToInt32(arg1) >> (ToInt32(arg2) & 31)) as f64); }
+            return fs_bitwise(arg1, arg2, 4);
+        }
+
+        fn fs_bit_ushr(arg1: anyref, arg2: anyref) -> anyref {
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                let mask: i64 = ((1 as i64) << (32 as i64)) - (1 as i64);
+                let unsigned: i64 = (ToInt32(arg1) as i64) & mask;
+                let count: i64 = (ToInt32(arg2) & 31) as i64;
+                return new_number((unsigned >> count) as f64);
+            }
+            return fs_bitwise(arg1, arg2, 5);
+        }
+
+        fn fs_bit_not(arg1: anyref) -> anyref {
+            if ref_test!(arg1, Number) { return new_number((ToInt32(arg1) ^ -1) as f64); }
+            let numeric: anyref = ToNumeric(arg1);
+            if ref_test!(numeric, BigInt) { return fs_bigint_not(numeric as BigInt); }
+            return new_number((ToInt32(numeric) ^ -1) as f64);
         }
 
         fn fs_bigint_sum_signed(left: BigInt, right: BigInt, right_negative: i32) -> BigInt {
@@ -20490,6 +20831,14 @@ pub fn generate_module() -> WatModule {
             let offset: i32;
             let result: i32;
 
+            // The common cases first: two Numbers, or Objects by identity.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+            }
+            if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
+                return ((arg1 as Object) == (arg2 as Object)) as i31ref;
+            }
+
             if ref_test!(arg1, null) && ref_test!(arg2, null) {
                 return 1 as i31ref;
             }
@@ -20740,6 +21089,13 @@ pub fn generate_module() -> WatModule {
         }
 
         fn loose_equal(arg1: anyref, arg2: anyref) -> i31ref {
+            // Two Numbers or two ordinary Objects need no conversion.
+            if ref_test!(arg1, Number) && ref_test!(arg2, Number) {
+                return ((arg1 as Number).value == (arg2 as Number).value) as i31ref;
+            }
+            if ref_test!(arg1, Object) && ref_test!(arg2, Object) {
+                return ((arg1 as Object) == (arg2 as Object)) as i31ref;
+            }
             // Null and undefined compare loosely only with each other.
             // This path performs no object/primitive conversion hooks.
             if is_null_or_undefined(arg1) {
@@ -20873,6 +21229,9 @@ pub fn generate_module() -> WatModule {
         }
 
         fn get_own_prototype(target: anyref) -> anyref {
+             if ref_test!(target, Object) {
+                 if !ref_test!((target as Object).value, ProxyRecord) { return (target as Object).own_prototype; }
+             }
              if !ref_test!(fs_proxy_record(target), null) { return fs_proxy_get_prototype_of(target); }
              if is_boolean(target) { return global_boolean_prototype; }
              if ref_test!(target, Object) {
