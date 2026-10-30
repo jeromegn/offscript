@@ -440,16 +440,17 @@ pub(crate) fn optimize(
         .find(|(_, b)| b == &arguments)
         .map(|(o, _)| *o as i32);
     let mut functions = BTreeMap::<String, Function>::new();
+    let top = crate::backend::top_level(module);
     {
         let mut cursor = module.cursor();
-        for name in names.iter().map(String::as_str).chain(["init"]) {
+        for name in names.iter().chain(&top).map(String::as_str) {
             cursor.set_current_function(name).unwrap();
             let prefix = [
                 W::local_get("$parentScope"),
                 W::call("$new_scope"),
                 W::local_set("$scope"),
             ];
-            let ordinary_entry = name != "init"
+            let ordinary_entry = !top.iter().any(|top| top == name)
                 && !suspended.contains(name)
                 && cursor.current_function().body.borrow().starts_with(&prefix);
             let scope_snapshots = scope_snapshots(&mut cursor);

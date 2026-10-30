@@ -374,8 +374,62 @@ impl Runtime {
         sources: &[&str],
         hook: impl FnMut(&mut WasmTranslator, usize),
     ) -> Result<crate::Artifact> {
-        compile_unit(self, sources, hook)
+        compile_unit(self, sources, hook, false)
     }
+
+    /// A page unit: `scripts` in document order, each with its own top-level
+    /// function and entry (`PAGE_SCRIPT`), so a host runs them one at a time
+    /// and can run inline scripts between them (docs/lazy-compilation.md).
+    pub fn compile_page(&self, scripts: &[&str]) -> Result<crate::Artifact> {
+        let mut sources = scripts.to_vec();
+        // The microtask checkpoint after each script.
+        sources.push("__fsDrain();");
+        compile_unit(self, &sources, |_, _| {}, true)
+    }
+}
+
+/// A page unit's exports. `PAGE_START` links the unit and starts the runtime;
+/// `PAGE_SCRIPT(k) -> i32` runs script k and then a microtask checkpoint,
+/// reporting an uncaught exception as `run` reports one and returning 1 (the
+/// next script still runs, as in a browser); `PAGE_FINISH` runs the event
+/// loop. `PAGE_SCRIPTS` is the number of scripts and `PAGE_FAILURES` counts
+/// the scripts that threw. `wasi:cli/run` does all of it in order.
+pub const PAGE_START: &str = "ferroscript.page.start";
+pub const PAGE_SCRIPT: &str = "ferroscript.page.script";
+pub const PAGE_FINISH: &str = "ferroscript.page.finish";
+pub const PAGE_SCRIPTS: &str = "ferroscript.page.scripts";
+pub const PAGE_FAILURES: &str = "ferroscript.page.failures";
+/// `PAGE_INLINE(length) -> i32` runs an inline script whose `length` UTF-16
+/// code units the host wrote at the runtime's `free_memory_offset`: it is
+/// compiled now, against the running store, as a dynamic unit (not cached),
+/// then a microtask checkpoint runs; reported and counted as `PAGE_SCRIPT`.
+pub const PAGE_INLINE: &str = "ferroscript.page.inline";
+
+/// Runs `source` as an inline script of the page whose unit is `page`,
+/// between its scripts (`PAGE_INLINE`). Returns whether it threw.
+pub fn run_inline_script(
+    store: &mut wasmtime::Store<crate::host::Host>,
+    runtime: &wasmtime::Instance,
+    page: &wasmtime::Instance,
+    source: &str,
+) -> wasmtime::Result<bool> {
+    let memory = runtime
+        .get_memory(&mut *store, "memory")
+        .ok_or_else(|| wasmtime::format_err!("runtime memory"))?;
+    let Some(wasmtime::Extern::Global(free)) = runtime.get_export(&mut *store, "global/free_memory_offset") else {
+        wasmtime::bail!("runtime scratch offset");
+    };
+    let at = free.get(&mut *store).i32().unwrap_or(0) as usize;
+    let units: Vec<u8> = source.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let end = at + units.len();
+    let size = memory.data_size(&*store);
+    if end > size {
+        memory.grow(&mut *store, (end - size).div_ceil(65_536) as u64)?;
+    }
+    memory.data_mut(&mut *store)[at..end].copy_from_slice(&units);
+    let inline = page.get_typed_func::<i32, i32>(&mut *store, PAGE_INLINE)?;
+    let length = i32::try_from(units.len() / 2).map_err(|_| wasmtime::format_err!("inline script too long"))?;
+    Ok(inline.call(&mut *store, length)? != 0)
 }
 
 /// Export every function, global, tag and table under a namespaced name and
@@ -578,6 +632,7 @@ fn compile_unit(
     runtime: &Runtime,
     sources: &[&str],
     mut hook: impl FnMut(&mut WasmTranslator, usize),
+    page: bool,
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     ensure!(
@@ -612,10 +667,21 @@ fn compile_unit(
         hook(&mut translator, index);
         // Every script of a unit is the program's: none is runtime source.
         crate::backend::translate_script(&mut translator, script, sources[index], true)?;
+        if page {
+            // The script's top level becomes its own function, translated as
+            // `init` so it is top-level code, and hoisted on its own, so each
+            // script declares its functions and vars when it runs.
+            ensure!(translator.function_stack.len() == 1, "unbalanced top level");
+            translator.exit_function();
+            translator
+                .module
+                .rename_function("init", &format!("{}{index}", crate::backend::SCRIPT_PREFIX))?;
+            translator.function_stack.push(WatFunction::new("init"));
+        }
     }
     drop(lowering);
     crate::timings::time("drop parsed scripts", || drop(scripts));
-    finish_unit(translator, runtime, &baseline_globals)
+    finish_unit(translator, runtime, &baseline_globals, page.then(|| sources.len() - 1))
 }
 
 /// The passes of `backend::finish_with_partition`, over a unit's functions;
@@ -624,13 +690,15 @@ fn compile_unit(
 fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOptions) -> Result<WatModule> {
     translator.exit_function();
     let scope_type = T::r#ref("$Scope");
-    let init = translator.module.get_function_mut("init").context("unit init")?;
-    init.add_local_exact("$scope", scope_type.clone());
-    init.prepend_instructions(vec![
-        W::global_get("$global_scope"),
-        W::ref_cast(scope_type),
-        W::local_set("$scope"),
-    ]);
+    for name in crate::backend::top_level(&translator.module) {
+        let init = translator.module.get_function_mut(&name).context("unit init")?;
+        init.add_local_exact("$scope", scope_type.clone());
+        init.prepend_instructions(vec![
+            W::global_get("$global_scope"),
+            W::ref_cast(scope_type.clone()),
+            W::local_set("$scope"),
+        ]);
+    }
     // The translator's module is not read again; the passes take it.
     let mut module = std::mem::take(&mut translator.module);
     use crate::timings::time;
@@ -753,6 +821,7 @@ fn finish_unit(
     mut translator: WasmTranslator,
     runtime: &Runtime,
     baseline_globals: &HashSet<String>,
+    page: Option<usize>,
 ) -> Result<crate::Artifact> {
     let manifest = &runtime.manifest;
     let options = runtime.options;
@@ -799,6 +868,9 @@ fn finish_unit(
         eprintln!("[timings] function splitting: {split:?}");
     }
     let entry = entry(&module)?;
+    if let Some(scripts) = page {
+        page_functions(&mut module, &entry, scripts)?;
+    }
     module.add_function(entry);
     let data_end = module.data_offset.checked_add(3).context("data overflow")? & !3;
     let scratch = data_end.max(30_000);
@@ -838,6 +910,12 @@ fn finish_unit(
         .get_function_mut("fs_unit_run")
         .unwrap()
         .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
+    if page.is_some() {
+        module
+            .get_function_mut("fs_page_start")
+            .unwrap()
+            .prepend_instructions(vec![W::Identifier(crate::allocator::flat_body(&link))]);
+    }
     let wat = crate::timings::time("print WAT", || {
         print_unit(
             &module,
@@ -897,6 +975,136 @@ fn entry(module: &WatModule) -> Result<WatFunction> {
     ensure!(replaced == 1, "script entry boundary changed");
     // The conformance runtime's entry is already instrumented.
     Ok(function)
+}
+
+/// A page unit's entries (`PAGE_START` and the others): `init` runs every
+/// script in order; `fs_page_try(k)` runs script k (or, for k = `scripts`,
+/// the microtask checkpoint) inside the script entry's exception boundary,
+/// whose report it keeps and whose rethrow it drops; `fs_page_finish` is the
+/// entry without runtime startup or `init`.
+fn page_functions(module: &mut WatModule, entry: &WatFunction, scripts: usize) -> Result<()> {
+    let prefix = crate::backend::SCRIPT_PREFIX;
+    let mut all = String::new();
+    for k in 0..scripts {
+        let _ = write!(all, " i32.const {k} call $fs_page_script drop");
+    }
+    let init = module.get_function_mut("init").context("page init")?;
+    init.set_body(vec![W::Identifier(crate::allocator::flat_body(&all))]);
+    let mut function = module.get_function("outer_init").context("script entry")?.clone();
+    function.name = "fs_page_try".into();
+    function.add_param("$k", &T::I32);
+    let body = crate::call_arguments::detach(&function.body.borrow());
+    function.set_body(body);
+    let mut dispatch = String::from(" local.get $k i32.const -1 i32.eq if call $fs_page_inline_run end");
+    for k in 0..=scripts {
+        let _ = write!(dispatch, " local.get $k i32.const {k} i32.eq if call ${prefix}{k} end");
+    }
+    let mut boundaries = 0;
+    for instruction in function.body.borrow_mut().iter_mut() {
+        if let W::Try { try_block, catches, .. } = instruction {
+            *try_block.borrow_mut() = vec![
+                W::Identifier(crate::allocator::flat_body(&dispatch)),
+                W::i32_const(0),
+                W::r#return(),
+            ];
+            for (tag, body) in catches.iter() {
+                ensure!(tag == "$JSException", "script entry catches {tag}");
+                let mut body = body.borrow_mut();
+                let at = body
+                    .iter()
+                    .position(|i| *i == W::throw("$JSException"))
+                    .context("script entry rethrow")?;
+                ensure!(at > 0 && body[at - 1] == W::local_get("$error"), "script entry rethrow changed");
+                body.drain(at - 1..=at);
+            }
+            boundaries += 1;
+        }
+    }
+    ensure!(boundaries == 1, "script entry boundary changed");
+    module.add_function(function);
+    crate::ecmascript::raw(
+        module,
+        "fs_page_script",
+        &[("$k", T::I32)],
+        Some(T::I32),
+        &[("$failed", T::I32)],
+        &format!(
+            "local.get $k call $fs_page_try
+             i32.const {scripts} call $fs_page_try
+             i32.or local.tee $failed
+             if global.get $fs_page_failures i32.const 1 i32.add global.set $fs_page_failures end
+             local.get $failed"
+        ),
+    );
+    crate::ecmascript::raw(module, "fs_page_start", &[], None, &[], "call $fs_runtime_start");
+    crate::ecmascript::raw(
+        module,
+        "fs_page_inline",
+        &[("$length", T::I32)],
+        Some(T::I32),
+        &[("$failed", T::I32)],
+        &format!(
+            "local.get $length global.set $fs_page_inline_length
+             i32.const -1 call $fs_page_try
+             i32.const {scripts} call $fs_page_try
+             i32.or local.tee $failed
+             if global.get $fs_page_failures i32.const 1 i32.add global.set $fs_page_failures end
+             local.get $failed"
+        ),
+    );
+    // The inline script's text, copied out of scratch memory before the
+    // dynamic compiler reuses it, compiled and run as a script.
+    crate::ecmascript::raw(
+        module,
+        "fs_page_inline_run",
+        &[],
+        None,
+        &[("$units", T::r#ref("$I32Array")), ("$i", T::I32), ("$at", T::I32)],
+        &format!(
+            "global.get $free_memory_offset local.set $at
+             global.get $fs_page_inline_length array.new_default $I32Array local.set $units
+             block $done loop $next
+               local.get $i global.get $fs_page_inline_length i32.ge_s br_if $done
+               local.get $units local.get $i
+               local.get $at local.get $i i32.const 1 i32.shl i32.add i32.load16_u
+               array.set $I32Array
+               local.get $i i32.const 1 i32.add local.set $i br $next
+             end end
+             i32.const {kind}
+             i32.const -1 i32.const 0 call $new_static_string
+             local.get $units call $fs_string_from_units
+             call ${compile}
+             drop",
+            kind = DynamicKind::Script as i32,
+            compile = crate::backend::DYNAMIC_COMPILE_FUNCTION,
+        ),
+    );
+    let mut finish = entry.clone();
+    finish.name = "fs_page_finish".into();
+    let body = crate::call_arguments::detach(&finish.body.borrow());
+    finish.set_body(body);
+    let mut removed = 0;
+    for instruction in finish.body.borrow_mut().iter_mut() {
+        if let W::Try { try_block, .. } = instruction {
+            let mut block = try_block.borrow_mut();
+            let before = block.len();
+            block.retain(|i| *i != W::call("$fs_runtime_start") && *i != W::call("$init"));
+            removed += before - block.len();
+        }
+    }
+    ensure!(removed == 2, "script entry startup changed");
+    module.add_function(finish);
+    for (name, mutable, value) in [
+        ("$fs_page_failures", true, 0),
+        ("$fs_page_scripts", false, scripts as i32),
+        ("$fs_page_inline_length", true, 0),
+    ] {
+        module.globals.insert(
+            name.to_owned(),
+            tarnik_ast::Global { name: name.to_owned(), ty: T::I32, mutable, init: vec![W::i32_const(value)] },
+        );
+    }
+    Ok(())
 }
 
 /// `$identifier` tokens, to find what a unit references.
@@ -1084,6 +1292,18 @@ fn print_unit(
         Some(variant) => {
             wat.push_str("(export \"wasi:cli/run@0.2.1#run\" (func $fs_unit_run))\n");
             wat.push_str("(export \"memory\" (memory $memory))\n");
+            if module.get_function("fs_page_start").is_some() {
+                for (export, item) in [
+                    (PAGE_START, "func $fs_page_start"),
+                    (PAGE_SCRIPT, "func $fs_page_script"),
+                    (PAGE_FINISH, "func $fs_page_finish"),
+                    (PAGE_INLINE, "func $fs_page_inline"),
+                    (PAGE_SCRIPTS, "global $fs_page_scripts"),
+                    (PAGE_FAILURES, "global $fs_page_failures"),
+                ] {
+                    let _ = writeln!(wat, "(export \"{export}\" ({item}))");
+                }
+            }
             if variant == Variant::Test262 {
                 for name in ["fs_test_phase", "fs_test_exception"] {
                     let _ =
@@ -1733,6 +1953,28 @@ fn engine_hash(engine: &wasmtime::Engine) -> u64 {
     hasher.finish()
 }
 
+/// SHA-256 of `bytes`, in hex: the cache's content keys.
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// What a cached program is compiled from: one script (`s<hash>`), or a
+/// page's scripts in order (`g<hash>` of their count and hashes).
+fn program_key(sources: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    if let [source] = sources {
+        return format!("s{}", sha256(source.as_bytes()));
+    }
+    let mut page = Sha256::new();
+    page.update(b"ferroscript page\0");
+    page.update((sources.len() as u64).to_le_bytes());
+    for source in sources {
+        page.update(Sha256::digest(source.as_bytes()));
+    }
+    format!("g{:x}", page.finalize())
+}
+
 /// The compiled module for an artifact (a program unit or a whole module):
 /// its native code is mapped from the private cache when this build stored
 /// it for the same Wasm and engine configuration, and otherwise compiled and
@@ -1741,54 +1983,53 @@ pub fn cached_module(engine: &wasmtime::Engine, wasm: &[u8]) -> Result<wasmtime:
     cached_module_for(engine, wasm, None)
 }
 
-/// The cache name of a script's native code by its source: a cached visit
+/// The cache name of a program's native code by its sources: a cached visit
 /// maps it without reading, hashing or even having the unit's Wasm.
-fn source_native_name(engine: &wasmtime::Engine, source: &str, options: crate::JavascriptOptions) -> Option<String> {
+fn program_native_name(engine: &wasmtime::Engine, sources: &[&str], options: crate::JavascriptOptions) -> Option<String> {
     let (_, current) = unit_tokens()?;
     Some(format!(
-        "unit-v{VERSION}{current}-{:03x}-s{:016x}-{:x}-{:016x}.cwasm",
+        "unit-v{VERSION}{current}-{:03x}-{}-{:016x}.cwasm",
         option_bits(options),
-        fnv(source.as_bytes()),
-        source.len(),
+        program_key(sources),
         engine_hash(engine)
     ))
 }
 
-/// The script unit for `source` from its native code in the private cache,
-/// registering the source for `Function.prototype.toString`.
-pub fn cached_script_module(
+/// The unit compiled from `sources` (one script, or a page's scripts in
+/// order) from its native code in the private cache, registering the
+/// sources for `Function.prototype.toString`.
+pub fn cached_program_module(
     engine: &wasmtime::Engine,
-    source: &str,
+    sources: &[&str],
     options: crate::JavascriptOptions,
 ) -> Option<wasmtime::Module> {
-    let module = map_native(engine, &FileStore::open()?, &source_native_name(engine, source, options)?)?;
-    crate::script_sources::register(source);
+    let module = map_native(engine, &FileStore::open()?, &program_native_name(engine, sources, options)?)?;
+    for source in sources {
+        crate::script_sources::register(source);
+    }
     Some(module)
 }
 
-/// `cached_module`, also storing the native code under `source`'s name.
+/// `cached_module`, also storing the native code under the name of the
+/// program it was compiled from.
 pub fn cached_module_for(
     engine: &wasmtime::Engine,
     wasm: &[u8],
-    source: Option<(&str, crate::JavascriptOptions)>,
+    program: Option<(&[&str], crate::JavascriptOptions)>,
 ) -> Result<wasmtime::Module> {
     let convert = |error: wasmtime::Error| anyhow::anyhow!("{error:#}");
     let store = FileStore::open();
     let name = unit_tokens().map(|(_, current)| {
-        format!(
-            "unit-v{VERSION}{current}-n{:016x}-{:x}-{:016x}.cwasm",
-            fnv(wasm),
-            wasm.len(),
-            engine_hash(engine)
-        )
+        format!("unit-v{VERSION}{current}-n{}-{:016x}.cwasm", sha256(wasm), engine_hash(engine))
     });
+    let by_program = || program.and_then(|(sources, options)| program_native_name(engine, sources, options));
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(module) = map_native(engine, store, name) {
             crate::load_timings::note("unit native code: mapped from the cache");
-            // Key it by source too, so later visits skip the unit's Wasm.
-            if let Some(by_source) = source.and_then(|(source, options)| source_native_name(engine, source, options)) {
+            // Key it by program too, so later visits skip the unit's Wasm.
+            if let Some(by_program) = by_program() {
                 if let Some(bytes) = store.read(name, NATIVE_LIMIT) {
-                    let _ = store.write(&by_source, &bytes);
+                    let _ = store.write(&by_program, &bytes);
                 }
             }
             return Ok(module);
@@ -1804,8 +2045,8 @@ pub fn cached_module_for(
         if let Ok(bytes) = module.serialize() {
             if (bytes.len() as u64) <= NATIVE_LIMIT {
                 let _ = store.write(name, &bytes);
-                if let Some(by_source) = source.and_then(|(source, options)| source_native_name(engine, source, options)) {
-                    let _ = store.write(&by_source, &bytes);
+                if let Some(by_program) = by_program() {
+                    let _ = store.write(&by_program, &bytes);
                 }
             }
         }
@@ -1813,31 +2054,39 @@ pub fn cached_module_for(
     Ok(module)
 }
 
-/// `compile_script`, with the unit kept in the private cache by source hash,
-/// options and this executable build. A hit registers the source for
+/// `compile_script` for one source, `compile_page` for several, with the
+/// unit kept in the private cache by the sources' hashes, options and this
+/// executable build. A hit registers the sources for
 /// `Function.prototype.toString` as compiling would.
-pub fn compile_script_cached(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+pub fn compile_program_cached(sources: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     let store = FileStore::open();
     let name = unit_tokens().map(|(_, current)| {
-        format!(
-            "unit-v{VERSION}{current}-{:03x}-s{:016x}-{:x}.wasm",
-            option_bits(options),
-            fnv(source.as_bytes()),
-            source.len()
-        )
+        format!("unit-v{VERSION}{current}-{:03x}-{}.wasm", option_bits(options), program_key(sources))
     });
     if let (Some(store), Some(name)) = (&store, &name) {
         if let Some(wasm) = store.read(name, NATIVE_LIMIT) {
-            crate::script_sources::register(source);
+            for source in sources {
+                crate::script_sources::register(source);
+            }
             crate::load_timings::note("unit: loaded from the cache");
             return Ok(crate::Artifact { legacy_wat: String::new(), wat: String::new(), wasm });
         }
     }
-    let artifact = compile_script(source, options)?;
+    let artifact = match sources {
+        [source] => compile_script(source, options)?,
+        _ => compile_page(sources, options)?,
+    };
     if let (Some(store), Some(name)) = (&store, &name) {
         let _ = store.write(name, &artifact.wasm);
     }
     Ok(artifact)
+}
+
+/// Compile a page's scripts, in document order, as one page unit
+/// (`Runtime::compile_page`) against the ordinary runtime.
+pub fn compile_page(scripts: &[&str], options: crate::JavascriptOptions) -> Result<crate::Artifact> {
+    ensure!(!scripts.is_empty(), "a page has at least one script");
+    on_compiler_thread(|| runtime(Variant::Script, options)?.compile_page(scripts))
 }
 
 fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> {

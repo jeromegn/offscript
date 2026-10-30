@@ -154,16 +154,17 @@ pub fn run_program(wasm: &[u8], options: RunOptions) -> anyhow::Result<String> {
     run_program_for(wasm, None, options)
 }
 
-/// `run_program` for the script unit compiled from `source`, whose native
-/// code the private cache then also keeps by source.
+/// `run_program` for the unit compiled from `sources` (a script, or a
+/// page's scripts), whose native code the private cache then also keeps by
+/// the sources' hashes.
 pub fn run_program_for(
     wasm: &[u8],
-    source: Option<(&str, crate::JavascriptOptions)>,
+    sources: Option<(&[&str], crate::JavascriptOptions)>,
     options: RunOptions,
 ) -> anyhow::Result<String> {
     (|| -> Result<String> {
         let engine = run_engine(&options)?;
-        let module = crate::units::cached_module_for(&engine, wasm, source)
+        let module = crate::units::cached_module_for(&engine, wasm, sources)
             .map_err(|error| wasmtime::format_err!("{error:#}"))
             .context("Wasmtime validation/compilation")?;
         crate::load_timings::mark("program native");
@@ -172,21 +173,92 @@ pub fn run_program_for(
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
-/// Runs the script compiled from `source` when the private cache has its
-/// native code (a cached visit: nothing is parsed or compiled); `None`
-/// otherwise.
-pub fn run_cached_script(
-    source: &str,
+/// Runs the unit compiled from `sources` (a script, or a page's scripts in
+/// order) when the private cache has its native code (a cached visit:
+/// nothing is parsed or compiled); `None` otherwise.
+pub fn run_cached_program(
+    sources: &[&str],
     js: crate::JavascriptOptions,
     options: RunOptions,
 ) -> anyhow::Result<Option<String>> {
     (|| -> Result<Option<String>> {
         let engine = run_engine(&options)?;
-        let Some(module) = crate::units::cached_script_module(&engine, source, js) else {
+        let Some(module) = crate::units::cached_program_module(&engine, sources, js) else {
             return Ok(None);
         };
         crate::load_timings::mark("program native");
         run_module(&engine, &module, options).map(Some)
+    })()
+    .map_err(|e| anyhow::anyhow!("{e:#}"))
+}
+
+/// One script of a page, in document order (`run_page`).
+pub enum PageScript<'a> {
+    /// The page unit's script with this index: an external script, compiled
+    /// ahead of time and cached with the page.
+    External(usize),
+    /// An inline script, compiled when its turn comes.
+    Inline(&'a str),
+}
+
+/// Runs a page: its external scripts compiled as one page unit (mapped
+/// from the private cache when it has them, by the scripts' hashes), and
+/// `order` interleaving them with inline scripts compiled at load. Each
+/// script's uncaught exception is reported and the next still runs.
+pub fn run_page(external: &[&str], order: &[PageScript<'_>], options: RunOptions) -> anyhow::Result<String> {
+    (|| -> Result<String> {
+        let js = crate::JavascriptOptions::default();
+        let engine = run_engine(&options)?;
+        let module = match crate::units::cached_program_module(&engine, external, js) {
+            Some(module) => module,
+            None => {
+                let wasm = crate::units::compile_program_cached(external, js)
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?
+                    .wasm;
+                crate::load_timings::mark("ferroscript");
+                crate::units::cached_module_for(&engine, &wasm, Some((external, js)))
+                    .map_err(|error| wasmtime::format_err!("{error:#}"))?
+            }
+        };
+        crate::load_timings::mark("program native");
+        let id = crate::units::runtime_id(&module).context("a page unit links against the runtime")?;
+        let runtime_module = crate::units::script_runtime_module(&engine, &id)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        crate::load_timings::mark("runtime native");
+        let mut store = Store::new(&engine, Host { stream_output: options.stream_output, ..Host::default() });
+        if let Some(fuel) = options.fuel {
+            store.set_fuel(fuel)?;
+        }
+        let linker = linker(&engine)?;
+        let (runtime, page) = crate::units::instantiate(&mut store, &linker, &runtime_module, &module)?;
+        crate::shared_memory::enable(&mut store, &runtime).map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        crate::dynamic::enable(&mut store, runtime, crate::units::Variant::Script, js)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        if let Some(budget) = options.microtask_budget {
+            set_microtask_budget(&mut store, &runtime, budget)?;
+        }
+        page.get_typed_func::<(), ()>(&mut store, crate::units::PAGE_START)?.call(&mut store, ())?;
+        crate::load_timings::mark("instantiate");
+        let script = page.get_typed_func::<i32, i32>(&mut store, crate::units::PAGE_SCRIPT)?;
+        for item in order {
+            match item {
+                PageScript::External(index) => {
+                    script.call(&mut store, i32::try_from(*index)?)?;
+                }
+                PageScript::Inline(source) => {
+                    crate::units::run_inline_script(&mut store, &runtime, &page, source)?;
+                }
+            }
+        }
+        crate::load_timings::mark("scripts");
+        page.get_typed_func::<(), i32>(&mut store, crate::units::PAGE_FINISH)?.call(&mut store, ())?;
+        crate::load_timings::mark("event loop");
+        let Some(wasmtime::Extern::Global(failures)) = page.get_export(&mut store, crate::units::PAGE_FAILURES) else {
+            bail!("expected a page unit");
+        };
+        let failures = failures.get(&mut store).i32().unwrap_or(0);
+        ensure!(failures == 0, "{failures} of the page's scripts threw an uncaught exception");
+        Ok(String::from_utf8(store.into_data().stdout)?)
     })()
     .map_err(|e| anyhow::anyhow!("{e:#}"))
 }
@@ -282,6 +354,13 @@ fn run_module(engine: &Engine, module: &Module, options: RunOptions) -> Result<S
             }
             let code = result?;
             ensure!(code == 0, "guest returned exit code {code}");
+            // A page's scripts each report their own uncaught exception.
+            if let Some(wasmtime::Extern::Global(failures)) =
+                instance.get_export(&mut store, crate::units::PAGE_FAILURES)
+            {
+                let failures = failures.get(&mut store).i32().unwrap_or(0);
+                ensure!(failures == 0, "{failures} of the page's scripts threw an uncaught exception");
+            }
             stores.push(store);
         }
         Ok(String::from_utf8(stores.swap_remove(0).into_data().stdout)?)

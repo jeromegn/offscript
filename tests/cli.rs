@@ -448,3 +448,52 @@ fn run_maps_cached_native_code_by_script_text() {
     assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
     assert_eq!(success(run(&["run", "app.wasm"])), expected.replace("42", "8"));
 }
+
+#[test]
+fn run_runs_several_scripts_as_one_cached_page() {
+    let dir = Directory::new();
+    let cache = dir.0.join("cache");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ferroscript"))
+            .current_dir(&dir.0)
+            .env("FERROSCRIPT_CACHE_DIR", &cache)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let write = |name: &str, text: &str| fs::write(dir.0.join(name), text).unwrap();
+    write("a.js", "var shared = 'a';\nconsole.log('a', typeof fromB);\nfunction fromA() { return 'A'; }\nPromise.resolve().then(() => { console.log('a microtask'); });\n");
+    write("inline.js", "console.log('inline', fromA(), typeof fromB);\nvar fromInline = 'i';\n");
+    write("b.js", "console.log('b', fromB(), shared);\nfunction fromB() { return 'B'; }\nthrow new Error('b fails');\n");
+    write("c.js", "console.log('c', fromInline, typeof later, String(fromA));\nvar later = 1;\nlet lexical = 'c';\nsetTimeout(() => { console.log('timer', lexical); }, 0);\n");
+    write("d.js", "let shared = 2;\nconsole.log('d is not run');\n");
+    // Each script declares its functions when it runs, an uncaught
+    // exception (b's, and d's conflicting declaration) is reported and the
+    // next script still runs, and microtasks run after each script (as does
+    // c's zero-delay timer: the runtime drains timers with them).
+    let expected = "a undefined\na microtask\ninline A undefined\nb B a\nerror encountered b fails\n\
+                    c i undefined function fromA() { return 'A'; }\ntimer c\nerror encountered Duplicate global declaration\n";
+    let page = ["run", "a.js", "--inline", "inline.js", "b.js", "c.js", "d.js"];
+    for _ in 0..2 {
+        let output = run(&page);
+        assert!(!output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        assert!(String::from_utf8_lossy(&output.stderr).contains("2 of the page's scripts threw"));
+    }
+    // The external scripts are one unit, cached by their hashes (SHA-256).
+    let pages: Vec<String> = fs::read_dir(cache.join("runtimes"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("unit-") && name.contains("-g"))
+        .collect();
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages.iter().all(|name| name.split("-g").nth(1).unwrap().len() >= 64));
+    // Another page is another entry, and runs the same scripts' text anew.
+    write("e.js", "console.log('e', fromA(), shared);\n");
+    assert_eq!(success(run(&["run", "a.js", "e.js"])), "a undefined\na microtask\ne A a\n");
+    let count = fs::read_dir(cache.join("runtimes"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains("-g"))
+        .count();
+    assert_eq!(count, 4);
+}

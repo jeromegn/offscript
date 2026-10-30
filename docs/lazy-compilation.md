@@ -1,7 +1,12 @@
 # Compiled-code cache and lazy compilation
 
-Status: the cache is prototyped in the CLI (`run`), the rest is a design.
-Lazy compilation is measured by simulation, not implemented.
+Status: the cache and page units (one unit per page, an entry per script,
+inline scripts compiled at load) are implemented for the CLI and for
+hosts; relocatable units and lazy compilation are designs. Lazy compilation
+is measured by simulation, not implemented. Order agreed: page units,
+then relocatable units, then lazy stubs and batches (after the big-scripts
+lane's giant-function splitting, since both act on `base.js`'s 1.24 MB
+top-level wrapper).
 
 ## Deployment model
 
@@ -175,10 +180,10 @@ source and reading the unit took 0.21 s and 15 MB for `base.js` before
 native code was keyed by source). The runtime id is implied by the compiler build, and
 the unit's imports name it, so a unit can only link against its runtime.
 
-A browser should hash sources with SHA-256 and partition the cache by
-origin (or by the script's URL) as it does its HTTP cache. The prototype
-uses 64-bit FNV-1a of the text plus its length, which only guards against
-accidents.
+Sources and Wasm are hashed with SHA-256 (`s<hash>` for a script,
+`g<hash>` for a page: the hash of its scripts' count and hashes in order,
+`n<hash>` for a Wasm module). A browser should also partition the cache by
+origin (or by the script's URL) as it does its HTTP cache.
 
 ### Host API
 
@@ -216,7 +221,7 @@ The browser keeps each script's text itself and answers the units'
 ### Trust
 
 Native code is executable: it must come only from a store the user's own
-compiler wrote. The prototype's store is the CLI's private runtime cache
+compiler wrote. The CLI's store is its private runtime cache
 (`src/runtime_cache.rs`): a 0700 directory owned by the user, 0600 regular
 files with one link, opened without following links, written to a temporary
 name and renamed, never written in place. That last property is what makes
@@ -230,44 +235,73 @@ could be, then compiled locally.
 Entries carry the compiler build (`-p<path>-b<build>`): storing a new
 build's runtime retires every entry of older builds of the same executable,
 units included. Units are bounded separately from runtimes, by bytes
-(512 MiB in the prototype), least recently used first: a hit touches the
+(512 MiB in the CLI), least recently used first: a hit touches the
 file's modification time. A browser would apply its own quota and eviction
 to the same keys.
 
-### The prototype
+### The implementation
 
-`run` of a JavaScript-mode `.js` script (linked, as by default) now:
+`run` of a JavaScript-mode `.js` script (linked, as by default), or of a
+page (below), now:
 
-1. maps the script's native code by its text (`run_cached_script`) and runs
-   it: no parsing, checking, Ferroscript or Wasmtime compilation;
-2. otherwise compiles it (`compile_script_cached`, which keeps the unit's
-   Wasm by text), and stores its native code by text and by Wasm hash
-   (`cached_module_for`).
+1. maps the program's native code by its scripts' hashes
+   (`run_cached_program`, `units::cached_program_module`) and runs it: no
+   parsing, checking, Ferroscript or Wasmtime compilation;
+2. otherwise compiles it (`units::compile_program_cached`, which keeps the
+   unit's Wasm by the same key), and stores its native code by that key and
+   by Wasm hash (`units::cached_module_for`).
 
 Running any `.wasm`, linked or whole, maps or stores its native code by Wasm
-hash (`cached_module`), and the runtime's native code is now mapped rather
-than read into memory. Module graphs, TypeScript and `compile` are
-unchanged. `tests/cli.rs` covers hits, misses, `toString` on a hit and a
-compiled unit's native code.
+hash (`cached_module`), and the runtime's native code is mapped rather than
+read into memory. Module graphs, TypeScript and `compile` are unchanged.
+`tests/cli.rs` covers hits, misses, `toString` on a hit, a compiled unit's
+native code and pages.
 
 ### Pages with several scripts
 
-Today a program unit assumes it is the first unit in its store: its data
-starts at the runtime's data end and its code-table indices at the
-runtime's table length, both compile-time constants. Dynamic units (eval,
-`Function`) are compiled against a running store's state, so they cannot be
-cached at all. A page needs several cached units in one store: its external
-scripts in document order, interleaved with inline scripts compiled at load.
+A program unit assumes it is the first unit in its store: its data starts
+at the runtime's data end and its code-table indices at the runtime's table
+length, both compile-time constants. Dynamic units (eval, `Function`) are
+compiled against a running store's state, so they cannot be cached at all.
+A page needs several scripts in one store: its external scripts in document
+order, interleaved with inline scripts compiled at load.
 
-Two ways, in order:
+1. **One page unit** (implemented): `units::compile_page` compiles a page's
+   external scripts, in document order, as one unit. Each script's top
+   level is its own function (translated as top-level code, then renamed
+   `fs_script_<k>`; the passes treat these as they treat `init`), so each
+   script is hoisted on its own: it declares its functions and vars, and its
+   global declarations are checked for conflicts, when its turn comes, not
+   when the page starts. The unit's exports (`units::PAGE_*`):
 
-1. **One page unit**: compile all of a page's external scripts, in document
-   order, as one unit with one entry per script (`compile_unit` already
-   takes several scripts), keyed by the ordered list of their hashes. The
-   host runs entry k when script k's turn comes; inline scripts are dynamic
-   units compiled at load against the live store, as eval code is. Needs
-   only per-script entries. Any change to any external script recompiles
-   the page unit in the background.
+   | Export | |
+   | --- | --- |
+   | `ferroscript.page.start` | link the unit, start the runtime |
+   | `ferroscript.page.script(k) -> i32` | run script k, then a microtask checkpoint; an uncaught exception is reported as `run` reports one, counted, and returns 1 |
+   | `ferroscript.page.inline(length) -> i32` | run an inline script whose UTF-16 text the host wrote at the runtime's scratch offset: compiled now as a dynamic unit (`DynamicKind::Script`), not cached; then a checkpoint |
+   | `ferroscript.page.finish` | the event loop (thenables, timers, polling) |
+   | `ferroscript.page.scripts`, `ferroscript.page.failures` | globals: the script count, the scripts that threw |
+   | `wasi:cli/run` | start, every script in order, finish |
+
+   Hosts call `host::run_page` with the external scripts and their order
+   among inline ones, or drive the exports themselves
+   (`units::run_inline_script` writes and runs one inline script). The page
+   is cached under the hash of its external scripts' hashes in order, so
+   any change to any of them recompiles the whole page unit. The CLI runs a
+   page as `ferroscript run a.js --inline b.js c.js`: every positional script
+   is external, `--inline` ones are compiled when their turn comes.
+
+   A YouTube watch page's scripts this way (the shim, `scheduler.js`,
+   `network.js`, `spf.js` and `base.js` external; `inline0.js`, `inline1.js`
+   and `inline2.js` inline, interleaved): the first run compiles the page
+   unit in 35.7 s + 44.0 s (11.0 GiB peak); a cached visit takes 0.72–0.80 s
+   from process start, of which mapping native code 56–69 ms, instantiating
+   5–7 ms and the scripts 0.64–0.73 s, almost all of it compiling the three
+   inline scripts (0.58 s when compiled alone; `inline0.js` is 761 KB) on
+   the run-time compiler, which also leaves the process at 115 MiB of
+   anonymous memory (195 MiB peak) against 16 MiB before them. So on a
+   cached visit, inline scripts are now the load-time cost, both in latency
+   and in memory.
 2. **Relocatable units**, needed for sharing one cached script across pages
    and for compiling a big script in parts: a unit's data base and table
    base become imported globals (`global.get $base + offset` where it now
@@ -378,10 +412,14 @@ not cached, which trades the visit's latency for its memory.
 
 ## Next steps
 
-1. Per-script entries in one unit, for one-page-unit caching (small).
-2. The stub, the free-variable capture analysis and batch compilation
-   against the live store, behind an option; measure `base.js` against the
-   simulation above.
-3. Relocatable units, then cached batches.
-4. Feed the big-scripts lane's splitting into the same batch mechanism for
-   top-level code, which is what remains of `base.js`'s cost.
+1. Page units: done (above).
+2. Relocatable units, so a script shared by many pages (`base.js` on every
+   video page) is cached once and one changed script does not invalidate a
+   page's whole unit.
+3. Inline scripts at load: they now dominate a cached visit (0.6 s and
+   about 100 MiB for YouTube's three). Faster compilation of straight-line
+   top-level code and data literals, and releasing the run-time compiler's
+   memory after load, are the levers.
+4. After the big-scripts lane's giant-function splitting: the stub, the
+   free-variable capture analysis and batch compilation, then cached
+   batches on relocatable units.

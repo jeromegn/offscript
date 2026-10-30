@@ -64,7 +64,8 @@ pub(crate) fn promote(
     if renamed.is_empty() {
         return stats;
     }
-    let functions: Vec<&str> = names.iter().map(String::as_str).chain(["init"]).collect();
+    let top = crate::backend::top_level(module);
+    let functions: Vec<&str> = names.iter().chain(&top).map(String::as_str).collect();
     let mut bindings = BTreeMap::<(String, i32), Binding>::new();
     {
         let mut cursor = module.cursor();
