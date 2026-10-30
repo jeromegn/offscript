@@ -221,6 +221,8 @@ JSON.stringify = (function () {
     } append(parts, '"'); return invoke(arrayJoin, parts, '');
   }
   if (jsonQuote) quote = jsonQuote;
+  // The pieces of each array and object are joined, and each wrapper is a
+  // template literal: one exact allocation per piece (docs/strings.md).
   function encode(holder, key) {
     var v = holder[key];
     if (v !== null && (typeof v === 'object' || typeof v === 'function' || typeof v === 'bigint')) {
@@ -252,12 +254,12 @@ JSON.stringify = (function () {
       if (!(typeof arrayLength === 'number' && arrayLength >= 0 && arrayLength <= 4294967295 && arrayLength === (arrayLength >>> 0))) arrayLength = toLength(arrayLength);
       for (i = 0; i < arrayLength; i++) { item = encode(v, '' + i); append(result, item === undefined ? 'null' : item); }
       stack.length--; indent = stepback;
-      return result.length && gap ? '[\n' + currentIndent + invoke(arrayJoin, result, ',\n' + currentIndent) + '\n' + stepback + ']' : '[' + invoke(arrayJoin, result, ',') + ']';
+      return result.length && gap ? `[\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}]` : `[${invoke(arrayJoin, result, ',')}]`;
     }
     var keys = propertyList || objectKeys(v);
-    for (i = 0; i < keys.length; i++) { var k = keys[i]; item = encode(v, k); if (item !== undefined) append(result, quote(k) + (gap ? ': ' : ':') + item); }
+    for (i = 0; i < keys.length; i++) { var k = keys[i]; item = encode(v, k); if (item !== undefined) append(result, `${quote(k)}${gap ? ': ' : ':'}${item}`); }
     stack.length--; indent = stepback;
-    return result.length && gap ? '{\n' + currentIndent + invoke(arrayJoin, result, ',\n' + currentIndent) + '\n' + stepback + '}' : '{' + invoke(arrayJoin, result, ',') + '}';
+    return result.length && gap ? `{\n${currentIndent}${invoke(arrayJoin, result, ',\n' + currentIndent)}\n${stepback}}` : `{${invoke(arrayJoin, result, ',')}}`;
   }
   var wrapper = { '': value };
   return encode(wrapper, '');
