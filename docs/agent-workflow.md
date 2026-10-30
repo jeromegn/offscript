@@ -63,6 +63,15 @@ without; the Test262 executor already disables it). With four test threads
 and an empty runtime cache, the library tests at `c1b5f83` peaked at
 8.27–8.30 GiB (scope `memory.peak`, three runs) in 130–153 s and 504–589 s of
 CPU before, and at 1.23–1.41 GiB in 92–104 s and 327–341 s of CPU after.
+`js_regressions` runs its whole modules on one shared engine without
+inlining too (the CLI, `modules` and `pipeline` tests keep running whole and
+linked programs with it). At `a3fd460`, four threads, 147 scripts:
+
+| Variants | Before: peak, wall, CPU | After |
+| --- | ---: | ---: |
+| `unoptimized` (the default) | 7.95 GiB, 210 s, 817 s | 1.10 GiB, 171 s, 668 s |
+| `default` | 7.56 GiB, 231 s, 898 s | 1.19 GiB, 160 s, 628 s |
+| `default,unoptimized` (the merge gate) | 7.91 GiB, 465 s, 1,815 s | 1.14 GiB, 399 s, 1,474 s |
 
 `agent-test262.sh` is tuned for iteration. It runs the selection in 32-case
 batches and writes its report under `target/test262-agent/`. It reuses a
