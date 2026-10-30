@@ -982,9 +982,15 @@ fn print_unit(
         code.push('\n');
     }
     let mut defined_functions = HashSet::new();
+    // A program's module is dropped after printing: free each body once
+    // printed, so that the AST and the text are not both whole at once.
+    let release = matches!(entry, Entry::Program { .. });
     for function in module.functions() {
         let name = format!("${}", function.name);
         let text = function.to_string();
+        if release {
+            *function.body.borrow_mut() = Vec::new();
+        }
         // The unit's top-level code has the same name as the runtime's.
         if let Some(existing) = manifest.functions.get(&name).filter(|_| name != "$init") {
             ensure!(existing.hash == hash(&text), "unit function {name} conflicts");

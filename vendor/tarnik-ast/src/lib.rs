@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fmt::{self, Formatter};
+use std::fmt::{self, Formatter, Write as _};
 use std::rc::Rc;
 use std::str::FromStr;
 
@@ -965,7 +965,7 @@ impl fmt::Display for WatInstruction {
             } => {
                 writeln!(f, "block {label}")?;
                 for instruction in instructions.borrow().iter() {
-                    write!(f, "{}", indent_instruction(instruction))?;
+                    write!(Indented::new(f), "{instruction}")?;
                 }
                 writeln!(f, "end")
             }
@@ -975,19 +975,20 @@ impl fmt::Display for WatInstruction {
             } => {
                 writeln!(f, "loop {label}")?;
                 for instruction in instructions.borrow().iter() {
-                    writeln!(f, "{}", indent_instruction(instruction))?;
+                    write!(Indented::new(f), "{instruction}")?;
+                    writeln!(f)?;
                 }
                 writeln!(f, "end")
             }
             WatInstruction::If { then, r#else } => {
                 writeln!(f, "if")?;
                 for instruction in then.borrow().iter() {
-                    write!(f, "{}", indent_instruction(instruction))?;
+                    write!(Indented::new(f), "{instruction}")?;
                 }
                 if let Some(else_block) = r#else {
                     writeln!(f, "else")?;
                     for instruction in else_block.borrow().iter() {
-                        write!(f, "{}", indent_instruction(instruction))?;
+                        write!(Indented::new(f), "{instruction}")?;
                     }
                 }
                 writeln!(f, "end")
@@ -1016,43 +1017,23 @@ impl fmt::Display for WatInstruction {
                 catches,
                 catch_all,
             } => {
-                let try_block_str = try_block
-                    .borrow()
-                    .iter()
-                    .map(|i| indent_instruction(i))
-                    .collect::<Vec<String>>()
-                    .join("");
-
-                let catches_str = catches
-                    .iter()
-                    .map(|(name, c)| {
-                        format!(
-                            "catch {name}\n{}",
-                            c.borrow()
-                                .iter()
-                                .map(|i| indent_instruction(i))
-                                .collect::<Vec<String>>()
-                                .join("")
-                        )
-                    })
-                    .collect::<Vec<String>>()
-                    .join("");
-
-                let catch_all_str = catch_all
-                    .clone()
-                    .map(|c| {
-                        format!(
-                            "catch_all\n{}",
-                            c.borrow()
-                                .iter()
-                                .map(|i| indent_instruction(i))
-                                .collect::<Vec<String>>()
-                                .join("")
-                        )
-                    })
-                    .unwrap_or("".to_string());
-
-                writeln!(f, "try\n{try_block_str}{catches_str}{catch_all_str}end")
+                writeln!(f, "try")?;
+                for instruction in try_block.borrow().iter() {
+                    write!(Indented::new(f), "{instruction}")?;
+                }
+                for (name, arm) in catches {
+                    writeln!(f, "catch {name}")?;
+                    for instruction in arm.borrow().iter() {
+                        write!(Indented::new(f), "{instruction}")?;
+                    }
+                }
+                if let Some(arm) = catch_all {
+                    writeln!(f, "catch_all")?;
+                    for instruction in arm.borrow().iter() {
+                        write!(Indented::new(f), "{instruction}")?;
+                    }
+                }
+                writeln!(f, "end")
             }
             WatInstruction::I64ExtendI32S => writeln!(f, "i64.extend_i32_s"),
             WatInstruction::I32WrapI64 => writeln!(f, "i32.wrap_i64"),
@@ -1111,22 +1092,41 @@ impl fmt::Display for WatInstruction {
     }
 }
 
-fn indent_instruction(instruction: &WatInstruction) -> String {
-    indent_str(instruction.to_string())
+/// Writes through to `out` with two spaces before every line, as nested
+/// instructions are printed, without building each one's text first. A line
+/// starts with its first character, so an empty line gets the spaces too,
+/// and a text ending in a newline does not start another line.
+struct Indented<'a, W: fmt::Write + ?Sized> {
+    out: &'a mut W,
+    line_start: bool,
 }
 
-fn indent_str(s: String) -> String {
-    let has_newline = s.ends_with('\n');
-    let result = s
-        .lines()
-        .map(|l| format!("  {l}"))
-        .collect::<Vec<String>>()
-        .join("\n");
+impl<'a, W: fmt::Write + ?Sized> Indented<'a, W> {
+    fn new(out: &'a mut W) -> Self {
+        Self { out, line_start: true }
+    }
+}
 
-    if has_newline {
-        format!("{result}\n")
-    } else {
-        result
+impl<W: fmt::Write + ?Sized> fmt::Write for Indented<'_, W> {
+    fn write_str(&mut self, mut text: &str) -> fmt::Result {
+        while !text.is_empty() {
+            if self.line_start {
+                self.out.write_str("  ")?;
+                self.line_start = false;
+            }
+            match text.find('\n') {
+                Some(end) => {
+                    self.out.write_str(&text[..=end])?;
+                    text = &text[end + 1..];
+                    self.line_start = true;
+                }
+                None => {
+                    self.out.write_str(text)?;
+                    text = "";
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1256,7 +1256,7 @@ impl fmt::Display for WatFunction {
         }
         writeln!(f)?;
         for instruction in self.body.borrow().iter() {
-            write!(f, "{}", indent_str(indent_instruction(instruction)))?;
+            write!(Indented::new(&mut Indented::new(f)), "{instruction}")?;
         }
         writeln!(f, "  )\n")
     }
@@ -1677,7 +1677,7 @@ impl fmt::Display for WatModule {
 
         // Functions
         for function in &self.functions() {
-            write!(f, "{}", indent_str(function.to_string()))?;
+            write!(Indented::new(f), "{function}")?;
         }
 
         // Exports
