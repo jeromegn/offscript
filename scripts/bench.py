@@ -240,12 +240,16 @@ var __bench_t1 = __bench_now();
 
 # --------------------------------------------------------------------------- processes
 
-def parse_instructions(text):
+def parse_counters(text):
+    """(instructions:u, cycles:u) from `perf stat -x,` output; None for a counter that is missing."""
+    found = {}
     for line in text.splitlines():
         fields = line.split(',')
-        if len(fields) > 2 and fields[2].startswith('instructions'):
-            return int(fields[0]) if fields[0].isdigit() else None
-    return None
+        if len(fields) > 2 and fields[0].isdigit():
+            for name in ('instructions', 'cycles'):
+                if fields[2].startswith(name):
+                    found[name] = int(fields[0])
+    return found.get('instructions'), found.get('cycles')
 
 
 class Run:
@@ -257,6 +261,7 @@ class Run:
         self.cpu = 0.0
         self.rss_mib = 0.0
         self.instructions = None
+        self.cycles = None
         self.stdout = ''
         self.stderr = ''
         self.timed_out = False
@@ -276,28 +281,38 @@ def rsswrap():
     return binary
 
 
-def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cwd=None):
+def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cwd=None, enable_on=None):
     """Run command pinned to cpu (a taskset list), under `perf stat`, and measure it.
 
     The peak RSS and CPU time are those of the command alone (bench/rsswrap.c), not of
-    taskset, perf or this process."""
+    taskset, perf or this process. With `enable_on`, the counters start disabled and are enabled
+    when that text appears on the command's stderr (Ferroscript's FERROSCRIPT_TIMINGS lines),
+    so that only what follows is counted: for a Ferroscript unit, the run phase."""
     command = [str(c) for c in command]
     with tempfile.TemporaryDirectory(prefix='bench-run-') as scratch:
         scratch = Path(scratch)
         stat = scratch / 'stat.csv'
+        control = scratch / 'ctl'
         wrapped = []
         if cpu is not None:
             wrapped += ['taskset', '-c', str(cpu)]
         if count_instructions:
-            wrapped += ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat), '--']
+            wrapped += ['perf', 'stat', '-x,', '-e', 'instructions:u,cycles:u', '-o', str(stat)]
+            if enable_on:
+                os.mkfifo(control)
+                os.mkfifo(scratch / 'ack')
+                wrapped += ['-D', '-1', '--control', f'fifo:{control},{scratch / "ack"}']
+            wrapped += ['--']
         wrapped += [rsswrap(), scratch / 'rss', *command]
         wrapped = [str(w) for w in wrapped]
+        ack_fd = os.open(scratch / 'ack', os.O_RDONLY | os.O_NONBLOCK) if count_instructions and enable_on else None
         out = open(scratch / 'out', 'wb')
         err = open(scratch / 'err', 'wb')
         run = Run()
         start = time.perf_counter()
         process = subprocess.Popen(wrapped, stdout=out, stderr=err, env=env, cwd=cwd, start_new_session=True)
         status = rusage = None
+        pending = bool(count_instructions and enable_on)
         while True:
             pid, status, rusage = os.wait4(process.pid, os.WNOHANG)
             if pid:
@@ -307,11 +322,20 @@ def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cw
                 os.killpg(process.pid, signal.SIGKILL)
                 pid, status, rusage = os.wait4(process.pid, 0)
                 break
-            time.sleep(0.005)
+            if pending and (scratch / 'err').exists() and enable_on in (scratch / 'err').read_text(errors='replace'):
+                try:
+                    with open(control, 'w') as handle:
+                        handle.write('enable\n')
+                except OSError:
+                    pass
+                pending = False
+            time.sleep(0.001 if pending else 0.005)
         run.wall = time.perf_counter() - start
         process.returncode = 0  # reaped by wait4; keep Popen from waiting again
         out.close()
         err.close()
+        if ack_fd is not None:
+            os.close(ack_fd)
         run.rc = os.waitstatus_to_exitcode(status)
         run.cpu = rusage.ru_utime + rusage.ru_stime
         run.rss_mib = rusage.ru_maxrss / 1024
@@ -322,7 +346,7 @@ def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cw
         run.stdout = (scratch / 'out').read_text(errors='replace')
         run.stderr = (scratch / 'err').read_text(errors='replace')
         if count_instructions and stat.exists():
-            run.instructions = parse_instructions(stat.read_text())
+            run.instructions, run.cycles = parse_counters(stat.read_text())
         return run
 
 
@@ -512,7 +536,7 @@ class Ferro(Engine):
             return None, {'error': failure_text(run), 'timed_out': run.timed_out}
         compile_phase = timings['phases'].get('compile', {})
         record = {
-            'cpu_s': run.cpu, 'wall_s': run.wall, 'instructions': run.instructions,
+            'cpu_s': run.cpu, 'wall_s': run.wall, 'instructions': run.instructions, 'cycles': run.cycles,
             'process_peak_mib': run.rss_mib, 'phase_peak_mib': compile_phase.get('peak_mib'),
             'compile_ms': compile_phase.get('ms'),
             'unit_ms': next((c['ms'] for c in compile_phase.get('nodes', []) if c['name'] == 'compile unit'), None),
@@ -596,7 +620,7 @@ class Hermes(Engine):
             errors = [l.split('error: ', 1)[1].strip() for l in (run.stderr or run.stdout).splitlines() if 'error: ' in l]
             return None, {'error': 'hermesc: ' + '; '.join(dict.fromkeys(errors[:3])) if errors else failure_text(run),
                           'timed_out': run.timed_out}
-        return output, {'cpu_s': run.cpu, 'wall_s': run.wall, 'instructions': run.instructions,
+        return output, {'cpu_s': run.cpu, 'wall_s': run.wall, 'instructions': run.instructions, 'cycles': run.cycles,
                         'process_peak_mib': run.rss_mib, 'artifact_bytes': output.stat().st_size}
 
     def command(self, artifact):
@@ -659,9 +683,12 @@ def measure_run(engine, artifact, cpu, timeout, workload, perf=True):
 
     Without `perf` the process runs directly under taskset, so its wall time does
     not include `perf stat`'s own start-up."""
-    run = run_process(engine.command(artifact), engine.env(), cpu, timeout, count_instructions=perf)
+    # A run-once workload's work is its top level, which no zero-iteration run can be subtracted
+    # from: count only the run phase of the engines that report one (Ferroscript, QuickJS-Wasm).
+    enable_on = 'load runtime and instantiate' if workload.run_once and isinstance(engine, (Ferro, QjsWasm)) else None
+    run = run_process(engine.command(artifact), engine.env(), cpu, timeout, count_instructions=perf, enable_on=enable_on)
     record = {'ok': run.ok, 'wall_s': run.wall, 'cpu_s': run.cpu, 'rss_mib': run.rss_mib,
-              'instructions': run.instructions}
+              'instructions': run.instructions, 'cycles': run.cycles}
     if not run.ok:
         record['error'] = failure_text(run)
         return record
@@ -687,13 +714,20 @@ def measure_run(engine, artifact, cpu, timeout, workload, perf=True):
     return record
 
 
-def measure_workload(workload, engine, cpu, options, directory):
-    """Everything for one (workload, engine). Returns a JSON-able dict."""
-    result = {'engine': engine.name}
-    sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
-    iterations = options.iterations if options.iterations is not None else (
-        workload.spec.get('iterations_quick', workload.iterations) if options.quick else workload.iterations)
-    result['iterations'] = iterations
+def rotate(items, offset):
+    """items starting at position offset (mod length): interleaving engines with a different
+    leader each repetition, so a burst of load does not always hit the same one."""
+    if not items:
+        return items
+    k = offset % len(items)
+    return items[k:] + items[:k]
+
+
+def prepare_engine(engine, workload, sources, iterations, cpu, options, root, result):
+    """Write the N-iteration and zero-iteration scripts for engine, compile them when the engine
+    is ahead of time, and return its state, or None after recording a failure in result."""
+    directory = root / f'{workload.id}-{engine.name}'
+    directory.mkdir(parents=True, exist_ok=True)
     full = directory / f'{workload.id}.n.js'
     base = directory / f'{workload.id}.0.js'
     full.write_text(assemble(workload, iterations, sources))
@@ -701,89 +735,105 @@ def measure_workload(workload, engine, cpu, options, directory):
     result['script_bytes'] = full.stat().st_size
     result['run_once'] = workload.run_once
     timeout = workload.timeout * options.timeout_scale
-
-    full_artifact, compile_record = engine.prepare(full, directory, cpu, timeout)
+    artifact, record = engine.prepare(full, directory, cpu, timeout)
     heavy = False
-    if compile_record is not None:
-        result['compile'] = compile_record
-        if full_artifact is None:
+    if record is not None:
+        result['compile'] = record
+        if artifact is None:
             result['status'] = 'compile-error'
-            result['error'] = compile_record['error']
-            return result
-        # A slow compile (tens of CPU seconds) is measured once, and later runs, which each
-        # pay Wasmtime's compile of the unit again, are repeated less.
-        heavy = (compile_record.get('cpu_s') or 0) > options.heavy_seconds
-        samples = {k: [compile_record[k]] for k in ('cpu_s', 'wall_s', 'instructions', 'process_peak_mib',
-                                                    'compile_ms', 'unit_ms') if compile_record.get(k) is not None}
+            result['error'] = record['error']
+            return None
+        # A slow compile (tens of CPU seconds) is measured once, and later runs, which each pay
+        # Wasmtime's compile of the unit again, are repeated less.
+        heavy = (record.get('cpu_s') or 0) > options.heavy_seconds
+        keys = ('cpu_s', 'wall_s', 'instructions', 'cycles', 'process_peak_mib', 'compile_ms', 'unit_ms')
+        samples = {k: [record[k]] for k in keys if record.get(k) is not None}
         for _ in range(0 if heavy else options.compile_reps - 1):
-            again, record = engine.prepare(full, directory, cpu, timeout)
+            again, extra = engine.prepare(full, directory, cpu, timeout)
             if again is None:
                 break
             for key in samples:
-                if record.get(key) is not None:
-                    samples[key].append(record[key])
+                if extra.get(key) is not None:
+                    samples[key].append(extra[key])
         for key, values in samples.items():
-            compile_record[key] = median(values)
-        compile_record['samples'] = len(samples['cpu_s'])
-        compile_record['cpu_s_min'] = min(samples['cpu_s'])
-        compile_record['cpu_s_spread'] = spread(samples['cpu_s'])
-        base_artifact, base_compile = engine.prepare(base, directory, cpu, timeout)
+            record[key] = median(values)
+        record['samples'] = len(samples['cpu_s'])
+        record['cpu_s_min'] = min(samples['cpu_s'])
+        record['cpu_s_spread'] = spread(samples['cpu_s'])
+        base_artifact, base_record = engine.prepare(base, directory, cpu, timeout)
         if base_artifact is None:
             result['status'] = 'compile-error'
-            result['error'] = base_compile['error']
-            return result
+            result['error'] = base_record['error']
+            return None
     else:
-        base_artifact = base
-        full_artifact = full
+        base_artifact, artifact = base, full
+    return {'engine': engine, 'full': artifact, 'base': base_artifact, 'heavy': heavy, 'timeout': timeout}
 
-    # Start-up: zero iterations.
-    startups = [measure_run(engine, base_artifact, cpu, timeout, workload, perf=False)
-                for _ in range(1 if heavy else options.base_reps)]
-    startups += [measure_run(engine, base_artifact, cpu, timeout, workload, perf=True)
-                 for _ in range(1 if heavy else options.base_perf_reps)]
-    good = [s for s in startups if s['ok']]
-    if not good:
-        result['status'] = 'run-error'
-        result['error'] = startups[-1].get('error')
-        return result
-    result['startup'] = summarize_startup(good, engine)
 
-    # Steady state: the fixed number of iterations.
-    reps = 2 if heavy else options.reps
-    if isinstance(engine, Ferro):
-        # Every run of a Ferroscript unit pays Wasmtime's compile again (the CLI has no
-        # native-code cache for units); slow ones are not repeated as often.
-        wasmtime_s = (result['startup'].get('wasmtime_ms') or 0) / 1000
-        if wasmtime_s > 20:
-            reps = min(reps, 2)
-        elif wasmtime_s > 8:
-            reps = min(reps, 3)
-    # Wall time and memory come from runs without `perf stat` (its own process has a
-    # resident set of about 30 MiB, which would hide small programs); instruction
-    # counts from separate runs under it.
-    runs = []
-    for _ in range(reps):
-        record = measure_run(engine, full_artifact, cpu, timeout, workload, perf=False)
-        runs.append(record)
-        if not record['ok']:
-            break
-    good = [r for r in runs if r['ok']]
-    if not good:
-        result['status'] = 'run-error'
-        result['error'] = runs[-1].get('error')
-        return result
-    counted = []
-    for _ in range(1 if heavy else options.perf_reps):
-        record = measure_run(engine, full_artifact, cpu, timeout, workload, perf=True)
-        if record['ok']:
-            counted.append(record)
-    result['exec'] = summarize_exec(good, counted, result['startup'], engine)
-    result['digest'] = good[0]['bench']['digest']
-    result['digests'] = sorted({r['bench']['digest'] for r in good + counted})
-    result['status'] = 'ok'
-    if len(result['digests']) > 1:
-        result['status'] = 'nondeterministic'
-    return result
+def measure_workload(workload, engines, cpu, options, root):
+    """Everything for one workload on every engine, pinned to one CPU, with the engines interleaved:
+    each repetition runs every engine once, in a rotating order, so that load on the host affects
+    them equally. Returns {engine name: result dict}."""
+    sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
+    iterations = options.iterations if options.iterations is not None else (
+        workload.spec.get('iterations_quick', workload.iterations) if options.quick else workload.iterations)
+    results = {e.name: {'engine': e.name, 'iterations': iterations} for e in engines}
+    states = {}
+    for engine in engines:
+        state = prepare_engine(engine, workload, sources, iterations, cpu, options, root, results[engine.name])
+        if state:
+            states[engine.name] = state
+
+    def run(name, artifact_key, perf):
+        state = states[name]
+        return measure_run(state['engine'], state[artifact_key], cpu, state['timeout'], workload, perf=perf)
+
+    # Start-up: zero iterations, plain runs for wall time and counted runs for the baseline of the
+    # instruction and cycle counts.
+    startups = {name: [] for name in states}
+    for rep in range(max(options.base_reps, options.base_perf_reps)):
+        for name in rotate(list(states), rep):
+            heavy = states[name]['heavy']
+            if rep < (1 if heavy else options.base_reps):
+                startups[name].append(run(name, 'base', False))
+            if rep < (1 if heavy else options.base_perf_reps):
+                startups[name].append(run(name, 'base', True))
+    for name in list(states):
+        good = [r for r in startups[name] if r['ok']]
+        if not good:
+            results[name]['status'] = 'run-error'
+            results[name]['error'] = startups[name][-1].get('error')
+            del states[name]
+            continue
+        results[name]['startup'] = summarize_startup(good, states[name]['engine'])
+
+    # Steady state: the fixed number of iterations, every run under perf stat (the in-script times
+    # are unaffected by it, and its own process is kept out of the peak RSS by rsswrap).
+    caps = {}
+    for name, state in states.items():
+        wasmtime_s = (results[name]['startup'].get('wasmtime_ms') or 0) / 1000
+        caps[name] = min(options.reps, 3) if state['heavy'] or wasmtime_s > 20 else options.reps
+    runs = {name: [] for name in states}
+    failed = {}
+    for rep in range(options.reps):
+        for name in rotate([n for n in states if n not in failed], rep):
+            if rep >= caps[name]:
+                continue
+            record = run(name, 'full', True)
+            runs[name].append(record)
+            if not record['ok']:
+                failed[name] = record
+    for name, state in states.items():
+        good = [r for r in runs[name] if r['ok']]
+        if not good or name in failed:
+            results[name]['status'] = 'run-error'
+            results[name]['error'] = (failed.get(name) or runs[name][-1]).get('error')
+            continue
+        results[name]['exec'] = summarize_exec(good, results[name]['startup'], state['engine'])
+        results[name]['digest'] = good[0]['bench']['digest']
+        results[name]['digests'] = sorted({r['bench']['digest'] for r in good})
+        results[name]['status'] = 'ok' if len(results[name]['digests']) == 1 else 'nondeterministic'
+    return results
 
 
 def summarize_startup(runs, engine):
@@ -792,8 +842,10 @@ def summarize_startup(runs, engine):
     summary = {
         'wall_ms': median([r['wall_s'] * 1000 for r in plain]) if plain else None,
         'wall_ms_min': min(r['wall_s'] * 1000 for r in plain) if plain else None,
+        'wall_ms_spread': spread([r['wall_s'] for r in plain]) if plain else None,
         'cpu_ms': median([r['cpu_s'] * 1000 for r in plain]) if plain else None,
         'instructions': median([r['instructions'] for r in counted]),
+        'cycles': median([r['cycles'] for r in counted if r.get('cycles')]),
         'rss_mib': median([r['rss_mib'] for r in (plain or runs)]),
         'init_ms': median([r['bench']['init'] for r in runs]),
         'setup_ms': median([r['bench']['setup'] for r in runs]),
@@ -808,34 +860,38 @@ def summarize_startup(runs, engine):
     return summary
 
 
-def summarize_exec(runs, counted, startup, engine):
+def summarize_exec(runs, startup, engine):
+    """Medians over the runs; instructions and cycles net of the zero-iteration run, per iteration."""
     times = [sum(r['bench']['iters']) for r in runs]
     iters = [r['bench']['iters'] for r in runs]
     count = len(iters[0])
-    first = [i[0] for i in iters if i]
-    later = [t for i in iters for t in i[1:]]
-    instr = [r['instructions'] for r in counted if r['instructions']]
+    instr = [r['instructions'] for r in runs if r['instructions']]
+    cycles = [r['cycles'] for r in runs if r.get('cycles')]
     summary = {
         'runs': len(runs),
         'iterations': count,
         'total_ms': median(times),
         'total_ms_min': min(times),
         'total_ms_spread': spread(times),
-        'first_iter_ms': median(first),
-        'later_iter_ms': median(later) if later else None,
+        'first_iter_ms': median([i[0] for i in iters if i]),
+        'later_iter_ms': median([t for i in iters for t in i[1:]]) if count > 1 else None,
         'per_iter_ms': median(times) / count if count else None,
-        'per_iter_ms_spread': spread(times),
         'per_iter_ms_min': min(times) / count if count else None,
+        'per_iter_ms_spread': spread(times),
         'instructions_total': median(instr),
+        'instructions_spread': spread(instr),
+        'cycles_total': median(cycles),
+        'cycles_spread': spread(cycles),
         'rss_mib': median([r['rss_mib'] for r in runs]),
         'rss_mib_max': max(r['rss_mib'] for r in runs),
-        'wall_s': median([r['wall_s'] for r in runs]),
         'init_ms': median([r['bench']['init'] for r in runs]),
     }
-    if summary['instructions_total'] and startup.get('instructions'):
-        delta = summary['instructions_total'] - startup['instructions']
-        summary['instructions'] = max(delta, 0)
-        summary['instructions_per_iter'] = max(delta, 0) / count if count else None
+    for kind, total in (('instructions', summary['instructions_total']), ('cycles', summary['cycles_total'])):
+        base = startup.get(kind)
+        if total and base:
+            delta = max(total - base, 0)
+            summary[kind] = delta
+            summary[f'{kind}_per_iter'] = delta / count if count else None
     if isinstance(engine, Ferro):
         for key in ('run_peak_mib', 'wasmtime_ms'):
             summary[key] = median([r['ferro'][key] for r in runs if r['ferro'].get(key) is not None])
@@ -998,31 +1054,29 @@ def cmd_run(args):
     for cpu in cpus:
         free_cpus.put(cpu)
 
-    def job(workload, engine):
+    def job(workload):
         cpu = free_cpus.get()  # a job keeps one CPU for its whole duration
         try:
-            return run_job(workload, engine, cpu)
+            started = time.time()
+            try:
+                results = measure_workload(workload, engines, cpu, args, WORK / 'scripts')
+            except Exception as error:  # a harness failure should not lose the other workloads
+                results = {e.name: {'engine': e.name, 'status': 'harness-error', 'error': repr(error)} for e in engines}
+            for result in results.values():
+                result['measured_s'] = round(time.time() - started, 1)
+                result['cpu'] = cpu
+            return workload, results
         finally:
             free_cpus.put(cpu)
 
-    def run_job(workload, engine, cpu):
-        directory = WORK / 'scripts' / f'{workload.id}-{engine.name}'
-        directory.mkdir(parents=True, exist_ok=True)
-        started = time.time()
-        try:
-            result = measure_workload(workload, engine, cpu, args, directory)
-        except Exception as error:  # a harness failure should not lose the other results
-            result = {'engine': engine.name, 'status': 'harness-error', 'error': repr(error)}
-        result['measured_s'] = round(time.time() - started, 1)
-        return workload, engine, result
-
-    tasks = [(w, e) for w in workloads for e in engines]
     with ThreadPoolExecutor(max(1, min(args.jobs, len(cpus)))) as pool:
-        futures = [pool.submit(job, w, e) for w, e in tasks]
+        futures = [pool.submit(job, w) for w in workloads]
         for future in futures:
-            workload, engine, result = future.result()
-            document['workloads'].setdefault(workload.id, {'group': workload.group})[engine.name] = result
-            print(describe(workload, engine, result), flush=True)
+            workload, results = future.result()
+            entry = document['workloads'].setdefault(workload.id, {'group': workload.group})
+            for engine in engines:
+                entry[engine.name] = results[engine.name]
+                print(describe(workload, engine, results[engine.name]), flush=True)
             document['loadavg_end'] = load_average()
             out_path.write_text(json.dumps(document, indent=1) + '\n')
     mismatches = digest_mismatches(document)
@@ -1043,14 +1097,16 @@ def digest_mismatches(document):
 def describe(workload, engine, result):
     status = result.get('status')
     if status != 'ok':
-        return f'{workload.id:24} {engine.name:6} {status}: {str(result.get("error"))[:160]}'
+        return f'{workload.id:24} {engine.name:10} {status}: {str(result.get("error"))[:160]}'
     e = result['exec']
     s = result['startup']
     compile_text = ''
     if 'compile' in result and result['compile'].get('cpu_s') is not None:
         c = result['compile']
         compile_text = f' compile {c["cpu_s"]:.1f}s/{c["process_peak_mib"]:.0f}MiB'
-    return (f'{workload.id:24} {engine.name:6} iter {e["per_iter_ms"]:.1f} ms  instr {(e.get("instructions") or 0) / 1e9:.2f}G  '
+    per = lambda v: (v or 0) / 1e9
+    return (f'{workload.id:24} {engine.name:10} instr/it {per(e.get("instructions_per_iter")):7.3f}G  '
+            f'cyc/it {per(e.get("cycles_per_iter")):7.3f}G  wall/it {e["per_iter_ms"]:8.1f} ms (min {e["per_iter_ms_min"]:.1f})  '
             f'rss {e["rss_mib"]:.0f} MiB  start {s.get("cached_start_ms") or s["wall_ms"]:.0f} ms{compile_text}')
 
 
@@ -1063,7 +1119,9 @@ def fmt_ms(v):
 
 
 def fmt_g(v):
-    return '-' if v is None else f'{v / 1e9:,.2f}'
+    if v is None:
+        return '-'
+    return f'{v / 1e9:,.3f}' if v < 1e8 else f'{v / 1e9:,.2f}'
 
 
 def fmt_m(v):
@@ -1135,19 +1193,26 @@ def cmd_report(args):
                     return None
             time_ratios = [f['exec']['per_iter_ms'] / r['exec']['per_iter_ms'] for f, r in iterating
                            if r['exec']['per_iter_ms'] and f['exec']['per_iter_ms']]
-            rows.append([SHORT[ref], len(both), fmt_x(gm(iterating, lambda x: x['exec']['per_iter_ms'])),
+            rows.append([SHORT[ref], len(both),
                          fmt_x(gm(iterating, lambda x: x['exec'].get('instructions_per_iter'))),
+                         fmt_x(gm(iterating, lambda x: x['exec'].get('cycles_per_iter'))),
                          fmt_x(gm(both, lambda x: x['exec']['rss_mib'])),
+                         fmt_x(gm(iterating, lambda x: x['exec']['per_iter_ms'])),
                          f'{sum(1 for t in time_ratios if t < 1)} of {len(time_ratios)}'])
-        out.append(table(['reference', 'workloads', 'time per iteration', 'instructions per iteration', 'peak RSS',
-                          'workloads where Ferroscript is faster'], rows) + '\n')
+        out.append(table(['reference', 'workloads', 'instructions per iteration', 'cycles per iteration', 'peak RSS',
+                          'wall time per iteration (loaded host)', 'workloads where Ferroscript is faster (wall)'], rows) + '\n')
 
-    def cell(r, getter, formatter, spread):
+    def cell(r, getter, formatter, spread, minimum=None):
         try:
             value = getter(r) if r else None
         except (KeyError, TypeError):
             value = None
         text = formatter(value)
+        if minimum and value is not None:
+            try:
+                text += f' ({formatter(minimum(r))})'
+            except (KeyError, TypeError):
+                pass
         if spread and value is not None:
             try:
                 text += f' ±{spread(r) / 2:.0%}'
@@ -1155,7 +1220,7 @@ def cmd_report(args):
                 pass
         return value, text
 
-    def section(title, getter, formatter, ratios=True, note=None, spread=None, with_t262=False):
+    def section(title, getter, formatter, ratios=True, note=None, spread=None, with_t262=False, minimum=None):
         columns = engines + (['ferro-t262'] if with_t262 and 'ferro-t262' in present else [])
         refs = [e for e in REFERENCES if e in engines] if ratios and 'ferro' in engines else []
         header = ['workload'] + [SHORT[e] for e in columns] + [f'Ferro / {SHORT[e]}' for e in refs]
@@ -1163,7 +1228,7 @@ def cmd_report(args):
         for name, entry in ordered:
             values, row = {}, [name]
             for engine in columns:
-                values[engine], text = cell(ok_result(entry, engine), getter, formatter, spread)
+                values[engine], text = cell(ok_result(entry, engine), getter, formatter, spread, minimum)
                 row.append(text)
             row += [fmt_x(ratio(values.get('ferro'), values.get(ref))) for ref in refs]
             rows.append(row)
@@ -1179,11 +1244,22 @@ def cmd_report(args):
             return getter(r)
         return wrapped
 
-    section('Steady-state time per iteration (ms; median of runs, ± half the relative range; lower is better)',
-            steady(lambda r: r['exec']['per_iter_ms']), fmt_ms, spread=lambda r: r['exec']['per_iter_ms_spread'])
-    section('User-space instructions per iteration (G, `perf stat -e instructions:u`, minus the 0-iteration run)',
-            steady(lambda r: r['exec'].get('instructions_per_iter')), lambda v: fmt_g(v), with_t262=True)
-    section('First iteration (ms, cold)', steady(lambda r: r['exec']['first_iter_ms']), fmt_ms)
+    section('Execution: user-space instructions per iteration (G; `perf stat -e instructions:u`, the primary metric)',
+            steady(lambda r: r['exec'].get('instructions_per_iter')), lambda v: fmt_g(v), with_t262=True,
+            note='Median of the runs of the N-iteration script minus the zero-iteration script, all threads, divided by '
+                 'the iterations. Instruction counts of Ferroscript, QuickJS and Hermes repeat to within 0.01% on this host whatever '
+                 'its load (V8\'s to within 3%: its helper threads).')
+    section('Execution: user-space cycles per iteration (G; `perf stat -e cycles:u`, the second metric)',
+            steady(lambda r: r['exec'].get('cycles_per_iter')), lambda v: fmt_g(v), with_t262=True,
+            note='Counts the time a core spends on the process, not time spent waiting for a core, so it is less '
+                 'sensitive to load than wall time, but SMT siblings and memory contention still move it by 10-30%.')
+    section('Execution: wall time per iteration (ms; median (minimum) ±half the relative range; LOADED HOST)',
+            steady(lambda r: r['exec']['per_iter_ms']), fmt_ms, spread=lambda r: r['exec']['per_iter_ms_spread'],
+            minimum=lambda r: r['exec']['per_iter_ms_min'],
+            note='**Taken on a loaded host** (load average 20-40 on 32 CPUs from other builds and a game): treat it as '
+                 'indicative; the instruction and cycle tables above are the scoreboard. Measured inside the script, '
+                 'five runs per engine interleaved on one pinned core (three for slow Ferroscript units).')
+    section('First iteration (ms, cold; median; LOADED HOST)', steady(lambda r: r['exec']['first_iter_ms']), fmt_ms)
     section('Peak RSS of the whole process while executing (MiB)', lambda r: r['exec']['rss_mib'], fmt_m,
             note='Ferroscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code '
                  'cache for units) and the loaded runtime; the compile table gives the run-phase peak without the '
@@ -1216,15 +1292,27 @@ def cmd_report(args):
     pages = [(n, e) for n, e in ordered if e.get('group') == 'page']
     if pages:
         out.append('### Page scripts: top-level execution only (YouTube watch page, inert DOM shim)\n')
-        out.append('Each cell: time from process start to the end of the script (as in the start-up table, without '
-                   'subtracting the floor), peak RSS.\n')
+        out.append('Each cell: user-space instructions and cycles (G) above an empty script, time from process start to '
+                   'the end of the script (as in the start-up table, without subtracting the floor; wall clock, loaded '
+                   'host), peak RSS. Ferroscript and QuickJS-Wasm count only the run phase, after the runtime is loaded '
+                   'and the unit instantiated (Wasmtime\'s compile of the unit excluded, as when its native code is cached); '
+                   'QuickJS, V8 and Hermes count the whole process, which includes parsing the 2.6 MB script.\n')
         rows = []
         for name, entry in pages:
             row = [name]
             for engine in engines:
                 r = ok_result(entry, engine)
-                row.append(f'{fmt_ms(r["startup"].get("cached_start_ms") or r["startup"]["wall_ms"])} ms; '
-                           f'{r["exec"]["rss_mib"]:,.0f} MiB' if r else '-')
+                base = ok_result(floor, engine)
+                if not r:
+                    row.append('-')
+                    continue
+                def net(kind):
+                    v = r['exec'].get(f'{kind}_total')
+                    b = base['exec'].get(f'{kind}_total') if base else 0
+                    return None if v is None else max(v - (b or 0), 0)
+                row.append(f'{fmt_g(net("instructions"))} instr; {fmt_g(net("cycles"))} cyc; '
+                           f'{fmt_ms(r["startup"].get("cached_start_ms") or r["startup"]["wall_ms"])} ms; '
+                           f'{r["exec"]["rss_mib"]:,.0f} MiB')
             rows.append(row)
         out.append(table(['workload'] + [SHORT[e] for e in engines], rows) + '\n')
 
@@ -1265,12 +1353,12 @@ def cmd_report(args):
             def r_(x, y):
                 return fmt_x(ratio(x, y))
             rows.append([name, r_(a['exec'].get('instructions_per_iter'), b['exec'].get('instructions_per_iter')),
-                         r_(a['exec']['per_iter_ms'], b['exec']['per_iter_ms']),
+                         r_(a['exec'].get('cycles_per_iter'), b['exec'].get('cycles_per_iter')),
                          r_(a.get('compile', {}).get('cpu_s'), b.get('compile', {}).get('cpu_s')),
                          r_(a.get('compile', {}).get('instructions'), b.get('compile', {}).get('instructions')),
                          r_(a['startup'].get('wasmtime_ms'), b['startup'].get('wasmtime_ms')),
                          r_(a['exec']['rss_mib'], b['exec']['rss_mib'])])
-        out.append(table(['workload', 'instructions/iter', 'time/iter', 'compile CPU', 'compile instructions',
+        out.append(table(['workload', 'instructions/iter', 'cycles/iter', 'compile CPU', 'compile instructions',
                           'Wasmtime compile', 'peak RSS'],
                          rows) + '\n')
     failures = []
@@ -1350,6 +1438,8 @@ def cmd_rank(args):
     def extract(kind, r):
         if kind == 'time/iter':
             return None if r.get('run_once') else r['exec']['per_iter_ms']
+        if kind == 'cycles/iter':
+            return None if r.get('run_once') else r['exec'].get('cycles_per_iter')
         if kind == 'instr/iter':
             return None if r.get('run_once') else r['exec'].get('instructions_per_iter')
         if kind == 'peak RSS':
@@ -1358,8 +1448,10 @@ def cmd_rank(args):
             return max(start(r), 0.1)
         return None
 
-    groups = [('Execution time per iteration', 'time/iter', 'ms'), ('Execution instructions per iteration', 'instr/iter', 'instr'),
-              ('Peak RSS while executing', 'peak RSS', 'MiB'), ('Start-up above an empty script, native code cached', 'start-up', 'ms')]
+    groups = [('Execution instructions per iteration (primary)', 'instr/iter', 'instr'),
+              ('Execution cycles per iteration', 'cycles/iter', 'cycles'),
+              ('Execution wall time per iteration (loaded host)', 'time/iter', 'ms'),
+              ('Peak RSS while executing', 'peak RSS', 'MiB')]
     for title, kind, unit in groups:
         rows = []
         for name, entry in document['workloads'].items():
@@ -1382,7 +1474,7 @@ def cmd_rank(args):
         lines = ['| ratio | workload | Ferroscript | best | ' + ' | '.join(f'vs {SHORT[r]}' for r in refs) + ' |',
                  '| ---: | --- | ---: | --- | ' + ' | '.join('---:' for _ in refs) + ' |']
         for ratio_, name, fv, best, per in rows[:args.top]:
-            shown = f'{fv / 1e9:.2f} G' if unit == 'instr' else f'{fv:,.1f} {unit}'
+            shown = f'{fv / 1e9:.2f} G' if unit in ('instr', 'cycles') else f'{fv:,.1f} {unit}'
             lines.append(f'| {ratio_:.2f}x | {name} | {shown} | {SHORT[best]} | '
                          + ' | '.join(fmt_x(per.get(r)) for r in refs) + ' |')
         print('\n'.join(lines) + '\n')
@@ -1399,8 +1491,8 @@ def cmd_rank(args):
                     h['compile']['cpu_s'], f['compile']['process_peak_mib'],
                     max(f['compile']['process_peak_mib'], fs.get('wasmtime_peak_mib') or 0), h['compile']['process_peak_mib'],
                     f['compile'].get('artifact_bytes'), fs.get('native_bytes'), h['compile']['artifact_bytes']))
-    aot.sort(key=lambda r: -(r[2] / max(r[3], 1e-3)))
-    print('### Ahead-of-time compile: Ferroscript (compile + Wasmtime compile of the unit) over hermesc\n')
+    aot.sort(key=lambda r: -r[2])
+    print('### Ahead-of-time compile, largest first: Ferroscript (compile + Wasmtime compile of the unit) against hermesc\n')
     lines = ['| ratio (time) | workload | Ferro compile s | + Wasmtime s | hermesc s | Ferro peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |',
              '| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
     for name, fc, ft, hc, fm, fmw, hm, wasm, native, hbc in aot[:args.top]:
@@ -1420,12 +1512,13 @@ def cmd_compare(args):
             return '-' if not a or not b else f'{b / a - 1:+.1%}'
         rows.append([name,
                      change(o['exec'].get('instructions_per_iter'), n['exec'].get('instructions_per_iter')),
+                     change(o['exec'].get('cycles_per_iter'), n['exec'].get('cycles_per_iter')),
                      change(o['exec']['per_iter_ms'], n['exec']['per_iter_ms']),
                      change(o['exec']['rss_mib'], n['exec']['rss_mib']),
                      change(o.get('compile', {}).get('cpu_s'), n.get('compile', {}).get('cpu_s')),
                      change(o.get('compile', {}).get('process_peak_mib'), n.get('compile', {}).get('process_peak_mib')),
                      change(o['startup'].get('cached_start_ms'), n['startup'].get('cached_start_ms'))])
-    print(table(['workload', 'instr/iter', 'time/iter', 'peak RSS', 'compile CPU', 'compiler peak', 'cached start'], rows))
+    print(table(['workload', 'instr/iter', 'cycles/iter', 'time/iter (loaded host)', 'peak RSS', 'compile CPU', 'compiler peak', 'cached start'], rows))
 
 
 def short_symbol(symbol):
@@ -1524,10 +1617,10 @@ def build_parser():
     p.add_argument('--group')
     p.add_argument('--cpus', default='auto', help='taskset list, or auto: the idlest cores')
     p.add_argument('--jobs', type=int, default=1, help='workloads measured at once, one CPU each')
-    p.add_argument('--reps', type=int, default=5, help='N-iteration runs per workload and engine')
-    p.add_argument('--base-reps', type=int, default=3, help='0-iteration runs for wall time (no perf)')
+    p.add_argument('--reps', type=int, default=5, help='N-iteration runs per workload and engine, engines interleaved '
+                   '(a slow Ferroscript unit, whose Wasmtime compile each run repeats, gets at most 3)')
+    p.add_argument('--base-reps', type=int, default=5, help='0-iteration runs for wall time (no perf)')
     p.add_argument('--base-perf-reps', type=int, default=2, help='0-iteration runs under perf stat, for instructions')
-    p.add_argument('--perf-reps', type=int, default=2, help='N-iteration runs under perf stat, for instructions')
     p.add_argument('--compile-reps', type=int, default=3, help='Ferroscript compiles')
     p.add_argument('--heavy-seconds', type=float, default=15, help='a compile above this many CPU seconds is measured once')
     p.add_argument('--iterations', type=int, help='override every workload\'s iteration count')

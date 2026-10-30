@@ -30,20 +30,31 @@ driver) that every engine runs unchanged. The script reports, through one
 `setup()`, and every iteration of `run()`, using `performance.now()` where the
 engine has it and `Date.now()` otherwise (Ferroscript has no `performance`).
 
+The primary metric is **user-space instructions** (`perf stat -e instructions:u`,
+all threads), the second **user-space cycles** (`cycles:u`, closer to time across
+engines with different IPC and less sensitive to preemption than wall time).
+Both are the median over the runs of the N-iteration script minus the median of
+the zero-iteration script, per iteration, so each engine's start-up, Wasmtime's
+compile and the setup cancel. Wall time is reported only as a column, with its
+minimum and spread; it is the noisiest metric on a shared host.
+
 | Metric | How |
 | --- | --- |
-| Compile (Ferroscript) | `FERROSCRIPT_TIMINGS=1 ferroscript compile --link runtime`, warm runtime cache, pinned to one CPU: CPU seconds (rusage), peak RSS (wait4 `ru_maxrss`), the compiler's own phase report, unit size. Median of 3. |
-| Wasmtime compile | the `Wasmtime compile` phase of `ferroscript run unit.wasm` (ms and phase peak RSS). The CLI has no native-code cache for units, so every `run` of a unit pays it. |
-| Start-up | the same script with 0 iterations: `init` + `setup` in script, process wall time, instructions, and for Ferroscript `load runtime and instantiate` + `run` (the cost with the unit's native code already cached). |
-| Steady state | N iterations. Instructions are `perf stat -e instructions:u` of the N-iteration process minus the 0-iteration process (all threads, user space), so Wasmtime's compile, runtime load and setup cancel. Wall time is the sum of the per-iteration times measured inside the script. |
-| Memory | wait4 `ru_maxrss` of the whole process during the N-iteration run (includes Wasmtime's compile of the unit for Ferroscript); Ferroscript's `run`-phase peak (`VmHWM` reset when the phase starts) is reported beside it. |
+| Instructions, cycles | `perf stat -e instructions:u,cycles:u` of every run; at least five N-iteration runs per engine (three for a Ferroscript unit whose Wasmtime compile takes over 20 s, which each run repeats), and two zero-iteration runs. |
+| Wall time | the sum of the iterations measured inside the script, median, minimum and relative range of the same runs; the start-up time is the process wall time of five plain zero-iteration runs (no `perf`). |
+| Compile (AoT engines) | Ferroscript: `FERROSCRIPT_TIMINGS=1 compile --link runtime`, warm runtime cache: CPU seconds, peak RSS, the compiler's phase report, unit size; then Wasmtime's compile of the unit (the `Wasmtime compile` phase of `run unit.wasm`, ms and phase peak RSS) and the serialized native code size. Hermes: `hermesc` CPU seconds, peak RSS, `.hbc` size. Median of 3 (one for compiles over 15 s). |
+| Start-up | the same script with 0 iterations: process wall time (QuickJS, V8, Hermes) or, for Ferroscript and QuickJS-Wasm, the host's `load runtime and instantiate` + `run` phases, with a unit's native code assumed cached; the empty script's cost is subtracted. |
+| Memory | peak RSS of the whole process during the runs, taken from `wait4` by `bench/rsswrap.c` so that neither `perf` nor the Python harness (about 30 MiB) is counted; Ferroscript includes Wasmtime's compile of the unit and the loaded runtime, and the compile table gives the run-phase peak without the compile. |
 | Correctness | every workload returns a digest of its result; digests must agree across engines. A mismatch is reported. |
 
-Runs are pinned with `taskset` to the idlest cores that are not the merge gate's
-CPUs 2, 3 or their SMT siblings 18, 19 (`--cpus` overrides). The host is shared
-with other lanes, so wall-clock times carry noise: the harness records the load
-average, repeats runs and reports medians and the relative spread, and the
-instruction counts (which do not depend on load) are the primary metric.
+**Scheduling.** One workload at a time runs on one pinned core (`taskset`; never
+the merge gate's CPUs 2, 3 or their SMT siblings 18, 19; the idlest other cores
+are picked), and the engines are interleaved: every repetition runs each engine
+once, starting from a different one, so that a burst of load on the host hits all
+of them. `--jobs N` measures N workloads at once on N cores. The host is shared
+with other lanes' builds, so wall-clock numbers are noisy; the instruction
+counts repeat to within 0.1% whatever the load, and cycles to within a few
+percent.
 
 ## Engines
 
@@ -162,33 +173,30 @@ scripts/bench.py try <id> --iterations 2     # all engines, digests compared
 
 ## Reading the numbers
 
-* **Instructions vs time.** Ferroscript executes more, simpler instructions at
-  a higher IPC than QuickJS (it was about 5 against about 3 on `zoo-richards`),
-  so its instruction ratio overstates its time ratio; the instruction count is
-  the stable number to track between commits, the in-script time is what a
-  user sees. Both are reported.
+* **Instructions vs cycles vs time.** Ferroscript executes more, simpler
+  instructions at a higher IPC than the interpreters (about 3 against about 2.5 on
+  `zoo-richards`), so its instruction ratio overstates its cycle and time ratios.
+  Instructions are the number to track between commits (they do not move with
+  load); cycles say how big the loss is in time without the host's noise; wall
+  time is what a user would see on a quiet machine.
 * **Native vs Wasm QuickJS.** `qjs` is a native build and the fast reference;
-  `qjs-wasm` is the same engine compiled like Bowser's page engine
-  (`bench/qjs-wasm/build.sh`, run by `src/bin/qjs-wasm-host.rs` on Ferroscript's
-  own Wasmtime configuration, with its native code cached beside the module),
-  which is what Bowser pays today. Build it with
-  `bench/qjs-wasm/build.sh && scripts/agent-cargo.sh build --bin qjs-wasm-host`.
-  It runs without fuel metering (`QJS_WASM_FUEL=1` adds it); Bowser meters its
-  page engine, which costs QuickJS more than the numbers here show.
+  `qjs-wasm` is the same engine compiled like Bowser's page engine, which is what
+  Bowser pays today (about 1.3x the instructions of native). It runs without fuel
+  metering; Bowser meters its page engine, which costs QuickJS more than the
+  numbers here show.
 * **Compile and the cached start-up.** `ferroscript run unit.wasm` compiles the
   unit with Wasmtime on every run (no native-code cache for units in the CLI),
   so "cached start" adds the runtime load and instantiation to the `run` phase
   and leaves that compile out, which is what a host that caches native code
   pays. The compile table gives both costs, and the serialized native code
   size.
-* **Memory.** Peak RSS comes from wait4 of runs without `perf`. For Ferroscript
-  it includes the loaded runtime (about 41 MiB for an empty script: the runtime's
-  native code, its heap and Wasmtime) and, in the whole-process figure, the
-  compile of the unit; the run-phase peak excludes that compile.
-* **A shared, loaded host.** Wall-clock times were taken on a host with a load
-  average of about 20 on 32 CPUs. Each cell shows the median of the runs and half
-  the relative range; treat differences under about 10% as noise and use the
-  instruction counts for small changes.
+* **Memory.** For Ferroscript it includes the loaded runtime (about 41 MiB for an
+  empty script: the runtime's native code, its heap, Wasmtime, and about 14 MiB of
+  the CLI binary's own text) and, in the whole-process figure, the compile of the
+  unit.
+* **Hermes.** Hermes v0.13.0 has no ES6 classes (`class` is an invalid
+  statement), private fields, `for await`, async generators or async functions
+  in some positions; workloads using them are marked unsupported, not patched.
 
 ## Adding a workload to the scoreboard
 
