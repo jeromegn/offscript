@@ -97,12 +97,13 @@ def append_scaling(ferro, directory, cpus, timeout, repetitions, env):
         module = directory / f'string-append-{count}.wasm'
         compile_program(ferro, script, module, cpus, timeout)
         samples = []
-        for _ in range(repetitions):
+        # The first run compiles the module and caches its native code; count warm runs.
+        for _ in range(repetitions + 1):
             try:
                 samples.append(run_driver(ferro, module, cpus, APPEND_TIMEOUT, env))
             except (RuntimeError, subprocess.TimeoutExpired):
                 return {'append_count': APPEND_COUNT, 'scaling': float('inf')}
-        counts[count] = statistics.median(samples)
+        counts[count] = statistics.median(samples[1:])
     small = counts[APPEND_COUNT] - counts[0]
     large = counts[4 * APPEND_COUNT] - counts[0]
     return {'append_count': APPEND_COUNT, 'instructions_n': small, 'instructions_4n': large,
@@ -176,10 +177,14 @@ def run_driver(ferro, module, cpus, timeout, env):
 
 def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_repetitions=2):
     """Metrics for each executable; compiles and runs alternate in rotating order."""
-    env = {k: v for k, v in os.environ.items() if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
+    base_env = {k: v for k, v in os.environ.items() if k not in {'LD_PRELOAD', 'MALLOC_CONF', '_RJEM_MALLOC_CONF'}}
     metrics = [{} for _ in executables]
     with tempfile.TemporaryDirectory(prefix='ferroscript-perf-gate-') as directory:
         directory = Path(directory)
+        # `run` caches each program's native code. Each executable gets a cache
+        # of its own, private to this measurement.
+        envs = [{**base_env, 'FERROSCRIPT_CACHE_DIR': str(directory / f'cache-{index}')}
+                for index in range(len(executables))]
         minimal = directory / 'minimal.js'
         minimal.write_text(MINIMAL)
         modules = {}
@@ -210,8 +215,11 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
                                         'wasm_sha256': sha(modules[index, name])}
                 if label:
                     metrics[index][name].update(label=label, scores=[])
-        # Fixed-iteration drivers, and setup-only drivers whose count (Wasmtime
-        # compilation, runtime start-up, benchmark setup) is subtracted.
+        # Fixed-iteration drivers, and setup-only drivers whose count (runtime
+        # start-up, benchmark setup) is subtracted. Every driver runs once first,
+        # untimed: that run compiles it with Wasmtime and, for executables that
+        # cache native code, stores it, so the counted runs of both kinds load
+        # the same way. The first setup run's excess is Wasmtime's compilation.
         # Instruction counts do not depend on scheduling, so these compiles and
         # runs share the measurement CPUs concurrently, one process per CPU.
         drivers = {}
@@ -227,10 +235,15 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
         workers = cpu_count(cpus)
         with ThreadPoolExecutor(workers) as pool:
             list(pool.map(lambda job: compile_program(*job), jobs))
+            first = [(index, name, kind) for name in zoo.BENCHMARKS for kind in ('setup', 'run')
+                     for index in range(len(executables))]
+            cold = list(pool.map(lambda run: run_driver(executables[run[0]], drivers[run], cpus, timeout,
+                                                        envs[run[0]]), first))
             runs = [(index, name, 'setup') for name in zoo.BENCHMARKS for index in range(len(executables))]
             runs += [(index, name, 'run') for _ in range(instruction_repetitions)
                      for name in zoo.BENCHMARKS for index in range(len(executables))]
-            counts = pool.map(lambda run: run_driver(executables[run[0]], drivers[run], cpus, timeout, env), runs)
+            counts = pool.map(lambda run: run_driver(executables[run[0]], drivers[run], cpus, timeout,
+                                                     envs[run[0]]), runs)
             for (index, name, kind), count in zip(runs, counts):
                 entry = metrics[index][name]
                 entry.setdefault('iterations', ITERATIONS[name])
@@ -238,9 +251,12 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
                     entry['setup_instructions'] = count
                 else:
                     entry.setdefault('instruction_samples', []).append(count)
+            for (index, name, kind), count in zip(first, cold):
+                if kind == 'setup':
+                    metrics[index][name]['first_setup_instructions'] = count
         # The scaling guard is absolute, so only the candidate is measured.
         metrics[0]['string-append'] = append_scaling(executables[0], directory, cpus, timeout,
-                                                     instruction_repetitions, env)
+                                                     instruction_repetitions, envs[0])
         order = list(range(len(executables)))
         for repetition in range(repetitions):
             for name in zoo.BENCHMARKS:
@@ -248,7 +264,7 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
                     label = metrics[index][name]['label']
                     result = subprocess.run(['taskset', '-c', cpus, str(executables[index]), 'run',
                                              str(modules[index, name]), '--gc-heap-mib', '8'],
-                                            capture_output=True, text=True, timeout=timeout, env=env)
+                                            capture_output=True, text=True, timeout=timeout, env=envs[index])
                     match = re.search(rf'^{re.escape(label)}: ([0-9.e+]+)$', result.stdout, re.M)
                     if result.returncode or not match:
                         raise RuntimeError(f'{name} failed with {executables[index]}: {result.stderr[-500:]}')
@@ -261,6 +277,11 @@ def measure(executables, repetitions, cpus, timeout, compiles=3, instruction_rep
             entry['score_median'] = statistics.median(entry['scores'])
         if 'instruction_samples' in entry:
             entry['instructions'] = statistics.median(entry['instruction_samples']) - entry['setup_instructions']
+            # Wasmtime's compilation of the driver, when the executable caches native code (else about 0).
+            entry['native_compile_instructions'] = entry['first_setup_instructions'] - entry['setup_instructions']
+            if entry['instructions'] <= 0:
+                raise RuntimeError(f'nonpositive execution instructions {entry["instructions"]}: '
+                                   'the setup and fixed-iteration runs were not measured alike')
     return metrics
 
 
