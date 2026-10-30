@@ -55,6 +55,23 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
             .exports
             .retain(|(name, _, _)| !(name.starts_with(spec.function_prefix) || name == spec.memory_export));
         module.add_export(memory_export(spec), "memory", format!("${}", spec.memory_name));
+        // Throw a TypeError naming the feature, built from code units so
+        // that the runtime's data stays as the manifest recorded it.
+        let unavailable = format!("fs_engine_unavailable_{engine}");
+        let message = format!("{} is not available in this host", spec.feature);
+        ensure!(message.is_ascii(), "engine feature names are ASCII");
+        let mut thrower = WatFunction::new(&unavailable);
+        let mut text = String::new();
+        for byte in message.bytes() {
+            text.push_str(&format!("i32.const {byte}\n"));
+        }
+        text.push_str(&format!("array.new_fixed $StringBytes {}\n", message.len()));
+        thrower.add_instructions(vec![
+            W::Identifier(text),
+            W::call("$create_string_from_array"),
+            W::call("$fs_regex_type_error"),
+        ]);
+        module.add_function(thrower);
         for (entry, internal) in stubs {
             let slot = trampolines.len();
             let function = module
@@ -113,10 +130,7 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
                 W::i32_const(i32::try_from(engine)?),
                 W::call(LOAD),
                 W::I32Eqz,
-                W::r#if(
-                    vec![W::i32_const(i32::try_from(engine)?), W::call("$fs_engine_unavailable")],
-                    None,
-                ),
+                W::r#if(vec![W::call(format!("${unavailable}"))], None),
             ]);
             trampoline.add_instructions(forward);
             module.add_function(trampoline);
@@ -160,14 +174,20 @@ pub(crate) fn defer(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Compiled engine modules, per Wasmtime engine and engine index.
+/// Compiled engine modules, per Wasmtime engine and engine index. A process
+/// normally has one engine; the few most recent are kept, so a process that
+/// creates many (tests) does not retain their code.
 static MODULES: Mutex<Vec<(wasmtime::Engine, Vec<Option<wasmtime::Module>>)>> = Mutex::new(Vec::new());
+const CACHED_ENGINES: usize = 4;
 
 fn module(engine: &wasmtime::Engine, index: usize) -> Result<wasmtime::Module> {
     let mut modules = MODULES.lock().unwrap();
     let position = match modules.iter().position(|(known, _)| wasmtime::Engine::same(known, engine)) {
         Some(position) => position,
         None => {
+            if modules.len() == CACHED_ENGINES {
+                modules.remove(0);
+            }
             modules.push((engine.clone(), vec![None; ENGINES.len()]));
             modules.len() - 1
         }

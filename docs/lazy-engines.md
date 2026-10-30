@@ -78,16 +78,20 @@ an empty table set):
   type, so it is canonically equal to the engine function's type in the other
   module.
 - The table starts filled with one trampoline per slot: `i32.const engine;
-  call $fs_engine_load; i32.eqz if (call $fs_engine_unavailable engine) end;
-  local.get …; i32.const slot; call_indirect …`. The first call loads the
+  call $fs_engine_load; i32.eqz if (call $fs_engine_unavailable_<engine>) end;
+  local.get …; i32.const slot; call_indirect …` (the unavailable function is
+  per engine). The first call loads the
   engine and re-dispatches; later calls go straight to the engine. There is
   no per-call check.
 - `$fs_engine_load` is an import, `ferroscript:engines` `load (param i32)
   (result i32)`, declared only in the runtime unit: whole modules do not
   import it, so they still need nothing new from their host.
-- `$fs_engine_unavailable` (runtime code) throws a TypeError naming the
-  feature: "RegExp is not available in this host", and likewise for
-  `String.prototype.normalize`, Temporal and Intl.
+- `$fs_engine_unavailable_<engine>` throws a TypeError naming the feature
+  (`Spec::feature`): "RegExp is not available in this host", and likewise
+  for `String.prototype.normalize` and Temporal. It builds the message from
+  code units, so the runtime's data stays as its manifest recorded it, and
+  it exists only in the runtime unit: whole modules are byte-identical to
+  before when they link no engine.
 
 Units are unchanged: they never call an engine directly, only the runtime's
 builtins through their imports.
@@ -140,15 +144,13 @@ engine-specific code.
    `i64`, `f32`, `f64`; no references) and have at most one result. Runtime
    code reads and writes engine memory through the placeholder and enters
    the engine only through the stubs.
-3. **Describe it** with a `Spec` in `src/regex_engine.rs` (name, module
-   bytes, placeholder memory and stub prefix, and `host`: the function that
-   registers its host imports on a `Linker`, if any) and append it to
-   `ENGINES`. Its position is its engine number in `ferroscript:engines`
-   `load`; never reorder the list.
-4. **Name it for errors**: add its number to `fs_engine_unavailable`
-   (`vendor/jawsm/src/wasm.rs`), for example "Intl is not available in this
-   host"; numbers without a message get a generic one.
-5. **Reachability** (whole modules only): a `may_use_<x>` analysis in
+3. **Describe it** with a `Spec` in `src/regex_engine.rs`: name, module
+   bytes, placeholder memory and stub prefix, `feature` (what a host without
+   the engine reports: "<feature> is not available in this host", a
+   TypeError) and `host` (the function that registers its host imports on a
+   `Linker`, if any). Append it to `ENGINES`. Its position is its engine
+   number in `ferroscript:engines` `load`; never reorder the list.
+4. **Reachability** (whole modules only): a `may_use_<x>` analysis in
    `src/feature_use.rs` and a `link_engine` call in `src/backend.rs`, as for
    RegExp, the normalizer and Temporal.
 
@@ -171,34 +173,50 @@ the host loads it with `engines::link_host`, and its native code is cached as
 
 ## Measurements
 
-On trunk da60ece3 (RegExp and the normalizer; Temporal not yet merged),
-with a private cache directory per binary, shared host:
+Trunk c1b5f83 (RegExp, the normalizer and Temporal statically linked into the
+runtime unit) against this branch, each binary with its own private cache
+directory, on a shared host:
 
-| | da60ece3 | lazy engines | change |
+| | c1b5f83 | lazy engines | change |
 | --- | ---: | ---: | ---: |
-| Runtime unit, Wasm | 1,451,281 B | 1,095,246 B | −356,035 B |
-| Runtime unit, native code (`.cwasm`) | 9,635,280 B | 8,798,928 B | −836,352 B (−8.7%) |
-| `run print(1)`, warm cache: instructions | 262.04 M | 260.23 M | −0.7% |
-| `run print(1)`, warm cache: task clock | 48.3–50.6 ms | 44.8–47.5 ms | about −5% |
-| `run print(1)`: peak RSS | 84.1–85.0 MB | 83.7–83.9 MB | about −1 MB |
+| Runtime unit, Wasm | 1,936,159 B | 1,280,792 B | −655,367 B |
+| Runtime unit, native code (`.cwasm`) | 12,080,296 B | 10,263,024 B | −1,817,272 B (−15.0%) |
+| `run print(1)`, warm cache: instructions | 279.8 M | 276.0 M | −1.4% |
+| `run print(1)`, warm cache: task clock | 57.9–75.3 ms | 49.8–57.3 ms | about −14% |
+| `run print(1)`: peak RSS | 88.5–88.6 MB | 84.9–86.3 MB | −2.3 to −3.7 MB |
+| Whole-module `compile print(1)` | 907,505 B | 907,505 B | byte-identical |
+| Whole module with one engine linked | — | — | +16 B |
 
-First use of an engine in a process (`run` of a script that calls it once):
+The engines' native code is now in three files, loaded only by programs that
+use them: RegExp 661,640 B, the normalizer 192,200 B and Temporal 986,112 B.
+The rest of the runtime's growth with Temporal is its JavaScript prelude
+(`src/temporal.js`), which is runtime code, not an engine.
 
-| Engine | Cold cache: compile | Warm cache: load native code | Instantiate and fill slots |
+First use of an engine in a process (`run` of a script that calls it once,
+`FERROSCRIPT_ENGINES_DEBUG=1`):
+
+| Engine | Compile, cold cache (once) | Load native code, warm cache | Instantiate and fill slots |
 | --- | ---: | ---: | ---: |
-| RegExp (243 KB Wasm, 662 KB native) | 265–300 ms | 0.61–0.80 ms | 52–108 µs |
-| Normalizer (123 KB Wasm, 192 KB native) | 49 ms | 0.38–0.67 ms | 81–115 µs |
+| RegExp (243 KB Wasm) | 263 ms | 0.80–0.84 ms | 89–98 µs |
+| Normalizer (123 KB Wasm) | 43 ms | 0.32–0.41 ms | 69–89 µs |
+| Temporal (295 KB Wasm) | 413 ms | 0.93–0.96 ms | 46–49 µs |
 
 Within a process (a Test262 batch), a later store pays only the
 instantiation. Loading native code copies the file today; the runtime-split
-lane's mapped loading will remove that copy.
+lane's mapped loading will remove most of that.
 
-Test262, shipping configuration, against the recorded trunk statuses:
+Zoo workloads in deterministic mode (fixed iterations), `run` with units,
+instructions (measured on da60ece3 with RegExp and the normalizer deferred;
+the workloads use no engine): richards, deltablue, navier-stokes and splay
+within ±0.001%, raytrace +0.003%, crypto +0.03%. Their whole-module output is
+unchanged.
 
-| Selection | Units (lazy engines) | Whole modules (`FERROSCRIPT_UNITS=0`, static) |
+Test262, shipping configuration:
+
+| Selection | Units (lazy engines), vs recorded trunk statuses | Whole modules (`FERROSCRIPT_UNITS=0`), vs c1b5f83 whole |
 | --- | --- | --- |
-| Stratified sample (559 variants) | 555 pass, 0 regressed | identical to trunk's whole-module run |
-| `built-ins/RegExp`, `String.prototype.{normalize,localeCompare}` (3,810) | 3,808 pass, 0 regressed | identical to trunk's whole-module run |
+| Stratified sample (559 variants) | 557 pass, 0 regressed | 515 pass, identical |
+| `built-ins/RegExp`, `built-ins/Temporal`, `String.prototype.{normalize,localeCompare}` (13,000) | 12,994 pass, 0 regressed | (below) |
 
 `js_regressions` (both configurations), the library tests (including
 `engines::tests`, which run a unit with and without the host's engines) and
@@ -206,9 +224,6 @@ Test262, shipping configuration, against the recorded trunk statuses:
 
 ## Still to do
 
-- Temporal: relink with `--import-memory`; `load` supplies its
-  `ferroscript:temporal` imports from a per-engine linker (the same host
-  functions the runtime imports).
-- Intl: one more `Spec` and its unavailable message.
+- Intl: one more `Spec` (agent/intl).
 - Mapped loading of engine native code with the runtime-split lane's cache.
 - Browser host: the same `load` over pre-compiled modules.

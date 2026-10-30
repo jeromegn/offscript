@@ -38,6 +38,9 @@ pub(crate) struct Spec {
     /// The placeholder memory's name in the runtime's WAT, without `$`.
     pub(crate) memory_name: &'static str,
     pub(crate) function_prefix: &'static str,
+    /// What a program loses without the engine, for the TypeError a host
+    /// that cannot load it reports: "<feature> is not available in this host".
+    pub(crate) feature: &'static str,
     /// Host functions the engine imports, for loading it on first use; a
     /// statically linked engine reaches them through the runtime's imports.
     pub(crate) host: Option<fn(&mut wasmtime::Linker<crate::host::Host>) -> wasmtime::Result<()>>,
@@ -49,6 +52,7 @@ pub(crate) static REGEX: Spec = Spec {
     memory_export: "fs-regex:memory",
     memory_name: "fs_regex_memory",
     function_prefix: "fs-regex:",
+    feature: "RegExp",
     host: None,
 };
 
@@ -58,6 +62,7 @@ pub(crate) static NORMALIZER: Spec = Spec {
     memory_export: "fs-norm:memory",
     memory_name: "fs_norm_memory",
     function_prefix: "fs-norm:",
+    feature: "String.prototype.normalize",
     host: None,
 };
 
@@ -69,6 +74,7 @@ pub(crate) static TEMPORAL: Spec = Spec {
     memory_export: "fs-temporal:memory",
     memory_name: "fs_temporal_memory",
     function_prefix: "fs-temporal:",
+    feature: "Temporal",
     host: Some(crate::temporal::link_host),
 };
 
@@ -84,8 +90,7 @@ impl Spec {
 }
 
 /// The engines a runtime can declare, in link order. An engine's index here
-/// is its number in `ferroscript:engines` `load` and in the runtime's
-/// unavailable-engine error (docs/lazy-engines.md).
+/// is its number in `ferroscript:engines` `load` (docs/lazy-engines.md).
 pub(crate) static ENGINES: [&Spec; 3] = [&REGEX, &NORMALIZER, &TEMPORAL];
 
 /// Whether an export of a generated runtime is an engine's placeholder
