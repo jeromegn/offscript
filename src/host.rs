@@ -682,7 +682,6 @@ pub(crate) fn linker(engine: &Engine) -> Result<Linker<Host>> {
     crate::javascript::link_host(&mut linker)?;
     crate::engines::link_host(&mut linker)?;
     crate::script_sources::link(&mut linker)?;
-    crate::ecmascript::numbers::link(&mut linker)?;
     crate::test262_agents::link(&mut linker)?;
     crate::temporal::link_host(&mut linker)?;
     crate::intl::link_host(&mut linker)?;

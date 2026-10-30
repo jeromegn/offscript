@@ -198,11 +198,6 @@ fn install(translator: &mut WasmTranslator) -> Result<()> {
             "local.get $a0\nlocal.get $n1\ncall $fs_http_json_string\n",
         ),
         (
-            "parse_decimal",
-            vec![T::Anyref],
-            "local.get $a0\ncall $fs_http_parse_decimal\n",
-        ),
-        (
             "bytes_new",
             vec![T::I32],
             "local.get $n0\narray.new_default $fs_http_bytes\ni32.const 0\nstruct.new $fs_http_byte_owner\n",

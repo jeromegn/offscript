@@ -17528,7 +17528,65 @@ pub fn generate_module() -> WatModule {
                 flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
             });
 
+            set_property(object, data!("toFixed"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Number_toFixed, null), data!("toFixed"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
+            set_property(object, data!("toPrecision"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Number_toPrecision, null), data!("toPrecision"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
+            set_property(object, data!("toExponential"), Property {
+                value: fs_named_builtin(new_function(global_scope as Scope, Number_toExponential, null), data!("toExponential"), 1),
+                flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0
+            });
+
             return object;
+        }
+
+        // Number.prototype.toFixed, toPrecision and toExponential
+        // (ECMA-262 21.1.3.3, 21.1.3.5, 21.1.3.2): the receiver's
+        // [[NumberData]] first, then ToIntegerOrInfinity of the argument
+        // (which may run user code), then finiteness, then the range.
+        fn fs_number_digits_error(message: StringBytes) {
+            throw!(JSException, create_error(data!("RangeError"), create_string_from_array(message)));
+        }
+
+        fn Number_toFixed(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = fs_this_number_value(this);
+            let fraction: f64 = ToIntegerOrInfinity(first_argument_or_null(arguments)).value;
+            if fraction < 0.0 || fraction > 100.0 { fs_number_digits_error("Invalid fraction digits"); }
+            let value: f64 = number.value;
+            let limit: f64 = 1000000000000000000000.0;
+            if value != value || value >= limit || value <= -limit { return NumberToString(number, 10); }
+            return fs_number_format(value, fraction, 0.0);
+        }
+
+        fn Number_toPrecision(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = fs_this_number_value(this);
+            let argument: anyref = first_argument_or_null(arguments);
+            if ref_test!(argument, null) { return NumberToString(number, 10); }
+            let precision: f64 = ToIntegerOrInfinity(argument).value;
+            let value: f64 = number.value;
+            if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY { return NumberToString(number, 10); }
+            if precision < 1.0 || precision > 100.0 { fs_number_digits_error("Invalid precision"); }
+            return fs_number_format(value, precision, 1.0);
+        }
+
+        fn Number_toExponential(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
+            fs_require_call(meta);
+            let number: Number = fs_this_number_value(this);
+            let argument: anyref = first_argument_or_null(arguments);
+            let fraction: f64 = ToIntegerOrInfinity(argument).value;
+            let value: f64 = number.value;
+            if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY { return NumberToString(number, 10); }
+            if fraction < 0.0 || fraction > 100.0 { fs_number_digits_error("Invalid fraction digits"); }
+            if ref_test!(argument, null) { return fs_number_format(value, 0.0, 3.0); }
+            return fs_number_format(value, fraction, 2.0);
         }
 
         fn create_bigint_prototype() -> Object {
@@ -18291,6 +18349,146 @@ pub fn generate_module() -> WatModule {
         // The lower and upper margins represent half the adjacent binary64
         // spacing; powers of two have an asymmetric lower margin except at
         // the normal/subnormal boundary. Even significands include endpoints.
+        // The digits of fs_number_radix_to_string's interval algorithm, as
+        // there, with r, s and the margins held in two 56-bit limbs (high,
+        // low) instead of 64-limb arrays: for binary exponents -104..50 every
+        // value stays below 2^112. Returns the digit count, with the point
+        // position in fs_radix_fast_n.
+        static mut fs_radix_fast_n: i32 = 0;
+
+        fn fs_radix_fast_digits(mantissa: i64, exponent: i32, radix: i32, inclusive: i32, lower_margin: i64, digits: I32Array) -> i32 {
+            let limb: i64 = 72057594037927936;
+            let mask: i64 = 72057594037927935;
+            let rad: i64 = radix as i64;
+            let fifty_six: i64 = 56 as i64;
+            // r = 4 * mantissa * 2^max(exponent - 2, 0), s = 2^max(2 - exponent, 0).
+            let rh: i64 = 0 as i64; let rl: i64 = mantissa * (4 as i64);
+            let sh: i64 = 0 as i64; let sl: i64 = 1 as i64;
+            let lh: i64 = 0 as i64; let ll: i64 = lower_margin;
+            let uh: i64 = 0 as i64; let ul: i64 = 2 as i64;
+            let shift: i32 = 0;
+            if exponent >= 2 {
+                shift = exponent - 2;
+                // Shift the three numerator-side values left by `shift` bits.
+                let k: i32 = 0;
+                while k < shift {
+                    rh = rh * (2 as i64) + (rl >> (55 as i64)); rl = (rl * (2 as i64)) & mask;
+                    lh = lh * (2 as i64) + (ll >> (55 as i64)); ll = (ll * (2 as i64)) & mask;
+                    uh = uh * (2 as i64) + (ul >> (55 as i64)); ul = (ul * (2 as i64)) & mask;
+                    k += 1;
+                }
+            } else {
+                shift = 2 - exponent;
+                if shift >= 56 { sh = (1 as i64) << ((shift - 56) as i64); sl = 0 as i64; }
+                else { sl = (1 as i64) << (shift as i64); }
+            }
+            // Normalize into [1, radix).
+            let n: i32 = 1;
+            if rh > sh || (rh == sh && rl >= sl) {
+                while 1 == 1 {
+                    let th: i64 = sh * rad; let tl: i64 = sl * rad;
+                    th = th + (tl >> fifty_six); tl = tl & mask;
+                    if rh < th || (rh == th && rl < tl) { break; }
+                    sh = th; sl = tl;
+                    n += 1;
+                }
+            } else {
+                while rh < sh || (rh == sh && rl < sl) {
+                    rl = rl * rad; rh = rh * rad + (rl >> fifty_six); rl = rl & mask;
+                    ll = ll * rad; lh = lh * rad + (ll >> fifty_six); ll = ll & mask;
+                    ul = ul * rad; uh = uh * rad + (ul >> fifty_six); ul = ul & mask;
+                    n -= 1;
+                }
+            }
+            let count: i32 = 0;
+            let parity: i32 = 0;
+            while 1 == 1 {
+                let digit: i32 = 0;
+                while rh > sh || (rh == sh && rl >= sl) {
+                    rl = rl - sl; rh = rh - sh;
+                    if rl < (0 as i64) { rl = rl + limb; rh = rh - (1 as i64); }
+                    digit += 1;
+                }
+                if digit >= radix { fs_radix_capacity_error(); }
+                if count >= 64 { fs_radix_capacity_error(); }
+                digits[count] = digit;
+                count += 1;
+                parity = parity * radix + digit;
+                parity = parity - (parity / 2) * 2;
+                let below: i32 = rh < lh || (rh == lh && rl < ll);
+                let equal_lower: i32 = rh == lh && rl == ll;
+                let down: i32 = below || (inclusive && equal_lower);
+                let ah: i64 = rh + uh; let al: i64 = rl + ul;
+                if al >= limb { al = al - limb; ah = ah + (1 as i64); }
+                let above: i32 = ah > sh || (ah == sh && al > sl);
+                let equal_upper: i32 = ah == sh && al == sl;
+                let up: i32 = above || (inclusive && equal_upper);
+                if down || up {
+                    let round_up: i32 = 0;
+                    if up {
+                        if !down { round_up = 1; }
+                        else {
+                            let dh: i64 = rh + rh; let dl: i64 = rl + rl;
+                            if dl >= limb { dl = dl - limb; dh = dh + (1 as i64); }
+                            let midpoint: i32 = 0;
+                            if dh > sh || (dh == sh && dl > sl) { midpoint = 1; }
+                            else if dh < sh || (dh == sh && dl < sl) { midpoint = -1; }
+                            if midpoint > 0 || (midpoint == 0 && parity != 0) { round_up = 1; }
+                        }
+                    }
+                    if round_up {
+                        let i: i32 = count - 1;
+                        while i >= 0 {
+                            digits[i] = digits[i] + 1;
+                            if digits[i] < radix { break; }
+                            digits[i] = 0;
+                            i -= 1;
+                        }
+                        if i < 0 { digits[0] = 1; count = 1; n += 1; }
+                    }
+                    while count > 1 {
+                        if digits[count - 1] != 0 { break; }
+                        count -= 1;
+                    }
+                    break;
+                }
+                rl = rl * rad; rh = rh * rad + (rl >> fifty_six); rl = rl & mask;
+                ll = ll * rad; lh = lh * rad + (ll >> fifty_six); ll = ll & mask;
+                ul = ul * rad; uh = uh * rad + (ul >> fifty_six); ul = ul & mask;
+            }
+            fs_radix_fast_n = n;
+            return count;
+        }
+
+        // The radix string of `count` digits with the point after `n` (or
+        // n <= 0 leading zeros after "0.").
+        fn fs_radix_output(digits: I32Array, count: i32, n: i32, negative: i32) -> String {
+            let length: i32 = count;
+            if n <= 0 { length = 2 - n + count; }
+            else if n >= count { length = n; }
+            else { length = count + 1; }
+            length += negative;
+            if length > 1080 { fs_radix_capacity_error(); }
+            let out: StringBytes = [0; length];
+            let pos: i32 = 0;
+            if negative { out[pos] = '-'; pos += 1; }
+            if n <= 0 {
+                out[pos] = '0'; out[pos + 1] = '.'; pos += 2;
+                let zeros: i32 = -n;
+                while zeros > 0 { out[pos] = '0'; pos += 1; zeros -= 1; }
+            }
+            let i: i32 = 0;
+            while i < count {
+                if n > 0 && i == n { out[pos] = '.'; pos += 1; }
+                let digit: i32 = digits[i];
+                let code: i32 = '0' + digit;
+                if digit >= 10 { code = 'a' + digit - 10; }
+                out[pos] = code; pos += 1; i += 1;
+            }
+            while i < n { out[pos] = '0'; pos += 1; i += 1; }
+            return fs_string_wrap(out, length, 1);
+        }
+
         fn fs_number_radix_to_string(value: f64, radix: i32) -> String {
             let negative: i32 = value < 0.0;
             let scaled: f64 = value;
@@ -18301,6 +18499,13 @@ pub fn generate_module() -> WatModule {
             while exponent < -1074 { scaled = scaled / 2.0; exponent += 1; }
             let mantissa: i64 = scaled as i64;
             let inclusive: i32 = mantissa - (mantissa / (2 as i64)) * (2 as i64) == (0 as i64);
+            if exponent >= -104 && exponent <= 50 {
+                let fast_margin: i64 = 2 as i64;
+                if scaled == 4503599627370496.0 && exponent > -1074 { fast_margin = 1 as i64; }
+                let fast_digits: I32Array = [0; 64];
+                let fast_count: i32 = fs_radix_fast_digits(mantissa, exponent, radix, inclusive, fast_margin, fast_digits);
+                return fs_radix_output(fast_digits, fast_count, fs_radix_fast_n, negative);
+            }
 
             let r: I32Array = [0; 64];
             let s: I32Array = [0; 64];
@@ -18391,30 +18596,7 @@ pub fn generate_module() -> WatModule {
                 fs_radix_big_mul(upper, radix);
             }
 
-            let length: i32 = count;
-            if n <= 0 { length = 2 - n + count; }
-            else if n >= count { length = n; }
-            else { length = count + 1; }
-            length += negative;
-            if length > 1080 { fs_radix_capacity_error(); }
-            let out: StringBytes = [0; length];
-            let pos: i32 = 0;
-            if negative { out[pos] = '-'; pos += 1; }
-            if n <= 0 {
-                out[pos] = '0'; out[pos + 1] = '.'; pos += 2;
-                let zeros: i32 = -n;
-                while zeros > 0 { out[pos] = '0'; pos += 1; zeros -= 1; }
-            }
-            let i: i32 = 0;
-            while i < count {
-                if n > 0 && i == n { out[pos] = '.'; pos += 1; }
-                let digit: i32 = digits[i];
-                let code: i32 = '0' + digit;
-                if digit >= 10 { code = 'a' + digit - 10; }
-                out[pos] = code; pos += 1; i += 1;
-            }
-            while i < n { out[pos] = '0'; pos += 1; i += 1; }
-            return fs_string_wrap(out, length, 1);
+            return fs_radix_output(digits, count, n, negative);
         }
 
         fn Number_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
@@ -20812,9 +20994,7 @@ pub fn generate_module() -> WatModule {
         }
 
         // ToString of a finite number that is not a safe integer, in ASCII at
-        // free_memory_offset; returns its length. ecmascript::numbers
-        // replaces this with the host's shortest round-trip formatter, as it
-        // replaces NumberToString's.
+        // free_memory_offset; returns its length.
         fn fs_number_format_scratch(value: f64) -> i32 {
             return writeF64AsAscii(value, free_memory_offset);
         }
@@ -30964,138 +31144,544 @@ pub fn generate_module() -> WatModule {
             return j;
         }
 
-        fn writeF64AsAscii(value: f64, offset: i32) -> i32 {
-            let mut current_offset: i32 = offset;
-            let mut remaining_value: f64 = value;
-            let divisor: f64 = 10.0;
+        // Number formatting in the runtime (docs/number-format.md): Ryu's
+        // shortest round-trip digits for Number::toString, exact BigInt
+        // digits for toFixed, toPrecision and toExponential. No host import.
 
-            if value == f64::INFINITY {
-                memory[offset] = 'I';
-                memory[offset + 1] = 'n';
-                memory[offset + 2] = 'f';
-                memory[offset + 3] = 'i';
-                memory[offset + 4] = 'n';
-                memory[offset + 5] = 'i';
-                memory[offset + 6] = 't';
-                memory[offset + 7] = 'y';
-                return 8;
-            } else if value == f64::NEG_INFINITY {
-                memory[offset] = '-';
-                memory[offset + 1] = 'I';
-                memory[offset + 2] = 'n';
-                memory[offset + 3] = 'f';
-                memory[offset + 4] = 'i';
-                memory[offset + 5] = 'n';
-                memory[offset + 6] = 'i';
-                memory[offset + 7] = 't';
-                memory[offset + 8] = 'y';
-                return 9;
-            } else if value != value {
-                memory[offset] = 'N';
-                memory[offset + 1] = 'a';
-                memory[offset + 2] = 'N';
-                return 3;
-            }
+        // A finite nonzero double's shortest digits, from fs_ryu_shortest:
+        // the value is fs_ryu_digits * 10^fs_ryu_exponent.
+        static mut fs_ryu_digits: i64 = 0;
+        static mut fs_ryu_exponent: i32 = 0;
+        // A 192-bit product in six 32-bit columns, and a 128-bit table entry.
+        static mut fs_ryu_c0: i64 = 0;
+        static mut fs_ryu_c1: i64 = 0;
+        static mut fs_ryu_c2: i64 = 0;
+        static mut fs_ryu_c3: i64 = 0;
+        static mut fs_ryu_c4: i64 = 0;
+        static mut fs_ryu_c5: i64 = 0;
+        static mut fs_ryu_lo: i64 = 0;
+        static mut fs_ryu_hi: i64 = 0;
 
-            // Handle negative numbers
-            if value < 0.0 {
-                memory::<i8>[current_offset] = '-';
-                current_offset += 1;
-                remaining_value = -value;
-            }
-
-            // Handle zero
-            if value == 0.0 {
-                memory::<i8>[current_offset] = '0';
-                return current_offset - offset + 1;
-            }
-
-            let mut exponent: i32 = 0;
-
-            if remaining_value >= 1e21 || remaining_value < 1e-6 {
-                return write_in_exponential_notation(remaining_value, current_offset);
-            }
-
-            // Split into integer and fractional parts
-            let int_part: f64 = trunc!(remaining_value);
-            let frac_part: f64 = remaining_value - int_part;
-
-            // Convert integer part
-            let mut int_digits: I32Array = [0; 20];  // Max digits for f64
-            let mut int_count: i32 = 0;
-            let mut int_val: f64 = int_part;
-            let mut divided: f64;
-            let mut truncated: f64;
-            let mut digit_value: i32;
-            let mut truncated_times_divisor: f64;
-
-            let digit: i32;
-            while int_val >= 1.0 {
-                divided = int_val / divisor;
-                truncated = trunc!(divided); // Floor the division
-                truncated_times_divisor = truncated * divisor;
-                digit_value = (trunc!(int_val) - trunc!(truncated_times_divisor)) as i32; // Last digit
-                int_digits[int_count] = '0' + digit_value;
-                int_count += 1;
-                int_val = truncated; // Remove the last digit
-            }
-
-            // Write integer part in correct order
-            let mut i: i32 = int_count - 1;
-            while i >= 0 {
-                memory::<i8>[current_offset] = int_digits[i];
-                current_offset += 1;
-                i -= 1;
-            }
-
-            // Handle fractional part if present
-            if frac_part > 0.0 {
-                memory::<i8>[current_offset] = '.';
-                current_offset += 1;
-
-                let mut remaining_frac: f64 = frac_part;
-                let mut precision: i32 = 0;
-
-                // Write up to 16 decimal places
-                while (remaining_frac > 0.0) && (precision < 16) {
-                    remaining_frac = remaining_frac * 10.0;
-                    let digit = remaining_frac as i32;
-                    memory::<i8>[current_offset] = ('0' as i32 + digit as i32);
-                    current_offset = current_offset + 1;
-                    remaining_frac = remaining_frac - digit as f64;
-                    precision = precision + 1;
-                }
-
-                // walk back to remove trailing zeroes
-                while memory::<i8>[current_offset - 1] == '0' {
-                    current_offset -= 1;
-                }
-            }
-
-            return current_offset - offset;
+        // The little-endian u64 of the Ryu table at `address`, as a bit pattern.
+        fn fs_ryu_word(address: i32) -> i64 {
+            let mask32: i64 = 4294967295;
+            return ((memory::<i32>[address + 4] as i64) << (32 as i64)) | ((memory::<i32>[address] as i64) & mask32);
         }
 
-        fn write_in_exponential_notation(value: f64, offset: i32) -> i32 {
-            let mut exponent: i32 = 0;
+        // (hi:lo) * m into the columns. Every partial product of two 32-bit
+        // halves is below 2^64, so its i64 bit pattern is exact; column sums
+        // stay below 2^35. m is below 2^63.
+        fn fs_ryu_mul(lo: i64, hi: i64, m: i64) {
+            let mask32: i64 = 4294967295;
+            let t32: i64 = 32 as i64;
+            let a0: i64 = lo & mask32;
+            let a1: i64 = (lo >> t32) & mask32;
+            let a2: i64 = hi & mask32;
+            let a3: i64 = (hi >> t32) & mask32;
+            let m0: i64 = m & mask32;
+            let m1: i64 = (m >> t32) & mask32;
+            let p00: i64 = m0 * a0;
+            let p01: i64 = m0 * a1;
+            let p02: i64 = m0 * a2;
+            let p03: i64 = m0 * a3;
+            let p10: i64 = m1 * a0;
+            let p11: i64 = m1 * a1;
+            let p12: i64 = m1 * a2;
+            let p13: i64 = m1 * a3;
+            fs_ryu_c0 = p00 & mask32;
+            let column: i64 = ((p00 >> t32) & mask32) + (p01 & mask32) + (p10 & mask32);
+            fs_ryu_c1 = column & mask32;
+            column = (column >> t32) + ((p01 >> t32) & mask32) + ((p10 >> t32) & mask32) + (p02 & mask32) + (p11 & mask32);
+            fs_ryu_c2 = column & mask32;
+            column = (column >> t32) + ((p02 >> t32) & mask32) + ((p11 >> t32) & mask32) + (p03 & mask32) + (p12 & mask32);
+            fs_ryu_c3 = column & mask32;
+            column = (column >> t32) + ((p03 >> t32) & mask32) + ((p12 >> t32) & mask32) + (p13 & mask32);
+            fs_ryu_c4 = column & mask32;
+            fs_ryu_c5 = (column >> t32) + ((p13 >> t32) & mask32);
+        }
 
-            // Normalize value to 1.0 <= value < 10.0
-            while value >= 10.0 {
-                value = value / 10.0;
-                exponent += 1;
+        fn fs_ryu_column(index: i32) -> i64 {
+            if index == 0 { return fs_ryu_c0; }
+            if index == 1 { return fs_ryu_c1; }
+            if index == 2 { return fs_ryu_c2; }
+            if index == 3 { return fs_ryu_c3; }
+            if index == 4 { return fs_ryu_c4; }
+            if index == 5 { return fs_ryu_c5; }
+            return 0 as i64;
+        }
+
+        // The 64 bits of the product from bit `shift`.
+        fn fs_ryu_bits(shift: i32) -> i64 {
+            let mask32: i64 = 4294967295;
+            let word: i32 = shift >> 5;
+            let bit: i64 = (shift & 31) as i64;
+            let x0: i64 = fs_ryu_column(word);
+            let x1: i64 = fs_ryu_column(word + 1);
+            let low: i64 = x0;
+            let high: i64 = x1;
+            if bit != (0 as i64) {
+                let x2: i64 = fs_ryu_column(word + 2);
+                let rest: i64 = (32 as i64) - bit;
+                low = ((x0 >> bit) | (x1 << rest)) & mask32;
+                high = ((x1 >> bit) | (x2 << rest)) & mask32;
             }
-            while value < 1.0 && value != 0.0 {
-                value = value * 10.0;
-                exponent -= 1;
+            return (high << (32 as i64)) | low;
+        }
+
+        fn fs_ryu_pow5bits(e: i32) -> i32 {
+            return ((e * 1217359) >> 19) + 1;
+        }
+
+        // A two-bit table correction.
+        fn fs_ryu_fix(address: i32, index: i32) -> i64 {
+            let byte: i32 = memory::<i8>[address + (index >> 2)] & 255;
+            return ((byte >> ((index & 3) * 2)) & 3) as i64;
+        }
+
+        // fs_ryu_lo:hi = the product's 128 bits from `shift`, plus `add`.
+        fn fs_ryu_take(shift: i32, add: i64) {
+            let lo: i64 = fs_ryu_bits(shift);
+            let hi: i64 = fs_ryu_bits(shift + 64);
+            let sum: i64 = lo + add;
+            if lo < (0 as i64) && sum >= (0 as i64) { hi = hi + (1 as i64); }
+            fs_ryu_lo = sum;
+            fs_ryu_hi = hi;
+        }
+
+        // Ryu's POW5_SPLIT[i] (5^i truncated to 125 bits), rebuilt from every
+        // 26th entry (scripts/generate_ryu_table.py).
+        fn fs_ryu_pow5(i: i32) {
+            let table: i32 = fs_ryu_table_base();
+            let base: i32 = i / 26;
+            let offset: i32 = i - base * 26;
+            let lo: i64 = fs_ryu_word(table + base * 16);
+            let hi: i64 = fs_ryu_word(table + base * 16 + 8);
+            if offset == 0 { fs_ryu_lo = lo; fs_ryu_hi = hi; return; }
+            fs_ryu_mul(lo, hi, fs_ryu_word(table + 448 + offset * 8));
+            fs_ryu_take(fs_ryu_pow5bits(i) - fs_ryu_pow5bits(base * 26), fs_ryu_fix(table + 656, i));
+        }
+
+        // Ryu's POW5_INV_SPLIT[q] (floor(2^(bits(5^q) + 124) / 5^q) + 1).
+        fn fs_ryu_pow5_inv(q: i32) {
+            let table: i32 = fs_ryu_table_base();
+            let base: i32 = (q + 25) / 26;
+            let offset: i32 = base * 26 - q;
+            let lo: i64 = fs_ryu_word(table + 208 + base * 16);
+            let hi: i64 = fs_ryu_word(table + 208 + base * 16 + 8);
+            if offset == 0 { fs_ryu_lo = lo; fs_ryu_hi = hi; return; }
+            if lo == (0 as i64) { hi = hi - (1 as i64); }
+            lo = lo - (1 as i64);
+            fs_ryu_mul(lo, hi, fs_ryu_word(table + 448 + offset * 8));
+            fs_ryu_take(fs_ryu_pow5bits(base * 26) - fs_ryu_pow5bits(q), (1 as i64) + fs_ryu_fix(table + 738, q));
+        }
+
+        fn fs_ryu_mul_shift(m: i64, shift: i32) -> i64 {
+            fs_ryu_mul(fs_ryu_lo, fs_ryu_hi, m);
+            return fs_ryu_bits(shift);
+        }
+
+        fn fs_ryu_pow5_factor(value: i64) -> i32 {
+            let count: i32 = 0;
+            let five: i64 = 5 as i64;
+            while value % five == (0 as i64) {
+                value = value / five;
+                count += 1;
             }
+            return count;
+        }
 
-            let mut chars_written: i32 = writeF64AsAscii(value, offset);
+        // Ryu's d2d for a finite positive double: the shortest digits that
+        // round-trip, the closest of them to the value, ties to even.
+        // Every intermediate stays below 2^62.
+        fn fs_ryu_shortest(value: f64) {
+            let bits: i64 = f64_to_bits!(value);
+            let mantissa_mask: i64 = 4503599627370495;
+            let hidden: i64 = 4503599627370496;
+            let mantissa: i64 = bits & mantissa_mask;
+            let exponent: i32 = ((bits >> (52 as i64)) & (2047 as i64)) as i32;
+            let e2: i32 = -1076;
+            let m2: i64 = mantissa;
+            if exponent != 0 {
+                e2 = exponent - 1077;
+                m2 = mantissa | hidden;
+            }
+            let accept: i32 = (m2 & (1 as i64)) == (0 as i64);
+            let mv: i64 = m2 * (4 as i64);
+            let mm: i64 = 0 as i64;
+            if mantissa != (0 as i64) || exponent <= 1 { mm = 1 as i64; }
+            let vm_zeros: i32 = 0;
+            let vr_zeros: i32 = 0;
+            let vr: i64 = 0 as i64;
+            let vp: i64 = 0 as i64;
+            let vm: i64 = 0 as i64;
+            let e10: i32 = 0;
+            if e2 >= 0 {
+                let q: i32 = (e2 * 78913) >> 18;
+                if e2 > 3 { q -= 1; }
+                e10 = q;
+                let shift: i32 = q - e2 + 124 + fs_ryu_pow5bits(q);
+                fs_ryu_pow5_inv(q);
+                vr = fs_ryu_mul_shift(mv, shift);
+                vp = fs_ryu_mul_shift(mv + (2 as i64), shift);
+                vm = fs_ryu_mul_shift(mv - (1 as i64) - mm, shift);
+                if q <= 21 {
+                    if mv % (5 as i64) == (0 as i64) {
+                        vr_zeros = fs_ryu_pow5_factor(mv) >= q;
+                    } else if accept {
+                        vm_zeros = fs_ryu_pow5_factor(mv - (1 as i64) - mm) >= q;
+                    } else if fs_ryu_pow5_factor(mv + (2 as i64)) >= q {
+                        vp = vp - (1 as i64);
+                    }
+                }
+            } else {
+                let q: i32 = ((0 - e2) * 732923) >> 20;
+                if 0 - e2 > 1 { q -= 1; }
+                e10 = q + e2;
+                let i: i32 = 0 - e2 - q;
+                let shift: i32 = q - (fs_ryu_pow5bits(i) - 125);
+                fs_ryu_pow5(i);
+                vr = fs_ryu_mul_shift(mv, shift);
+                vp = fs_ryu_mul_shift(mv + (2 as i64), shift);
+                vm = fs_ryu_mul_shift(mv - (1 as i64) - mm, shift);
+                if q <= 1 {
+                    vr_zeros = 1;
+                    if accept { vm_zeros = mm == (1 as i64); }
+                    else { vp = vp - (1 as i64); }
+                } else if q < 63 {
+                    let low_bits: i64 = ((1 as i64) << (q as i64)) - (1 as i64);
+                    vr_zeros = (mv & low_bits) == (0 as i64);
+                }
+            }
+            let ten: i64 = 10 as i64;
+            let removed: i32 = 0;
+            let last: i64 = 0 as i64;
+            let output: i64 = 0 as i64;
+            if vm_zeros || vr_zeros {
+                while vp / ten > vm / ten {
+                    vm_zeros = vm_zeros && vm % ten == (0 as i64);
+                    vr_zeros = vr_zeros && last == (0 as i64);
+                    last = vr % ten;
+                    vr = vr / ten; vp = vp / ten; vm = vm / ten;
+                    removed += 1;
+                }
+                if vm_zeros {
+                    while vm % ten == (0 as i64) {
+                        vr_zeros = vr_zeros && last == (0 as i64);
+                        last = vr % ten;
+                        vr = vr / ten; vp = vp / ten; vm = vm / ten;
+                        removed += 1;
+                    }
+                }
+                if vr_zeros && last == (5 as i64) && vr % (2 as i64) == (0 as i64) { last = 4 as i64; }
+                output = vr;
+                if (vr == vm && (!accept || !vm_zeros)) || last >= (5 as i64) { output = vr + (1 as i64); }
+            } else {
+                let round_up: i32 = 0;
+                let hundred: i64 = 100 as i64;
+                if vp / hundred > vm / hundred {
+                    round_up = vr % hundred >= (50 as i64);
+                    vr = vr / hundred; vp = vp / hundred; vm = vm / hundred;
+                    removed += 2;
+                }
+                while vp / ten > vm / ten {
+                    round_up = vr % ten >= (5 as i64);
+                    vr = vr / ten; vp = vp / ten; vm = vm / ten;
+                    removed += 1;
+                }
+                output = vr;
+                if vr == vm || round_up { output = vr + (1 as i64); }
+            }
+            fs_ryu_digits = output;
+            fs_ryu_exponent = e10 + removed;
+        }
 
-            // Write 'e' and exponent
-            memory::<i8>[offset + chars_written] = 'e';
-            chars_written += 1;
+        fn fs_decimal_length(value: i64) -> i32 {
+            let length: i32 = 1;
+            let ten: i64 = 10 as i64;
+            while value >= ten { value = value / ten; length += 1; }
+            return length;
+        }
 
-            chars_written += writeF64AsAscii(exponent as f64, offset + chars_written);
-            return chars_written;
+        // `count` digits of `value` at `at`, with a point after `point`
+        // digits when 0 < point < count. Returns the units written.
+        fn fs_number_put_digits(value: i64, count: i32, at: i32, point: i32) -> i32 {
+            let ten: i64 = 10 as i64;
+            let total: i32 = count;
+            let dot: i32 = point > 0 && point < count;
+            if dot { total += 1; }
+            let index: i32 = count - 1;
+            while index >= 0 {
+                let position: i32 = at + index;
+                if dot && index >= point { position += 1; }
+                memory::<i8>[position] = ((value % ten) as i32) + 48;
+                value = value / ten;
+                index -= 1;
+            }
+            if dot { memory::<i8>[at + point] = 46; }
+            return total;
+        }
+
+        fn fs_number_put_exponent(at: i32, exponent: i32) -> i32 {
+            memory::<i8>[at] = 101;
+            if exponent < 0 { memory::<i8>[at + 1] = 45; exponent = 0 - exponent; }
+            else { memory::<i8>[at + 1] = 43; }
+            let digits: i32 = fs_decimal_length(exponent as i64);
+            fs_number_put_digits(exponent as i64, digits, at + 2, 0);
+            return 2 + digits;
+        }
+
+        // Number::toString(value) in radix 10 as ASCII at `offset`; returns
+        // its length (at most 25).
+        fn writeF64AsAscii(value: f64, offset: i32) -> i32 {
+            if value != value {
+                memory::<i8>[offset] = 78; memory::<i8>[offset + 1] = 97; memory::<i8>[offset + 2] = 78;
+                return 3;
+            }
+            if value == 0.0 { memory::<i8>[offset] = 48; return 1; }
+            let at: i32 = offset;
+            if value < 0.0 { memory::<i8>[at] = 45; at += 1; value = -value; }
+            if value == f64::INFINITY {
+                let word: StringBytes = "Infinity";
+                let w: i32 = 0;
+                while w < 8 { memory::<i8>[at + w] = word[w]; w += 1; }
+                return at + 8 - offset;
+            }
+            if value < 9007199254740992.0 && value == trunc!(value) {
+                let integer: i64 = value as i64;
+                return at + fs_number_put_digits(integer, fs_decimal_length(integer), at, 0) - offset;
+            }
+            fs_ryu_shortest(value);
+            let digits: i64 = fs_ryu_digits;
+            let count: i32 = fs_decimal_length(digits);
+            let point: i32 = fs_ryu_exponent + count;
+            if count <= point && point <= 21 {
+                at += fs_number_put_digits(digits, count, at, 0);
+                let z: i32 = count;
+                while z < point { memory::<i8>[at] = 48; at += 1; z += 1; }
+                return at - offset;
+            }
+            if point > 0 && point <= 21 {
+                return at + fs_number_put_digits(digits, count, at, point) - offset;
+            }
+            if point > -6 && point <= 0 {
+                memory::<i8>[at] = 48; memory::<i8>[at + 1] = 46; at += 2;
+                let zeros: i32 = 0 - point;
+                while zeros > 0 { memory::<i8>[at] = 48; at += 1; zeros -= 1; }
+                return at + fs_number_put_digits(digits, count, at, 0) - offset;
+            }
+            at += fs_number_put_digits(digits, count, at, 1);
+            return at + fs_number_put_exponent(at, point - 1) - offset;
+        }
+
+        // round(numerator / 2^shift), ties away from zero (shift > 0).
+        fn fs_number_round_shift(numerator: BigInt, shift: i32) -> BigInt {
+            let quotient: BigInt = fs_bigint_divmod(numerator, fs_decimal_power_of_two(shift), 0);
+            if fs_bigint_get_bit(numerator, (shift - 1) as i64) {
+                quotient = fs_bigint_add(quotient, fs_bigint_from_64_bits(1 as i64, 0));
+            }
+            return quotient;
+        }
+
+        // round(numerator / denominator), ties away from zero.
+        fn fs_number_round_quotient(numerator: BigInt, denominator: BigInt) -> BigInt {
+            let quotient: BigInt = fs_bigint_divmod(numerator, denominator, 0);
+            let remainder: BigInt = fs_bigint_divmod(numerator, denominator, 1);
+            if fs_bigint_compare_bigint(fs_bigint_add(remainder, remainder), denominator) >= 0 {
+                quotient = fs_bigint_add(quotient, fs_bigint_from_64_bits(1 as i64, 0));
+            }
+            return quotient;
+        }
+
+        fn fs_number_power_of_five(exponent: i32) -> BigInt {
+            if exponent <= 27 {
+                let power: i64 = 1 as i64;
+                let k: i32 = 0;
+                while k < exponent { power = power * (5 as i64); k += 1; }
+                return fs_bigint_from_64_bits(power, 0);
+            }
+            return fs_bigint_pow(fs_bigint_from_64_bits(5 as i64, 0), fs_bigint_from_64_bits(exponent as i64, 0));
+        }
+
+        // round(mantissa * 2^binary * 10^decimal), ties away from zero, for a
+        // positive double's mantissa and exponent: its digits at scratch +
+        // 160 (ASCII); returns their count. Exact, through BigInt unless the
+        // product fits an i64.
+        // fs_number_scaled_digits' value when it fits an i64, else -1:
+        // mantissa * 5^k (k <= 27) in 128 bits shifted with rounding, or a
+        // quotient by 5^k * 2^t that fits an i64.
+        fn fs_number_scaled_fast(mantissa: i64, binary: i32, decimal: i32) -> i64 {
+            if decimal > 27 || decimal < -27 { return -1 as i64; }
+            let k: i32 = decimal;
+            if k < 0 { k = 0 - k; }
+            let power: i64 = 1 as i64;
+            let i: i32 = 0;
+            while i < k { power = power * (5 as i64); i += 1; }
+            let shift: i32 = binary + decimal;
+            let limit: i64 = 9223372036854775807;
+            if decimal >= 0 {
+                fs_ryu_mul(power, 0 as i64, mantissa);
+                if shift >= 0 {
+                    // An integer: exact when it stays below 2^62.
+                    if 62 - shift < 0 { return -1 as i64; }
+                    if fs_ryu_bits(62 - shift) != (0 as i64) || fs_ryu_bits(126 - shift) != (0 as i64) { return -1 as i64; }
+                    return fs_ryu_bits(0) << (shift as i64);
+                }
+                let right: i32 = 0 - shift;
+                if fs_ryu_bits(right + 62) != (0 as i64) { return -1 as i64; }
+                let quotient: i64 = fs_ryu_bits(right);
+                if (fs_ryu_bits(right - 1) & (1 as i64)) != (0 as i64) { quotient = quotient + (1 as i64); }
+                return quotient;
+            }
+            // value / (5^k * 2^-shift) when shift < 0, or value * 2^shift / 5^k.
+            let numerator: i64 = mantissa;
+            let denominator: i64 = power;
+            if shift >= 0 {
+                if shift > 9 { return -1 as i64; }
+                numerator = mantissa << (shift as i64);
+            } else {
+                if 0 - shift > 62 { return -1 as i64; }
+                if power > (limit >> ((0 - shift) as i64)) { return -1 as i64; }
+                denominator = power << ((0 - shift) as i64);
+            }
+            let result: i64 = numerator / denominator;
+            let remainder: i64 = numerator - result * denominator;
+            if remainder >= denominator - remainder { result = result + (1 as i64); }
+            return result;
+        }
+
+        fn fs_number_scaled_digits(mantissa: i64, binary: i32, decimal: i32) -> i32 {
+            let scratch: i32 = free_memory_offset + 160;
+            let fast: i64 = fs_number_scaled_fast(mantissa, binary, decimal);
+            if fast >= (0 as i64) {
+                return fs_number_put_digits(fast, fs_decimal_length(fast), scratch, 0);
+            }
+            let value: BigInt = fs_bigint_from_64_bits(mantissa, 0);
+            let shift_total: i32 = binary + decimal;
+            if decimal >= 0 {
+                value = fs_bigint_mul(value, fs_number_power_of_five(decimal));
+                if shift_total >= 0 { value = fs_bigint_mul(value, fs_decimal_power_of_two(shift_total)); }
+                else { value = fs_number_round_shift(value, 0 - shift_total); }
+            } else {
+                let denominator: BigInt = fs_number_power_of_five(0 - decimal);
+                if shift_total >= 0 { value = fs_bigint_mul(value, fs_decimal_power_of_two(shift_total)); }
+                else { denominator = fs_bigint_mul(denominator, fs_decimal_power_of_two(0 - shift_total)); }
+                value = fs_number_round_quotient(value, denominator);
+            }
+            let text: String = BigIntToString(value, 10);
+            let length: i32 = text.length;
+            let i: i32 = 0;
+            while i < length { memory::<i8>[scratch + i] = fs_string_code(text, i); i += 1; }
+            return length;
+        }
+
+        // toFixed (mode 0, `digits` fraction digits), toPrecision (1,
+        // `digits` significant digits), toExponential (2, `digits` fraction
+        // digits; 3, the shortest digits) of a finite value, as
+        // ECMA-262 21.1.3 specifies: digits rounded from the exact value,
+        // ties away from zero. Replaces the host import `format`; toFixed
+        // stays below 1e21, where it is ToString.
+        fn fs_number_format(value: f64, digits_value: f64, mode_value: f64) -> String {
+            let digits: i32 = 0;
+            if digits_value == digits_value { digits = digits_value as i32; }
+            let mode: i32 = mode_value as i32;
+            let out: i32 = free_memory_offset;
+            let scratch: i32 = out + 160;
+            if value != value || value == f64::INFINITY || value == f64::NEG_INFINITY {
+                return memory_to_string(out, writeF64AsAscii(value, out));
+            }
+            let at: i32 = out;
+            if value < 0.0 { memory::<i8>[at] = 45; at += 1; value = -value; }
+            if mode == 3 {
+                if value == 0.0 {
+                    memory::<i8>[at] = 48;
+                    return memory_to_string(out, at + 1 + fs_number_put_exponent(at + 1, 0) - out);
+                }
+                fs_ryu_shortest(value);
+                let count: i32 = fs_decimal_length(fs_ryu_digits);
+                at += fs_number_put_digits(fs_ryu_digits, count, at, 1);
+                return memory_to_string(out, at + fs_number_put_exponent(at, fs_ryu_exponent + count - 1) - out);
+            }
+            // value = mantissa * 2^(binary), mantissa normalized to 53 bits.
+            let bits: i64 = f64_to_bits!(value);
+            let mantissa_mask: i64 = 4503599627370495;
+            let hidden: i64 = 4503599627370496;
+            let mantissa: i64 = bits & mantissa_mask;
+            let exponent: i32 = ((bits >> (52 as i64)) & (2047 as i64)) as i32;
+            let binary: i32 = exponent - 1075;
+            if exponent == 0 { binary = -1074; } else { mantissa = mantissa | hidden; }
+            if mantissa != (0 as i64) {
+                while mantissa < hidden { mantissa = mantissa * (2 as i64); binary -= 1; }
+            }
+            let length: i32 = 0;
+            if mode == 0 {
+                length = fs_number_scaled_digits(mantissa, binary, digits);
+                if digits == 0 {
+                    while length > 0 { memory::<i8>[at] = memory::<i8>[scratch]; at += 1; scratch += 1; length -= 1; }
+                    return memory_to_string(out, at - out);
+                }
+                if length <= digits {
+                    memory::<i8>[at] = 48; memory::<i8>[at + 1] = 46; at += 2;
+                    let pad: i32 = digits - length;
+                    while pad > 0 { memory::<i8>[at] = 48; at += 1; pad -= 1; }
+                    let k: i32 = 0;
+                    while k < length { memory::<i8>[at] = memory::<i8>[scratch + k]; at += 1; k += 1; }
+                    return memory_to_string(out, at - out);
+                }
+                let whole: i32 = length - digits;
+                let k2: i32 = 0;
+                while k2 < length {
+                    if k2 == whole { memory::<i8>[at] = 46; at += 1; }
+                    memory::<i8>[at] = memory::<i8>[scratch + k2];
+                    at += 1; k2 += 1;
+                }
+                return memory_to_string(out, at - out);
+            }
+            // Modes 1 and 2: `precision` significant digits D with the value
+            // in [10^(E - 1), 10^E) after rounding.
+            let precision: i32 = digits;
+            if mode == 2 { precision = digits + 1; }
+            let decimal_exponent: i32 = 1;
+            if mantissa == (0 as i64) {
+                let z: i32 = 0;
+                while z < precision { memory::<i8>[scratch + z] = 48; z += 1; }
+            } else {
+                // E = 1 + floor((e - 1) / log2(10)) for value in [2^(e-1), 2^e)
+                // (QuickJS's estimate): the rounded value has `precision` or
+                // `precision` + 1 digits, so at most one correction.
+                let e: i32 = binary + 53;
+                decimal_exponent = 1 + ((((e - 1) as i64) * (5050445 as i64)) >> (24 as i64)) as i32;
+                length = fs_number_scaled_digits(mantissa, binary, precision - decimal_exponent);
+                if length > precision {
+                    decimal_exponent += 1;
+                    length = fs_number_scaled_digits(mantissa, binary, precision - decimal_exponent);
+                }
+            }
+            let exponential: i32 = mode == 2 || decimal_exponent <= -6 || decimal_exponent > precision;
+            if exponential {
+                memory::<i8>[at] = memory::<i8>[scratch];
+                at += 1;
+                if precision > 1 {
+                    memory::<i8>[at] = 46; at += 1;
+                    let f: i32 = 1;
+                    while f < precision { memory::<i8>[at] = memory::<i8>[scratch + f]; at += 1; f += 1; }
+                }
+                return memory_to_string(out, at + fs_number_put_exponent(at, decimal_exponent - 1) - out);
+            }
+            if decimal_exponent <= 0 {
+                memory::<i8>[at] = 48; memory::<i8>[at + 1] = 46; at += 2;
+                let lead: i32 = 0 - decimal_exponent;
+                while lead > 0 { memory::<i8>[at] = 48; at += 1; lead -= 1; }
+                let g: i32 = 0;
+                while g < precision { memory::<i8>[at] = memory::<i8>[scratch + g]; at += 1; g += 1; }
+                return memory_to_string(out, at - out);
+            }
+            let h: i32 = 0;
+            while h < precision {
+                if h == decimal_exponent { memory::<i8>[at] = 46; at += 1; }
+                memory::<i8>[at] = memory::<i8>[scratch + h];
+                at += 1; h += 1;
+            }
+            return memory_to_string(out, at - out);
         }
 
         fn log_string(str: StaticString) {
@@ -33116,9 +33702,17 @@ pub fn generate_module() -> WatModule {
 // comes from generate_module, so every build defines the function once here.
 fn add_decimal_table(module: &mut WatModule) {
     use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
-    let (offset, _) = module.add_data(include_bytes!("pow10_table.bin").to_vec());
-    let mut function = WatFunction::new("fs_decimal_pow10_base");
-    function.add_result(T::I32);
-    function.add_instruction(W::I32Const(offset as i32));
-    module.add_function(function);
+    // The tables are read through these addresses: the DSL cannot name a
+    // data segment. pow10_table.bin: scripts/generate_pow10_table.py;
+    // ryu_table.bin: scripts/generate_ryu_table.py.
+    for (name, bytes) in [
+        ("fs_decimal_pow10_base", include_bytes!("pow10_table.bin").as_slice()),
+        ("fs_ryu_table_base", include_bytes!("ryu_table.bin").as_slice()),
+    ] {
+        let (offset, _) = module.add_data(bytes.to_vec());
+        let mut function = WatFunction::new(name);
+        function.add_result(T::I32);
+        function.add_instruction(W::I32Const(offset as i32));
+        module.add_function(function);
+    }
 }

@@ -1,7 +1,6 @@
 //! Additional host capabilities used by classic JavaScript benchmarks.
 use anyhow::{Context, Result};
 use jawsm::WasmTranslator;
-use num_bigint::BigUint;
 use tarnik_ast::{Nullable, Signature, WasmType as T, WatFunction, WatInstruction as W};
 use wasmtime::{Caller, Linker};
 
@@ -37,12 +36,6 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         ("atanh", "hostAtanh", vec![T::F64], T::F64),
         ("pow", "hostPow", vec![T::F64, T::F64], T::F64),
         ("hypot", "hostHypot", vec![T::F64, T::F64], T::F64),
-        (
-            "format",
-            "hostFormat",
-            vec![T::F64, T::F64, T::F64, T::I32],
-            T::I32,
-        ),
     ] {
         translator.module.add_import(
             "ferroscript:js",
@@ -94,31 +87,19 @@ pub fn install(translator: &mut WasmTranslator) -> Result<()> {
         if math_builtin {
             function.add_instructions(vec![W::local_get("$meta"), W::call("$fs_require_call")]);
         }
-        for (index, ty) in parameters.iter().enumerate() {
-            if *ty == T::I32 {
-                function.add_instruction(W::global_get("$free_memory_offset"));
-            } else {
-                function.add_instructions(vec![
-                    W::local_get("$arguments"),
-                    W::i32_const(index as i32),
-                    W::call("$get_arguments_element"),
-                    W::call("$ToNumber"),
-                    W::struct_get("$Number", "$value"),
-                ]);
-            }
-        }
-        function.add_instruction(W::call(format!("$fs_js_host_{name}")));
-        if name == "format" {
-            function.add_local_exact("$length", T::I32);
+        for index in 0..parameters.len() {
             function.add_instructions(vec![
-                W::local_set("$length"),
-                W::global_get("$free_memory_offset"),
-                W::local_get("$length"),
-                W::call("$memory_to_string"),
+                W::local_get("$arguments"),
+                W::i32_const(index as i32),
+                W::call("$get_arguments_element"),
+                W::call("$ToNumber"),
+                W::struct_get("$Number", "$value"),
             ]);
-        } else {
-            function.add_instruction(W::call("$new_number"));
         }
+        function.add_instructions(vec![
+            W::call(format!("$fs_js_host_{name}")),
+            W::call("$new_number"),
+        ]);
         translator.module.add_function(function);
         let (key, _) = translator.module.add_data(utf16(if math_builtin { name } else { property }));
         setup.add_instructions(vec![
@@ -710,35 +691,6 @@ pub fn link_host(linker: &mut Linker<crate::host::Host>) -> wasmtime::Result<()>
             ecma_number_exponentiate(base, exponent)
         },
     )?;
-    linker.func_wrap(
-        "ferroscript:js",
-        "format",
-        |mut caller: Caller<'_, crate::host::Host>,
-         value: f64,
-         digits: f64,
-         precision: f64,
-         pointer: i32|
-         -> wasmtime::Result<i32> {
-            caller.data_mut().import_calls += 1;
-            let text = format_number(value, digits, precision as i32)
-                .map_err(|e| wasmtime::Error::msg(e.to_string()))?;
-            let memory = caller
-                .get_export("memory")
-                .and_then(|e| e.into_memory())
-                .ok_or_else(|| wasmtime::Error::msg("missing guest memory"))?;
-            let start = usize::try_from(pointer)
-                .map_err(|_| wasmtime::Error::msg("invalid format pointer"))?;
-            let end = start
-                .checked_add(text.len())
-                .ok_or_else(|| wasmtime::Error::msg("format pointer overflow"))?;
-            if end > memory.data_size(&caller) {
-                let pages = (end - memory.data_size(&caller)).div_ceil(65536);
-                memory.grow(&mut caller, pages as u64)?;
-            }
-            memory.write(&mut caller, start, text.as_bytes())?;
-            Ok(text.len() as i32)
-        },
-    )?;
     Ok(())
 }
 
@@ -785,153 +737,6 @@ fn ecmascript_atan2(y: f64, x: f64) -> f64 {
         };
     }
     libm::atan2(y, x)
-}
-
-// Exact binary64 -> decimal rounding. ECMAScript breaks ties toward the larger
-// magnitude here; Rust's default formatting uses ties to even.
-fn rounded_decimal(value: f64, scale: i32) -> String {
-    let (numerator, denominator) = binary_ratio(value);
-    rounded_decimal_ratio(numerator, denominator, scale)
-}
-
-fn binary_ratio(value: f64) -> (BigUint, BigUint) {
-    let bits = value.abs().to_bits();
-    let exponent = ((bits >> 52) & 2047) as i32;
-    let mantissa = (bits & ((1_u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1_u64 << 52 };
-    let shift = if exponent == 0 {
-        -1074
-    } else {
-        exponent - 1023 - 52
-    };
-    let mut numerator = BigUint::from(mantissa);
-    let mut denominator = BigUint::from(1_u8);
-    if shift >= 0 {
-        numerator <<= shift as usize;
-    } else {
-        denominator <<= (-shift) as usize;
-    }
-    (numerator, denominator)
-}
-
-fn rounded_decimal_ratio(mut numerator: BigUint, mut denominator: BigUint, scale: i32) -> String {
-    let factor = BigUint::from(10_u8).pow(scale.unsigned_abs());
-    if scale >= 0 {
-        numerator *= factor;
-    } else {
-        denominator *= factor;
-    }
-    ((&numerator * 2_u8 + &denominator) / (denominator * 2_u8)).to_string()
-}
-
-fn compare_with_power_of_ten(value: f64, power: i32) -> std::cmp::Ordering {
-    let (numerator, denominator) = binary_ratio(value);
-    let ten = BigUint::from(10_u8).pow(power.unsigned_abs());
-    if power >= 0 {
-        numerator.cmp(&(denominator * ten))
-    } else {
-        (numerator * ten).cmp(&denominator)
-    }
-}
-
-// mode: 0 fixed, 1 precision, 2 exponential with `digits` fraction digits,
-// 3 exponential with the shortest round-trip digits (digits ignored).
-fn format_number(value: f64, digits: f64, mode: i32) -> Result<String> {
-    let digits = if digits.is_nan() { 0 } else { digits as i32 };
-    let precision = mode == 1;
-    anyhow::ensure!(
-        (if precision { 1 } else { 0 }..=100).contains(&digits),
-        "invalid formatting digits"
-    );
-    if !value.is_finite() {
-        return Ok(if value.is_nan() {
-            "NaN"
-        } else if value < 0.0 {
-            "-Infinity"
-        } else {
-            "Infinity"
-        }
-        .into());
-    }
-    let sign = if value < 0.0 { "-" } else { "" };
-    if mode == 3 {
-        if value == 0.0 {
-            return Ok("0e+0".into());
-        }
-        let text = format!("{:e}", value.abs());
-        let (mantissa, exponent) = text.split_once('e').context("missing decimal exponent")?;
-        return Ok(format!("{sign}{mantissa}e{:+}", exponent.parse::<i32>()?));
-    }
-    if precision || mode == 2 {
-        // Exponential output rounds to digits + 1 significant digits.
-        let digits = if mode == 2 { digits + 1 } else { digits };
-        let mut exponent = if value == 0.0 {
-            0
-        } else {
-            libm::log10(value.abs()).floor() as i32
-        };
-        let mut rounded = rounded_decimal(value, digits - 1 - exponent);
-        let mut exponent_rounded_up = false;
-        while value != 0.0 {
-            if rounded.len() > digits as usize {
-                exponent += 1;
-                exponent_rounded_up = true;
-            } else if rounded.len() < digits as usize {
-                exponent -= 1;
-            } else {
-                // A rounded significand exactly equal to 1 followed by zeros
-                // is ambiguous: the input may lie just below the estimated
-                // power of ten. Resolve only this boundary with exact binary
-                // arithmetic; all other cases are determined by the rounded
-                // integer's digit count.
-                let is_power_boundary = rounded.as_bytes().first() == Some(&b'1')
-                    && rounded.as_bytes()[1..].iter().all(|digit| *digit == b'0');
-                if exponent_rounded_up
-                    || !is_power_boundary
-                    || compare_with_power_of_ten(value, exponent) != std::cmp::Ordering::Less
-                {
-                    break;
-                }
-                exponent -= 1;
-            }
-            rounded = rounded_decimal(value, digits - 1 - exponent);
-        }
-        while rounded.len() < digits as usize {
-            rounded.insert(0, '0');
-        }
-        if mode == 2 || exponent < -6 || exponent >= digits {
-            let fraction = if digits > 1 {
-                format!(".{}", &rounded[1..])
-            } else {
-                String::new()
-            };
-            return Ok(format!("{sign}{}{fraction}e{exponent:+}", &rounded[..1]));
-        }
-        return Ok(format!(
-            "{sign}{}",
-            decimal_point(rounded, digits - 1 - exponent)
-        ));
-    }
-    if value.abs() >= 1e21 {
-        let text = format!("{value:e}");
-        let (mantissa, exponent) = text.split_once('e').context("missing decimal exponent")?;
-        return Ok(format!("{mantissa}e{:+}", exponent.parse::<i32>()?));
-    }
-    Ok(format!(
-        "{sign}{}",
-        decimal_point(rounded_decimal(value, digits), digits)
-    ))
-}
-
-fn decimal_point(mut digits: String, scale: i32) -> String {
-    if scale <= 0 {
-        digits.extend(std::iter::repeat_n('0', (-scale) as usize));
-    } else {
-        while digits.len() <= scale as usize {
-            digits.insert(0, '0');
-        }
-        digits.insert(digits.len() - scale as usize, '.');
-    }
-    digits
 }
 
 fn utf16(value: &str) -> Vec<u8> {

@@ -2,7 +2,6 @@
 var __quickStringSlice = String.prototype.slice;
 var __native = {
   string_slice: function (text, start, end) { return __quickStringSlice.call(text, start, end); },
-  parse_decimal: function (text) { return +text; },
   bytes_new: function (n) { return new Uint8Array(n); },
   bytes_get: function (b, i) { return b[i]; },
   bytes_set: function (b, i, v) { b[i] = v; },

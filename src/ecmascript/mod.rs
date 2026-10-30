@@ -1,7 +1,6 @@
 //! Guest-owned ES builtins shared by scripts, the REPL and HTTP applications.
 pub(crate) mod async_lower;
 mod json_strings;
-pub(crate) mod numbers;
 mod raw;
 mod strings;
 pub(crate) use raw::raw;
@@ -47,7 +46,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             mutable: false,
         }]),
     );
-    numbers::install(m);
     strings::install(m);
     json_strings::install(m);
     async_lower::install(m, http);
@@ -289,11 +287,6 @@ pub(crate) fn install(translator: &mut WasmTranslator, http: bool) -> Result<()>
             "json_stringify",
             vec![T::Anyref, T::Anyref],
             "local.get $a0 local.get $a1 call $fs_json_stringify",
-        ),
-        (
-            "parse_decimal",
-            vec![T::Anyref],
-            "local.get $a0 call $fs_http_parse_decimal",
         ),
         (
             "json_is_boxed_string",
