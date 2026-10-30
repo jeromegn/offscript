@@ -65,6 +65,56 @@ instructions, the same 93,189,944-byte artifact. With inlining disabled the
 peak is 1.30 GiB (0.96 GiB after splitting, below), so what is left of the
 difference is the IR inlining has to keep.
 
+### Upstream note
+
+The fix is independent of Ferroscript and could be proposed to Wasmtime
+(`crates/wasmtime/src/compile.rs`, `CompileInputs::compile_with_inlining`).
+Summary for an issue or pull request:
+
+> With `Config::compiler_inlining(true)`, compiling a large module holds every
+> function's `CompilerContext` until the call graph has been processed. Each
+> finished function pushes its context back to `Compiler::contexts` with the
+> capacity it grew to (notably `regalloc2::Ctx` and the cleared IR vectors);
+> the next translation pops it and keeps it, and the final fan-out only
+> pushes. On a 15 MB module (36k functions, mostly small) the peak was
+> 10.5 GiB with inlining versus 1.3 GiB without.
+>
+> 1. Call `compiler.release_caches()` after each translation, each early
+>    finish and each finish in the final fan-out: every output in this path
+>    owns its context, so the pool holds only dead capacity.
+> 2. A function whose IR size exceeds both the small-callee/callee limits and
+>    `inlining_sum_size_threshold` can never be inlined and can never inline
+>    (the sum check comes first), so finish it right after translation, and
+>    a function that exceeds the callee limit right after its layer. Record
+>    the early-finished functions' calls before finishing so they stay in
+>    the call graph: removing their edges changes the strongly connected
+>    components and therefore the strata and decisions.
+>
+>
+> 3. A function over the callee limit can only take callees, when its layer
+>    comes: drop its IR after translation (keeping its calls for the graph)
+>    and translate it again then, with a validator rebuilt from the
+>    `FuncToValidate` fields. This bounds the IR held to small callees.
+>
+> Output is byte-identical (checked on a 1.45 MB and a 15 MB module); the
+> 15 MB module's peak dropped from 10.5 GiB to 1.85 GiB, its compile from 69 s
+> to 45 s and instructions by 1%. Upstream's `should_inline` returns `true`
+> after the sum check where Ferroscript's has a 250-value callee ceiling, so
+> upstream would use the sum threshold alone for the early finish after a
+> layer (no callee ceiling), and the full criterion at translation.
+
+After that, the IR kept was that of every function that can still take
+part: callees up to the ceiling and callers up to the sum threshold. A Wasm
+function over the ceiling is needed only when its layer is processed, so
+its IR is now dropped right after translation (its calls recorded, as for
+early-finished functions) and translated again then, with a second
+`FuncToValidate` built from the first's public fields. Translation is
+deterministic, so the IR and every decision are the same: the runtime's
+native code is byte-identical, and base.js's artifact has the same size.
+base.js unit: 1.22 GiB to 0.80 GiB and 28.7 s to 25.6 s (fewer pages to
+fault in outweighs the second translation); without inlining it is 0.66 GiB
+and 20.9 s. This part is upstreamable too (item 3 below).
+
 ## Splitting large functions
 
 Two costs grew with the size of one function body: passes that rewrite an
@@ -105,16 +155,217 @@ shared by every chunk, closures, early returns, labels, try, loops,
 `switch`, `this`, `arguments`, parameters and `let`/`const` TDZ); its output
 matches trunk's in both configurations, linked and whole.
 
+## Generators: copied continuations and state transfers
+
+`AwaitKeywordTransformer` turns a generator (or async generator) into
+continuation functions: every block, loop and suspension becomes a split
+point. Two costs grew much faster than the source:
+
+- **Copied continuations.** A split inside one arm of an `if` (or inside a
+  `try`) moves the rest of the function into the continuation, while the
+  other paths keep their own copy. Sequential such statements multiply:
+  n statements `if (c) yield;` made 5, 7, 11, 19, 35, 67 functions for
+  n = 1..6, and one 418-byte generator in base.js, four `try` statements each
+  with a `yield*`, became 788 functions and 1,278,561 bytes of code (about
+  5 MB of machine code). Before splitting, `add_join_points` now wraps an
+  `if` or `try` that splitting takes apart (it contains a block, loop or
+  suspension) in a block when more than 32 instructions follow it, so the
+  code after it becomes one continuation, the block's end function, which
+  every path calls. An `if`'s condition waits in a local, since a block
+  takes no operands (operands beneath a splitting construct were already
+  spilled).
+- **Whole-state transfers.** Each continuation restored every field of the
+  coroutine's state struct into locals on entry and built a new struct of
+  every local at each exit, so its code grew with the coroutine's locals
+  (one base.js generator had 266) rather than with what it does, and every
+  transfer allocated. A coroutine activation runs one continuation at a
+  time and each continuation leaves through exactly one save, after which no
+  earlier state is read, so `compact_state_transfers` makes the state struct
+  mutable and shares it: a continuation restores only the locals it uses,
+  and each save stores only the locals it writes. The coroutine's first
+  function, which has no state yet, still creates it.
+
+Joins alone made small generators 7-27% larger (each join paid a whole-state
+transfer); with compact transfers both changes shrink every case measured:
+
+| Generator | Before | After |
+| --- | ---: | ---: |
+| `if (x & 2^i) yield i`, six times | 20,038 B, 67 functions | 4,978 B, 19 |
+| `try { yield i } catch {}`, six times | 12,160 B | 9,816 B |
+| `yield*` in `try`/`finally`, twice | 8,331 B | 5,881 B |
+| base.js generator 4 (418 bytes of source) | 1,278,561 B, 788 functions | 22,860 B, 34 |
+| base.js generator 12 (855 bytes) | 247,798 B | 23,942 B |
+| base.js generator 2 (518 bytes) | 126,409 B | 29,492 B |
+| base.js generator 6 (204 bytes) | 110,886 B | 9,774 B |
+
+(Code section bytes of each standalone unit.) In base.js, generator code
+went from about 2 MB to 0.2 MB.
+
+## Per-function overheads
+
+`src/late_cleanup.rs` runs after every other pass:
+
+- The prologue computes `new.target` from the call metadata whether or not
+  anything reads it, and Cranelift cannot drop it (the guarded `ref.cast`
+  can trap as far as it knows): about 130 bytes of machine code per
+  function. It is removed when nothing reads `$new_target`.
+- Calls to the empty marker functions that passes look for
+  (`$arguments_declared`, `$async_function_start`,
+  `$fs_body_variable_scope`, `$fs_script_lexicals_instantiated`) are
+  removed. Wasmtime inlines them away in a whole module, but a unit imports
+  them, so each was a real call into the runtime on every function
+  invocation. The runtime build checks that they are still empty.
+
+In base.js: 13,934 computations and 15,877 marker calls.
+
+Async functions (`src/ecmascript/async_lower.rs`) compile to one
+continuation per basic block, and every continuation that can complete
+inlined the settlement: settle the promise, then clear each reference field
+of the frame, three instructions per field. It is now one function per async
+function, called with `call` and `return` rather than a tail call, so an
+exception from settling still reaches the continuation's handler as before.
+
+## Host entries
+
+Wasmtime gives every escaping function (exported, in a table or element
+segment, or named by `ref.func`) an array-to-wasm trampoline, so that the
+host can call it through a `Func`: in a unit that is every function, since
+JS functions and scalar bodies live in the code tables. Ferroscript's
+hosts call guest functions only through exports, and calls from Wasm
+(`call_ref`, `call_indirect`) do not use the host entry. The vendored
+Wasmtime's opt-in `Config::ferroscript_host_entries_for_exports_only`
+(enabled in `host::runtime_config`) compiles the trampoline only for
+exported functions; any other function reference's host entry is a stub
+that aborts the process with a message (native code only). The option is
+part of the engine's compatibility hash. base.js lost 36,220 trampolines,
+7.1 MB of machine code, with their symbols and unwind information; Zoo
+compile instructions fell 1.7-2.0%.
+
+## Smaller costs
+
+- Scalar calls pass four argument slots, a count and the call metadata;
+  most pass fewer arguments and no metadata, and each padding constant
+  costs a move or a stack store per site. `fs_call_scalar0` to `3` take the
+  function, the receiver and N arguments and tail-call `fs_call_scalar`
+  (49,574 sites in base.js). Wasmtime inlines them in a whole module (its
+  inliner turns a callee's `return_call` into a call); units import the
+  runtime's.
+- The WAT printer re-indented every nested instruction's text for each
+  enclosing level; it now writes through a line-prefixing adapter, with
+  byte-identical output, and a program unit frees each function body once
+  printed. Printing base.js went from 2.2-2.7 s to 1.2 s.
+
+## Where base.js stands
+
+| | Trunk `3a18c6b` | Now |
+| --- | ---: | ---: |
+| Wasm (unit) | 15,321,843 B | 11,386,547 B |
+| WAT text | 171.6 MB | 122.8 MB |
+| Ferroscript `compile --link runtime` | 27-44 s, 2.0 GiB | 13.5-15.6 s, 1.09-1.15 GiB |
+| Wasmtime compile (1 CPU) | 69 s, 10.5 GiB | 25.6 s, 0.80 GiB |
+| Native artifact | 93.2 MB (`.text` 58.2 MB) | 64.2 MB (`.text` 38.3 MB) |
+| Cached visit (mapped artifact) | 222 MiB, 55 ms | 167 MiB, 55 ms |
+
+(Shared host; times vary by about 2x with load. The trunk compile time is
+from two runs, 27 s at `da60ece` and 44 s at `3a18c6b` on a busier host.
+The cached visit compares the first branch's head with this one, both on
+CPU 19 with the artifact mapped: deserialize 4 ms, instantiate 12 ms, top
+level 38.5 ms for both.)
+
+Of the 64.2 MB artifact: `.text` 38.3 MB, stack maps 11.3 MB, the address
+map 4.5 MB, symbols 2.5 MB, `.eh_frame` 1.6 MB, exception tables 1.7 MB.
+Without the address map (`Config::generate_address_map(false)`, which only
+removes Wasm offsets from trap backtraces) the artifact is 59.6 MB with the
+same code; that is an embedder's choice, not changed here. Stack maps are
+read only when a collection walks the stack.
+
+Without inlining, Wasmtime compiles the unit in 20.9 s at 661 MiB (62.2 MB
+of native code); with it, after re-translation, 25.6 s at 801 MiB.
+
+## Data literals
+
+A cached page visit still compiles the page's inline scripts, which change
+on every visit; YouTube's are mostly data: `inline0.js` (761 KB,
+`ytcfg.set({...})` with a 614 KB literal, and `setMessage({...})`) and
+`inline1.js` (117 KB, `var ytInitialData = {...}`).
+
+An object or array literal with at least `jawsm::JSON_LITERAL_VALUES`
+(256) values that are all JSON values compiles to a call of
+`$fs_json_literal` on its JSON text, a static string. Allowed: string
+literals, finite numbers (numeric literals, also negated, so `-0` stays
+`-0`), `true`, `false`, `null`, and such objects and arrays nested at most
+64 deep (JSON.parse allows 128). Keys must be identifier names or string
+literals other than `__proto__`, which sets the prototype in a literal but
+is an ordinary own property for JSON.parse; computed keys (numeric keys
+parse as computed), shorthands, methods, accessors, spreads and holes keep
+the literal compiled. The text writes numbers with Rust's shortest
+round-trip digits (positional up to 21 characters, otherwise exponent
+form), strings with only quotes, backslashes and control characters
+escaped (lone surrogates as they are), and no whitespace.
+
+Evaluating such a literal and JSON.parse of its text create the same
+values (ECMA-262 13.2.5.5 PropertyDefinitionEvaluation and 25.5.1
+JSON.parse): ordinary objects and arrays with the running realm's
+prototypes, data properties (writable, enumerable, configurable) created in
+source order with CreateDataPropertyOrThrow, so a duplicate key keeps its
+first position and its last value in both; integer-like keys are then
+ordered by OrdinaryOwnPropertyKeys in both; each evaluation creates new
+objects. `$fs_json_literal` uses JSON.parse as `src/ecmascript/json.js`
+installed it, captured into a runtime global at startup, so replacing the
+global `JSON.parse` changes nothing; the global is per realm, like every
+reference global. `tests/js/json-literals.js` compares each such literal
+with a twin holding the same contents plus one computed key (which stays
+compiled): keys and their order, attributes, prototypes, `-0`, lone
+surrogates, control characters, duplicates, integer-like keys, fresh
+objects, a replaced `JSON.parse`, and `__proto__` and holes staying
+compiled.
+
+The JavaScript JSON.parse took 28 ms for inline0's 614 KB literal
+(compiled construction: 1 ms), so `$fs_json_literal` builds the value
+itself from the compiler's text, which has no whitespace and escapes only
+quotes, backslashes and control characters: strings without an escape are
+slices of the text (static strings, no copy), keys are converted to
+strings and defined as JSON.parse defines them
+(`fs_define_literal_property`), numbers are StringToNumber of their token
+(exact for the spellings written, `-0` included). A string with an escape
+is parsed by the captured JSON.parse alone, and any text the builder does
+not expect by the captured JSON.parse whole. (Static-string keys could not
+use `get_data_offset_static_str`: it compares only the first half of each
+candidate name's code units and scans every name.)
+
+A unit's data was printed into the WAT as three characters per byte and
+lexed back, most of what was left of the compile; data of at least 4 KB
+now goes into the parsed binary's data section directly.
+
+`run` on one CPU, three runs each (the runtime's view takes about 37 ms of
+each compile, once per process):
+
+| | inline0 before | after | inline1 before | after |
+| --- | ---: | ---: | ---: | ---: |
+| Ferroscript compile | 119-181 ms | 77 ms | 55-65 ms | 38-40 ms |
+| Wasmtime compile | 110-119 ms | 8.5 ms | 35 ms | 4.3 ms |
+| Run | 3.0 ms | 6.4 ms | 2.0 ms | 2.6 ms |
+| Wall | 0.25-0.34 s | 0.11-0.12 s | 0.11-0.12 s | 0.07 s |
+| Peak RSS | 101 MiB | 101 MiB | 95 MiB | 91 MiB |
+
+Evaluating inline0's top level takes 4 ms (1 ms compiled, 28 ms through the
+JavaScript JSON.parse). A literal evaluated many times, in a loop or a hot
+function, pays that difference on each evaluation, which is why only large
+literals take this path.
+
 ## Cached visits
 
 A returning visit deserializes the native artifact, instantiates the
 runtime and the unit, and runs the top level. For base.js, with the
-artifact mapped (`Module::deserialize_file`): 4 ms to deserialize, 13 ms to
-load the runtime's cached code and instantiate, 37 ms to run the top level
-until the first missing browser API throws; 75 MiB peak RSS for the whole
-process. Reading the artifact into memory first (`Module::deserialize`)
-takes 80-90 ms and 222 MiB, since all 92 MB become resident. Hosts should
-map the file.
+artifact mapped (`Module::deserialize_file`): 4 ms to deserialize, 12 ms to
+load the runtime's cached code and instantiate, 38.5 ms to run the top
+level until the first missing browser API throws; 167 MiB peak RSS for the
+whole process now, 222 MiB at the first branch's head (same machine,
+CPU and conditions). Reading the artifact into memory first
+(`Module::deserialize`) adds 80-90 ms and makes all of it resident. Hosts
+should map the file. (Earlier runs measured 67-75 MiB for the mapped case;
+those conditions could not be reproduced, so only the paired figures are
+given.)
 
 Of the 93 MB artifact, `.text` is 58.2 MB; stack maps 12.5 MB, the address
 map 6.2 MB, symbols 5.0 MB, `.eh_frame` 3.3 MB, exception tables 2.9 MB,
