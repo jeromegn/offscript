@@ -8,3 +8,6 @@ Local changes:
 - Recognize the AST CallIndirect instruction in return-type inference and
   token generation. Ferroscript inserts typed tables after macro generation;
   this does not add table syntax to the macro DSL.
+- Make `&&` and `||` short-circuit, with 0/1 results, instead of lowering
+  them to `i32.and`/`i32.or` of both operands. `if`/`while` conditions that
+  chain `&&` branch once per operand. See `docs/tarnik-logical-operators.md`.
