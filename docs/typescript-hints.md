@@ -115,12 +115,15 @@ copy of the same code, by at least one such item per 64 copied instructions.
 **Typed functions.** When the function can also be called without the
 execution-context protocol (below), the typed code becomes a separate
 function `F_typed` instead, in the typed-call ABI (for at most four
-parameters): it receives its arguments as tagged pairs, and its prologue reads the hinted ones as Numbers that the
-callers guarantee. The original function keeps its body, so untyped callers
-pay nothing; when the typed function contains a loop and removes clearly
+parameters): it receives its arguments as tagged pairs, and its prologue
+reads the hinted ones as the Numbers its callers checked them to be (tagged
+or boxed). The original function keeps its body, so untyped callers pay
+nothing; when the typed function contains a loop and removes clearly
 more work than the plain body (a score margin of 4), the original also
 forwards Number boxes to it after its prologue (the forward costs a call of
-about a hundred instructions, more than a small body saves). `F_typed` is kept only when its own score, minus what
+about a hundred instructions, more than a small body saves). Typed functions
+get the same per-site property caches (`lookups::read_sites`) as the
+functions they copy. `F_typed` is kept only when its own score, minus what
 reading the parameters adds, beats the plain body's by the same size margin.
 
 Code growth: one copy of each specialized body (at most 4,096 instructions),
@@ -146,7 +149,7 @@ operands -> locals
 required = flags[callee.code]                   ;; one byte per code index: the
 if callee is a $Function and required != 0:     ;; slots its hinted parameters read
     if required has slots not known to be tagged:
-        each such slot must hold TAG or a Number box (which becomes tagged)
+        each such slot must hold TAG or a Number box (the callee reads either)
     if so: result = call_indirect $fs_typed_code_table[callee.code]
                         (callee, scope, this', slots, count, meta)
 otherwise: result = fs_call_scalar(callee, this, decoded slots..., count, meta)
@@ -182,6 +185,170 @@ these conditions, checked before a function becomes a typed function:
 
 Exceptions propagate unchanged: the protocol's handler only restores the
 globals, which a typed call never changes.
+
+## Measurements
+
+2026-10-30, Ryzen 9 7950X, `test262` profile, trunk `6e4a6f2` with and
+without `agent/performance-3`, before that lane landed. Each program was
+compiled once per configuration and run under `perf stat -e
+instructions:u` on CPU 31; the table gives the workload in billions of
+user-space instructions: the run with the iteration count, minus the same
+program compiled with a zero count (Wasmtime compilation, start-up and
+setup). Repeated counts agree within about 0.3%; the host was shared with
+other lanes, so wall-clock times are not reported. "`.js`" is the emitted
+JavaScript with the types stripped, compiled as plain JavaScript; "before" is
+`--mode js` on the trunk, "after" with this branch; "native" is the native
+subset where it accepts the program (the same code on both bases).
+
+Programs (fixed work; `/*ITER*/` marks the count set to 0 for the
+setup-only control):
+
+- `calls`: `numeric(n)` sums `multiplyAdd(multiplyAdd(i, 2, 1), 1, 0)`
+  (the `examples/loop.ts` kernel), 20 × 100,000 iterations.
+- `m2`: a loop calling `m(i, 2, 1)` with `m(a, b, c) = a * b + c` through a
+  `const` alias, 2,000,000 calls.
+- `fib`: recursive `fib(27)` with a conditional expression.
+- `loop`: `examples/loop.ts`'s `numeric` and `workload` (a record per
+  iteration), 10 × 100,000 each.
+- `kernel`: a three-point smoothing pass over two 10,000-element
+  `number[]`, 200 passes.
+- `vectors`: a `Vec` class with `add`, `scale` and `dot` methods, 300,000
+  iterations allocating three objects each.
+- `navier`: `examples/navier-stokes.ts` with `!` after each `Float64Array`
+  read (checked mode enables `noUncheckedIndexedAccess`) and a driver
+  stepping 4 frames; native mode compiles the unmodified port.
+
+**With `agent/performance-3`** (`38a1861`, merged into the same trunk for
+both columns), which keeps uncaptured `let`/`const` bindings in Wasm locals:
+
+| Program | `.js` | `--mode js` before | after | change | native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| calls | 4.883 | 4.878 | 3.786 | -22.4% | 0.031 |
+| m2 | 2.059 | 2.060 | 1.091 | -47.0% | — |
+| fib | 0.422 | 0.420 | 0.375 | -10.8% | — |
+| loop | 6.354 | 6.353 | 5.274 | -17.0% | 0.030 |
+| kernel | 3.114 | 3.120 | 2.895 | -7.2% | — |
+| vectors | 16.068 | 16.071 | 16.033 | -0.2% | — |
+| navier | 38.563 | 38.569 | 38.395 | -0.5% | 0.464 |
+
+Rerun on the trunk at `1287ed3`, which includes `agent/performance-3`,
+`--mode js` changed by the same amounts within 0.6 points: `calls` -22.4%,
+`m2` -47.1%, `fib` -11.3%, `loop` -17.1%, `kernel` -6.9%, `vectors` -0.3%,
+`navier` -0.4%. And on `d8b84e2` (with `agent/fn-tostring`): `calls`
+4.889 to 3.793 (-22.4%), `m2` 2.068 to 1.093 (-47.1%), `fib` 0.414 to 0.374
+(-9.7%), `loop` 6.375 to 5.286 (-17.1%), `kernel` 3.112 to 2.899 (-6.8%),
+`vectors` 16.126 to 16.070 (-0.3%), `navier` 38.575 to 38.406 (-0.4%); plain
+`.js` output byte-identical, native `calls` 0.028, `loop` 0.030, `navier`
+0.464.
+
+**On the trunk before `agent/performance-3`**, where functions with
+`let`/`const` keep `Scope` storage and only `fib` qualifies:
+
+| Program | `.js` | `--mode js` before | after | change | native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| calls | 19.909 | 19.901 | 19.899 | -0.0% | 0.031 |
+| m2 | 15.261 | 15.262 | 15.256 | -0.0% | — |
+| fib | 0.423 | 0.422 | 0.372 | -11.8% | — |
+| loop | 23.918 | 23.917 | 23.925 | +0.0% | 0.030 |
+| kernel | 33.632 | 33.630 | 33.631 | +0.0% | — |
+| vectors | 19.609 | 19.607 | 19.605 | -0.0% | — |
+| navier | 161.148 | 161.150 | 161.150 | +0.0% | 0.464 |
+
+Output size and Ferroscript compile instructions (`--mode js`), with
+`agent/performance-3`:
+
+| Program | Wasm bytes before → after | compile instructions (G) before → after |
+| --- | ---: | ---: |
+| calls | 883,437 → 890,745 (+0.8%) | 8.39 → 8.49 (+1.3%) |
+| m2 | 882,846 → 889,417 (+0.7%) | 8.38 → 8.47 (+1.2%) |
+| fib | 882,472 → 889,662 (+0.8%) | 8.37 → 8.47 (+1.2%) |
+| loop | 883,952 → 892,781 (+1.0%) | 8.39 → 8.52 (+1.5%) |
+| kernel | 884,439 → 885,767 (+0.2%) | 8.40 → 8.48 (+0.9%) |
+| vectors | 885,192 → 892,397 (+0.8%) | 8.40 → 8.51 (+1.3%) |
+| navier | 900,874 → 910,645 (+1.1%) | 8.66 → 8.87 (+2.4%) |
+
+Before `agent/performance-3`, the output grew 0.1% (`fib` 0.8%) and compile
+instructions 0.8 to 1.2%. Part of the size is fixed: the tagged-pair helpers
+and typed-call dispatchers (about 1.3 KB, `kernel`'s whole growth); each
+inlined typed call site adds about 200 bytes and each typed function one
+copy of its body. Compile time grows with the second analysis of each
+hinted function and the module-wide protocol-reader pass.
+
+`calls`, `m2`, `fib` and `loop` gain from typed calls: unboxed arguments,
+no execution-context protocol, unboxed results. `kernel` gains from its
+hinted parameters (`n` and `weight`, used in every iteration). `vectors`
+and `navier` spend their time elsewhere (object allocation and property
+access; typed array access, below). Native code remains 80 to 180 times
+faster where it applies.
+
+Plain JavaScript compiles byte-identically to the trunk (the six perf-gate
+Zoo workloads were compared byte for byte). The merge gate's tool passed:
+Zoo workload instructions within ±0.2%, outputs unchanged, compile
+instructions +0.1%. Its wall-clock scores of the byte-identical Wasm varied
+by up to 35% in either direction between earlier runs on the shared host.
+The stratified Test262 sample (shipping configuration) passed 549 of 559
+variants, with no variant that passes on the trunk failing.
+
+## Tests: values that contradict their types
+
+`tests/modules.rs` compiles each program with and without its hints and
+requires identical output (and, where noted, QuickJS's output for the
+emitted JavaScript); each also asserts that the typed code was generated.
+`src/typed_calls.rs` counts allocations.
+
+- a string through `any`, `"2" as unknown as number`, `arr[5]!` past the
+  end, a JavaScript caller passing an object with `valueOf`, no arguments,
+  BigInts, `JSON.parse` results asserted to `{ a: number }`, booleans and
+  `null` through `any`, a bivariant method override called through its base
+  type, `-0`, `NaN` and overflow;
+- an untyped `.js` module importing typed functions, methods and arrows and
+  calling them with strings;
+- typed calls with arrow and method receivers (including a detached arrow
+  field), exceptions thrown through a typed call, `new` on a plain typed
+  function through `any`, defaults, `arguments`, closures, `super`,
+  generators, a reassigned callee variable, `bind`, and a typed function as
+  an `Array.prototype.map` callback (QuickJS's output);
+- parameter shapes the hints must not read directly: defaults (including
+  one computed from an earlier parameter), rest, object and array patterns,
+  optional and more than four parameters, reassigned, captured and shadowed
+  parameters, and TypeScript's `this` parameter (QuickJS's output);
+- one allocation per typed call instead of two (`i` travels as an `f64`).
+
+Plain `.js` input and `--no-type-hints` compile byte-identically to the
+trunk: checked for the six perf-gate Zoo workloads.
+
+## Findings and next steps
+
+- **Lexical bindings first.** Before `agent/performance-3`, a function with
+  any `let` or `const` kept its parameters and locals in `Scope` storage, so
+  typical TypeScript got neither numeric locals nor typed entries: `m2` cost
+  about 7,600 instructions per call iteration, 1,000 with that lane and 550
+  with these hints on top. That lane was the prerequisite for these hints to
+  matter; it has since landed.
+- **Accumulators and conditional temporaries.** After typed calls, the
+  largest remaining cost in `calls` and `fib` is one Number box per
+  iteration: `total += f(i)` and the conditional's result local are written
+  from tagged results and additions, which `numeric_locals` keeps boxed. A
+  tagged-pair representation for such locals (an `f64` and an `anyref` local,
+  decoded only at generic uses) would remove it. Since additions already
+  produce pairs, this need not depend on hints.
+- **Typed arrays.** `navier` is not call-bound: it runs about 80 times
+  native's instructions with `agent/performance-3` because every
+  `Float64Array` read decodes eight bytes through the record path and boxes
+  the result, and because keys that are not proven Numbers (`x[at + STRIDE]`,
+  where `STRIDE` is a top-level `const`) reach `get_property_or_array_value`,
+  which converts a Number key to a string and parses it back for typed
+  arrays (`NumberToString` and `writeF64AsAscii` in its profile). A
+  Number-key fast path there, and a tagged result for typed-array element
+  reads, belong to the runtime's typed-array code; `Float64Array` hints could
+  then select them.
+- **Global function lookups.** A call to a top-level function still reads its
+  binding with `get_variable` (about 240 instructions) before the typed
+  dispatch.
+- **The protocol for untyped code.** The typed-call dispatch skips
+  `fs_call_scalar_explicit` only for hinted callees; the same eligibility
+  test (strict, no protocol readers) would let plain JavaScript call such
+  functions directly.
 
 ## Not yet used
 
