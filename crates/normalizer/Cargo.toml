@@ -1,0 +1,32 @@
+# The Unicode normalizer linked into compiled programs that can reach
+# String.prototype.normalize or localeCompare. Build it with
+# scripts/build-normalizer.sh, which writes src/normalizer.wasm; see
+# docs/string-normalize.md.
+[package]
+name = "ferroscript-normalizer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "lib.rs"
+
+[dependencies]
+# ICU4X 2.3 carries Unicode 17 data, the version the pinned Test262 expects;
+# 2.4 moved to Unicode 18. Only the compiled data of the four normalization
+# forms is linked.
+icu_normalizer = { version = "=2.3.0", default-features = false, features = ["compiled_data"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "=0.2.14", default-features = false, features = ["global"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[workspace]

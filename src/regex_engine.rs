@@ -1,4 +1,5 @@
-//! Static linking of the embedded ECMAScript regular expression engine.
+//! Static linking of the embedded engines: the ECMAScript regular expression
+//! engine and the Unicode normalizer.
 //!
 //! `regex_engine.wasm` is the `regress` crate compiled for
 //! `wasm32-unknown-unknown` (crates/regex-engine, rebuilt by
@@ -10,18 +11,58 @@
 //! replaces each stub body with a direct call. Existing sections are copied
 //! byte for byte; only the engine's code is re-encoded with shifted indices.
 //! See docs/regexp-engine.md.
+//!
+//! `normalizer.wasm` (crates/normalizer, scripts/build-normalizer.sh) is
+//! linked the same way under the `fs-norm:` prefix, independently: a runtime
+//! that declares neither placeholder gets neither engine, so a program that
+//! cannot reach `normalize` or `localeCompare` carries no Unicode tables
+//! (docs/string-normalize.md).
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{Encode, Function, Instruction};
 use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
 
-static ENGINE: &[u8] = include_bytes!("regex_engine.wasm");
+/// One engine: its module, and the names under which a runtime declares its
+/// placeholder memory and call stubs.
+pub(crate) struct Spec {
+    name: &'static str,
+    module: &'static [u8],
+    pub(crate) memory_export: &'static str,
+    /// The placeholder memory's name in the runtime's WAT, without `$`.
+    pub(crate) memory_name: &'static str,
+    pub(crate) function_prefix: &'static str,
+}
+
+pub(crate) static REGEX: Spec = Spec {
+    name: "regex",
+    module: include_bytes!("regex_engine.wasm"),
+    memory_export: "fs-regex:memory",
+    memory_name: "fs_regex_memory",
+    function_prefix: "fs-regex:",
+};
+
+pub(crate) static NORMALIZER: Spec = Spec {
+    name: "normalizer",
+    module: include_bytes!("normalizer.wasm"),
+    memory_export: "fs-norm:memory",
+    memory_name: "fs_norm_memory",
+    function_prefix: "fs-norm:",
+};
+
+/// The engines a runtime can declare, in link order.
+pub(crate) static ENGINES: [&Spec; 2] = [&REGEX, &NORMALIZER];
 
 /// Export name of the generated runtime's placeholder engine memory.
 pub(crate) const MEMORY_EXPORT: &str = "fs-regex:memory";
 /// Export name prefix of the stubs that forward to engine exports.
 pub(crate) const FUNCTION_PREFIX: &str = "fs-regex:";
+
+/// Whether an export of a generated runtime is an engine's placeholder
+/// memory or call stub.
+pub(crate) fn is_engine_export(name: &str) -> bool {
+    ENGINES.iter().any(|spec| name == spec.memory_export || name.starts_with(spec.function_prefix))
+}
 
 /// Section order of the core module binary format, by section id.
 const ORDER: [u8; 13] = [1, 2, 3, 4, 5, 13, 6, 7, 8, 9, 12, 10, 11];
@@ -139,7 +180,7 @@ struct Engine {
     exports: HashMap<&'static str, u32>,
 }
 
-fn engine(shift: &mut Shift) -> Result<Engine> {
+fn engine(spec: &Spec, shift: &mut Shift) -> Result<Engine> {
     let mut types = wasm_encoder::TypeSection::new();
     let mut functions = wasm_encoder::FunctionSection::new();
     let mut tables = wasm_encoder::TableSection::new();
@@ -151,15 +192,15 @@ fn engine(shift: &mut Shift) -> Result<Engine> {
     let mut exports = HashMap::new();
     let mut data_count = 0;
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(ENGINE) {
+    for payload in Parser::new(0).parse_all(spec.module) {
         match payload? {
             Payload::TypeSection(reader) => shift.parse_type_section(&mut types, reader)?,
-            Payload::ImportSection(_) => bail!("the regex engine must not import anything"),
+            Payload::ImportSection(_) => bail!("the {} engine must not import anything", spec.name),
             Payload::FunctionSection(reader) => shift.parse_function_section(&mut functions, reader)?,
             Payload::TableSection(reader) => shift.parse_table_section(&mut tables, reader)?,
             Payload::MemorySection(reader) => {
                 for entry in reader {
-                    ensure!(memory.is_none(), "the regex engine must have one memory");
+                    ensure!(memory.is_none(), "the {} engine must have one memory", spec.name);
                     memory = Some(shift.memory_type(entry?)?);
                 }
             }
@@ -182,7 +223,7 @@ fn engine(shift: &mut Shift) -> Result<Engine> {
                 index += 1;
             }
             Payload::StartSection { .. } | Payload::TagSection(_) => {
-                bail!("unsupported regex engine section")
+                bail!("unsupported {} engine section", spec.name)
             }
             _ => {}
         }
@@ -196,24 +237,24 @@ fn engine(shift: &mut Shift) -> Result<Engine> {
         code,
         data: encoded_items(&data)?,
         data_count,
-        memory: memory.context("the regex engine has no memory")?,
+        memory: memory.with_context(|| format!("the {} engine has no memory", spec.name))?,
         exports,
     })
 }
 
-/// Link the engine into `module` if its runtime declares the engine memory;
-/// otherwise return the module unchanged.
+/// Link each engine into `module` whose placeholder memory the runtime
+/// declares; return the module unchanged if it declares none.
 pub(crate) fn link(module: Vec<u8>) -> Result<Vec<u8>> {
-    link_with(module, false)
+    ENGINES.iter().try_fold(module, |module, spec| link_with(module, false, spec))
 }
 
 /// Link as [`link`], but keep the marker exports: the REPL's later cells
 /// import the first cell's engine memory and functions under those names.
 pub(crate) fn link_shared(module: Vec<u8>) -> Result<Vec<u8>> {
-    link_with(module, true)
+    ENGINES.iter().try_fold(module, |module, spec| link_with(module, true, spec))
 }
 
-fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
+fn link_with(module: Vec<u8>, keep_exports: bool, spec: &Spec) -> Result<Vec<u8>> {
     // Index spaces and section ranges of the generated module.
     let mut sections: Vec<(u8, std::ops::Range<usize>)> = Vec::new();
     let mut type_count = 0u32;
@@ -266,10 +307,10 @@ fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
             Payload::ExportSection(reader) => {
                 for export in reader {
                     let export = export?;
-                    if export.name == MEMORY_EXPORT {
-                        ensure!(export.kind == ExternalKind::Memory, "{MEMORY_EXPORT} must be a memory");
+                    if export.name == spec.memory_export {
+                        ensure!(export.kind == ExternalKind::Memory, "{} must be a memory", spec.memory_export);
                         placeholder = Some(export.index);
-                    } else if let Some(name) = export.name.strip_prefix(FUNCTION_PREFIX) {
+                    } else if let Some(name) = export.name.strip_prefix(spec.function_prefix) {
                         ensure!(export.kind == ExternalKind::Func, "{} must be a function", export.name);
                         stubs.insert(export.index, name);
                     }
@@ -295,9 +336,9 @@ fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
         data: data_count,
         elements: element_count,
     };
-    let mut engine = engine(&mut shift)?;
+    let mut engine = engine(spec, &mut shift)?;
 
-    let mut out = Vec::with_capacity(module.len() + ENGINE.len() * 2);
+    let mut out = Vec::with_capacity(module.len() + spec.module.len() * 2);
     out.extend_from_slice(&module[..8]);
     let mut contributed = vec![
         (1u8, std::mem::take(&mut engine.types)),
@@ -317,12 +358,12 @@ fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
                 let target = *engine
                     .exports
                     .get(name)
-                    .with_context(|| format!("the regex engine does not export {name}"))?;
+                    .with_context(|| format!("the {} engine does not export {name}", spec.name))?;
                 let params = func_type_params
                     .get(defined_function_types[offset] as usize)
                     .copied()
                     .flatten()
-                    .context("regex engine stub without a function type")?;
+                    .context("engine stub without a function type")?;
                 let mut function = Function::new([]);
                 for param in 0..params {
                     function.instruction(&Instruction::LocalGet(param));
@@ -397,7 +438,7 @@ fn link_with(module: Vec<u8>, keep_exports: bool) -> Result<Vec<u8>> {
                 ))?;
                 for export in reader {
                     let export = export?;
-                    if keep_exports || !export.name.starts_with(FUNCTION_PREFIX) {
+                    if keep_exports || !(export.name == spec.memory_export || export.name.starts_with(spec.function_prefix)) {
                         exports.export(export.name, export.kind.into(), export.index);
                     }
                 }
