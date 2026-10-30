@@ -28,6 +28,18 @@ const ADDRESS_LIMIT: usize = 1 << 28;
 const HEADER_BYTES: usize = 16;
 const DESCRIPTOR_BYTES: usize = 12;
 
+/// Text to report that differs from the text that was parsed: `inserted` UTF-16
+/// units were added at offset `at` of the parsed text. CreateDynamicFunction
+/// compiles `(function (a\n) {\n})` but its functions print
+/// `function anonymous(a\n) {\n}`; an anonymous function must not bind its
+/// own name, so the name is only in the text that is shown.
+#[derive(Clone, Copy)]
+pub struct ShownSource<'a> {
+    pub text: &'a str,
+    pub at: u32,
+    pub inserted: u32,
+}
+
 /// A script's identity for hosts: the FNV-1a hash of its UTF-16 code units and
 /// its length in units. Hosts key the text they keep by this pair.
 #[must_use]
@@ -131,6 +143,7 @@ pub(crate) fn prepare(
     module: &mut WatModule,
     script: &Script,
     source: &str,
+    shown: Option<ShownSource<'_>>,
 ) -> Option<FunctionSources> {
     let mut collector = Collector::default();
     let _ = script.visit_with(&mut collector);
@@ -139,12 +152,23 @@ pub(crate) fn prepare(
         return None;
     }
     let offsets = Offsets::new(source);
-    let (hash, length) = script_identity(source);
+    let (hash, length) = script_identity(shown.map_or(source, |shown| shown.text));
+    // Offsets past an insertion move with the text that follows it.
+    let shift = |unit: u32| match shown {
+        Some(shown) if unit >= shown.at => unit + shown.inserted,
+        _ => unit,
+    };
     // Order descriptors by position so that equal output has equal bytes, and
     // let functions with the same range share one.
     let mut ranges: Vec<(u32, u32, Span)> = spans
         .drain(..)
-        .map(|span| (offsets.unit(span.start()), offsets.unit(span.end()), span))
+        .map(|span| {
+            (
+                shift(offsets.unit(span.start())),
+                shift(offsets.unit(span.end())),
+                span,
+            )
+        })
         .collect();
     ranges.sort_by_key(|&(start, end, _)| (start, end));
     ranges.dedup_by_key(|&mut (_, _, span)| span);

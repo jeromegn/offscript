@@ -57,15 +57,20 @@ fn named_default(expression: &Expression, name: Identifier) -> Option<Expression
         Expression::AsyncArrowFunction(f) if f.name().is_none() => {
             AsyncArrowFunction::new(Some(name), f.parameters().clone(), f.body().clone()).into()
         }
-        Expression::ClassExpression(c) if c.name().is_none() => Expression::ClassExpression(Box::new(
-            ClassExpression::new(
+        Expression::ClassExpression(c) if c.name().is_none() => {
+            let named = ClassExpression::new(
                 Some(name),
                 c.super_ref().cloned(),
                 c.constructor().cloned(),
                 c.elements().into(),
                 false,
-            ),
-        )),
+            );
+            // The rebuilt class prints the text it was written as.
+            Expression::ClassExpression(Box::new(match c.source_span() {
+                Some(span) => named.with_source_span(span),
+                None => named,
+            }))
+        }
         _ => return None,
     })
 }

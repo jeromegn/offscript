@@ -102,14 +102,33 @@ and without a registry entry, source-defined functions print as native code.
 The registry is not an isolation boundary: it is keyed by content hash, per
 process.
 
-## Dynamic functions
+## Dynamic functions and eval
 
-`Function(...)`, `GeneratorFunction(...)` and eval do not exist at this base
-(`Function_constructor` throws). They need no separate mechanism: they compile
-the synthesized or eval'd text as a unit, and `Runtime::compile` registers every
-source it is given. A constructor that compiles `(function anonymous(a,b\n) {\nbody\n})`
-gets exactly `function anonymous(a,b\n) {\nbody\n}` from `toString`, because a
-function expression's range excludes the parentheses.
+`Function(...)`, `GeneratorFunction(...)`, `AsyncFunction(...)`,
+`AsyncGeneratorFunction(...)`, indirect and direct eval, and dynamically loaded
+modules compile their source as a unit in the running store
+(`Runtime::compile_dynamic`). Every one of them goes through
+`backend::translate_script_showing`, so the unit's text is registered when it is
+compiled and its functions and classes print the slice they were written as:
+`eval("(x => x + 1)")` gives `x => x + 1`.
+
+CreateDynamicFunction is the one case where the text differs from what is
+parsed. The unit is `(function (a,b\n) {\nbody\n})`, because the function must
+not bind its own name, but the specification's source text is
+`function anonymous(a,b\n) {\nbody\n}`. `jawsm::ShownSource` describes that:
+the translator parses and positions against the compiled text, and registers
+and describes the shown text, shifting every offset at or after the insertion
+point (the name, nine units after `function `). Functions nested inside the
+body, and in default parameter values, print from the shifted offsets. The
+`anonymous` binding is absent, so `Function("return typeof anonymous")()` is
+`"undefined"`.
+
+A module's lowering (`module_units.rs`) keeps the function bodies of the module
+it was given, and `export default class {}`, which it rebuilds with a name,
+carries the class's range across.
+
+Dynamic units run in the process that compiles them, so the registry always has
+their text; `--embed-source` only matters for the program's own scripts.
 
 ## Costs
 
@@ -139,13 +158,14 @@ the same instructions as before, so no run-time difference is expected, and
 call (one host call, one allocation), and a 140,701-character function about
 2.4 ms (18 host calls and 17 concatenations).
 
-Test262: `built-ins/Function/prototype/toString` 128 to 152 of 160 variants (the 8
-left are the dynamic `Function`, `AsyncFunction`, `GeneratorFunction` and
-`AsyncGeneratorFunction` constructors, which do not exist at this base). The
+Test262: `built-ins/Function/prototype/toString` 128 to 152 of 160 variants with
+the base this was first measured on, and 160 of 160 once the dynamic `Function`,
+`AsyncFunction`, `GeneratorFunction` and `AsyncGeneratorFunction` constructors
+exist (checked with exact comparisons, not only the NativeFunction fallback). The
 Test262 helper `assertToStringOrNativeFunction` accepts a NativeFunction string
 where source is expected, so those tests also passed before; with the helper
-replaced by an exact comparison, 51 of the 55 tests that use it pass and the
-other 4 are the dynamic constructors. 25,587 variants across `built-ins/Function`
+replaced by an exact comparison, all 55 tests that use it pass, the 4 dynamic
+constructors included. 25,587 variants across `built-ins/Function`
 and the function, class, generator, async, object and arrow directories of
 `language/` have no regression against the recorded trunk statuses. The
 stratified sample (559 variants) matches trunk exactly.

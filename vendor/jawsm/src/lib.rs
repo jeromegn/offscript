@@ -193,7 +193,7 @@ fn validate_derived_constructor_returns(instructions: &mut InstructionsList, sup
 pub mod async_functions_transformer;
 mod finally;
 mod function_source;
-pub use function_source::script_identity;
+pub use function_source::{ShownSource, script_identity};
 mod argument_forwarding;
 pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
@@ -1566,7 +1566,18 @@ impl WasmTranslator {
         script: &boa_ast::Script,
         source: &str,
     ) -> Result<Option<(u64, u32)>, &'static str> {
-        self.function_sources = function_source::prepare(&mut self.module, script, source);
+        self.translate_script_showing(script, source, None)
+    }
+
+    /// `translate_script_with_source` for a script whose functions report
+    /// `shown`, the parsed `source` with text inserted.
+    pub fn translate_script_showing(
+        &mut self,
+        script: &boa_ast::Script,
+        source: &str,
+        shown: Option<ShownSource<'_>>,
+    ) -> Result<Option<(u64, u32)>, &'static str> {
+        self.function_sources = function_source::prepare(&mut self.module, script, source, shown);
         if let Some(sources) = &self.function_sources {
             if !self.referenced_scripts.contains(&sources.identity) {
                 self.referenced_scripts.push(sources.identity);
