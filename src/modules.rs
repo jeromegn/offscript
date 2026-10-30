@@ -40,6 +40,97 @@ pub fn bundle_file(path: &Path, language: Language, http: bool) -> Result<Bundle
     })
 }
 
+/// The graph at `path` as ES modules for the native module records
+/// (docs/modules.md): TypeScript 7 checks it exactly as `bundle_file` does
+/// and emits each file as an ES module; `None` for a single script, which
+/// keeps the script path. Every front-end restriction of `bundle_file`
+/// still applies. The script runtime only.
+pub fn bundle_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("ferroscript-modules".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let region = tsrs_core::arena::Region::new(1 << 20);
+                let _region = region.enter();
+                build_native(path, language)
+            })?
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
+fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module_bundle::Graph, Vec<PathBuf>)>> {
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("reading {}", path.display()))?;
+    let source =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let ast = parse(&path.to_string_lossy(), &source, language)?;
+    walk(ast.as_node(), Scope::default(), &mut |node, _| {
+        ensure!(
+            !(node.kind() == Kind::CallExpression
+                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
+            "dynamic import() is not yet supported; use static local imports"
+        );
+        Ok(())
+    })?;
+    if !tsrs_ast::is_external_module(ast) {
+        return Ok(None);
+    }
+    let (graph, mut outputs) = checked_emit(&path, language, false, ModuleKind::ES_NEXT)?;
+    // Runtime edges are the emitted import and export-from declarations:
+    // the emitter drops type-only imports, as it drops their requires.
+    let mut javascript = vec![None; graph.files.len()];
+    let mut edges = vec![vec![]; graph.files.len()];
+    for (id, file) in graph.files.iter().enumerate() {
+        let Some(emitted) = outputs.remove(&file.virtual_path) else {
+            continue;
+        };
+        let ast = parse("/ferroscript/emitted.js", &emitted, Language::JavaScript)?;
+        for statement in ast.statements.nodes() {
+            let specifier = match statement.kind() {
+                Kind::ImportDeclaration => Some(statement.as_import_declaration().module_specifier),
+                Kind::ExportDeclaration => statement.as_export_declaration().module_specifier,
+                _ => None,
+            };
+            let Some(specifier) = specifier else { continue };
+            let dependency = file
+                .dependencies
+                .iter()
+                .find(|(name, _)| name == specifier.text())
+                .map(|&(_, id)| id)
+                .context("emitter introduced an unknown dependency")?;
+            if !edges[id].contains(&dependency) {
+                edges[id].push(dependency);
+            }
+        }
+        javascript[id] = Some(emitted);
+    }
+    // The same evaluation-order and cycle checks as the CommonJS bundle.
+    let mut order = vec![];
+    let mut state = vec![0; graph.files.len()];
+    let mut stack = vec![];
+    order_modules(0, &graph.files, &edges, &mut state, &mut stack, &mut order)?;
+    let key = |id: usize| format!("module_{id}");
+    let mut modules = Vec::new();
+    let mut table = std::collections::BTreeMap::new();
+    // The entry first; the records' evaluation order is the specification's.
+    for &id in std::iter::once(&0).chain(order.iter().filter(|&&id| id != 0)) {
+        let javascript = javascript[id].take().with_context(|| {
+            format!("{} is a declaration-only module used at runtime", graph.files[id].path.display())
+        })?;
+        for (name, dependency) in &graph.files[id].dependencies {
+            if edges[id].contains(dependency) {
+                table.insert((key(id), name.clone()), key(*dependency));
+            }
+        }
+        modules.push((key(id), javascript));
+    }
+    let sources = graph.files.into_iter().map(|f| f.path).collect();
+    Ok(Some((crate::module_bundle::Graph { modules, edges: table }, sources)))
+}
+
 struct File {
     path: PathBuf,
     source: String,
@@ -388,33 +479,14 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
     clippy::field_reassign_with_default,
     reason = "CompilerOptions has private fields"
 )]
-fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
-    let canonical = path
-        .canonicalize()
-        .with_context(|| format!("reading {}", path.display()))?;
-    let path = canonical.as_path();
-    let source =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let ast = parse(&path.to_string_lossy(), &source, language)?;
-    walk(ast.as_node(), Scope::default(), &mut |node, _| {
-        ensure!(
-            !(node.kind() == Kind::CallExpression
-                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
-            "dynamic import() is not yet supported; use static local imports"
-        );
-        Ok(())
-    })?;
-    if !tsrs_ast::is_external_module(ast) {
-        return Ok(Bundle {
-            javascript: if language == Language::TypeScript {
-                crate::checked_javascript(&source, http)?
-            } else {
-                source
-            },
-            sources: vec![path.canonicalize()?],
-            runtime_modules: 0,
-        });
-    }
+/// Load, check and emit the graph at `path` with TypeScript 7, as module
+/// format `module`; returns the graph and each emitted file by virtual path.
+fn checked_emit(
+    path: &Path,
+    language: Language,
+    http: bool,
+    module: ModuleKind,
+) -> Result<(Graph, HashMap<String, String>)> {
     let mut graph = Graph::default();
     graph.load(path, language)?;
     let host_types = if http {
@@ -451,7 +523,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     options.exact_optional_property_types = Tristate::True;
     options.no_emit_on_error = Tristate::True;
     options.allow_js = Tristate::True;
-    options.module = ModuleKind::COMMON_JS;
+    options.module = module;
     options.module_detection = ModuleDetectionKind::Force;
     options.target = ScriptTarget::ES2024;
     options.lib = Some(vec!["lib.es2024.d.ts".into()]);
@@ -538,6 +610,37 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     diagnostics(&result.diagnostics, &graph.files)?;
     ensure!(!result.emit_skipped, "module emission skipped");
     let mut outputs = outputs.into_inner().unwrap();
+    Ok((graph, outputs))
+}
+
+fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
+    let canonical = path
+        .canonicalize()
+        .with_context(|| format!("reading {}", path.display()))?;
+    let path = canonical.as_path();
+    let source =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let ast = parse(&path.to_string_lossy(), &source, language)?;
+    walk(ast.as_node(), Scope::default(), &mut |node, _| {
+        ensure!(
+            !(node.kind() == Kind::CallExpression
+                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
+            "dynamic import() is not yet supported; use static local imports"
+        );
+        Ok(())
+    })?;
+    if !tsrs_ast::is_external_module(ast) {
+        return Ok(Bundle {
+            javascript: if language == Language::TypeScript {
+                crate::checked_javascript(&source, http)?
+            } else {
+                source
+            },
+            sources: vec![path.canonicalize()?],
+            runtime_modules: 0,
+        });
+    }
+    let (graph, mut outputs) = checked_emit(path, language, http, ModuleKind::COMMON_JS)?;
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {
@@ -639,4 +742,78 @@ fn order_modules(
     state[id] = 2;
     order.push(id);
     Ok(())
+}
+
+#[cfg(test)]
+mod native_emission {
+    use super::{Language, bundle_file, bundle_native};
+
+    /// The ES-module emission accepts and rejects the same graphs as the
+    /// CommonJS bundle, and both print the same on the native records.
+    fn same(files: &[(&str, &str)], entry: &str) -> Option<String> {
+        static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ferroscript-native-emission-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, source) in files {
+            std::fs::write(root.join(name), source).unwrap();
+        }
+        let path = root.join(entry);
+        let language = if entry.ends_with(".ts") { Language::TypeScript } else { Language::JavaScript };
+        let bundle = bundle_file(&path, language, false);
+        let native = bundle_native(&path, language);
+        assert_eq!(bundle.is_ok(), native.is_ok(), "{entry}: {:?} {:?}", bundle.as_ref().err(), native.as_ref().err());
+        let output = bundle.ok().map(|bundle| {
+            let artifact = crate::compile_javascript(&bundle.javascript).unwrap();
+            let output = crate::execute_javascript(&artifact.wasm).unwrap();
+            let (graph, _) = native.unwrap().unwrap();
+            let artifact = crate::module_bundle::compile_graph(graph, Default::default()).unwrap();
+            assert_eq!(crate::execute_javascript(&artifact.wasm).unwrap(), output, "{entry} as ES modules");
+            output
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        output
+    }
+
+    #[test]
+    fn es_module_emission_matches_the_commonjs_bundle() {
+        let counter = "console.log('counter'); export let value=40; export function increment():void{value++;} export default function():number{return value;}";
+        assert_eq!(
+            same(&[
+                ("counter.ts", counter),
+                ("left.ts", "export {value as left, increment} from './counter.ts';"),
+                ("right.ts", "export {default as read} from './counter';"),
+                ("main.ts", "console.log('main'); import {left,increment} from './left'; import {read} from './right'; console.log(left); increment(); console.log(left); console.log(read());"),
+            ], "main.ts").as_deref(),
+            Some("counter\nmain\n40\n41\n41\n")
+        );
+        assert_eq!(
+            same(&[
+                ("first.js", "const local=1; console.log('first'); export function read(){return local;}"),
+                ("second.js", "const local=2; console.log('second'); export {read} from './first.js'; export default local;"),
+                ("main.js", "console.log('main'); import two,{read} from './second.js'; import './first.js'; console.log(read()+two); console.log(this===undefined);"),
+            ], "main.js").as_deref(),
+            Some("first\nsecond\nmain\n3\ntrue\n")
+        );
+        // Type errors, runtime cycles and type-only cycles behave as before.
+        assert_eq!(same(&[("main.ts", "import {answer} from './lib'; console.log(answer);"), ("lib.ts", "export const answer:number='wrong';")], "main.ts"), None);
+        assert_eq!(
+            same(&[
+                ("main.ts", "import {answer} from './other'; export const value=1; console.log(answer);"),
+                ("other.ts", "import {value} from './main'; export const answer=value;"),
+            ], "main.ts"),
+            None
+        );
+        assert_eq!(
+            same(&[
+                ("main.ts", "import type {Shape} from './shape'; import {make} from './make'; const s: Shape = make(); console.log(s.w);"),
+                ("shape.ts", "import type {Maker} from './make'; export interface Shape { w: number; next?: Maker }"),
+                ("make.ts", "import type {Shape} from './shape'; export type Maker = () => Shape; export function make(): Shape { return { w: 3 }; }"),
+            ], "main.ts").as_deref(),
+            Some("3\n")
+        );
+    }
 }

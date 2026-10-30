@@ -274,10 +274,22 @@ first loaded; embedded modules keep their relative keys. A three-file
 graph (two modules and a JSON file) is 24 KB this way, and runs without
 its sources.
 
-**TypeScript.** Once the native path covers the bundler's cases, TypeScript
-graphs can keep TypeScript 7 for checking and emit ES modules (`module:
-esnext`) instead of CommonJS, each lowered by `module_units`, so both
-languages get one module semantics. Until then they stay on the bundler.
+**TypeScript (implemented for the script runtime).** `.ts --mode js` and
+`.js` graphs with imports keep TypeScript 7's loading and checking
+(`src/modules.rs`: the same file graph, specifier rewriting, diagnostics and
+front-end restrictions), but the CLI now has it emit ES modules (`module:
+esnext`) instead of CommonJS (`modules::bundle_native`), and compiles the
+emitted modules on the native records: one whole module through
+`module_bundle::compile_graph`, or a linked unit with `--link runtime`. Keys
+are the emitter's virtual module names; the table holds exactly the emitted
+import and re-export edges, so type-only imports stay erased. The CommonJS
+`bundle_file` remains for the HTTP runtime and as the reference the
+emission is tested against: a library test runs the module tests' graphs
+both ways and requires the same acceptance, rejections and output. Scripts
+without imports keep the script path, byte for byte. Lifting the bundler's
+restrictions (cycles, namespace imports, top-level await, `import()`,
+`import.meta`) is now a front-end change only, left for a separate step
+since the existing `modules` tests assert them.
 
 **Tests.** `js_regressions` runs single scripts; module graphs would live in
 `tests/js/<name>/main.mjs` with `<name>/main.stdout`, run through `run` in
@@ -288,8 +300,8 @@ with an ambiguity, a namespace, top-level await ordering, `import()` of a
 bundled and an unbundled module, JSON.
 
 **Order of work.** `run` first (it is the Test262 path with a file loader),
-then `compile` bundling, then `--link runtime` embedding (these three are
-done), then TypeScript.
+then `compile` bundling, then `--link runtime` embedding, then TypeScript
+(all done).
 Each step reports compile time, artifact size and startup for a small graph
 and keeps every script's output byte-identical.
 
