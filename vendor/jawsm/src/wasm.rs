@@ -23843,6 +23843,59 @@ pub fn generate_module() -> WatModule {
             return fs_read_named_property_miss(target, name, site);
         }
 
+        // fs_read_named_property_at for a method call's callee, which is
+        // usually inherited from the receiver's direct prototype: try the
+        // site's record of that holder first. A recorded receiver shape lacks
+        // the name, so the order of the two checks does not matter.
+        fn fs_read_method_at(target: anyref, name: i32, site: i32) -> anyref {
+            if fs_lookup_cache_enabled {
+                if ref_test!(target, Object) {
+                    let object: Object = target as Object;
+                    if ref_test!(object.value, null) {
+                        let map: PropertyMap = object.properties;
+                        let shape: Nullable<PropertyShape> = map.shape;
+                        if !ref_test!(shape, null) {
+                            if memory::<i32>[site + 8] == (shape as PropertyShape).id + 1 {
+                                if memory::<i32>[site + 20] == 1 {
+                                    let parent: anyref = object.own_prototype;
+                                    if ref_test!(parent, Object) {
+                                        let holder: Object = parent as Object;
+                                        let held: PropertyMap = holder.properties;
+                                        let hint: i32 = memory::<i32>[site + 4];
+                                        if ref_test!(holder.value, null) && hint < held.size {
+                                            let held_shape: Nullable<PropertyShape> = held.shape;
+                                            if ref_test!(held_shape, null) {
+                                                let entries: PropertyEntriesArray = held.entries;
+                                                let property: Property = entries[hint] as Property;
+                                                if property.key == name && (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 {
+                                                    return property.value;
+                                                }
+                                            } else {
+                                                let held_keys: I32Array = (held_shape as PropertyShape).keys;
+                                                if held_keys[hint] == name {
+                                                    let held_values: PropertyValuesArray = held.values;
+                                                    return held_values[hint];
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            let slot: i32 = memory::<i32>[site];
+                            if slot < map.size {
+                                let keys: I32Array = (shape as PropertyShape).keys;
+                                if keys[slot] == name {
+                                    let values: PropertyValuesArray = map.values;
+                                    return values[slot];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return fs_read_named_property_miss(target, name, site);
+        }
+
         // A read site's cell (lookups::read_sites), 24 bytes: the receiver's
         // own compact slot hint (fs_read_named_property_at); then, for names a
         // plain Object inherits, the holder's slot hint, the receiver shape
@@ -23867,6 +23920,35 @@ pub fn generate_module() -> WatModule {
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
                             if memory::<i32>[site + 8] == shape.id + 1 {
+                                // The common case, a holder that is the direct
+                                // prototype (a class instance's method, say):
+                                // fs_read_inherited_at's checks for depth 1.
+                                if memory::<i32>[site + 20] == 1 {
+                                    let parent: anyref = object.own_prototype;
+                                    if ref_test!(parent, Object) {
+                                        let holder: Object = parent as Object;
+                                        if ref_test!(holder.value, null) {
+                                            let held: PropertyMap = holder.properties;
+                                            let hint: i32 = memory::<i32>[site + 4];
+                                            if hint < held.size {
+                                                let held_shape: Nullable<PropertyShape> = held.shape;
+                                                if !ref_test!(held_shape, null) {
+                                                    let keys: I32Array = (held_shape as PropertyShape).keys;
+                                                    if keys[hint] == name {
+                                                        let values: PropertyValuesArray = held.values;
+                                                        return values[hint];
+                                                    }
+                                                } else {
+                                                    let entries: PropertyEntriesArray = held.entries;
+                                                    let property: Property = entries[hint] as Property;
+                                                    if property.key == name {
+                                                        if (property.flags & (PROPERTY_IS_GETTER | PROPERTY_IS_SETTER)) == 0 { return property.value; }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 let found: anyref = fs_read_inherited_at(object, name, site);
                                 if !ref_test!(found, Number) { return found; }
                                 if !((found as Number) == fs_inherited_miss) { return found; }
