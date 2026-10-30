@@ -171,6 +171,37 @@ class Box { get size() { const s = 3; return s; } static make() { let b = new Bo
 const arrow = () => { let a = 2; { const b = a * 2; a = b; } return a; };
 check("methods", [object.method(), Box.make(), arrow()].join(), "6,3,4");
 
+// Repeated names: each binding resolves to the innermost declaration,
+// whether that one is renamed or keeps its environment.
+function repeated(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += i;
+  for (let i = 0; i < n; i++) { const d = i * 2; s += d; }
+  const r = [];
+  for (let i = 0; i < 2; i++) { for (let i = 10; i < 12; i++) r.push(i); r.push(i); }
+  let x = "outer", f;
+  { let x = "inner"; f = () => x; }
+  let e = "outer", got;
+  try { throw "thrown"; } catch (e) { got = e; }
+  let C = "outer";
+  const D = class C { static n() { return typeof C; } };
+  let g = "outer", fromBlock;
+  { function g() { return "fn"; } fromBlock = g(); }
+  let v = "outer";
+  const fs = [];
+  for (const v of [1, 2]) fs.push(() => v);
+  for (let v in {a: 1}) r.push(v);
+  let z = 1;
+  a: { let z = 2; break a; }
+  return [s, r.join(" "), x, f(), e, got, C, D.n(), g, fromBlock, v, fs.map(h => h()).join(""), z].join();
+}
+check("repeated", repeated(10), "135,10 11 0 10 11 1 a,outer,inner,outer,thrown,outer,function,outer,fn,outer,12,1");
+function shadowedSwitch(k) {
+  let s = "outer";
+  switch (k) { case 1: let s = "case"; return s; default: return thrown(() => s); }
+}
+check("switch shadow", shadowedSwitch(1) + " " + shadowedSwitch(2), "case ReferenceError:s");
+
 // Class static blocks run inline but declare their own bindings.
 function staticShadow() {
   let y = 1;
