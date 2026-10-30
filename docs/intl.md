@@ -459,10 +459,20 @@ Branch `agent/intl`. The pieces follow the design below:
 | Reachability: `Feature::Intl` (`Intl`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString`, `localeCompare`) | `src/feature_use.rs` |
 | Linking engines with host imports (shared with the Temporal lane) | `src/regex_engine.rs` |
 
-The engine's imports resolve to the runtime's own `ferroscript:intl`
-imports. The host keeps the engine's memory exported as
-`ferroscript.intl.memory` and writes payloads into it. A runtime for script
-units always carries Intl.
+The engine imports its memory and exports it as `ferroscript.intl.memory`,
+where the `ferroscript:intl` host functions write payloads. It is a
+first-use engine (docs/lazy-engines.md):
+
+- A whole module links it statically where the analysis allows. Its
+  imports then resolve to the runtime's own `ferroscript:intl` imports.
+- The shared runtime for script units always carries Intl's JavaScript
+  layer, but only a placeholder for the engine. The host compiles the
+  engine (cached as `runtime-engine-Intl-*.cwasm`) and instantiates it into
+  the store on the first call.
+
+On this machine the first load took 763 ms to compile and 2.3 ms from the
+cache, plus 0.1 ms to instantiate (`FERROSCRIPT_ENGINES_DEBUG=1`). A host
+without the engine throws "Intl is not available in this host".
 
 Like Temporal's, the Intl analysis does not treat computed keys or
 key-reading reflection as triggers. Without Intl, `toLocaleString` keeps its
@@ -684,9 +694,9 @@ which needs the new target's realm when its `prototype` is not an object.
 
 So a program that calls `localeCompare` grows by 435 KB. Its first
 whole-module run costs about 270 MB and 1.6 s more, almost all of it
-Wasmtime compiling the larger module. Linked units pay nothing extra,
-because the shared runtime always carries Intl. Pruning the engine per
-program (below) is the fix for whole modules.
+Wasmtime compiling the larger module. Linked units pay nothing extra: the
+shared runtime carries the layer, and the engine loads on first use.
+Pruning the engine per program (below) is the fix for whole modules.
 
 ### Step 3: ListFormat
 
