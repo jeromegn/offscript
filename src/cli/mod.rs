@@ -13,8 +13,10 @@ const HELP: &str = "Ferroscript — TypeScript / JavaScript on Wasmtime
 Usage:
   ferroscript run INPUT [--mode native|js] [--gc-heap-mib N] [--fuel N] [--link whole|runtime] [--module]
                     [--regexp-engine auto|always|never] [--normalizer auto|always|never]
+                    [--no-type-hints]
   ferroscript compile INPUT [-o OUTPUT.wasm] [--mode native|js] [--runtime script|http] [--link whole|runtime]
                       [--regexp-engine auto|always|never] [--normalizer auto|always|never] [--embed-source]
+                      [--no-type-hints]
   ferroscript serve INPUT [--mode js] [--listen IP:PORT] [--workers N]
   ferroscript repl [--lang js|ts] [--mode js] [--gc-heap-mib N]
   ferroscript compare [input.ts] [output-directory] [--bench ...]
@@ -32,6 +34,8 @@ run --link runtime compiles a script as such a unit instead of a whole module.
 A .mjs input, or any JavaScript input with --module, is an ES module: run loads
 its graph (relative paths and file: URLs) with native module records as linked
 units; compile does not bundle module graphs yet.
+In --mode js, TypeScript types also guide code generation as run-time-checked
+hints; --no-type-hints compiles the emitted JavaScript without them.
 --regexp-engine auto (the default) links the RegExp engine unless the program
 provably cannot create or run a regular expression; never omits it, and
 creating a RegExp then throws an error (JavaScript-mode scripts only).
@@ -94,6 +98,8 @@ struct Options {
     normalizer: Option<ferroscript::Normalizer>,
     /// Carry the scripts' text in the output for Function.prototype.toString.
     embed_source: bool,
+    /// Use TypeScript types as guarded hints in --mode js (on by default).
+    type_hints: bool,
     heap: u64,
     fuel: Option<u64>,
     listen: std::net::SocketAddr,
@@ -124,6 +130,7 @@ impl Options {
             regexp_engine: None,
             normalizer: None,
             embed_source: false,
+            type_hints: true,
             heap: 2 * 1024 * 1024,
             fuel: None,
             listen: ([127, 0, 0, 1], 8000).into(),
@@ -188,6 +195,9 @@ impl Options {
                     );
                 }
                 "--embed-source" if command == "compile" => result.embed_source = true,
+                "--no-type-hints" if command == "compile" || command == "run" => {
+                    result.type_hints = false
+                }
                 "--gc-heap-mib" if command != "compile" => {
                     result.heap = value()?
                         .parse::<u64>()?
@@ -380,6 +390,11 @@ impl Options {
             );
         }
         let javascript = bundle.javascript;
+        let hints = if self.type_hints {
+            bundle.hints
+        } else {
+            ferroscript::TypeHints::default()
+        };
         if self.runtime == Runtime::Http {
             #[cfg(feature = "http")]
             {
@@ -393,13 +408,14 @@ impl Options {
         if self.link_runtime {
             return ferroscript::units::compile_script(&javascript, Default::default());
         }
-        ferroscript::compile_javascript_with_options(
+        ferroscript::compile_javascript_with_hints(
             &javascript,
             ferroscript::JavascriptOptions {
                 regexp_engine: self.regexp_engine.unwrap_or_default(),
                 normalizer: self.normalizer.unwrap_or_default(),
                 ..Default::default()
             },
+            &hints,
         )
     }
     fn is_module(&self) -> bool {

@@ -20,6 +20,8 @@ pub enum Language {
 
 pub struct Bundle {
     pub javascript: String,
+    /// The checker's facts about the bundled functions (TypeScript only).
+    pub hints: crate::TypeHints,
     /// Canonical paths of all inputs, including type-only dependencies.
     pub sources: Vec<PathBuf>,
     pub runtime_modules: usize,
@@ -78,7 +80,7 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
     if !tsrs_ast::is_external_module(ast) {
         return Ok(None);
     }
-    let (graph, mut outputs) = checked_emit(&path, language, false, ModuleKind::ES_NEXT)?;
+    let (graph, mut outputs, _) = checked_emit(&path, language, false, ModuleKind::ES_NEXT)?;
     // Runtime edges are the emitted import and export-from declarations:
     // the emitter drops type-only imports, as it drops their requires.
     let mut javascript = vec![None; graph.files.len()];
@@ -480,13 +482,14 @@ fn resolve(importer: &Path, specifier: &str) -> Result<PathBuf> {
     reason = "CompilerOptions has private fields"
 )]
 /// Load, check and emit the graph at `path` with TypeScript 7, as module
-/// format `module`; returns the graph and each emitted file by virtual path.
+/// format `module`; returns the graph, each emitted file by virtual path, and
+/// each TypeScript file's type hints (src/type_hints.rs) by file id.
 fn checked_emit(
     path: &Path,
     language: Language,
     http: bool,
     module: ModuleKind,
-) -> Result<(Graph, HashMap<String, String>)> {
+) -> Result<(Graph, HashMap<String, String>, Vec<crate::TypeHints>)> {
     let mut graph = Graph::default();
     graph.load(path, language)?;
     let host_types = if http {
@@ -609,8 +612,19 @@ fn checked_emit(
     );
     diagnostics(&result.diagnostics, &graph.files)?;
     ensure!(!result.emit_skipped, "module emission skipped");
-    let mut outputs = outputs.into_inner().unwrap();
-    Ok((graph, outputs))
+    let outputs = outputs.into_inner().unwrap();
+    let hints = graph
+        .files
+        .iter()
+        .map(|file| match program.get_source_file(&file.virtual_path) {
+            Some(source) if file.virtual_path.ends_with(".ts") => {
+                let mut checker = program.get_type_checker_for_file(&checked.context, source);
+                crate::type_hints::collect(source, &mut checker)
+            }
+            _ => crate::TypeHints::default(),
+        })
+        .collect();
+    Ok((graph, outputs, hints))
 }
 
 fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
@@ -630,17 +644,20 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
         Ok(())
     })?;
     if !tsrs_ast::is_external_module(ast) {
+        let (javascript, hints) = if language == Language::TypeScript {
+            crate::checked_javascript_with_hints(&source, http)?
+        } else {
+            (source, crate::TypeHints::default())
+        };
         return Ok(Bundle {
-            javascript: if language == Language::TypeScript {
-                crate::checked_javascript(&source, http)?
-            } else {
-                source
-            },
+            javascript,
+            hints,
             sources: vec![path.canonicalize()?],
             runtime_modules: 0,
         });
     }
-    let (graph, mut outputs) = checked_emit(path, language, http, ModuleKind::COMMON_JS)?;
+    let (graph, mut outputs, mut file_hints) =
+        checked_emit(path, language, http, ModuleKind::COMMON_JS)?;
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {
@@ -677,6 +694,12 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     let mut state = vec![0; graph.files.len()];
     let mut stack = vec![];
     order_modules(0, &graph.files, &edges, &mut state, &mut stack, &mut order)?;
+    // Hints follow the functions' order in the bundle: modules in
+    // initialization order, each module's functions in source order.
+    let mut hints = crate::TypeHints::default();
+    for &id in &order {
+        hints.extend(std::mem::take(&mut file_hints[id]));
+    }
     let mut output = String::from("\"use strict\";\n(function () {\n");
     for &id in &order {
         ensure!(
@@ -707,6 +730,7 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     output.push_str("})();\n");
     Ok(Bundle {
         javascript: output,
+        hints,
         sources: graph.files.into_iter().map(|f| f.path).collect(),
         runtime_modules: order.len(),
     })

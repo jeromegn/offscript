@@ -199,6 +199,7 @@ pub mod await_keyword_transformer;
 pub mod generator_functions_transformer;
 pub mod hoisting_transformer;
 pub mod tail_call_transformer;
+pub mod type_hints;
 pub(crate) mod test_helpers;
 pub mod wasm;
 pub(crate) mod wat_converter;
@@ -1311,6 +1312,11 @@ pub struct WasmTranslator {
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
+    /// Host-supplied type hints keyed by the address of a parsed function
+    /// body; translation records each matched function under its Wasm name
+    /// in `translated_function_hints`.
+    pub function_hints: HashMap<usize, type_hints::FunctionHint>,
+    pub translated_function_hints: HashMap<String, type_hints::FunctionHint>,
     /// Opt in only for the generic compiler with binding optimization enabled.
     pub optimize_argument_forwarding: bool,
     /// Rename non-escaping lexical bindings (see `lexicals_localizable`)
@@ -1471,6 +1477,8 @@ impl WasmTranslator {
             may_use_normalizer: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
+            function_hints: HashMap::new(),
+            translated_function_hints: HashMap::new(),
             optimize_argument_forwarding: false,
             localize_lexicals: false,
             localized_lexicals: Default::default(),
@@ -3252,6 +3260,9 @@ impl WasmTranslator {
         };
         self.tail_self_targets.push(self_tail_target);
         self.translated_functions.push(function_name.clone());
+        if let Some(hint) = self.function_hints.get(&(body as *const FunctionBody as usize)) {
+            self.translated_function_hints.insert(function_name.clone(), hint.clone());
+        }
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);
         let is_derived_constructor = std::mem::take(&mut self.pending_derived_constructor);

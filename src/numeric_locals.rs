@@ -7,7 +7,7 @@
 //! paths that read a var before initializing it. No facts flow out of blocks.
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     rc::Rc,
 };
 
@@ -30,6 +30,12 @@ pub(crate) struct Stats {
     pub integer_conversions: usize,
     pub removed_boxes: usize,
     pub unboxed_sums: usize,
+    /// Operations whose operands are all proven Numbers (no guard).
+    pub direct: usize,
+    /// Functions given a typed entry from TypeScript parameter hints.
+    pub hinted_functions: usize,
+    /// Instructions those typed entries copied.
+    pub hinted_instructions: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -53,6 +59,10 @@ struct Pass<'a> {
     stats: Stats,
     returns: usize,
     sharing: Sharing,
+    /// Hinted parameters of a typed entry, held as `(ref $Number)`. Their
+    /// presence also lets a successful `ref.cast (ref $Number)` prove a
+    /// Number; only typed entries introduce such casts into a body.
+    boxed: Option<&'a BTreeSet<String>>,
 }
 
 #[derive(Default)]
@@ -225,6 +235,12 @@ impl Pass<'_> {
         if producer.last() == Some(&W::call("$new_number")) {
             producer.pop();
             self.stats.removed_boxes += 1;
+        } else if self.boxed.is_some()
+            && (producer.last() == Some(&W::ref_cast(T::r#ref("$Number")))
+                || matches!(producer.as_slice(), [W::LocalGet(name)]
+                    if self.boxed.is_some_and(|boxed| boxed.contains(name))))
+        {
+            producer.push(W::struct_get("$Number", "$value"));
         } else {
             producer.extend([
                 W::ref_cast(T::r#ref("$Number")),
@@ -405,6 +421,7 @@ impl Pass<'_> {
                             }
                             code = vec![operation, conversion, W::call("$new_number")];
                             self.stats.integer_conversions += 2;
+                            self.stats.direct += 1;
                         } else {
                             for value in args.iter().filter(|v| v.number) {
                                 self.unbox(*value, &mut groups);
@@ -427,6 +444,7 @@ impl Pass<'_> {
                             W::call("$new_number"),
                         ];
                         self.stats.integer_conversions += 1;
+                        self.stats.direct += 1;
                         self.stats.arithmetic += 1;
                     } else if self.rewrite && name == "$ToInt32" && args[0].number {
                         // The proof already establishes a JS Number, so ToNumber
@@ -435,6 +453,7 @@ impl Pass<'_> {
                         self.unbox(args[0], &mut groups);
                         code = vec![W::call("$fs_number_to_int32")];
                         self.stats.integer_conversions += 1;
+                        self.stats.direct += 1;
                     } else if self.rewrite
                         && operation(name).is_some()
                         && (self.additions
@@ -468,6 +487,7 @@ impl Pass<'_> {
                                 if !arithmetic(name) {
                                     code.push(W::RefI31);
                                 }
+                                self.stats.direct += 1;
                             } else {
                                 self.needed.insert((name.clone(), mask));
                                 code = vec![W::call(helper_name(name, mask))];
@@ -507,6 +527,7 @@ impl Pass<'_> {
                             W::call("$new_number"),
                         ];
                         self.stats.arithmetic += 1;
+                        self.stats.direct += 1;
                     } else if self.rewrite
                         && matches!(
                             name.as_str(),
@@ -521,9 +542,13 @@ impl Pass<'_> {
                             "$fs_set_numeric_index"
                         })];
                         self.stats.indices += 1;
+                        self.stats.direct += 1;
                     }
                 }
                 W::Drop if self.rewrite && args[0].number => self.unbox(args[0], &mut groups),
+                W::RefCast(ty) if self.boxed.is_some() && *ty == T::r#ref("$Number") => {
+                    number = true;
+                }
                 _ => {}
             }
             let producer = alias_producer.unwrap_or(groups.len());
@@ -797,7 +822,130 @@ fn check_bitwise_runtime(module: &WatModule) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool) -> Result<Stats> {
+/// One function's analysis and rewrite.
+struct Outcome {
+    output: InstructionsList,
+    numbers: BTreeSet<String>,
+    unboxed: BTreeSet<String>,
+    stats: Stats,
+    needed: BTreeSet<(String, u8)>,
+    needed_bitwise: BTreeSet<(String, u8)>,
+    needed_pairs: BTreeSet<PairHelper>,
+}
+
+impl Outcome {
+    /// Work the rewrite removed: unguarded operations, eliminated boxes and
+    /// unboxed locals.
+    fn score(&self) -> usize {
+        self.stats.direct + self.stats.removed_boxes + self.unboxed.len()
+    }
+}
+
+struct Context<'a> {
+    calls: &'a BTreeMap<String, (usize, usize)>,
+    structs: &'a BTreeMap<String, usize>,
+    additions: bool,
+}
+
+impl Context<'_> {
+    fn pass<'b>(
+        &'b self,
+        numbers: &'b BTreeSet<String>,
+        unboxed: &'b BTreeSet<String>,
+        rewrite: bool,
+        returns: usize,
+        boxed: Option<&'b BTreeSet<String>>,
+    ) -> Pass<'b> {
+        Pass {
+            calls: self.calls,
+            structs: self.structs,
+            numbers,
+            unboxed,
+            bad: BTreeSet::new(),
+            rewrite,
+            needed: BTreeSet::new(),
+            needed_bitwise: BTreeSet::new(),
+            needed_pairs: BTreeSet::new(),
+            additions: self.additions,
+            stats: Stats::default(),
+            returns,
+            sharing: Sharing::default(),
+            boxed,
+        }
+    }
+
+    /// Find the numeric locals of a body and rewrite it. `boxed` names
+    /// hinted parameters of a typed entry: proven Numbers that keep their
+    /// incoming box, so generic uses need no new allocation.
+    fn analyze(
+        &self,
+        locals: &tarnik_ast::IndexMap<String, T>,
+        returns: usize,
+        input: &[W],
+        boxed: Option<&BTreeSet<String>>,
+    ) -> std::result::Result<Outcome, String> {
+        let mut numbers: BTreeSet<_> = locals
+            .iter()
+            .filter(|(name, ty)| **ty == T::Anyref || boxed.is_some_and(|b| b.contains(*name)))
+            .map(|(n, _)| n.clone())
+            .collect();
+        let sharing = loop {
+            let (bad, sharing) = {
+                let mut analysis = self.pass(&numbers, &numbers, false, returns, boxed);
+                analysis
+                    .list(input, BTreeSet::new())
+                    .map_err(|error| error.to_string())?;
+                (analysis.bad, analysis.sharing)
+            };
+            let previous = numbers.len();
+            numbers.retain(|n| !bad.contains(n));
+            if numbers.len() == previous {
+                break sharing;
+            }
+        };
+        // JAWSM's assignment-result temporaries feeding property stores need
+        // a box anyway. Preserve it along their copy chain so the expression
+        // result can share it. Purely numeric compound assignments still use
+        // f64 storage. Numeric facts are independent of this storage choice.
+        let shared = sharing.connected();
+        let unboxed: BTreeSet<_> = numbers
+            .iter()
+            .filter(|name| !shared.contains(*name) && !boxed.is_some_and(|b| b.contains(*name)))
+            .cloned()
+            .collect();
+        let (output, stats, needed, needed_bitwise, needed_pairs) = {
+            let mut rewrite = self.pass(&numbers, &unboxed, true, returns, boxed);
+            let output = rewrite
+                .list(input, BTreeSet::new())
+                .map_err(|error| error.to_string())?;
+            (
+                output,
+                rewrite.stats,
+                rewrite.needed,
+                rewrite.needed_bitwise,
+                rewrite.needed_pairs,
+            )
+        };
+        Ok(Outcome {
+            output,
+            numbers,
+            unboxed,
+            stats,
+            needed,
+            needed_bitwise,
+            needed_pairs,
+        })
+    }
+}
+
+/// Numeric locals for each translated function. With type hints (docs/
+/// typescript-hints.md), also typed entries for hinted Number parameters.
+pub(crate) fn optimize(
+    module: &mut WatModule,
+    names: &[String],
+    additions: bool,
+    hints: &HashMap<String, crate::type_hints::FunctionHint>,
+) -> Result<Stats> {
     if additions {
         crate::addition_pairs::check_runtime(module)?;
     }
@@ -852,95 +1000,60 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
     let mut needed = BTreeSet::new();
     let mut needed_bitwise = BTreeSet::new();
     let mut needed_pairs = BTreeSet::new();
+
+    let context = Context {
+        calls: &calls,
+        structs: &structs,
+        additions,
+    };
     for name in names {
         let Some(function) = module.get_function_mut(name) else {
             continue;
         };
-        let mut numbers: BTreeSet<_> = function
-            .locals
-            .iter()
-            .filter(|(_, ty)| **ty == T::Anyref)
-            .map(|(n, _)| n.clone())
-            .collect();
         let input = function.body.borrow().clone();
-        let mut supported = true;
-        let mut sharing = Sharing::default();
-        loop {
-            let mut pass = Pass {
-                calls: &calls,
-                structs: &structs,
-                numbers: &numbers,
-                unboxed: &numbers,
-                bad: BTreeSet::new(),
-                rewrite: false,
-                needed: BTreeSet::new(),
-                needed_bitwise: BTreeSet::new(),
-                needed_pairs: BTreeSet::new(),
-                additions,
-                stats: Stats::default(),
-                returns: function.results.len(),
-                sharing: Sharing::default(),
-            };
-            if let Err(error) = pass.list(&input, BTreeSet::new()) {
-                *stats.skipped_reasons.entry(error.to_string()).or_default() += 1;
-                supported = false;
-                break;
+        let mut outcome = match context.analyze(
+            &function.locals,
+            function.results.len(),
+            &input,
+            None,
+        ) {
+            Ok(outcome) => outcome,
+            Err(reason) => {
+                *stats.skipped_reasons.entry(reason).or_default() += 1;
+                stats.skipped += 1;
+                continue;
             }
-            let previous = numbers.len();
-            let bad = pass.bad;
-            let iteration_sharing = pass.sharing;
-            numbers.retain(|n| !bad.contains(n));
-            if numbers.len() == previous {
-                sharing = iteration_sharing;
-                break;
-            }
-        }
-        if !supported {
-            stats.skipped += 1;
-            continue;
-        }
-        // JAWSM's assignment-result temporaries feeding property stores need
-        // a box anyway. Preserve it along their copy chain so the expression
-        // result can share it. Purely numeric compound assignments still use
-        // f64 storage. Numeric facts are independent of this storage choice.
-        let shared = sharing.connected();
-        let unboxed: BTreeSet<_> = numbers
-            .iter()
-            .filter(|name| !shared.contains(*name))
-            .cloned()
-            .collect();
-        let mut pass = Pass {
-            calls: &calls,
-            structs: &structs,
-            numbers: &numbers,
-            unboxed: &unboxed,
-            bad: BTreeSet::new(),
-            rewrite: true,
-            needed: BTreeSet::new(),
-            needed_bitwise: BTreeSet::new(),
-            needed_pairs: BTreeSet::new(),
-            additions,
-            stats: Stats::default(),
-            returns: function.results.len(),
-            sharing: Sharing::default(),
         };
-        let output = pass.list(&input, BTreeSet::new())?;
-        function.set_body(output);
-        for name in &unboxed {
-            function.locals.insert(name.clone(), T::F64);
+        if let Some(hint) = hints.get(name)
+            && let Some(typed) = crate::type_hints::specialize(function, hint)
+        {
+            let mut locals = function.locals.clone();
+            locals.extend(typed.locals.iter().cloned());
+            // The typed copy must do strictly better than a plain copy of
+            // the body would: compare its share of the work with the plain
+            // analysis of the same code.
+            if let Ok(specialized) = context.analyze(
+                &locals,
+                function.results.len(),
+                &typed.body,
+                Some(&typed.boxed),
+            ) && specialized.score() > 2 * outcome.score()
+            {
+                stats.hinted_functions += 1;
+                stats.hinted_instructions += typed.copied;
+                function.locals = locals;
+                outcome = specialized;
+            }
         }
         stats.functions += 1;
-        stats.locals += unboxed.len();
-        stats.shared_box_locals += numbers.len() - unboxed.len();
-        stats.arithmetic += pass.stats.arithmetic;
-        stats.comparisons += pass.stats.comparisons;
-        stats.indices += pass.stats.indices;
-        stats.integer_conversions += pass.stats.integer_conversions;
-        stats.removed_boxes += pass.stats.removed_boxes;
-        stats.unboxed_sums += pass.stats.unboxed_sums;
-        needed.extend(pass.needed);
-        needed_bitwise.extend(pass.needed_bitwise);
-        needed_pairs.extend(pass.needed_pairs);
+        add_stats(&mut stats, &outcome);
+        function.set_body(outcome.output);
+        for name in &outcome.unboxed {
+            function.locals.insert(name.clone(), T::F64);
+        }
+        needed.extend(outcome.needed);
+        needed_bitwise.extend(outcome.needed_bitwise);
+        needed_pairs.extend(outcome.needed_pairs);
     }
     for (name, mask) in needed {
         module.add_function(helper(&name, mask));
@@ -955,4 +1068,16 @@ pub(crate) fn optimize(module: &mut WatModule, names: &[String], additions: bool
         module.add_function(integer_conversion_helper(module)?);
     }
     Ok(stats)
+}
+
+fn add_stats(stats: &mut Stats, outcome: &Outcome) {
+    stats.locals += outcome.unboxed.len();
+    stats.shared_box_locals += outcome.numbers.len() - outcome.unboxed.len();
+    stats.arithmetic += outcome.stats.arithmetic;
+    stats.comparisons += outcome.stats.comparisons;
+    stats.indices += outcome.stats.indices;
+    stats.integer_conversions += outcome.stats.integer_conversions;
+    stats.removed_boxes += outcome.stats.removed_boxes;
+    stats.unboxed_sums += outcome.stats.unboxed_sums;
+    stats.direct += outcome.stats.direct;
 }

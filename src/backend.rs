@@ -246,6 +246,20 @@ pub(crate) fn start_scripts_with_hook(
     start_scripts_with_driver(sources, forwarding, scalar_arguments, legacy_timers, false, before_script)
 }
 
+/// Like `start_scripts`, attaching TypeScript hints (src/type_hints.rs) to
+/// the functions of `sources[source]`.
+pub(crate) fn start_scripts_with_hints(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    source: usize,
+    hints: &crate::type_hints::TypeHints,
+) -> Result<WasmTranslator> {
+    let hints = (!hints.is_empty()).then_some((source + 1, hints));
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, false, |_, _| {}, hints)
+}
+
 /// `start_scripts_with_hook`, also lowering the async generator driver when
 /// `async_iteration` is set: the separately compiled runtime carries it for
 /// every unit, whether or not its own preludes use async iteration.
@@ -255,7 +269,19 @@ pub(crate) fn start_scripts_with_driver(
     scalar_arguments: bool,
     legacy_timers: bool,
     async_iteration: bool,
+    before_script: impl FnMut(&mut WasmTranslator, usize),
+) -> Result<WasmTranslator> {
+    start_scripts_hinted(sources, forwarding, scalar_arguments, legacy_timers, async_iteration, before_script, None)
+}
+
+fn start_scripts_hinted(
+    sources: &[&str],
+    forwarding: bool,
+    scalar_arguments: bool,
+    legacy_timers: bool,
+    async_iteration: bool,
     mut before_script: impl FnMut(&mut WasmTranslator, usize),
+    hints: Option<(usize, &crate::type_hints::TypeHints)>,
 ) -> Result<WasmTranslator> {
     let mut interner = Interner::default();
     let mut scripts = Vec::new();
@@ -343,7 +369,13 @@ pub(crate) fn start_scripts_with_driver(
             }
         }
         before_script(&mut translator, index);
+        if let Some((_, hints)) = hints.filter(|&(target, _)| target == index) {
+            // Keyed by body address: attach to `script` where it is translated.
+            translator.function_hints =
+                crate::type_hints::attach(&script, &translator.interner, hints);
+        }
         translate_script(&mut translator, &script, texts[index], retained[index])?;
+        translator.function_hints.clear();
         if index == 0 {
             if let Some(prelude) = &async_iteration {
                 translator
@@ -555,6 +587,7 @@ pub(crate) fn finish_with_partition(
                 &mut module,
                 &translator.translated_functions,
                 options.optimize_additions,
+                &translator.translated_function_hints,
             )
         })
         .transpose()?;
