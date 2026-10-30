@@ -873,6 +873,9 @@ pub fn generate_module() -> WatModule {
         static mut fs_arraybuffer_constructor: Nullable<Function> = null;
         static mut fs_dataview_constructor: Nullable<Function> = null;
         static mut fs_typedarray_constructor: Nullable<Function> = null;
+        // %TypedArray%.prototype's original `length` getter. Reads that find
+        // it compute the length without a call.
+        static mut fs_typedarray_length_getter: Nullable<Function> = null;
         static mut fs_uint8array_constructor: Nullable<Function> = null;
         static mut fs_int8array_constructor: Nullable<Function> = null;
         static mut fs_int16array_constructor: Nullable<Function> = null;
@@ -8167,6 +8170,48 @@ pub fn generate_module() -> WatModule {
             if index < (fs_uint8array_length(view) as i64) { return 1; }
             return fs_shared_valid_index(view, index);
         }
+        // A compile-time name (a data offset of its UTF-16 text) can be a
+        // canonical numeric string only if it starts with a digit, '-', 'I'
+        // (Infinity) or 'N' (NaN). Other names are ordinary typed-array
+        // properties, so no string is built or parsed for them. Name 0 is a
+        // dynamic lookup and may be anything.
+        fn fs_typedarray_name_may_be_index(name: i32) -> i32 {
+            if name == 0 { return 1; }
+            let first: i32 = memory::<u16>[name];
+            return (first >= 48 && first <= 57) || first == 45 || first == 73 || first == 78;
+        }
+        // `view.length` when the read would reach %TypedArray%.prototype's
+        // original getter: no own `length`, an ordinary direct prototype
+        // without one, and that prototype's prototype holding the intrinsic
+        // accessor. Returns -1 otherwise (and for DataViews), so the caller
+        // performs the ordinary lookup.
+        fn fs_typedarray_intrinsic_length(object: Object, view: Uint8ArrayRecord) -> i32 {
+            if view.length_tracking & 8 != 0 || ref_test!(fs_typedarray_length_getter, null) || ref_test!(global_typedarray_prototype, null) { return -1; }
+            // A clear key-filter bit proves that a map has no `length`.
+            let length_bit: i64 = fs_property_key_bit(data!("length"));
+            let own: PropertyMap = object.properties;
+            if own.key_filter & length_bit != (0 as i64) { if !ref_test!(propertymap_get(own, data!("length")), null) { return -1; } }
+            let prototype: anyref = object.own_prototype;
+            if !ref_test!(prototype, Object) { return -1; }
+            let direct: Object = prototype as Object;
+            if !ref_test!(direct.value, null) { return -1; }
+            let shared: anyref = direct.own_prototype;
+            if !ref_test!(shared, Object) { return -1; }
+            let intrinsic: Object = shared as Object;
+            if !(intrinsic == (global_typedarray_prototype as Object)) { return -1; }
+            let direct_map: PropertyMap = direct.properties;
+            if direct_map.key_filter & length_bit != (0 as i64) { if !ref_test!(propertymap_get(direct_map, data!("length")), null) { return -1; } }
+            let property: Nullable<Property> = propertymap_get(intrinsic.properties, data!("length"));
+            if ref_test!(property, null) { return -1; }
+            let accessor: anyref = (property as Property).value;
+            if !ref_test!(accessor, AccessorMethod) { return -1; }
+            let getter: anyref = (accessor as AccessorMethod).get;
+            if !ref_test!(getter, Function) { return -1; }
+            if !((getter as Function) == (fs_typedarray_length_getter as Function)) { return -1; }
+            let length: i32 = fs_uint8array_length(view);
+            if length < 0 { return 0; }
+            return length;
+        }
         // Non-negative integers return their index, -2 denotes another
         // canonical numeric index (such as -0 or 1.5), and -1 denotes an
         // ordinary property. Normal names avoid numeric conversion entirely.
@@ -10606,7 +10651,9 @@ pub fn generate_module() -> WatModule {
             set_property(typedarray, data!("prototype"), create_bare_property(typedarray_prototype));
             set_property(typedarray_prototype, data!("constructor"), Property { value: typedarray, flags: PROPERTY_WRITABLE | PROPERTY_CONFIGURABLE, key: 0 });
             fs_binary_getter(typedarray_prototype, data!("buffer"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_buffer, null), data!("get buffer"), 0));
-            fs_binary_getter(typedarray_prototype, data!("length"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_length, null), data!("get length"), 0));
+            let typedarray_length: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_length, null), data!("get length"), 0);
+            fs_typedarray_length_getter = typedarray_length;
+            fs_binary_getter(typedarray_prototype, data!("length"), typedarray_length);
             fs_binary_getter(typedarray_prototype, data!("byteLength"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteLength, null), data!("get byteLength"), 0));
             fs_binary_getter(typedarray_prototype, data!("byteOffset"), fs_named_builtin(new_function(global_scope as Scope, TypedArray_byteOffset, null), data!("get byteOffset"), 0));
             let tag_getter: Function = fs_named_builtin(new_function(global_scope as Scope, TypedArray_toStringTag, null), data!("get [Symbol.toStringTag]"), 0);
@@ -22944,7 +22991,13 @@ pub fn generate_module() -> WatModule {
             if fs_lookup_cache_enabled && name > 0 {
                 if ref_test!(target, Object) {
                     let object: Object = target as Object;
-                    if ref_test!(object.value, null) {
+                    let inner: anyref = object.value;
+                    if !ref_test!(inner, null) {
+                        if name == data!("length") && ref_test!(inner, Uint8ArrayRecord) {
+                            let typed_length: i32 = fs_typedarray_intrinsic_length(object, inner as Uint8ArrayRecord);
+                            if typed_length >= 0 { return new_number(typed_length as f64); }
+                        }
+                    } else {
                         let map: PropertyMap = object.properties;
                         if !ref_test!(map.shape, null) {
                             let shape: PropertyShape = map.shape as PropertyShape;
@@ -23054,7 +23107,14 @@ pub fn generate_module() -> WatModule {
             // Ordinary Objects are the common receivers: no Proxy dispatch or
             // primitive checks are needed before the walk's own lookup.
             if ref_test!(target, Object) {
-                if fs_plain_object_value((target as Object).value) {
+                let inner: anyref = (target as Object).value;
+                if fs_plain_object_value(inner) {
+                    return fs_get_property_value_walk(target, name);
+                }
+                if ref_test!(inner, Uint8ArrayRecord) {
+                    // Names that cannot be canonical numeric strings are
+                    // ordinary own properties of typed arrays and DataViews;
+                    // the walk ends at a typed array for the others.
                     return fs_get_property_value_walk(target, name);
                 }
             } else if ref_test!(target, Function) {
@@ -23168,6 +23228,20 @@ pub fn generate_module() -> WatModule {
                         let intrinsic: Nullable<Property> = fs_string_exotic_named_property(object, name);
                         if !ref_test!(intrinsic, null) { return get_value_of_property(intrinsic, target); }
                     }
+                    // A canonical numeric name ends the walk at a typed array
+                    // ([[Get]], 10.4.5.4): its element, or undefined if invalid.
+                    if ref_test!(inner, Uint8ArrayRecord) && fs_typedarray_name_may_be_index(name) {
+                        if (inner as Uint8ArrayRecord).length_tracking & 8 == 0 {
+                            let typed_text: Nullable<String> = null;
+                            if name == 0 { typed_text = current_string_lookup; }
+                            else { typed_text = offset_to_string(name); }
+                            if !ref_test!(typed_text, null) {
+                                let typed_index: i64 = fs_uint8array_index_key(typed_text as String);
+                                if typed_index >= (0 as i64) { return fs_uint8array_get_index(inner as Uint8ArrayRecord, typed_index as f64); }
+                                if typed_index == (-2 as i64) { return null; }
+                            }
+                        }
+                    }
                     let map: PropertyMap = object.properties;
                     if !ref_test!(map.shape, null) {
                         let slot: i32 = fs_compact_slot(map, name);
@@ -23180,8 +23254,9 @@ pub fn generate_module() -> WatModule {
                     }
                     // Without a typed-array or Proxy record, an Object's own
                     // properties are exactly its map (string wrappers were
-                    // checked above), and its prototype is the stored one.
-                    if fs_plain_object_value(inner) {
+                    // checked above), and its prototype is the stored one. So
+                    // are a typed array's for a name that cannot be an index.
+                    if fs_plain_object_value(inner) || (ref_test!(inner, Uint8ArrayRecord) && !fs_typedarray_name_may_be_index(name)) {
                         let own: Nullable<Property> = propertymap_get(map, name);
                         if !ref_test!(own, null) { return get_value_of_property(own, target); }
                         current = object.own_prototype;
@@ -23423,6 +23498,15 @@ pub fn generate_module() -> WatModule {
                     let accessor: AccessorMethod = property.value as AccessorMethod;
                     if ref_test!(accessor.get, null) { return null; }
                     let function: Function = accessor.get as Function;
+                    // The intrinsic typed-array length getter has no effects
+                    // on a typed-array receiver; skip the call.
+                    if !ref_test!(fs_typedarray_length_getter, null) {
+                        if function == (fs_typedarray_length_getter as Function) && fs_is_uint8array(target) {
+                            let length: i32 = fs_uint8array_length(fs_uint8array_record(target));
+                            if length < 0 { length = 0; }
+                            return new_number(length as f64);
+                        }
+                    }
                     let value: anyref = call_function(function, target, create_arguments_0(), null);
                     return value;
                 } else {
@@ -23615,7 +23699,7 @@ pub fn generate_module() -> WatModule {
                 }
             }
 
-            if fs_is_uint8array(target) {
+            if fs_is_uint8array(target) && fs_typedarray_name_may_be_index(name) {
                 let text: Nullable<String> = null;
                 if name == 0 { text = current_string_lookup; }
                 else { text = offset_to_string(name); }
@@ -24023,6 +24107,12 @@ pub fn generate_module() -> WatModule {
                     return get_array_element(target, fast_index as i32);
                 }
             }
+            // A Number key's property key is ToString(key), whose canonical
+            // numeric index is the key itself (-0 reads element 0): typed
+            // arrays index directly, without building or parsing the string.
+            if ref_test!(prop_name, Number) && fs_is_uint8array(target) {
+                return fs_uint8array_get_index(fs_uint8array_record(target), (prop_name as Number).value);
+            }
 
             if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {
                 // Array indexing is based on canonical property keys, not
@@ -24097,6 +24187,13 @@ pub fn generate_module() -> WatModule {
                     set_array_element(target, fast_index as i32, value);
                     return;
                 }
+            }
+            // TypedArraySetElement with the key's canonical numeric index (see
+            // get_property_or_array_value): the value converts even when the
+            // index is invalid, and nothing else happens.
+            if ref_test!(prop_name, Number) && fs_is_uint8array(target) {
+                fs_uint8array_set_index(fs_uint8array_record(target), (prop_name as Number).value, value);
+                return;
             }
 
             if ref_test!(target, Array) && !ref_test!(prop_name, Symbol) {
@@ -24547,7 +24644,7 @@ pub fn generate_module() -> WatModule {
                 // An integer-indexed prototype ends the walk for canonical numeric
                 // keys: an invalid index succeeds without storing (the receiver
                 // is never the view here), and a valid index is an element.
-                if fs_is_uint8array(current) {
+                if fs_is_uint8array(current) && fs_typedarray_name_may_be_index(name) {
                     let typed_key: Nullable<String> = null;
                     if name == 0 { typed_key = lookup; }
                     else { typed_key = offset_to_string(name); }
@@ -24672,6 +24769,21 @@ pub fn generate_module() -> WatModule {
                 return;
             }
             if object_target {
+                // TypedArraySetElement for a canonical numeric name (10.4.5.5),
+                // which never reaches the prototype chain or own properties.
+                let typed: anyref = (target as Object).value;
+                if ref_test!(typed, Uint8ArrayRecord) && fs_typedarray_name_may_be_index(name) {
+                    if (typed as Uint8ArrayRecord).length_tracking & 8 == 0 {
+                        let typed_text: Nullable<String> = null;
+                        if name == 0 { typed_text = current_string_lookup; }
+                        else { typed_text = offset_to_string(name); }
+                        if !ref_test!(typed_text, null) {
+                            let typed_index: i64 = fs_uint8array_index_key(typed_text as String);
+                            if typed_index >= (0 as i64) { fs_uint8array_set_index(typed as Uint8ArrayRecord, typed_index as f64, value); return; }
+                            if typed_index == (-2 as i64) { fs_uint8array_set_index(typed as Uint8ArrayRecord, -1 as f64, value); return; }
+                        }
+                    }
+                }
                 if fs_try_compact_assignment(target as Object, name, value) { return; }
             }
             if ref_test!(target, Array) && name == data!("length") {
