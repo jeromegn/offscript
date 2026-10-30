@@ -505,6 +505,57 @@ mod tests {
     }
 
     #[test]
+    fn static_string_keys_compare_every_unit_and_return_the_canonical_name() {
+        // Two names that share their first half, so a comparison of only
+        // the first half confuses them, and a literal's text written
+        // elsewhere in memory (not at its canonical offset).
+        let source = "var first = 'abcdWXYZ', second = 'abcdQRST'; print(first + second);";
+        let probe = |text: &str| -> (i32, i32) {
+            let mut results = Vec::new();
+            for optimize_lookups in [false, true] {
+                let artifact = crate::compile_javascript_with_options(
+                    source,
+                    crate::JavascriptOptions { optimize_lookups, ..Default::default() },
+                )
+                .unwrap();
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let mut stores = String::new();
+                for (index, unit) in units.iter().enumerate() {
+                    stores.push_str(&format!(
+                        "global.get $free_memory_offset i32.const {} i32.add i32.const {unit} i32.store16\n",
+                        index * 2
+                    ));
+                }
+                let mut wat = artifact.wat;
+                wat.insert_str(wat.rfind(')').unwrap(), &format!(r#"
+                    (func (export "probe") (result i32 i32)
+                        {stores}
+                        global.get $free_memory_offset i32.const {length} call $new_static_string
+                        call $get_data_offset_static_str
+                        global.get $free_memory_offset i32.const {length} call $fs_memory_utf16_string
+                        call $get_data_offset_str
+                    )
+                "#, length = units.len()));
+                let engine = crate::host::engine(false).unwrap();
+                let module = wasmtime::Module::new(&engine, wat::parse_str(wat).unwrap()).unwrap();
+                let (mut store, instance) = crate::host::initialize(&engine, &module, false).unwrap();
+                let run = instance.get_typed_func::<(), (i32, i32)>(&mut store, "probe").unwrap();
+                let (from_literal, from_string) = run.call(&mut store, ()).unwrap();
+                // A literal finds the same key as a String with its text.
+                assert_eq!(from_literal, from_string, "{text}, lookups={optimize_lookups}");
+                results.push(from_literal);
+            }
+            assert_eq!(results[0], results[1], "{text}: both configurations agree");
+            (results[0], results[1])
+        };
+        let (second, _) = probe("abcdQRST");
+        assert!(second > 0, "a name's text is found wherever it is stored");
+        let (first, _) = probe("abcdWXYZ");
+        assert!(first > 0 && first != second, "names that share a first half stay distinct");
+        assert_eq!(probe("abcdQRSU").0, 0, "a different second half is not a name");
+    }
+
+    #[test]
     fn name_cache_preserves_utf16_and_bounds_retention_across_collection() {
         // More names than slots, including long names that must not be cached.
         // Access the runtime helper directly to check unknown offsets, content,

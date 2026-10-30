@@ -28583,40 +28583,29 @@ pub fn generate_module() -> WatModule {
             return null as Nullable<String>;
         }
 
+        // The canonical data offset of the name a literal spells, or 0. A
+        // literal's own offset is usually that name, but the name table is
+        // the authority: equal text must give equal keys.
         fn get_data_offset_static_str(str: StaticString) -> i32 {
-            let mut offset: i32 = data_offsets_offset;
             let str_offset: i32 = str.offset;
             let str_length: i32 = str.length;
-            let mut current_offset: i32;
-            let mut current_length: i32;
+            if fs_string_index_size != 0 {
+                return fs_find_static_memory(str_offset, str_length);
+            }
+            let mut offset: i32 = data_offsets_offset;
             let length: i32 = memory[offset];
             let mut i: i32 = 0;
-            let mut j: i32;
-            let mut found: i32 = 0;
+            let mut current_offset: i32;
 
             offset += 4;
 
             while i < length {
                 current_offset = memory[offset];
-                current_length = memory[offset + 4];
-
-                if str_length == current_length {
-                    j = 0;
-                    found = 1;
-                    while j < str_length {
-                        if memory::<u16>[str_offset + j] != memory::<u16>[current_offset + j] {
-                            found = 0;
-                            j = str_length; // poor man's break
-                        }
-
-                        j += 2;
-                    }
-
-                    if found {
-                        return str_offset;
+                if memory[offset + 4] == str_length {
+                    if fs_memory_equals(current_offset, str_offset, str_length) {
+                        return current_offset;
                     }
                 }
-
                 i += 1;
                 offset += 8;
             }
@@ -28633,38 +28622,54 @@ pub fn generate_module() -> WatModule {
             let mut offset: i32 = fs_unit_names;
             let str_offset: i32 = str.offset;
             let str_length: i32 = str.length;
-            let mut current_offset: i32;
-            let mut current_length: i32;
             let length: i32 = memory[offset];
             let mut i: i32 = 0;
-            let mut j: i32;
-            let mut found: i32 = 0;
+            let mut current_offset: i32;
 
             offset += 4;
 
             while i < length {
                 current_offset = memory[offset];
-                current_length = memory[offset + 4];
-
-                if str_length == current_length {
-                    j = 0;
-                    found = 1;
-                    while j < str_length {
-                        if memory::<u16>[str_offset + j] != memory::<u16>[current_offset + j] {
-                            found = 0;
-                            j = str_length;
-                        }
-
-                        j += 2;
-                    }
-
-                    if found {
-                        return str_offset;
+                if memory[offset + 4] == str_length {
+                    if fs_memory_equals(current_offset, str_offset, str_length) {
+                        return current_offset;
                     }
                 }
-
                 i += 1;
                 offset += 8;
+            }
+            return 0;
+        }
+
+        // Probe the name index (and a linked unit's) for the `length` UTF-16
+        // units in memory at `units`, hashed as fs_string_hash does.
+        fn fs_find_static_memory(units: i32, length: i32) -> i32 {
+            let mut hash: i32 = -2128831035;
+            let mut i: i32 = 0;
+            while i < length {
+                hash = (hash ^ memory::<u16>[units + i * 2]) * 16777619;
+                i += 1;
+            }
+            let found: i32 = fs_probe_memory_index(fs_string_index_offset, fs_string_index_size, units, length, hash);
+            if found != 0 { return found; }
+            if fs_unit_index_size != 0 {
+                return fs_probe_memory_index(fs_unit_index_offset, fs_unit_index_size, units, length, hash);
+            }
+            return 0;
+        }
+
+        fn fs_probe_memory_index(index: i32, size: i32, units: i32, length: i32, hash: i32) -> i32 {
+            let mut slot: i32 = fs_index_slot(hash, size);
+            while 1 {
+                let address: i32 = index + slot * 8;
+                let offset: i32 = memory[address];
+                if offset == 0 { return 0; }
+                if memory[address + 4] == length {
+                    if offset == units { return offset; }
+                    if fs_memory_equals(offset, units, length) { return offset; }
+                }
+                slot += 1;
+                if slot == size { slot = 0; }
             }
             return 0;
         }
