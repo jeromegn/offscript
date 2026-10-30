@@ -1310,6 +1310,10 @@ pub struct WasmTranslator {
     /// `localeCompare`, which links the Unicode normalizer; analysed and
     /// defaulted like `may_use_regexp`.
     pub may_use_normalizer: bool,
+    /// Whether the program may reach `Temporal`, which lowers its prelude,
+    /// installs its natives and links its engine (docs/temporal.md); analysed
+    /// and defaulted like `may_use_regexp`.
+    pub may_use_temporal: bool,
     /// Whether the program may reach Intl, which lowers its prelude,
     /// installs its natives and links its engine (docs/intl.md); analysed
     /// and defaulted like `may_use_regexp`.
@@ -1490,6 +1494,7 @@ impl WasmTranslator {
             legacy_timers: true,
             may_use_regexp: true,
             may_use_normalizer: true,
+            may_use_temporal: true,
             may_use_intl: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),

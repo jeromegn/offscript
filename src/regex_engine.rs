@@ -18,11 +18,15 @@
 //! cannot reach `normalize` or `localeCompare` carries no Unicode tables
 //! (docs/string-normalize.md).
 //!
+//! `temporal.wasm` (crates/temporal, scripts/build-temporal.sh) is linked
+//! under `fs-temporal:` into programs that can reach Temporal
+//! (docs/temporal.md). Its imports are the host's time zone data and clock:
+//! each resolves to the runtime's own import of the same module and name, so
+//! the linked module imports nothing new.
+//!
 //! `intl.wasm` (crates/intl, scripts/build-intl.sh) is linked under
-//! `fs-intl:` into programs that can reach Intl (docs/intl.md). Like an
-//! engine with host imports, each of its imports (the host's locale data and
-//! services) resolves to the runtime's own import of the same module and
-//! name, so the linked module imports nothing new.
+//! `fs-intl:` into programs that can reach Intl (docs/intl.md). Its imports,
+//! the host's locale data and services, resolve the same way.
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 use wasm_encoder::reencode::{self, Reencode};
@@ -56,6 +60,16 @@ pub(crate) static NORMALIZER: Spec = Spec {
     function_prefix: "fs-norm:",
 };
 
+/// The Temporal engine; its imports are the runtime's `ferroscript:temporal`
+/// host imports.
+pub(crate) static TEMPORAL: Spec = Spec {
+    name: "Temporal",
+    module: include_bytes!("temporal.wasm"),
+    memory_export: "fs-temporal:memory",
+    memory_name: "fs_temporal_memory",
+    function_prefix: "fs-temporal:",
+};
+
 /// The ECMA-402 engine; its imports are the runtime's `ferroscript:intl`
 /// host imports.
 pub(crate) static INTL: Spec = Spec {
@@ -67,7 +81,7 @@ pub(crate) static INTL: Spec = Spec {
 };
 
 /// The engines a runtime can declare, in link order.
-pub(crate) static ENGINES: [&Spec; 3] = [&REGEX, &NORMALIZER, &INTL];
+pub(crate) static ENGINES: [&Spec; 4] = [&REGEX, &NORMALIZER, &TEMPORAL, &INTL];
 
 /// Whether an export of a generated runtime is an engine's placeholder
 /// memory or call stub.

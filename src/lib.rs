@@ -54,6 +54,7 @@ mod test262_agents;
 mod stateful;
 mod string_lengths;
 mod syntax_support;
+mod temporal;
 mod type_hints;
 mod typed_calls;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
