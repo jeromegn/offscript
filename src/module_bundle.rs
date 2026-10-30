@@ -36,7 +36,7 @@ fn typed_key(key: &str, kind: u8) -> String {
 }
 
 /// `path` relative to `base`, with `/` separators.
-fn relative(base: &Path, path: &Path) -> String {
+pub(crate) fn relative(base: &Path, path: &Path) -> String {
     let base: Vec<_> = base.components().collect();
     let path: Vec<_> = path.components().collect();
     let common = base.iter().zip(&path).take_while(|(a, b)| a == b).count();
@@ -318,10 +318,12 @@ pub fn compile(entry: &Path, options: crate::JavascriptOptions) -> Result<crate:
 pub struct Graph {
     pub modules: Vec<(String, String)>,
     pub edges: BTreeMap<(String, String), String>,
+    /// The directory keys are relative to, for import.meta.url.
+    pub base: Option<String>,
 }
 
 impl Graph {
-    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs)> {
+    fn prepare(self, units: bool) -> Result<(Vec<Module>, BTreeMap<String, String>, Needs, String)> {
         let mut needs = Needs::default();
         let mut modules = Vec::new();
         for (key, source) in self.modules {
@@ -333,20 +335,20 @@ impl Graph {
             .into_iter()
             .map(|((referrer, specifier), key)| (format!("{referrer}\0{specifier}\00"), key))
             .collect();
-        Ok((modules, table, needs))
+        Ok((modules, table, needs, self.base.unwrap_or_default()))
     }
 }
 
 /// Compile an in-memory module graph into one whole module.
 pub fn compile_graph(graph: Graph, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
-    let (modules, table, needs) = graph.prepare(false)?;
-    compile_whole(modules, table, needs, "", options)
+    let (modules, table, needs, base) = graph.prepare(false)?;
+    compile_whole(modules, table, needs, &base, options)
 }
 
 /// Compile an in-memory module graph into a linked program unit.
 pub fn compile_graph_linked(graph: Graph) -> Result<crate::Artifact> {
-    let (modules, table, _) = graph.prepare(true)?;
-    linked(modules, table, "")
+    let (modules, table, _, base) = graph.prepare(true)?;
+    linked(modules, table, &base)
 }
 
 fn compile_whole(

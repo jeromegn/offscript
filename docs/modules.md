@@ -286,16 +286,26 @@ its sources.
 front-end restrictions), but the CLI now has it emit ES modules (`module:
 esnext`) instead of CommonJS (`modules::bundle_native`), and compiles the
 emitted modules on the native records: one whole module through
-`module_bundle::compile_graph`, or a linked unit with `--link runtime`. Keys
-are the emitter's virtual module names; the table holds exactly the emitted
-import and re-export edges, so type-only imports stay erased. The CommonJS
-`bundle_file` remains for the HTTP runtime and as the reference the
-emission is tested against: a library test runs the module tests' graphs
-both ways and requires the same acceptance, rejections and output. Scripts
-without imports keep the script path, byte for byte. Lifting the bundler's
-restrictions (cycles, namespace imports, top-level await, `import()`,
-`import.meta`) is now a front-end change only, left for a separate step
-since the existing `modules` tests assert them.
+`module_bundle::compile_graph`, or a linked unit with `--link runtime` (the
+default of `run`). Keys are paths relative to the entry's directory, which
+also give `import.meta.url` (the checker sees `interface ImportMeta { url:
+string }`); the table holds exactly the emitted import, re-export and
+string-literal `import()` edges, so type-only imports stay erased. Other
+`import()` specifiers resolve lexically at run time among the graph's
+modules. The ES-module emission accepts what the module records support:
+runtime cycles (the graph is every module the entry reaches; the records
+order evaluation), namespace imports and re-exports, top-level await,
+`import()` and `import.meta`; the front end still rejects import attributes,
+`import()` type queries, namespace declarations and the CommonJS forms. The
+CommonJS `bundle_file` remains for the HTTP runtime, with its restrictions,
+and as the reference the emission is tested against: a library test runs
+graphs both ways and requires the same acceptance, rejections and output,
+except for the forms only the records support, which the CommonJS bundle
+must reject and the records must run. `tests/modules.rs` runs every graph on
+the records and, where the CommonJS bundle accepts it, compares the two.
+Scripts without imports or exports keep the script path, byte for byte, and
+cannot call `import()` (that would change their global declarations,
+sloppy mode and `this`).
 
 **Tests.** `js_regressions` runs single scripts; module graphs would live in
 `tests/js/<name>/main.mjs` with `<name>/main.stdout`, run through `run` in

@@ -69,20 +69,15 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
     let source =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let ast = parse(&path.to_string_lossy(), &source, language)?;
-    walk(ast.as_node(), Scope::default(), &mut |node, _| {
-        ensure!(
-            !(node.kind() == Kind::CallExpression
-                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
-            "dynamic import() is not yet supported; use static local imports"
-        );
-        Ok(())
-    })?;
+    // A classic script stays a script (bundle_file), keeping its global
+    // declarations, sloppy mode and `this`.
     if !tsrs_ast::is_external_module(ast) {
         return Ok(None);
     }
     let (graph, mut outputs, _) = checked_emit(&path, language, false, ModuleKind::ES_NEXT)?;
-    // Runtime edges are the emitted import and export-from declarations:
-    // the emitter drops type-only imports, as it drops their requires.
+    // Runtime edges are the emitted import and export-from declarations
+    // and string-literal import() calls: the emitter drops type-only
+    // imports, as it drops their requires.
     let mut javascript = vec![None; graph.files.len()];
     let mut edges = vec![vec![]; graph.files.len()];
     for (id, file) in graph.files.iter().enumerate() {
@@ -90,17 +85,27 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
             continue;
         };
         let ast = parse("/ferroscript/emitted.js", &emitted, Language::JavaScript)?;
-        for statement in ast.statements.nodes() {
-            let specifier = match statement.kind() {
-                Kind::ImportDeclaration => Some(statement.as_import_declaration().module_specifier),
-                Kind::ExportDeclaration => statement.as_export_declaration().module_specifier,
-                _ => None,
-            };
-            let Some(specifier) = specifier else { continue };
+        let mut specifiers = Vec::new();
+        walk(ast.as_node(), Scope::default(), &mut |node, _| {
+            match node.kind() {
+                Kind::ImportDeclaration => specifiers.push(node.as_import_declaration().module_specifier.text().to_owned()),
+                Kind::ExportDeclaration => specifiers.extend(node.as_export_declaration().module_specifier.map(|s| s.text().to_owned())),
+                Kind::CallExpression if node.as_call_expression().expression.kind() == Kind::ImportKeyword => {
+                    if let Some(&argument) = node.as_call_expression().arguments.nodes().first() {
+                        if argument.kind() == Kind::StringLiteral {
+                            specifiers.push(argument.text().to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        for specifier in specifiers {
             let dependency = file
                 .dependencies
                 .iter()
-                .find(|(name, _)| name == specifier.text())
+                .find(|(name, _)| *name == specifier)
                 .map(|&(_, id)| id)
                 .context("emitter introduced an unknown dependency")?;
             if !edges[id].contains(&dependency) {
@@ -109,16 +114,24 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
         }
         javascript[id] = Some(emitted);
     }
-    // The same evaluation-order and cycle checks as the CommonJS bundle.
-    let mut order = vec![];
-    let mut state = vec![0; graph.files.len()];
-    let mut stack = vec![];
-    order_modules(0, &graph.files, &edges, &mut state, &mut stack, &mut order)?;
-    let key = |id: usize| format!("module_{id}");
+    // The modules the entry reaches at run time, entry first; cycles are
+    // the module records' business.
+    let mut order = vec![0];
+    let mut index = 0;
+    while index < order.len() {
+        for &dependency in &edges[order[index]] {
+            if !order.contains(&dependency) {
+                order.push(dependency);
+            }
+        }
+        index += 1;
+    }
+    // Keys are paths relative to the entry's directory, for import.meta.url.
+    let base = path.parent().context("entry directory")?.to_path_buf();
+    let key = |id: usize| crate::module_bundle::relative(&base, &graph.files[id].path);
     let mut modules = Vec::new();
     let mut table = std::collections::BTreeMap::new();
-    // The entry first; the records' evaluation order is the specification's.
-    for &id in std::iter::once(&0).chain(order.iter().filter(|&&id| id != 0)) {
+    for &id in &order {
         let javascript = javascript[id].take().with_context(|| {
             format!("{} is a declaration-only module used at runtime", graph.files[id].path.display())
         })?;
@@ -129,8 +142,9 @@ fn build_native(path: &Path, language: Language) -> Result<Option<(crate::module
         }
         modules.push((key(id), javascript));
     }
-    let sources = graph.files.into_iter().map(|f| f.path).collect();
-    Ok(Some((crate::module_bundle::Graph { modules, edges: table }, sources)))
+    let sources = graph.files.iter().map(|f| f.path.clone()).collect();
+    let base = format!("{}/", base.display());
+    Ok(Some((crate::module_bundle::Graph { modules, edges: table, base: Some(base) }, sources)))
 }
 
 struct File {
@@ -144,6 +158,10 @@ struct File {
 struct Graph {
     files: Vec<File>,
     identities: HashMap<PathBuf, usize>,
+    /// For the native module records (`bundle_native`): cycles, namespace
+    /// imports and re-exports, top-level await, `import()` and
+    /// `import.meta` are allowed. The CommonJS bundle keeps rejecting them.
+    native: bool,
 }
 
 fn parse(path: &str, source: &str, language: Language) -> Result<P<SourceFile>> {
@@ -272,6 +290,7 @@ impl Graph {
             );
         }
         let ast = parse(&path.to_string_lossy(), &source, language)?;
+        let native = self.native;
         ensure!(
             ast.referenced_files().is_empty()
                 && ast.type_reference_directives().is_empty()
@@ -295,9 +314,10 @@ impl Graph {
                             "deferred imports are unsupported"
                         );
                         ensure!(
-                            !clause
-                                .named_bindings
-                                .is_some_and(|n| n.kind() == Kind::NamespaceImport),
+                            native
+                                || !clause
+                                    .named_bindings
+                                    .is_some_and(|n| n.kind() == Kind::NamespaceImport),
                             "namespace imports are not yet supported; use named imports"
                         );
                     }
@@ -310,9 +330,10 @@ impl Graph {
                         "export attributes are unsupported"
                     );
                     ensure!(
-                        !export
-                            .export_clause
-                            .is_some_and(|n| n.kind() == Kind::NamespaceExport),
+                        native
+                            || !export
+                                .export_clause
+                                .is_some_and(|n| n.kind() == Kind::NamespaceExport),
                         "namespace re-exports are not yet supported; use named re-exports"
                     );
                     if let Some(specifier) = export.module_specifier {
@@ -329,20 +350,27 @@ impl Graph {
                     "import() type queries are not yet supported; use import type declarations"
                 ),
                 Kind::MetaProperty
-                    if node.as_meta_property().keyword_token == Kind::ImportKeyword =>
+                    if !native && node.as_meta_property().keyword_token == Kind::ImportKeyword =>
                 {
                     bail!("import.meta is not yet supported")
                 }
                 Kind::ModuleDeclaration => {
                     bail!("namespace declarations and module augmentation are not yet supported")
                 }
-                Kind::AwaitExpression if depth.functions == 0 => {
+                Kind::AwaitExpression if !native && depth.functions == 0 => {
                     bail!("top-level await is not yet supported; use an async function")
                 }
                 Kind::CallExpression
                     if node.as_call_expression().expression.kind() == Kind::ImportKeyword =>
                 {
-                    bail!("dynamic import() is not yet supported; use static local imports")
+                    ensure!(native, "dynamic import() is not yet supported; use static local imports");
+                    // A string-literal specifier joins the graph; any other
+                    // resolves at run time among the graph's modules.
+                    if let Some(&argument) = node.as_call_expression().arguments.nodes().first() {
+                        if argument.kind() == Kind::StringLiteral {
+                            specifiers.push(argument);
+                        }
+                    }
                 }
                 Kind::Identifier
                     if !property_name(node, depth.parent)
@@ -490,7 +518,7 @@ fn checked_emit(
     http: bool,
     module: ModuleKind,
 ) -> Result<(Graph, HashMap<String, String>, Vec<crate::TypeHints>)> {
-    let mut graph = Graph::default();
+    let mut graph = Graph { native: module == ModuleKind::ES_NEXT, ..Default::default() };
     graph.load(path, language)?;
     let host_types = if http {
         format!(
@@ -498,6 +526,9 @@ fn checked_emit(
             include_str!("script.d.ts"),
             include_str!("http/host.d.ts")
         )
+    } else if graph.native {
+        // The module records give import.meta a file: URL.
+        format!("{}\ninterface ImportMeta {{ url: string }}\n", include_str!("script.d.ts"))
     } else {
         include_str!("script.d.ts").into()
     };
@@ -635,15 +666,24 @@ fn build(path: &Path, language: Language, http: bool) -> Result<Bundle> {
     let source =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let ast = parse(&path.to_string_lossy(), &source, language)?;
+    // Graph::load rejects import() in modules; a classic script is compiled
+    // as it is, so it is checked here.
+    let module = tsrs_ast::is_external_module(ast);
     walk(ast.as_node(), Scope::default(), &mut |node, _| {
         ensure!(
-            !(node.kind() == Kind::CallExpression
-                && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
-            "dynamic import() is not yet supported; use static local imports"
+            module
+                || !(node.kind() == Kind::CallExpression
+                    && node.as_call_expression().expression.kind() == Kind::ImportKeyword),
+            "{}",
+            if http {
+                "dynamic import() is not yet supported in HTTP programs; use static local imports"
+            } else {
+                "dynamic import() needs an ES module entry; add an import or export (such as `export {};`) to make it one"
+            }
         );
         Ok(())
     })?;
-    if !tsrs_ast::is_external_module(ast) {
+    if !module {
         let (javascript, hints) = if language == Language::TypeScript {
             crate::checked_javascript_with_hints(&source, http)?
         } else {
@@ -775,6 +815,10 @@ mod native_emission {
     /// The ES-module emission accepts and rejects the same graphs as the
     /// CommonJS bundle, and both print the same on the native records.
     fn same(files: &[(&str, &str)], entry: &str) -> Option<String> {
+        compare(files, entry, None)
+    }
+
+    fn compare(files: &[(&str, &str)], entry: &str, native_only: Option<&str>) -> Option<String> {
         static ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
             "ferroscript-native-emission-{}-{}",
@@ -789,6 +833,17 @@ mod native_emission {
         let language = if entry.ends_with(".ts") { Language::TypeScript } else { Language::JavaScript };
         let bundle = bundle_file(&path, language, false);
         let native = bundle_native(&path, language);
+        if let Some(rejection) = native_only {
+            // Forms only the module records support: the CommonJS bundle
+            // rejects them, the ES-module emission runs them.
+            let error = format!("{:#}", bundle.err().unwrap());
+            assert!(error.contains(rejection), "{entry}: {error}");
+            let (graph, _) = native.unwrap().unwrap();
+            let artifact = crate::module_bundle::compile_graph(graph, Default::default()).unwrap();
+            let output = crate::execute_javascript(&artifact.wasm).unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            return Some(output);
+        }
         assert_eq!(bundle.is_ok(), native.is_ok(), "{entry}: {:?} {:?}", bundle.as_ref().err(), native.as_ref().err());
         let output = bundle.ok().map(|bundle| {
             let artifact = crate::compile_javascript(&bundle.javascript).unwrap();
@@ -822,14 +877,24 @@ mod native_emission {
             ], "main.js").as_deref(),
             Some("first\nsecond\nmain\n3\ntrue\n")
         );
-        // Type errors, runtime cycles and type-only cycles behave as before.
+        // Type errors and type-only cycles behave as before; runtime cycles,
+        // namespaces, top-level await, import() and import.meta only run on
+        // the module records.
         assert_eq!(same(&[("main.ts", "import {answer} from './lib'; console.log(answer);"), ("lib.ts", "export const answer:number='wrong';")], "main.ts"), None);
         assert_eq!(
-            same(&[
-                ("main.ts", "import {answer} from './other'; export const value=1; console.log(answer);"),
-                ("other.ts", "import {value} from './main'; export const answer=value;"),
-            ], "main.ts"),
-            None
+            compare(&[
+                ("main.ts", "import {answer} from './other'; export const value=1; console.log(answer());"),
+                ("other.ts", "import {value} from './main'; export function answer(): number { return value; } console.log('other');"),
+            ], "main.ts", Some("cycle")).as_deref(),
+            Some("other\n1\n")
+        );
+        assert_eq!(
+            compare(&[
+                ("main.js", "import * as lib from './lib.js'; const late = await import('./late.js'); console.log(Object.keys(lib).join(), late.v, import.meta.url.endsWith('/main.js'));"),
+                ("lib.js", "export const a = 1; export function b() {}"),
+                ("late.js", "export const v = await Promise.resolve('late');"),
+            ], "main.js", Some("not yet supported")).as_deref(),
+            Some("a,b late true\n")
         );
         assert_eq!(
             same(&[

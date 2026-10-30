@@ -25,8 +25,11 @@ Usage:
 INPUT is a .ts, .js, .mjs or .wasm file. Use --lang ts|js for other source extensions.
 TypeScript defaults to the strict native subset. --mode js checks with TypeScript 7
 and emits JavaScript for the generic Wasm backend; it never falls back silently.
-JavaScript uses the generic backend. JavaScript and --mode js TypeScript support
-static relative imports of local .ts/.js files. Native mode remains single-file.
+JavaScript uses the generic backend. JavaScript and --mode js TypeScript scripts
+can import local .ts/.js files by relative path, running on native ES module
+records: cycles, namespace imports and re-exports, top-level await, import()
+and import.meta work. HTTP programs bundle static, acyclic named imports only.
+Native mode remains single-file.
 Compile emits portable Wasm without executing the program. --link runtime instead
 emits a small module linked against this executable's separately compiled runtime
 (JavaScript scripts only); run links it, but other Ferroscript builds cannot.
@@ -36,9 +39,9 @@ executable's cached runtime by default; --link whole compiles them as one module
 (native TypeScript, HTTP and --regexp-engine/--normalizer programs run whole).
 The runtime cache is $FERROSCRIPT_CACHE_DIR, $XDG_CACHE_HOME/ferroscript or
 ~/.cache/ferroscript; an unusable cache only costs time.
-A .mjs input, or any JavaScript input with --module, is an ES module: run loads
-its graph (relative paths and file: URLs) with native module records as linked
-units; compile does not bundle module graphs yet.
+A .mjs input, or any JavaScript input with --module, is an ES module loaded
+without the TypeScript front end: run loads its graph (relative paths and file:
+URLs, JSON modules) from the file system as linked units; compile bundles it.
 In --mode js, TypeScript types also guide code generation as run-time-checked
 hints; --no-type-hints compiles the emitted JavaScript without them.
 A script's microtasks run in one checkpoint after its last statement, so run
