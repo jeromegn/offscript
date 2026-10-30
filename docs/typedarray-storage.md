@@ -90,6 +90,34 @@ Memory: wide storage has the same size as bytes (one 8- or 4-byte element
 per element). Converting allocates the byte array once and drops the wide
 one. No view or buffer record grew.
 
+## Float16Array
+
+Float16Array (ES2025) is kind 1040: the two-byte width bit (16) plus bit 10
+(1024), which marks binary16. Every mask that identifies a kind includes
+the new bit (`& 2046` with the DataView bit, `& 2038` without it, `& 2032`
+for width and format), so Float16Array is never taken for a Uint16Array, for
+example by same-type raw copies in `set`, `slice` or the copy constructor.
+Its buffers use byte storage, like the other two-byte kinds.
+
+- Stores convert with `fs_dataview_number_to_float16_bits`, which DataView's
+  `setFloat16` already used. It rounds the binary64 significand directly to
+  11 bits, half to even, so there is no double rounding through binary32. It
+  produces subnormals down to 2^-24, rounds values at or above 65520 to
+  Infinity and below 2^-25 to signed zero, and stores NaN as the quiet
+  0x7E00. The specification leaves the NaN encoding to the implementation;
+  every path uses this one function, so typed-array and DataView stores
+  agree.
+- Reads widen exactly through binary32 (`fs_dataview_float16_to_f64`).
+- Atomics rejects it with the other float kinds (`kind & 1220`). Shared
+  views decode it in `fs_shared_decode`.
+- Its name is a late text (`fs_shared_text(44)`, `shared_memory::TEXTS`).
+  A `wasm!` literal would move the data offset of every later name, and the
+  lookup caches hash those offsets (docs/atomics.md).
+- Test262's harness adds Float16Array to `floatArrayConstructors` and to the
+  resizable-buffer constructor lists when it exists, so the existing
+  TypedArray and TypedArrayConstructors tests cover it. The pinned suite
+  has no Float16Array-only directory.
+
 ## Element access
 
 - `fs_typedarray_get_f64(view, index) -> f64` and
