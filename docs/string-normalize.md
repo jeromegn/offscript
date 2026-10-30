@@ -159,7 +159,7 @@ runtime on a loaded host, so only ratios are meaningful.
 | `icu_normalizer` 2.3.0, compiled data (chosen) | 17 | 122,829 B | 22,378 | 100,166 | fastest |
 | `icu_normalizer` 2.4.0 | 18 | 123,706 B | 22,051 | 101,370 | Unicode 18, not the pinned version |
 | `unicode-normalization` 0.1.25 | 17 | 129,825 B | 17,767 | 111,782 | 1.1-2.5x slower on long text |
-| Custom packed tables | 17 | not built | not built | 18,753 (encoded tables only) | see below |
+| Compact packed tables | 17 | not built | not built (est. 6-10 KB) | 18,753 (encoded, round-trip checked) | see "Compact tables" |
 
 With `std` instead of `no_std` plus the `dlmalloc` crate, the ICU4X module is
 141,426 bytes: the standard library's panic and formatting machinery cost 18 KB.
@@ -170,17 +170,10 @@ to NFC 27 / 29, CJK NFC 10 / 19, Hangul NFD 18 / 31, Hangul NFD to NFC 40 / 57.
 ICU4X is smaller and faster, and it is the library Intl will need, so its
 tables can serve collation and locale data later instead of a second copy.
 
-The custom option is the compact table size, measured by an encoder prototype
-over the Unicode 17 UCD (`UnicodeData.txt`, `CompositionExclusions.txt`):
-canonical and compatibility mappings as delta-coded records with a group index
-(16,153 + 700 B), combining classes as 403 fixed-width ranges (1,612 B) and the
-72 composition second characters (288 B), 18.8 KB against ICU4X's 100 KB. It
-would need a decoder, the canonical ordering and composition algorithm written
-in the DSL or Rust (not measured, estimated at 6-10 KB of code) and a lazily
-built composition index (about 8 KB of heap). It was not built: the integrator
-asked for ICU4X so Intl can share the data, and the tables are paid for only by
-programs that use them. If the tables must shrink later, that is the route; the
-runtime/engine interface above would not change.
+The custom option is described under "Compact tables" at the end. It was not
+built: the integrator chose ICU4X, and approved its size for the five Zoo
+workloads that link it, because in the browser model the tables live once in the
+shared runtime and Intl can share the data later.
 
 ## Size and time
 
@@ -273,3 +266,113 @@ function boundaries, which would help both engines.
   over accented words should pre-normalize its keys.
 - Linear memory only grows: the normalizer's high-water mark follows the
   largest string seen, about four bytes per unit for input plus output.
+
+## Compact tables (prototype, not built)
+
+Findings to pick up if whole-module size becomes a priority again. The encoder
+and a round-trip check are in `crates/normalizer/compact_tables_prototype.py`
+(`python3 -I compact_tables_prototype.py UCD_DIR`, with Unicode 17.0.0's
+`UnicodeData.txt` and `CompositionExclusions.txt`). It encodes every mapping and
+combining class, decodes them again and asserts they equal the source data. Only
+the data was built: there is no Rust or Wasm decoder, so the code size and speed
+below are estimates.
+
+### What the data is
+
+Unicode 17 (UnicodeData, not counting Hangul syllables, which are algorithmic):
+
+- 968 characters with a nonzero combining class, in 403 runs (the longest has 37);
+- 2,081 canonical decompositions: 1,035 singletons (1,002 are CJK compatibility
+  ideographs, U+F900-FAFF and U+2F800-2FA1F, mapping to arbitrary unified ideographs) and 1,046 pairs, of which
+  961 are composable and 85 are excluded from composition. The exclusion set
+  (`CompositionExclusions.txt`, singletons, and pairs whose first character or
+  the character itself has a nonzero class) equals `Full_Composition_Exclusion`
+  in `DerivedNormalizationProps.txt` (1,120 characters);
+- 3,833 compatibility mappings (5,613 code points): 2,685 to one character,
+  which merge into 1,249 runs of consecutive mappings (fullwidth forms,
+  circled and mathematical letters), and 1,148 lists of two to eighteen
+  characters (U+FDFA);
+- 72 distinct second characters in the composable pairs (18 of them astral),
+  the smallest U+0300. The first character with a canonical mapping is U+00C0
+  and with a compatibility mapping U+00A0: the runtime's pass-through bounds.
+
+### Encoding (18,753 bytes)
+
+| Part | Bytes | Layout |
+| --- | ---: | --- |
+| mapping stream | 16,153 | 4,478 records in code point order, in groups of 32 |
+| group index | 700 | per group: first code point (24 bits) and stream offset (16 bits) |
+| combining classes | 1,612 | 403 `u32`: start (18 bits), length - 1 (6 bits, runs split at 64), class (8 bits), sorted |
+| second characters | 288 | the 72 sorted second characters as `u32` |
+
+A record is a header byte, kind in the low three bits and the gap from the
+previous record's end in the high five (31 escapes to a following LEB128
+`gap - 31`; a group's first record takes its code point from the index), then:
+
+| Kind | Meaning | Payload |
+| --- | --- | --- |
+| 0 | composable pair | first character as zigzag LEB128 delta from the group's previous pair's; index of the second character, one byte |
+| 1 | pair excluded from composition | both characters, LEB128 |
+| 2 | canonical singleton, BMP target | `u16` |
+| 3 | canonical singleton, astral target | 3 bytes |
+| 4 | compatibility list | count byte; first character as zigzag delta from the previous compatibility record's first target; the rest as deltas from their predecessor |
+| 5 | compatibility singleton | zigzag delta of the target |
+| 6 | run of consecutive compatibility singletons | `count - 2` LEB128, then the first target's delta |
+
+Delta state resets at each group, so a lookup is a binary search of the 140
+group heads followed by decoding at most 32 records (about 16 on average).
+Where the bytes went, starting from absolute LEB128 values with no runs
+(21,995 B): delta-coding compatibility targets saved about 2.0 KB, dropping the
+count of one-character runs about 1.0 KB, delta-coding the pairs' first
+characters about 0.5 KB. The targets of the CJK compatibility ideographs (923
+BMP, 112 astral singletons) are close to their entropy, about 14.4 bits each, so
+more savings would need a general-purpose compressor, which was not tried: it
+needs a decompressor and a decompressed copy in memory.
+
+### What the runtime would need
+
+- **Algorithm** (UAX #15, as `icu_normalizer`'s iterators do): recursive
+  decomposition through the pair, singleton and compatibility records and
+  algorithmic Hangul; the combining class by binary search over the fixed-width
+  runs; canonical ordering of each run of non-starters by class, stable (insertion
+  sort up to 16, counting sort beyond, so a thousand combining marks are not
+  quadratic); composition with the blocked-character rule, algorithmic Hangul
+  L+V+T and the starter-starter pairs (Indic vowel signs), using only composable
+  pairs; unpaired surrogates as their own starters. The crate's wrapper, `Sink`,
+  `Run`, the exports, the pass-through bounds and every test stay as they are.
+- **A composition index**: composition looks pairs up by their parts, the stream
+  by the composite. Build a sorted array of 961 (first, second index) to composite
+  entries on the first NFC or NFKC call that needs it: 7.7 KB of heap in the
+  normalizer's memory, built by binary insertion (estimated 0.2 ms, once) without a
+  sort routine. Alternatively store the 961 pairs a second time sorted by parts
+  (about 3 KB of data) and keep nothing in the heap.
+- **Quick checks** are not needed: the wrapper already detects unchanged text by
+  comparing output with the source, and text below the bounds is skipped in the
+  runtime. The per-character cost for text with accents would be the group search
+  plus decoding, estimated at 100-150 ns a character (not measured), well above
+  ICU4X's trie lookups. A small cache of recent lookups by code point would
+  recover most of it for ordinary text.
+- **Code size**: not measured. `unicode-normalization`'s algorithm and lookup
+  code was 17.8 KB with its perfect hashes and ICU4X's 22.4 KB with its generic
+  iterators; a purpose-written decoder and composer should be 6-10 KB, so the
+  whole module would be about 25-29 KB against 122.8 KB.
+- **A generator** for the data (the prototype is the core; add the
+  `DerivedNormalizationProps.txt` cross-check of the exclusion set, and emit the
+  four parts as one checked-in `.bin` like `src/ecmascript/unicode_*_17.bin`),
+  rerun for each Unicode version. ICU4X updates by version bump.
+- **Verification** to repeat: the whole `NormalizationTest.txt`, the exhaustive
+  checksum (`bf2655fa`, `checksum.js`), the bounds test, the Test262 selections.
+  Differential testing against the `icu_normalizer` crate on random strings
+  over all of Unicode is cheap and would catch what the fixed files do not.
+
+### Effect
+
+Output bytes of the five Zoo workloads that link the tables would grow by about
+1.4-1.6% instead of 6.4-7.0%, and `print(1)` with the tables by 25-29 KB instead
+of 122 KB. The costs are a few hundred lines of Rust and a generator to own, a
+slower per-character lookup, and giving up the shared ICU4X data Intl may want.
+The runtime interface (`fs_norm_*`) does not change, so the swap is local to
+`crates/normalizer`. A DSL implementation instead of an engine module would
+avoid the copies in and out and keep the tables in the shared runtime's data
+segment, but it ties the algorithm to the string representation another lane is
+rewriting.
