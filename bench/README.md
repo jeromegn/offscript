@@ -1,15 +1,19 @@
 # Ferroscript benchmark suite
 
 `scripts/bench.py` measures Ferroscript, QuickJS-NG built like Bowser's page
-engine, and V8 (Deno) on the workloads under `bench/workloads/`, and writes a
-JSON scoreboard. `bench/RESULTS.md` holds the latest baseline and the ranked
+engine, V8 without its JIT (Node.js `--jitless`) and Hermes with ahead-of-time
+bytecode on the workloads under `bench/workloads/`, and writes a JSON
+scoreboard (full-JIT V8 through Deno stays as a reference column). `bench/RESULTS.md` holds the latest baseline and the ranked
 list of where Ferroscript loses.
 
 ```sh
-scripts/agent-cargo.sh build --bin ferroscript   # target/test262/ferroscript
-scripts/bench.py tools                           # QuickJS-NG (bowser flavour) and Deno 2.9.8, once
+scripts/agent-cargo.sh build --bin ferroscript   # target/test262/ferroscript (the `ferro-t262` engine)
+# the scoreboard's Ferroscript is a release build (jemalloc's build needs `make` on PATH):
+cargo build --release --bin ferroscript --bin qjs-wasm-host      # target/release/ferroscript
+bench/qjs-wasm/build.sh                          # QuickJS-NG compiled to Wasm, like Bowser's (needs clang with wasm32)
+scripts/bench.py tools                           # QuickJS-NG (bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
 scripts/bench.py fetch                           # third-party sources, verified by SHA-256
-scripts/bench.py run --engines ferro,qjs,v8 --output /tmp/new.json
+scripts/bench.py run --output /tmp/new.json      # ferro,qjs,qjs-wasm,v8-jitless,hermes
 scripts/bench.py report /tmp/new.json            # markdown tables
 scripts/bench.py compare bench/results/baseline.json /tmp/new.json
 scripts/bench.py profile zoo-splay               # perf record of a Ferroscript run
@@ -43,16 +47,53 @@ instruction counts (which do not depend on load) are the primary metric.
 
 ## Engines
 
-* **Ferroscript**: `target/test262/ferroscript run unit.wasm`, a unit compiled
-  with `compile --link runtime` against the executable's cached runtime (the
-  default path of `ferroscript run script.js`). Default GC heap settings.
-* **QuickJS-NG**: `scripts/build-quickjs-ng.sh --bowser`, Bowser's patched
-  `quickjs.c` with its `-DEMSCRIPTEN=1`, frame cap and musl libm, but a
-  *native* x86-64 build (`cc -O2`). Bowser itself runs QuickJS compiled to
-  Wasm inside Wasmtime with fuel metering, which is slower than native, so
-  native numbers understate what Bowser pays. Run as `qjs -C script.js`.
-* **V8**: Deno 2.9.8 (`bench/lib/deno-launch.js` evaluates the script as a
-  global classic script), with V8's JIT, as an upper reference.
+`bench.py run --engines` takes any of: `ferro`, `qjs`, `qjs-wasm`, `v8-jitless`,
+`hermes` (the default set), `v8`, `ferro-t262`.
+
+* **`ferro`: Ferroscript**, the release build (`target/release/ferroscript`,
+  `cargo build --release`, thin LTO, jemalloc): `ferroscript run unit.wasm` on a
+  unit compiled with `compile --link runtime` against the executable's cached
+  runtime (the default path of `ferroscript run script.js`). Default GC heap
+  settings (2 MiB initial). The compile cost is `compile --link runtime`
+  (compiler CPU time and peak RSS) plus Wasmtime's compile of the unit.
+  `ferro-t262` is the same with `target/test262/ferroscript` (the profile the
+  merge gate and the agents build; Wasmtime and the host at opt-level 2, no
+  LTO), kept as a secondary column.
+* **`qjs`: QuickJS-NG**, `scripts/build-quickjs-ng.sh --bowser`: Bowser's
+  patched `quickjs.c` with its `-DEMSCRIPTEN=1`, frame cap and musl libm, but a
+  *native* x86-64 build (`cc -O2`), run as `qjs -C script.js`. Bowser itself
+  runs QuickJS compiled to Wasm inside Wasmtime with fuel metering, which is
+  slower than native, so native numbers understate what Bowser pays.
+* **`qjs-wasm`: QuickJS-NG as Bowser runs it**: the same sources compiled to
+  `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (Bowser's flags, shim and
+  wasi-libc, a minimal embedding in `bench/qjs-wasm/runtime.c`), hosted by
+  `src/bin/qjs-wasm-host.rs` on Ferroscript's own Wasmtime configuration with
+  its native code cached beside the module. No fuel metering
+  (`QJS_WASM_FUEL=1` adds it).
+* **`v8-jitless`: V8 without JIT**: Node.js v26.13.0 (V8 14.6) as
+  `node --jitless bench/lib/node-launch.js script.js`: Ignition only, no
+  Sparkplug, Maglev or TurboFan; `node-launch.js` evaluates the text as a global
+  classic script. No other V8 flags.
+* **`hermes`: Hermes ahead of time**: Hermes v0.13.0, each script precompiled
+  with `hermesc -O -emit-binary -out x.hbc x.js` and run as `hermes x.hbc`, with
+  no lazy, eager or GC flags. hermesc's CPU time, peak RSS and the `.hbc` size are
+  the AoT compile cost shown next to Ferroscript's. Features Hermes lacks
+  (`for await`, private fields `#x`, ...) make `hermesc` fail; those workloads
+  are marked unsupported, not patched. Static Hermes (`shermes`) is not in any
+  prebuilt release (v0.13.0's tarball has `hermes`, `hermesc`, `hvm`, `hbcdump`,
+  `hdb`), so it is not measured.
+* **`v8`: V8 with its JIT** (Deno 2.9.8, `bench/lib/deno-launch.js`), a reference
+  only.
+
+Fetched engines (`scripts/bench.py tools`, checked against these SHA-256 values,
+cached in `target/bench/cache`, unpacked into `target/tools`):
+
+| Engine | Version | URL | SHA-256 |
+| --- | --- | --- | --- |
+| Node.js (V8 jitless) | v26.13.0 | https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz | `d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997` (nodejs.org SHASUMS256.txt) |
+| Hermes (`hermes`, `hermesc`) | v0.13.0 | https://github.com/facebook/hermes/releases/download/v0.13.0/hermes-cli-linux.tar.gz | `aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae` |
+| Deno (V8 JIT, reference) | v2.9.8 | https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip | `e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609` (the release's .sha256sum) |
+| QuickJS-NG | 0.16.2 (Bowser's patched copy) | built from `vendor/rquickjs-sys` and Bowser's `vendor/page-quickjs` by `scripts/build-quickjs-ng.sh --bowser` | n/a (source build) |
 
 ## Workload format
 

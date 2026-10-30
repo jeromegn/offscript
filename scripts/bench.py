@@ -30,6 +30,7 @@ See bench/README.md for the workload format and the measurement method.
 import argparse
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -54,10 +55,24 @@ TOOLS = ROOT / 'target/tools'
 DENO_VERSION = '2.9.8'
 DENO_URL = f'https://github.com/denoland/deno/releases/download/v{DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip'
 DENO_SHA256 = 'e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609'
-DEFAULT_FERRO = ROOT / 'target/test262/ferroscript'
+NODE_VERSION = '26.13.0'
+NODE_URL = f'https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-linux-x64.tar.xz'
+NODE_SHA256 = 'd28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997'  # nodejs.org SHASUMS256.txt
+HERMES_VERSION = '0.13.0'
+HERMES_URL = f'https://github.com/facebook/hermes/releases/download/v{HERMES_VERSION}/hermes-cli-linux.tar.gz'
+HERMES_SHA256 = 'aead6eb0b8f563bb022354352eae32dad96c933330b6c1941b6db17674ca68ae'
+# Ferroscript: the release build (cargo build --release) when it exists, else the test262-profile build.
+RELEASE_FERRO = ROOT / 'target/release/ferroscript'
+T262_FERRO = ROOT / 'target/test262/ferroscript'
+DEFAULT_FERRO = RELEASE_FERRO if RELEASE_FERRO.exists() else T262_FERRO
+HERMESC_FLAGS = ['-O', '-emit-binary']
+# main comparison set first; `v8` (full JIT, Deno) and `ferro-t262` are reference columns
+ENGINE_LABELS = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
+                 'v8': 'V8 JIT', 'ferro-t262': 'Ferro (t262)'}
+DEFAULT_ENGINES = 'ferro,qjs,qjs-wasm,v8-jitless,hermes'
 # CPUs reserved for the merge gate (2, 3) and their SMT siblings.
 RESERVED_CPUS = {2, 3, 18, 19}
-ENGINES = ('ferro', 'qjs', 'qjs-wasm', 'v8')
+ENGINES = tuple(ENGINE_LABELS)
 BENCH_PREFIX = 'BENCH '
 
 
@@ -251,10 +266,21 @@ class Run:
         return self.rc == 0 and not self.timed_out
 
 
+def rsswrap():
+    """The small C helper that reports a process's peak RSS (see bench/rsswrap.c), built once."""
+    binary = WORK / 'bin/rsswrap'
+    source = BENCH / 'rsswrap.c'
+    if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run([os.environ.get('CC', 'cc'), '-O2', '-o', str(binary), str(source)], check=True)
+    return binary
+
+
 def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cwd=None):
     """Run command pinned to cpu (a taskset list), under `perf stat`, and measure it.
 
-    The peak RSS is wait4's ru_maxrss, the largest of the process tree."""
+    The peak RSS and CPU time are those of the command alone (bench/rsswrap.c), not of
+    taskset, perf or this process."""
     command = [str(c) for c in command]
     with tempfile.TemporaryDirectory(prefix='bench-run-') as scratch:
         scratch = Path(scratch)
@@ -264,7 +290,8 @@ def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cw
             wrapped += ['taskset', '-c', str(cpu)]
         if count_instructions:
             wrapped += ['perf', 'stat', '-x,', '-e', 'instructions:u', '-o', str(stat), '--']
-        wrapped += command
+        wrapped += [rsswrap(), scratch / 'rss', *command]
+        wrapped = [str(w) for w in wrapped]
         out = open(scratch / 'out', 'wb')
         err = open(scratch / 'err', 'wb')
         run = Run()
@@ -288,6 +315,10 @@ def run_process(command, env, cpu=None, timeout=300, count_instructions=True, cw
         run.rc = os.waitstatus_to_exitcode(status)
         run.cpu = rusage.ru_utime + rusage.ru_stime
         run.rss_mib = rusage.ru_maxrss / 1024
+        if (scratch / 'rss').exists():
+            fields = (scratch / 'rss').read_text().split()
+            run.rss_mib = int(fields[0]) / 1024
+            run.cpu = float(fields[1]) + float(fields[2])
         run.stdout = (scratch / 'out').read_text(errors='replace')
         run.stderr = (scratch / 'err').read_text(errors='replace')
         if count_instructions and stat.exists():
@@ -339,6 +370,9 @@ def tool_paths():
     return {
         'qjs': Path(os.environ.get('BENCH_QJS') or TOOLS / 'quickjs-ng-bowser/qjs'),
         'deno': Path(os.environ.get('BENCH_DENO') or TOOLS / f'deno-{DENO_VERSION}/deno'),
+        'node': Path(os.environ.get('BENCH_NODE') or TOOLS / f'node-v{NODE_VERSION}/bin/node'),
+        'hermes': Path(os.environ.get('BENCH_HERMES') or TOOLS / f'hermes-v{HERMES_VERSION}/hermes'),
+        'hermesc': Path(os.environ.get('BENCH_HERMESC') or TOOLS / f'hermes-v{HERMES_VERSION}/hermesc'),
     }
 
 
@@ -447,8 +481,10 @@ class Ferro(Engine):
     name = 'ferro'
     label = 'Ferroscript'
 
-    def __init__(self, executable):
+    def __init__(self, executable, name='ferro'):
         self.executable = Path(executable).resolve()
+        self.name = name
+        self.label = ENGINE_LABELS[name]
 
     def available(self):
         return self.executable.exists()
@@ -483,6 +519,7 @@ class Ferro(Engine):
             'runtime_load_ms': next((c['ms'] for c in compile_phase.get('nodes', []) if c['name'] == 'runtime'), None),
             'passes_ms': flatten_unit_phases(timings),
             'wasm_bytes': timings['sizes'].get('unit Wasm'),
+            'artifact_bytes': timings['sizes'].get('unit Wasm'),
             'wat_bytes': timings['sizes'].get('unit WAT'),
         }
         return output, record
@@ -524,9 +561,51 @@ class QjsWasm(Engine):
         return [host, module, artifact]
 
 
+class V8Jitless(Engine):
+    """V8 without its JIT compilers (Node.js `--jitless`: interpreter only)."""
+    name = 'v8-jitless'
+    label = 'V8 jitless (Node)'
+    flags = ['--jitless']
+
+    def available(self):
+        return tool_paths()['node'].exists()
+
+    def env(self):
+        env = base_env()
+        env.pop('NODE_OPTIONS', None)
+        env['NO_COLOR'] = '1'
+        return env
+
+    def command(self, artifact):
+        return [tool_paths()['node'], *self.flags, BENCH / 'lib/node-launch.js', artifact]
+
+
+class Hermes(Engine):
+    """Hermes ahead of time: `hermesc -O -emit-binary` to bytecode, then `hermes x.hbc`."""
+    name = 'hermes'
+    label = 'Hermes (AoT bytecode)'
+
+    def available(self):
+        return tool_paths()['hermes'].exists() and tool_paths()['hermesc'].exists()
+
+    def prepare(self, script, directory, cpu, timeout):
+        output = directory / (script.stem + '.hbc')
+        run = run_process([tool_paths()['hermesc'], *HERMESC_FLAGS, '-out', output, script], self.env(), cpu, timeout)
+        if not run.ok or not output.exists():
+            # the first diagnostics say what Hermes does not support; the tail is source context
+            errors = [l.split('error: ', 1)[1].strip() for l in (run.stderr or run.stdout).splitlines() if 'error: ' in l]
+            return None, {'error': 'hermesc: ' + '; '.join(dict.fromkeys(errors[:3])) if errors else failure_text(run),
+                          'timed_out': run.timed_out}
+        return output, {'cpu_s': run.cpu, 'wall_s': run.wall, 'instructions': run.instructions,
+                        'process_peak_mib': run.rss_mib, 'artifact_bytes': output.stat().st_size}
+
+    def command(self, artifact):
+        return [tool_paths()['hermes'], artifact]
+
+
 class V8(Engine):
     name = 'v8'
-    label = 'V8 (Deno)'
+    label = 'V8 JIT (Deno)'
 
     def available(self):
         return tool_paths()['deno'].exists()
@@ -539,8 +618,9 @@ class V8(Engine):
                 f'--allow-read={artifact}', BENCH / 'lib/deno-launch.js', artifact]
 
 
-def make_engines(names, ferro_path):
-    table = {'ferro': Ferro(ferro_path), 'qjs': Qjs(), 'qjs-wasm': QjsWasm(), 'v8': V8()}
+def make_engines(names, ferro_path, t262_path=None):
+    table = {'ferro': Ferro(ferro_path), 'ferro-t262': Ferro(t262_path or T262_FERRO, 'ferro-t262'), 'qjs': Qjs(),
+             'qjs-wasm': QjsWasm(), 'v8-jitless': V8Jitless(), 'hermes': Hermes(), 'v8': V8()}
     engines = []
     for name in names:
         engine = table[name]
@@ -588,7 +668,8 @@ def measure_run(engine, artifact, cpu, timeout, workload, perf=True):
     bench, error = parse_bench(run.stdout)
     if bench is None:
         record['ok'] = False
-        record['error'] = error + ': ' + (run.stdout + run.stderr).strip()[-300:]
+        tail = '\n'.join(l for l in (run.stdout + run.stderr).splitlines() if not l.startswith('[timings]'))
+        record['error'] = error + ': ' + tail.strip()[-300:]
         return record
     record['bench'] = bench
     if isinstance(engine, (Ferro, QjsWasm)):
@@ -763,21 +844,46 @@ def summarize_exec(runs, counted, startup, engine):
 
 # --------------------------------------------------------------------------- commands
 
-def cmd_tools(args):
-    build = ROOT / 'scripts/build-quickjs-ng.sh'
-    qjs = tool_paths()['qjs']
-    if not qjs.exists() or args.force:
-        subprocess.run([str(build), '--bowser'], check=True)
-    deno = tool_paths()['deno']
-    if not deno.exists():
-        archive = download(DENO_URL, DENO_SHA256, WORK / 'cache' / DENO_SHA256)
-        target = deno.parent
-        target.mkdir(parents=True, exist_ok=True)
+def extract_archive(archive, target, strip=0):
+    """Unpack a .tar.gz, .tar.xz or .zip into a new directory."""
+    target.mkdir(parents=True, exist_ok=True)
+    if str(archive).endswith('.zip') or zipfile.is_zipfile(archive):
         with zipfile.ZipFile(archive) as zf:
-            zf.extract('deno', target)
-        deno.chmod(0o755)
-    for name, path in tool_paths().items():
-        version = subprocess.run([str(path), '--version'], capture_output=True, text=True).stdout.splitlines()[:1]
+            zf.extractall(target)
+        return
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            parts = Path(member.name).parts[strip:]
+            if not parts or member.name.startswith('/') or '..' in parts:
+                continue
+            member.name = str(Path(*parts))
+            tar.extract(member, target, filter='data')
+
+
+def cmd_tools(args):
+    """Build or fetch every engine the scoreboard compares with (pinned URLs and SHA-256 above)."""
+    paths = tool_paths()
+    if not paths['qjs'].exists() or args.force:
+        subprocess.run([str(ROOT / 'scripts/build-quickjs-ng.sh'), '--bowser'], check=True)
+    if not paths['node'].exists():
+        archive = download(NODE_URL, NODE_SHA256, WORK / 'cache' / NODE_SHA256)
+        extract_archive(archive, paths['node'].parent.parent, strip=1)
+    if not paths['hermes'].exists():
+        archive = download(HERMES_URL, HERMES_SHA256, WORK / 'cache' / HERMES_SHA256)
+        extract_archive(archive, paths['hermes'].parent)
+        for name in ('hermes', 'hermesc'):
+            (paths['hermes'].parent / name).chmod(0o755)
+    if not paths['deno'].exists():
+        archive = download(DENO_URL, DENO_SHA256, WORK / 'cache' / DENO_SHA256)
+        paths['deno'].parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(archive) as zf:
+            zf.extract('deno', paths['deno'].parent)
+        paths['deno'].chmod(0o755)
+    for name, path in paths.items():
+        try:
+            version = subprocess.run([str(path), '--version'], capture_output=True, text=True).stdout.splitlines()[:1]
+        except OSError as error:
+            version = [str(error)]
         print(f'{name}: {path} {version}')
     print(f'perf: {shutil.which("perf")}')
 
@@ -829,14 +935,14 @@ def cmd_try(args):
     print(f'{script} ({script.stat().st_size:,} bytes), {iterations} iteration(s)')
     digests = {}
     cpu = args.cpu
-    for engine in make_engines(args.engines.split(','), args.ferro):
+    for engine in make_engines(args.engines.split(','), args.ferro, args.ferro_t262):
         artifact, record = engine.prepare(script, directory, cpu, args.timeout)
         if artifact is None:
             print(f'{engine.name:6} COMPILE FAILED: {record["error"]}')
             continue
         if record:
             print(f'{engine.name:6} compile {record["cpu_s"]:.1f} s cpu, peak {record["process_peak_mib"]:.0f} MiB, '
-                  f'{(record["wasm_bytes"] or 0):,} bytes')
+                  f'{(record.get("artifact_bytes") or 0):,} bytes')
         run = measure_run(engine, artifact, cpu, args.timeout, workload)
         if not run['ok']:
             print(f'{engine.name:6} FAILED: {run["error"]}')
@@ -867,20 +973,22 @@ def cmd_run(args):
     workloads = load_workloads(args.workloads or None)
     if args.group:
         workloads = [w for w in workloads if w.group in args.group.split(',')]
-    engines = make_engines(args.engines.split(','), args.ferro)
+    engines = make_engines(args.engines.split(','), args.ferro, args.ferro_t262)
     if not engines:
         sys.exit('bench: no engine is available')
     cpus = [int(c) for c in args.cpus.split(',')] if args.cpus != 'auto' else pick_cpus(max(args.jobs, 1))
     print(f'bench: CPUs {cpus}, load average {load_average()}, engines {[e.name for e in engines]}, '
           f'{len(workloads)} workloads', flush=True)
     ferro_engine = next((e for e in engines if isinstance(e, Ferro)), None)
-    if ferro_engine:
-        ferro_engine.warm(cpus[0])
+    for engine in engines:
+        if isinstance(engine, Ferro):
+            engine.warm(cpus[0])
     out_path = result_path(args)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     document = {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'git': git_describe(),
                 'cpus': cpus, 'loadavg_start': load_average(), 'options': {k: v for k, v in vars(args).items() if k != 'func'},
                 'ferro_sha256': sha256_file(Path(args.ferro).resolve()) if ferro_engine else None,
+                'ferro_path': str(Path(args.ferro).resolve()),
                 'tools': {name: str(p) for name, p in tool_paths().items()}, 'workloads': {}}
     if out_path.exists() and args.merge:
         previous = json.loads(out_path.read_text())
@@ -988,46 +1096,76 @@ def table(headers, rows):
     return '\n'.join(lines)
 
 
+REFERENCES = ('qjs', 'hermes', 'v8-jitless')   # the comparison set Ferroscript's losses are measured against
+SHORT = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8-jitless': 'V8 jitless', 'hermes': 'Hermes',
+         'v8': 'V8 JIT', 'ferro-t262': 'Ferro t262'}
+
+
+def ok_result(entry, engine):
+    r = entry.get(engine)
+    return r if r and r.get('status') == 'ok' else None
+
+
 def cmd_report(args):
     document = load_results(args.files)
     out = []
     workloads = document['workloads']
-    engines = [e for e in ENGINES if any(e in w for w in workloads.values())]
-    labels = {'ferro': 'Ferro', 'qjs': 'QJS', 'qjs-wasm': 'QJS-Wasm', 'v8': 'V8'}
+    present = [e for e in ENGINES if any(e in w for w in workloads.values())]
+    engines = [e for e in present if e != 'ferro-t262']          # the columns of the main tables
     out.append(f'Recorded {document["recorded_utc"]} at {document["git"]["commit"]} ({document["git"]["branch"]}), '
                f'CPUs {document["cpus"]}, load average at start {document.get("loadavg_start")} and end '
                f'{document.get("loadavg_end")}.\n')
+    ordered = sorted(workloads.items(), key=lambda kv: (kv[1].get('group', ''), kv[0]))
 
-    def cells(entry, getter, formatter, spread=None):
-        row = []
-        for engine in engines:
-            r = entry.get(engine)
-            try:
-                value = getter(r) if r and r.get('status') == 'ok' else None
-            except (KeyError, TypeError):
-                value = None
-            text = formatter(value)
-            if spread and value is not None:
-                try:
-                    text += f' ±{spread(r) / 2:.0%}'
-                except (KeyError, TypeError):
-                    pass
-            row.append(text)
-        return row
+    def geomean(values):
+        values = [v for v in values if v and v > 0]
+        return math.exp(sum(map(math.log, values)) / len(values)) if values else None
 
-    def section(title, getter, formatter, ferro_ratio=True, note=None, spread=None):
-        refs = [e for e in ('qjs', 'qjs-wasm') if e in engines] if ferro_ratio and 'ferro' in engines else []
-        header = ['workload'] + [labels[e] for e in engines] + [f'Ferro / {labels[e]}' for e in refs]
+    if 'ferro' in engines:
+        out.append('### Summary: Ferroscript over each engine, geometric mean over the workloads both ran\n')
         rows = []
-        for name, entry in sorted(workloads.items(), key=lambda kv: (kv[1].get('group', ''), kv[0])):
-            row = [name] + cells(entry, getter, formatter, spread)
-            for ref in refs:
+        for ref in [e for e in engines if e != 'ferro']:
+            both = [(ok_result(e, 'ferro'), ok_result(e, ref)) for _, e in ordered]
+            both = [(f, r) for f, r in both if f and r]
+            iterating = [(f, r) for f, r in both if not f.get('run_once')]
+            def gm(pairs, get):
                 try:
-                    a = getter(entry['ferro']) if entry.get('ferro', {}).get('status') == 'ok' else None
-                    b = getter(entry[ref]) if entry.get(ref, {}).get('status') == 'ok' else None
+                    return geomean([get(f) / get(r) for f, r in pairs if get(r) and get(f)])
                 except (KeyError, TypeError):
-                    a = b = None
-                row.append(fmt_x(ratio(a, b)))
+                    return None
+            time_ratios = [f['exec']['per_iter_ms'] / r['exec']['per_iter_ms'] for f, r in iterating
+                           if r['exec']['per_iter_ms'] and f['exec']['per_iter_ms']]
+            rows.append([SHORT[ref], len(both), fmt_x(gm(iterating, lambda x: x['exec']['per_iter_ms'])),
+                         fmt_x(gm(iterating, lambda x: x['exec'].get('instructions_per_iter'))),
+                         fmt_x(gm(both, lambda x: x['exec']['rss_mib'])),
+                         f'{sum(1 for t in time_ratios if t < 1)} of {len(time_ratios)}'])
+        out.append(table(['reference', 'workloads', 'time per iteration', 'instructions per iteration', 'peak RSS',
+                          'workloads where Ferroscript is faster'], rows) + '\n')
+
+    def cell(r, getter, formatter, spread):
+        try:
+            value = getter(r) if r else None
+        except (KeyError, TypeError):
+            value = None
+        text = formatter(value)
+        if spread and value is not None:
+            try:
+                text += f' ±{spread(r) / 2:.0%}'
+            except (KeyError, TypeError):
+                pass
+        return value, text
+
+    def section(title, getter, formatter, ratios=True, note=None, spread=None, with_t262=False):
+        columns = engines + (['ferro-t262'] if with_t262 and 'ferro-t262' in present else [])
+        refs = [e for e in REFERENCES if e in engines] if ratios and 'ferro' in engines else []
+        header = ['workload'] + [SHORT[e] for e in columns] + [f'Ferro / {SHORT[e]}' for e in refs]
+        rows = []
+        for name, entry in ordered:
+            values, row = {}, [name]
+            for engine in columns:
+                values[engine], text = cell(ok_result(entry, engine), getter, formatter, spread)
+                row.append(text)
+            row += [fmt_x(ratio(values.get('ferro'), values.get(ref))) for ref in refs]
             rows.append(row)
         out.append(f'### {title}\n')
         if note:
@@ -1044,81 +1182,231 @@ def cmd_report(args):
     section('Steady-state time per iteration (ms; median of runs, ± half the relative range; lower is better)',
             steady(lambda r: r['exec']['per_iter_ms']), fmt_ms, spread=lambda r: r['exec']['per_iter_ms_spread'])
     section('User-space instructions per iteration (G, `perf stat -e instructions:u`, minus the 0-iteration run)',
-            steady(lambda r: r['exec'].get('instructions_per_iter')), lambda v: fmt_g(v))
+            steady(lambda r: r['exec'].get('instructions_per_iter')), lambda v: fmt_g(v), with_t262=True)
     section('First iteration (ms, cold)', steady(lambda r: r['exec']['first_iter_ms']), fmt_ms)
     section('Peak RSS of the whole process while executing (MiB)', lambda r: r['exec']['rss_mib'], fmt_m,
-            note='Ferroscript: includes Wasmtime compiling the unit in the same process (the CLI has no native-code '
-                 'cache for units); the run-phase peak below excludes it but includes the loaded runtime.')
-    section('Ferroscript run-phase peak RSS (MiB)', lambda r: r['exec'].get('run_peak_mib'), fmt_m, ferro_ratio=False)
-    section('Start-up with the unit already compiled (ms)', lambda r: r['startup'].get('cached_start_ms') or r['startup']['wall_ms'], fmt_ms,
-            note='Time from process start to the end of the script with zero iterations: the script\'s top level '
-                 'and setup(). QuickJS and V8: process wall time (includes parsing). Ferroscript: runtime load, '
-                 'instantiation and the script, with the unit\'s native code assumed cached (its Wasmtime compile excluded).')
-    if 'ferro' in engines:
-        out.append('### Ferroscript compile cost (`compile --link runtime`, warm runtime cache, one CPU)\n')
+            note='Ferroscript includes Wasmtime compiling the unit in the same process (the CLI has no native-code '
+                 'cache for units) and the loaded runtime; the compile table gives the run-phase peak without the '
+                 'compile.')
+    floor = workloads.get('floor-empty', {})
+
+    def start_cost(r):
+        """Start-up of the zero-iteration run above an empty script, in ms."""
+        def value(x):
+            return x['startup'].get('cached_start_ms') or x['startup']['wall_ms']
+        base = ok_result(floor, r['engine'])
+        return value(r) - (value(base) if base else 0)
+
+    section('Start-up to the end of the script above an empty script, no iterations (ms)', start_cost, fmt_ms,
+            note='The script\'s top level plus setup(), measured from outside: process wall time for QuickJS, V8 and '
+                 'Hermes (the Hermes bytecode is precompiled; V8 and QuickJS parse), and for Ferroscript and '
+                 'QuickJS-Wasm the host\'s runtime load, instantiation and run phases with the unit\'s native code '
+                 'assumed cached (Wasmtime\'s compile of it excluded). The empty script\'s own cost is subtracted '
+                 '(next table).')
+    out.append('### Empty-script floor\n')
+    rows = []
+    for engine in present:
+        r = ok_result(floor, engine)
+        if r:
+            s_ = r['startup']
+            rows.append([SHORT[engine], fmt_ms(s_.get('cached_start_ms') or s_['wall_ms']), fmt_ms(s_['wall_ms']),
+                         f'{s_["rss_mib"]:.1f}'])
+    out.append(table(['engine', 'start (ms; Ferro and QJS-Wasm: host phases)',
+                      'process wall (ms; Ferro includes the unit\'s Wasmtime compile)', 'peak RSS (MiB)'], rows) + '\n')
+    pages = [(n, e) for n, e in ordered if e.get('group') == 'page']
+    if pages:
+        out.append('### Page scripts: top-level execution only (YouTube watch page, inert DOM shim)\n')
+        out.append('Each cell: time from process start to the end of the script (as in the start-up table, without '
+                   'subtracting the floor), peak RSS.\n')
         rows = []
-        for name, entry in sorted(workloads.items(), key=lambda kv: (kv[1].get('group', ''), kv[0])):
-            r = entry.get('ferro')
-            if not r or 'compile' not in r:
+        for name, entry in pages:
+            row = [name]
+            for engine in engines:
+                r = ok_result(entry, engine)
+                row.append(f'{fmt_ms(r["startup"].get("cached_start_ms") or r["startup"]["wall_ms"])} ms; '
+                           f'{r["exec"]["rss_mib"]:,.0f} MiB' if r else '-')
+            rows.append(row)
+        out.append(table(['workload'] + [SHORT[e] for e in engines], rows) + '\n')
+
+    if 'ferro' in present or 'hermes' in present:
+        out.append('### Ahead-of-time compile cost: Ferroscript (`compile --link runtime`, warm runtime cache) and Hermes '
+                   '(`hermesc -O -emit-binary`), one CPU\n')
+        rows = []
+        for name, entry in ordered:
+            f, h, t = ok_result(entry, 'ferro') or entry.get('ferro'), entry.get('hermes'), entry.get('ferro-t262')
+            if not (f and 'compile' in f) and not (h and 'compile' in h):
                 continue
-            c = r['compile']
-            s = r.get('startup', {})
-            rows.append([name, f'{r["script_bytes"]:,}', fmt_ms((c.get('cpu_s') or 0) * 1000) if c.get('cpu_s') is not None else 'FAIL',
-                         fmt_m(c.get('process_peak_mib')), f'{c["wasm_bytes"]:,}' if c.get('wasm_bytes') else '-',
-                         fmt_ms(s.get('wasmtime_ms')), fmt_m(s.get('wasmtime_peak_mib')),
-                         f'{s["native_bytes"]:,}' if s.get('native_bytes') else '-',
-                         fmt_ms(s.get('cached_start_ms')), fmt_m(s.get('run_peak_mib')), r.get('status')])
+            fc = (f or {}).get('compile', {})
+            hc = (h or {}).get('compile', {})
+            fs = (f or {}).get('startup', {})
+            script = (f or h or {}).get('script_bytes')
+            rows.append([name, f'{script:,}' if script else '-',
+                         fmt_ms(fc['cpu_s'] * 1000) if fc.get('cpu_s') is not None else ('FAIL' if f else '-'),
+                         fmt_m(fc.get('process_peak_mib')),
+                         f'{fc["artifact_bytes"]:,}' if fc.get('artifact_bytes') else '-',
+                         f'{fs["native_bytes"]:,}' if fs.get('native_bytes') else '-',
+                         fmt_ms(fs.get('wasmtime_ms')), fmt_m(fs.get('wasmtime_peak_mib')),
+                         fmt_ms(fs.get('cached_start_ms')), fmt_m(fs.get('run_peak_mib')),
+                         fmt_ms(hc['cpu_s'] * 1000) if hc.get('cpu_s') is not None else ('FAIL' if h else '-'),
+                         fmt_m(hc.get('process_peak_mib')),
+                         f'{hc["artifact_bytes"]:,}' if hc.get('artifact_bytes') else '-',
+                         (f or {}).get('status', '-')])
         out.append(table(['workload', 'script bytes', 'Ferro compile CPU ms', 'compiler peak MiB', 'unit Wasm bytes',
-                          'Wasmtime compile ms', 'Wasmtime peak MiB', 'native code bytes', 'cached start ms',
-                          'run-phase peak MiB', 'status'], rows) + '\n')
+                          'native code bytes', 'Wasmtime compile ms', 'Wasmtime peak MiB', 'cached start ms',
+                          'run-phase peak MiB', 'hermesc CPU ms', 'hermesc peak MiB', '.hbc bytes', 'Ferro status'],
+                         rows) + '\n')
+    if 'ferro-t262' in present and 'ferro' in present:
+        out.append('### Release build against the test262-profile build (Ferroscript only; ratio release / test262 profile)\n')
+        rows = []
+        for name, entry in ordered:
+            a, b = ok_result(entry, 'ferro'), ok_result(entry, 'ferro-t262')
+            if not a or not b:
+                continue
+            def r_(x, y):
+                return fmt_x(ratio(x, y))
+            rows.append([name, r_(a['exec'].get('instructions_per_iter'), b['exec'].get('instructions_per_iter')),
+                         r_(a['exec']['per_iter_ms'], b['exec']['per_iter_ms']),
+                         r_(a.get('compile', {}).get('cpu_s'), b.get('compile', {}).get('cpu_s')),
+                         r_(a.get('compile', {}).get('instructions'), b.get('compile', {}).get('instructions')),
+                         r_(a['startup'].get('wasmtime_ms'), b['startup'].get('wasmtime_ms')),
+                         r_(a['exec']['rss_mib'], b['exec']['rss_mib'])])
+        out.append(table(['workload', 'instructions/iter', 'time/iter', 'compile CPU', 'compile instructions',
+                          'Wasmtime compile', 'peak RSS'],
+                         rows) + '\n')
     failures = []
     for name, entry in sorted(workloads.items()):
-        for engine in engines:
+        for engine in present:
             r = entry.get(engine)
             if r and r.get('status') != 'ok':
-                failures.append([name, labels[engine], r.get('status'), str(r.get('error', '')).replace('\n', ' ')[:200].replace('|', '/')])
+                failures.append([name, SHORT[engine], r.get('status'),
+                                 str(r.get('error', '')).replace('\n', ' ')[:200].replace('|', '/')])
     if failures:
-        out.append('### Failures\n')
+        out.append('### Failures and unsupported workloads\n')
         out.append(table(['workload', 'engine', 'status', 'error'], failures) + '\n')
     for line in digest_mismatches(document):
         out.append(f'Digest mismatch: {line}\n')
     print('\n'.join(out))
 
 
-def cmd_rank(args):
-    """Ferroscript's losses against a reference engine, largest first."""
-    document = load_results(args.files)
-    ref = args.ref
+def unit_phase_tree(timings):
+    """(unit phases, passes phases): milliseconds by name for the children of `compile unit`
+    and of its `passes`."""
+    compile_phase = timings['phases'].get('compile')
+    unit = {}
+    passes = {}
+    for child in (compile_phase or {}).get('nodes', []):
+        if child['name'] == 'compile unit':
+            unit = {c['name']: c['ms'] for c in reversed(child['children'])}
+            unit['total'] = child['ms']
+            for c in child['children']:
+                if c['name'] == 'passes':
+                    passes = {g['name']: g['ms'] for g in reversed(c['children'])}
+    return unit, passes
+
+
+def cmd_compile_phases(args):
+    """Where Ferroscript's compile time goes, per workload: the compiler's phase report."""
+    cpu = args.cpu if args.cpu != 'auto' else pick_cpus(1)[0]
+    ferro = Ferro(args.ferro)
+    ferro.warm(cpu)
     rows = []
-    for name, entry in document['workloads'].items():
-        f, q = entry.get('ferro'), entry.get(ref)
-        if not f or not q or f.get('status') != 'ok' or q.get('status') != 'ok':
+    for workload in load_workloads(args.workloads or None):
+        sources = fetch_workload(workload) if workload.fetch_items() else WORK / 'src' / workload.id
+        directory = WORK / 'scripts' / f'{workload.id}-ferro'
+        directory.mkdir(parents=True, exist_ok=True)
+        script = directory / f'{workload.id}.n.js'
+        script.write_text(assemble(workload, workload.iterations, sources))
+        run, timings = ferro.compile(script, directory / 'phases.unit.wasm', cpu, workload.timeout)
+        if not run.ok:
+            rows.append([workload.id, f'{script.stat().st_size / 1024:,.0f}', 'FAIL'] + ['-'] * 8)
             continue
-        def add(kind, a, b, unit, extra=''):
-            if a and b:
-                rows.append((a / b, kind, name, a, b, unit, extra))
-        if not f.get('run_once'):
-            add('time/iter', f['exec']['per_iter_ms'], q['exec']['per_iter_ms'], 'ms')
-            add('instr/iter', f['exec'].get('instructions_per_iter'), q['exec'].get('instructions_per_iter'), 'instr')
-        add('peak RSS', f['exec']['rss_mib'], q['exec']['rss_mib'], 'MiB')
-        add('start-up', f['startup'].get('cached_start_ms') or f['startup']['wall_ms'], q['startup']['wall_ms'], 'ms')
-        c = f.get('compile', {})
-        if c.get('cpu_s') is not None:
-            first_visit = c['cpu_s'] * 1000 + (f['startup'].get('wasmtime_ms') or 0)
-            add('first visit (compile + Wasmtime)', first_visit, q['startup']['wall_ms'], 'ms')
-    groups = [('Execution speed (time per iteration)', ('time/iter',)),
-              ('Execution instructions per iteration', ('instr/iter',)),
-              ('Peak memory', ('peak RSS',)),
-              ('Start-up with native code cached', ('start-up',)),
-              ('First visit: Ferroscript compile + Wasmtime compile of the unit', ('first visit (compile + Wasmtime)',))]
-    for title, kinds in groups:
-        chosen = sorted((r for r in rows if r[1] in kinds), reverse=True)
-        print(f'### {title}, Ferroscript / {ref}\n')
-        lines = ['| ratio | workload | Ferroscript | ' + ref + ' |', '| ---: | --- | ---: | ---: |']
-        for r, kind, name, a, b, unit, extra in chosen[:args.top]:
-            fmt = (lambda v: f'{v / 1e9:.2f} G') if unit == 'instr' else (lambda v: f'{v:,.1f} {unit}')
-            lines.append(f'| {r:.2f}x | {name} | {fmt(a)} | {fmt(b)} |')
+        unit, passes = unit_phase_tree(timings)
+        top = max(passes.items(), key=lambda kv: kv[1], default=('-', 0))
+        rows.append([workload.id, f'{script.stat().st_size / 1024:,.0f}', fmt_ms(unit.get('total')),
+                     fmt_ms(unit.get('parse')), fmt_ms(unit.get('lower')), fmt_ms(unit.get('passes')),
+                     f'{top[0]} {fmt_ms(top[1])}', fmt_ms(unit.get('print WAT')),
+                     fmt_ms(unit.get('exception modernization')), fmt_ms(unit.get('WAT to Wasm')),
+                     fmt_m(run.rss_mib)])
+        print(f'{workload.id} done', file=sys.stderr, flush=True)
+    print(table(['workload', 'script KiB', 'unit ms', 'parse', 'lower', 'passes', 'slowest pass', 'print WAT',
+                 'EH conversion', 'WAT to Wasm', 'peak MiB'], rows))
+
+
+def cmd_rank(args):
+    """Ferroscript's losses against the comparison set (QuickJS-NG, Hermes, V8 jitless), largest first.
+
+    The ratio that ranks a row is Ferroscript's value over the best (smallest) value among the
+    references that ran the workload."""
+    document = load_results(args.files)
+    refs = [r for r in REFERENCES if any(r in w for w in document['workloads'].values())]
+    floor = document['workloads'].get('floor-empty', {})
+
+    def start(r):
+        base = ok_result(floor, r['engine'])
+        def value(x):
+            return x['startup'].get('cached_start_ms') or x['startup']['wall_ms']
+        return value(r) - (value(base) if base else 0)
+
+    def extract(kind, r):
+        if kind == 'time/iter':
+            return None if r.get('run_once') else r['exec']['per_iter_ms']
+        if kind == 'instr/iter':
+            return None if r.get('run_once') else r['exec'].get('instructions_per_iter')
+        if kind == 'peak RSS':
+            return r['exec']['rss_mib']
+        if kind == 'start-up':
+            return max(start(r), 0.1)
+        return None
+
+    groups = [('Execution time per iteration', 'time/iter', 'ms'), ('Execution instructions per iteration', 'instr/iter', 'instr'),
+              ('Peak RSS while executing', 'peak RSS', 'MiB'), ('Start-up above an empty script, native code cached', 'start-up', 'ms')]
+    for title, kind, unit in groups:
+        rows = []
+        for name, entry in document['workloads'].items():
+            f = ok_result(entry, 'ferro')
+            if not f:
+                continue
+            fv = extract(kind, f)
+            values = {}
+            for ref in refs:
+                r = ok_result(entry, ref)
+                v = extract(kind, r) if r else None
+                if v:
+                    values[ref] = v
+            if not fv or not values:
+                continue
+            best = min(values, key=values.get)
+            rows.append((fv / values[best], name, fv, best, {ref: fv / v for ref, v in values.items()}))
+        rows.sort(reverse=True)
+        print(f'### {title}: Ferroscript over the best of {", ".join(SHORT[r] for r in refs)}\n')
+        lines = ['| ratio | workload | Ferroscript | best | ' + ' | '.join(f'vs {SHORT[r]}' for r in refs) + ' |',
+                 '| ---: | --- | ---: | --- | ' + ' | '.join('---:' for _ in refs) + ' |']
+        for ratio_, name, fv, best, per in rows[:args.top]:
+            shown = f'{fv / 1e9:.2f} G' if unit == 'instr' else f'{fv:,.1f} {unit}'
+            lines.append(f'| {ratio_:.2f}x | {name} | {shown} | {SHORT[best]} | '
+                         + ' | '.join(fmt_x(per.get(r)) for r in refs) + ' |')
         print('\n'.join(lines) + '\n')
+
+    # Ahead of time: Ferroscript's compile (plus Wasmtime's compile of the unit) against hermesc.
+    aot = []
+    for name, entry in document['workloads'].items():
+        f, h = entry.get('ferro'), entry.get('hermes')
+        if not f or not h or 'compile' not in f or 'compile' not in h or f['compile'].get('cpu_s') is None \
+                or h['compile'].get('cpu_s') is None:
+            continue
+        fs = f.get('startup', {})
+        aot.append((name, f['compile']['cpu_s'], f['compile']['cpu_s'] + (fs.get('wasmtime_ms') or 0) / 1000,
+                    h['compile']['cpu_s'], f['compile']['process_peak_mib'],
+                    max(f['compile']['process_peak_mib'], fs.get('wasmtime_peak_mib') or 0), h['compile']['process_peak_mib'],
+                    f['compile'].get('artifact_bytes'), fs.get('native_bytes'), h['compile']['artifact_bytes']))
+    aot.sort(key=lambda r: -(r[2] / max(r[3], 1e-3)))
+    print('### Ahead-of-time compile: Ferroscript (compile + Wasmtime compile of the unit) over hermesc\n')
+    lines = ['| ratio (time) | workload | Ferro compile s | + Wasmtime s | hermesc s | Ferro peak MiB | with Wasmtime | hermesc MiB | unit Wasm | native code | .hbc |',
+             '| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+    for name, fc, ft, hc, fm, fmw, hm, wasm, native, hbc in aot[:args.top]:
+        lines.append(f'| {ft / max(hc, 1e-3):,.0f}x | {name} | {fc:.2f} | {ft:.2f} | {hc:.3f} | {fm:,.0f} | {fmw:,.0f} | {hm:,.0f} | '
+                     f'{(wasm or 0) / 1e6:.2f} MB | {(native or 0) / 1e6:.2f} MB | {hbc / 1e6:.2f} MB |')
+    print('\n'.join(lines) + '\n')
 
 
 def cmd_compare(args):
@@ -1221,8 +1509,9 @@ def build_parser():
     p.set_defaults(func=cmd_fetch)
 
     def common(p):
-        p.add_argument('--ferro', default=str(DEFAULT_FERRO), help='the ferroscript executable')
-        p.add_argument('--engines', default='ferro,qjs,v8')
+        p.add_argument('--ferro', default=str(DEFAULT_FERRO), help='the ferroscript executable (release build when present)')
+        p.add_argument('--ferro-t262', default=str(T262_FERRO), help='the test262-profile build, for the ferro-t262 engine')
+        p.add_argument('--engines', default=DEFAULT_ENGINES, help=f'any of {",".join(ENGINES)}')
         p.add_argument('--timeout', type=float, default=300)
     p = sub.add_parser('try', help='one quick run of a workload on each engine')
     p.add_argument('workload')
@@ -1252,9 +1541,13 @@ def build_parser():
     p = sub.add_parser('report')
     p.add_argument('files', nargs='+')
     p.set_defaults(func=cmd_report)
+    p = sub.add_parser('compile-phases', help='per-phase compile time of Ferroscript for workloads')
+    p.add_argument('workloads', nargs='*')
+    p.add_argument('--cpu', default='auto')
+    p.add_argument('--ferro', default=str(DEFAULT_FERRO))
+    p.set_defaults(func=cmd_compile_phases)
     p = sub.add_parser('rank')
     p.add_argument('files', nargs='+')
-    p.add_argument('--ref', default='qjs-wasm')
     p.add_argument('--top', type=int, default=15)
     p.set_defaults(func=cmd_rank)
     p = sub.add_parser('compare')
