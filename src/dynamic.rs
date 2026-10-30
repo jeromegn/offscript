@@ -17,6 +17,24 @@ pub(crate) const SOURCE: &str = include_str!("dynamic.js");
 /// Module records and their algorithms (docs/modules.md).
 pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
 
+/// The core of `MODULES_SOURCE` and those of its `//#section` parts named in
+/// `sections` (meta, namespace, async, import), for a bundle that needs only
+/// some; the runtime unit carries all of it.
+pub(crate) fn modules_source(sections: &[&str]) -> String {
+    let mut out = String::new();
+    let mut keep = true;
+    for line in MODULES_SOURCE.lines() {
+        if let Some(section) = line.strip_prefix("//#section ") {
+            keep = sections.contains(&section.trim());
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Bits of a Bloom filter over every string a property map interned under a
 /// map-local (negative) key. A dynamic unit may not make such a string a
 /// canonical name: maps holding it would keep the other key.
@@ -216,7 +234,21 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
          end",
     );
-    install_modules(module, &js)?;
+    install_module_runtime(module)?;
+    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
+    // module a specifier names (7: referrer key, specifier), through the host.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_compile_builtin",
+        &js,
+        Some(T::Anyref),
+        &[],
+        "local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber
+         struct.get $Number $value i32.trunc_sat_f64_s
+         local.get $arguments i32.const 1 call $get_arguments_element
+         local.get $arguments i32.const 2 call $get_arguments_element
+         call $fs_dynamic_compile",
+    );
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
     // Without an object newTarget.prototype, GetPrototypeFromConstructor takes
     // the function's intrinsic prototype from newTarget's realm
@@ -437,11 +469,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
     ]);
-    // The natives of src/modules.js.
-    for (name, function, arity) in [
-        ("__fsModuleNative", "$fs_module_native", 5),
-        ("__fsModuleCompile", "$fs_module_compile_builtin", 3),
-    ] {
+    // The natives of src/modules.js that compile through the host.
+    for (name, function, arity) in [("__fsModuleCompile", "$fs_module_compile_builtin", 3)] {
         let (name, _) = module.add_data(utf16(name));
         setup.add_instructions(vec![
             W::global_get("$global_scope"),
@@ -500,10 +529,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Runtime support for module units (docs/modules.md): the environment hook
-/// of module wrappers, import bindings that read another module's binding on
-/// every access, and the natives `src/modules.js` calls.
-fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
+/// Runtime support for modules (docs/modules.md), in the separately compiled
+/// runtime and in whole modules that bundle a module graph: the environment
+/// hook of module wrappers, import bindings that read another module's
+/// binding on every access, and the native `src/modules.js` calls.
+pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
+    let js = [
+        ("$scope", T::r#ref("$Scope")),
+        ("$this", T::Anyref),
+        ("$arguments", T::r#ref("$JSArgs")),
+        ("$meta", T::Anyref),
+    ];
+    let js = &js[..];
     module.add_type(
         "$ModuleImport",
         T::Struct(vec![
@@ -611,22 +648,28 @@ fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
             key2 = number(2),
         ),
     );
-    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
-    // module a specifier names (7: referrer key, specifier), through the host.
-    crate::ecmascript::raw(
-        module,
-        "fs_module_compile_builtin",
-        js,
-        Some(T::Anyref),
-        &[],
-        &format!(
-            "{kind}
-             local.get $arguments i32.const 1 call $get_arguments_element
-             local.get $arguments i32.const 2 call $get_arguments_element
-             call $fs_dynamic_compile",
-            kind = number(0)
-        ),
-    );
+    let (name, _) = module.add_data(utf16("__fsModuleNative"));
+    let mut setup = WatFunction::new("fs_module_install");
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_module_native"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(name as i32),
+        W::i32_const(5),
+        W::call("$fs_named_builtin"),
+        W::global_get("$VARIABLE_VAR"),
+        W::call("$declare_variable"),
+    ]);
+    module.add_function(setup);
+    module
+        .get_function_mut("install_globals")
+        .context("global initialization")?
+        .add_instruction(W::call("$fs_module_install"));
     Ok(())
 }
 
@@ -869,9 +912,15 @@ fn compile(
     // each key once per store; an import of a compiled module gets its key.
     let (kind, kind_and_flags, parameters, body) = match kind {
         DynamicKind::Module => {
-            let key = std::fs::canonicalize(&parameters)
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or(parameters);
+            // Absolute keys are files (Test262, run); a linked bundle's
+            // embedded modules keep their keys relative to its entry.
+            let key = if parameters.starts_with('/') {
+                std::fs::canonicalize(&parameters)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or(parameters)
+            } else {
+                parameters
+            };
             caller.data_mut().dynamic.as_mut().unwrap().modules.insert(key.clone());
             (kind, kind_and_flags, key, body)
         }
@@ -946,6 +995,11 @@ fn compile(
             Ok(unit) => unit,
             Err(DynamicError::Syntax(message)) => {
                 crate::units::report(&anyhow::anyhow!("dynamic source is a SyntaxError: {message}"));
+                // The SyntaxError a script sees has no location; the CLI
+                // names the module and the parser's position.
+                if kind == DynamicKind::Module && variant == Variant::Script {
+                    eprintln!("ferroscript: {parameters}: {message}");
+                }
                 return Err(Failure::Report(SYNTAX_ERROR));
             }
             Err(DynamicError::Unsupported(message)) => {
@@ -1007,12 +1061,35 @@ fn compile(
 /// `referrer`: a relative or absolute path, resolved against the referrer's
 /// directory. Bare specifiers have no resolution yet.
 fn resolve_module(referrer: &str, specifier: &str) -> Option<String> {
+    if let Some(path) = specifier.strip_prefix("file://") {
+        let path = percent_decode(path)?;
+        let path = std::fs::canonicalize(path).ok()?;
+        return path.is_file().then(|| path.to_string_lossy().into_owned());
+    }
     if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')) {
         return None;
     }
     let base = std::path::Path::new(referrer).parent()?;
     let path = std::fs::canonicalize(base.join(specifier)).ok()?;
     path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+/// A `file:` URL's path with its percent escapes decoded.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The value of eval code that is one literal expression statement.

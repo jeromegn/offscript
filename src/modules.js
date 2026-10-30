@@ -18,11 +18,19 @@ var __fsModuleMap = __fsObjectCreate(null);
 var __fsModuleAsyncOrder = 0;
 var __fsModuleResult = null;
 var __fsGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((function* () {})())).next;
-var __fsAsyncGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})())).next;
 var __fsModuleSyntaxError = SyntaxError;
 var __fsModuleDefineProperty = Object.defineProperty;
 var __fsModuleAmbiguous = {};
 
+// HostGetImportMetaProperties: the CLI gives file modules their `file:`
+// URL; Test262 gives nothing.
+var __fsModuleFileUrls = false;
+var __fsModuleUrlBase = '';
+// Keys are absolute paths, or (in a bundle) paths relative to `base`.
+function __fsModuleSetFileUrls(base) {
+  __fsModuleFileUrls = true;
+  if (base !== undefined) __fsModuleUrlBase = base;
+}
 function __fsModulePush(list, value) {
   __es.define_array_data_property(list, list.length, value);
 }
@@ -45,7 +53,7 @@ function __fsModuleRegister(info, wrapper) {
   // environment and the hoisted functions, then stops.
   m.generator = wrapper();
   m.env = __fsModuleNative(0);
-  if (d.m) __fsModuleNative(2, m.env, d.m, __fsObjectCreate(null));
+  if (d.m) __fsModuleNative(2, m.env, d.m, __fsModuleMeta(m.key));
   if (d.q) __fsModuleNative(2, m.env, d.q, m.key);
   if (d.d) {
     __fsModuleDefineProperty(__fsModuleNative(3, m.env, d.d), 'name', {value: 'default', configurable: true});
@@ -125,6 +133,158 @@ function __fsModuleExportedNames(m, seen) {
   return names;
 }
 
+function __fsModuleUnresolvable(name) {
+  throw new __fsModuleSyntaxError("The requested module does not provide an export named '" + name + "'");
+}
+
+function __fsModuleInitialize(m) {
+  for (var i = 0; i < m.indirect.length; i++) {
+    var e = m.indirect[i];
+    if (e[2] === null) continue;
+    var resolution = __fsModuleResolve(m, e[0], []);
+    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(e[0]);
+  }
+  for (i = 0; i < m.imports.length; i++) {
+    var entry = m.imports[i], imported = __fsModuleImported(m, entry[0]);
+    if (entry[1] === null) {
+      __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(imported));
+      continue;
+    }
+    resolution = __fsModuleResolve(imported, entry[1], []);
+    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(entry[1]);
+    if (resolution[1] === null) __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(resolution[0]));
+    else __fsModuleNative(1, m.env, entry[2], resolution[0].env, resolution[1]);
+  }
+}
+
+function __fsModuleLinkInner(m, stack, index) {
+  if (m.status >= 2) return index;
+  m.status = 2; m.dfsIndex = index; m.dfsAncestor = index; index++;
+  __fsModulePush(stack, m);
+  for (var i = 0; i < m.requests.length; i++) {
+    var required = __fsModuleImported(m, i);
+    index = __fsModuleLinkInner(required, stack, index);
+    if (required.status === 2 && required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
+  }
+  __fsModuleInitialize(m);
+  if (m.dfsAncestor === m.dfsIndex) {
+    while (true) {
+      var done = __fsModulePop(stack);
+      done.status = 3;
+      if (done === m) break;
+    }
+  }
+  return index;
+}
+
+function __fsModuleLink(m) {
+  var stack = [];
+  try {
+    __fsModuleLinkInner(m, stack, 0);
+  } catch (error) {
+    for (var i = 0; i < stack.length; i++) stack[i].status = 1;
+    throw error;
+  }
+}
+
+function __fsModuleExecute(m) {
+  __es.call1(__fsGeneratorNext, m.generator, undefined);
+}
+
+function __fsModuleEvaluateInner(m, stack, index) {
+  if (m.status >= 5) {
+    if (m.hasError) throw m.error;
+    return index;
+  }
+  if (m.status === 4) return index;
+  m.status = 4; m.dfsIndex = index; m.dfsAncestor = index; m.pending = 0; index++;
+  __fsModulePush(stack, m);
+  for (var i = 0; i < m.requests.length; i++) {
+    var required = __fsModuleImported(m, i);
+    index = __fsModuleEvaluateInner(required, stack, index);
+    if (required.status === 4) {
+      if (required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
+    } else {
+      required = required.cycleRoot;
+      if (required.hasError) throw required.error;
+    }
+    if (required.asyncEvaluation) {
+      m.pending++;
+      __fsModulePush(required.asyncParents, m);
+    }
+  }
+  if (m.pending > 0 || m.tla) {
+    m.asyncEvaluation = true;
+    m.asyncOrder = ++__fsModuleAsyncOrder;
+    if (m.pending === 0) __fsModuleExecuteAsync(m);
+  } else {
+    __fsModuleExecute(m);
+  }
+  if (m.dfsAncestor === m.dfsIndex) {
+    while (true) {
+      var done = __fsModulePop(stack);
+      done.status = done.asyncEvaluation ? 5 : 6;
+      done.cycleRoot = m;
+      if (done === m) break;
+    }
+  }
+  return index;
+}
+
+function __fsModuleEvaluate(m) {
+  if (m.status >= 5) m = m.cycleRoot;
+  if (m.capability !== null) return m.capability;
+  var stack = [], promise = __fsNewPromise();
+  m.capability = promise;
+  try {
+    __fsModuleEvaluateInner(m, stack, 0);
+  } catch (error) {
+    for (var i = 0; i < stack.length; i++) {
+      stack[i].status = 6; stack[i].error = error; stack[i].hasError = true;
+    }
+    __fsSettle(promise, 2, error);
+    return promise;
+  }
+  if (!m.asyncEvaluation) __fsSettle(promise, 1, undefined);
+  return promise;
+}
+
+// Test262 and CLI entry: load and link the entry module (errors here are the
+// resolution phase), then evaluate it.
+function __fsModuleLinkEntry(path, source) {
+  var m = __fsModuleCompile(6, path, source);
+  m.status = 1;
+  __fsModuleLoad(m);
+  __fsModuleLink(m);
+  __fsModuleResult = m;
+}
+
+function __fsModuleEvaluateEntry() {
+  __fsModuleResult = __fsModuleEvaluate(__fsModuleResult);
+}
+
+function __fsModuleCheck() {
+  var p = __fsModuleResult;
+  if (p !== null && p._state === 2) throw p._value;
+}
+
+//#section meta
+var __fsModuleEncodeURI = encodeURI;
+var __fsModuleSplit = String.prototype.split;
+var __fsModuleJoin = Array.prototype.join;
+function __fsModuleEscape(text, character, escape) {
+  return __es.call1(__fsModuleJoin, __es.call1(__fsModuleSplit, text, character), escape);
+}
+function __fsModuleMeta(key) {
+  var meta = __fsObjectCreate(null);
+  if (__fsModuleFileUrls && key.indexOf(':') < 0) {
+    var path = key.charAt(0) === '/' ? key : __fsModuleUrlBase + key;
+    meta.url = 'file://' + __fsModuleEscape(__fsModuleEscape(__fsModuleEncodeURI(path), '#', '%23'), '?', '%3F');
+  }
+  return meta;
+}
+
+//#section namespace
 function __fsModuleNamespace(m) {
   if (m.namespace !== null) return m.namespace;
   var names = __fsModuleExportedNames(m, []), exports = [];
@@ -220,64 +380,8 @@ function __fsModuleDefineOrdinary(t, key, desc) { return __fsModuleReflectDefine
 var __fsModuleObjectIs = Object.is;
 function __fsModuleSameValue(a, b) { return __fsModuleObjectIs(a, b); }
 
-function __fsModuleUnresolvable(name) {
-  throw new __fsModuleSyntaxError("The requested module does not provide an export named '" + name + "'");
-}
-
-function __fsModuleInitialize(m) {
-  for (var i = 0; i < m.indirect.length; i++) {
-    var e = m.indirect[i];
-    if (e[2] === null) continue;
-    var resolution = __fsModuleResolve(m, e[0], []);
-    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(e[0]);
-  }
-  for (i = 0; i < m.imports.length; i++) {
-    var entry = m.imports[i], imported = __fsModuleImported(m, entry[0]);
-    if (entry[1] === null) {
-      __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(imported));
-      continue;
-    }
-    resolution = __fsModuleResolve(imported, entry[1], []);
-    if (resolution === null || resolution === __fsModuleAmbiguous) __fsModuleUnresolvable(entry[1]);
-    if (resolution[1] === null) __fsModuleNative(2, m.env, entry[2], __fsModuleNamespace(resolution[0]));
-    else __fsModuleNative(1, m.env, entry[2], resolution[0].env, resolution[1]);
-  }
-}
-
-function __fsModuleLinkInner(m, stack, index) {
-  if (m.status >= 2) return index;
-  m.status = 2; m.dfsIndex = index; m.dfsAncestor = index; index++;
-  __fsModulePush(stack, m);
-  for (var i = 0; i < m.requests.length; i++) {
-    var required = __fsModuleImported(m, i);
-    index = __fsModuleLinkInner(required, stack, index);
-    if (required.status === 2 && required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
-  }
-  __fsModuleInitialize(m);
-  if (m.dfsAncestor === m.dfsIndex) {
-    while (true) {
-      var done = __fsModulePop(stack);
-      done.status = 3;
-      if (done === m) break;
-    }
-  }
-  return index;
-}
-
-function __fsModuleLink(m) {
-  var stack = [];
-  try {
-    __fsModuleLinkInner(m, stack, 0);
-  } catch (error) {
-    for (var i = 0; i < stack.length; i++) stack[i].status = 1;
-    throw error;
-  }
-}
-
-function __fsModuleExecute(m) {
-  __es.call1(__fsGeneratorNext, m.generator, undefined);
-}
-
+//#section async
+var __fsAsyncGeneratorNext = Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})())).next;
 function __fsModuleExecuteAsync(m) {
   var promise = __es.call1(__fsAsyncGeneratorNext, m.generator, undefined);
   __fsAsyncAwait(promise, function () { __fsModuleAsyncFulfilled(m); },
@@ -335,64 +439,7 @@ function __fsModuleAsyncRejected(m, error) {
   if (m.capability !== null) __fsSettle(m.capability, 2, error);
 }
 
-function __fsModuleEvaluateInner(m, stack, index) {
-  if (m.status >= 5) {
-    if (m.hasError) throw m.error;
-    return index;
-  }
-  if (m.status === 4) return index;
-  m.status = 4; m.dfsIndex = index; m.dfsAncestor = index; m.pending = 0; index++;
-  __fsModulePush(stack, m);
-  for (var i = 0; i < m.requests.length; i++) {
-    var required = __fsModuleImported(m, i);
-    index = __fsModuleEvaluateInner(required, stack, index);
-    if (required.status === 4) {
-      if (required.dfsAncestor < m.dfsAncestor) m.dfsAncestor = required.dfsAncestor;
-    } else {
-      required = required.cycleRoot;
-      if (required.hasError) throw required.error;
-    }
-    if (required.asyncEvaluation) {
-      m.pending++;
-      __fsModulePush(required.asyncParents, m);
-    }
-  }
-  if (m.pending > 0 || m.tla) {
-    m.asyncEvaluation = true;
-    m.asyncOrder = ++__fsModuleAsyncOrder;
-    if (m.pending === 0) __fsModuleExecuteAsync(m);
-  } else {
-    __fsModuleExecute(m);
-  }
-  if (m.dfsAncestor === m.dfsIndex) {
-    while (true) {
-      var done = __fsModulePop(stack);
-      done.status = done.asyncEvaluation ? 5 : 6;
-      done.cycleRoot = m;
-      if (done === m) break;
-    }
-  }
-  return index;
-}
-
-function __fsModuleEvaluate(m) {
-  if (m.status >= 5) m = m.cycleRoot;
-  if (m.capability !== null) return m.capability;
-  var stack = [], promise = __fsNewPromise();
-  m.capability = promise;
-  try {
-    __fsModuleEvaluateInner(m, stack, 0);
-  } catch (error) {
-    for (var i = 0; i < stack.length; i++) {
-      stack[i].status = 6; stack[i].error = error; stack[i].hasError = true;
-    }
-    __fsSettle(promise, 2, error);
-    return promise;
-  }
-  if (!m.asyncEvaluation) __fsSettle(promise, 1, undefined);
-  return promise;
-}
-
+//#section import
 // import() (16.2.1.11 EvaluateImportCall, ContinueDynamicImport). Scripts
 // pass an undefined referrer and resolve against the host's script key.
 var __fsModuleScriptReferrer = undefined;
@@ -450,23 +497,4 @@ function __fsModuleImport(referrer, specifier, options) {
     __fsSettle(promise, 2, error);
   }
   return promise;
-}
-
-// Test262 and CLI entry: load and link the entry module (errors here are the
-// resolution phase), then evaluate it.
-function __fsModuleLinkEntry(path, source) {
-  var m = __fsModuleCompile(6, path, source);
-  m.status = 1;
-  __fsModuleLoad(m);
-  __fsModuleLink(m);
-  __fsModuleResult = m;
-}
-
-function __fsModuleEvaluateEntry() {
-  __fsModuleResult = __fsModuleEvaluate(__fsModuleResult);
-}
-
-function __fsModuleCheck() {
-  var p = __fsModuleResult;
-  if (p !== null && p._state === 2) throw p._value;
 }

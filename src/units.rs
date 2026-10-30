@@ -1235,7 +1235,7 @@ impl Runtime {
             let module = Parser::new(Source::from_bytes(&request.body))
                 .parse_module(&Scope::default(), &mut interner)
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            crate::syntax_support::check_module(&module, &interner).map_err(unsupported)?;
+            crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
         }
         let source = match request.kind {
@@ -1602,6 +1602,33 @@ pub fn runtime_module(
 /// Compile a script as a unit against the ordinary runtime.
 pub fn compile_script(source: &str, options: crate::JavascriptOptions) -> Result<crate::Artifact> {
     on_compiler_thread(|| runtime(Variant::Script, options)?.compile(&[source, "__fsDrain();"], |_, _| {}))
+}
+
+/// A program unit that loads, links and evaluates the module at `path` and
+/// its imports from the file system (docs/modules.md). Parse errors of the
+/// entry are reported here, with the file's name.
+pub fn compile_module_entry(path: &std::path::Path) -> Result<crate::Artifact> {
+    let path = std::fs::canonicalize(path).with_context(|| format!("reading {}", path.display()))?;
+    let source = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    Parser::new(Source::from_bytes(source.as_str()))
+        .parse_module(&Scope::default(), &mut Interner::default())
+        .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
+    let link = format!(
+        "__fsModuleSetFileUrls(); __fsModuleLinkEntry({}, {});",
+        serde_json::to_string(&path.to_string_lossy())?,
+        serde_json::to_string(&source)?
+    );
+    on_compiler_thread(|| {
+        runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(
+            &[link.as_str(), "__fsModuleEvaluateEntry();", "__fsDrain();", "__fsModuleCheck();"],
+            |_, _| {},
+        )
+    })
+}
+
+/// A program unit of the given scripts against the script runtime.
+pub fn compile_script_unit(scripts: &[&str]) -> Result<crate::Artifact> {
+    on_compiler_thread(|| runtime(Variant::Script, crate::JavascriptOptions::default())?.compile(scripts, |_, _| {}))
 }
 
 /// The ordinary runtime with id `id`, compiled for `engine`.

@@ -176,6 +176,12 @@ pub(crate) fn may_use_normalizer(scripts: &[&Script], interner: &Interner) -> bo
     may_use(scripts, interner, Feature::Normalizer)
 }
 
+/// Whether the modules of a statically bundled graph (src/module_bundle.rs)
+/// may use `feature`. The bundle's module support is trusted runtime code.
+pub(crate) fn may_use_in_module(module: &boa_ast::Module, interner: &Interner, feature: Feature) -> bool {
+    !Analyzer::run(&[module], interner, false, feature).reasons.is_empty()
+}
+
 pub(crate) fn may_use(scripts: &[&Script], interner: &Interner, feature: Feature) -> bool {
     !Analyzer::run(scripts, interner, false, feature).reasons.is_empty()
 }
@@ -300,7 +306,7 @@ struct Analyzer<'i> {
 }
 
 impl<'i> Analyzer<'i> {
-    fn run(scripts: &[&Script], interner: &'i Interner, collect_all: bool, feature: Feature) -> Analysis {
+    fn run<N: VisitWith>(scripts: &[&N], interner: &'i Interner, collect_all: bool, feature: Feature) -> Analysis {
         let mut analyzer = Self {
             interner,
             feature,

@@ -183,15 +183,115 @@ Hosts:
   scripts, runs as before and resolves `import()` the same way.
 - **CLI `run`** resolves relative specifiers against the referrer's path and
   bare specifiers as an error (no package resolution yet).
-- **CLI `compile`** bundles statically: every module the entry reaches
-  through static imports and string-literal `import()` is compiled into the
-  one whole module, and the loader is a table built at compile time; any
-  other `import()` rejects with a TypeError. A whole module has no compiler,
-  so this is the only way it can contain modules. The existing TypeScript
-  bundler (`src/modules.rs`) keeps serving TypeScript, which needs its type
-  checker, until the native path covers its cases.
+- **CLI `compile`** bundles statically, with a loader table built at compile
+  time; see "CLI module graphs (plan)".
 - **Browser** fetches, applies the import map, compiles in the page and
   caches by URL.
+
+## CLI module graphs (plan)
+
+Today every CLI input goes through the TypeScript bundler
+(`src/modules.rs`): TypeScript 7 checks the graph and emits CommonJS-style
+JavaScript that is compiled as one script. That keeps TypeScript's type
+checking, but it is not module semantics: it rejects namespace imports and
+re-exports, top-level await, `import()` and `import.meta`, and its emitted
+bindings are not the specification's (no TDZ for imports, its own
+evaluation order). The plan replaces it for JavaScript with the native
+records above, in two forms, and later lets TypeScript use them too.
+
+**Which path.** An input is a module when it is `.mjs` or `--module` is
+given. A `.js` file with `import` declarations keeps the bundler, which
+existing programs rely on, until the native path covers what the bundler
+does; then a `.js` input that parses only as a module can switch. Scripts
+and TypeScript keep today's path, byte for byte.
+
+**`run`: linked units (implemented).** A `.mjs` input, or any JavaScript
+input with `--module`, is a module; `run` compiles a program unit that is only
+
+```
+__fsModuleLinkEntry(path, source); __fsModuleEvaluateEntry(); __fsDrain(); __fsModuleCheck();
+```
+
+against the cached script runtime, as the Test262 executor does, and the
+host's dynamic compiler loads every other module on demand. Resolution:
+`./`, `../` and absolute paths against the referrer's directory, `file:`
+URLs, and nothing else (bare specifiers are a TypeError until package
+resolution exists; Node-style resolution with `package.json` `exports` is a
+separate decision). Keys are canonical paths, so a file reached through two
+specifiers is one module; `import.meta.url` is its `file:` URL. The JSON and
+text attributes work as in Test262. An uncaught exception or a rejected
+evaluation exits with status 1 and prints the error, like a script.
+Startup costs about 5 ms of compilation per module beyond the cached
+runtime; there is no whole-module compile. The parser's error for a
+dependency is printed with its path, since the SyntaxError the program
+sees carries no location. Until bundling exists, `compile` of a module is
+an error.
+
+**`compile`: static bundling into one whole module (implemented,
+`src/module_bundle.rs`).** A whole module has no compiler, so its graph must
+be known at compile time:
+
+1. Walk the graph from the entry: static imports and re-exports, plus
+   `import()` calls whose specifier is a string literal, with their
+   attributes. Read, parse and check every module; any parse error, early
+   error or missing file is a compile error naming the file.
+2. Lower each module with the same lowering as a unit (`module_units`), into
+   one program: the prelude parts the graph needs (records, namespaces,
+   `import()`, async evaluation only with top-level await), then every
+   module's registration, then the entry's link and evaluation, then the
+   drain. Registration only creates environments and hoisted functions, so
+   registering all modules first is unobservable.
+3. Replace the host loader with a table built at compile time: (referrer
+   key, specifier, type) to module key. The prelude's `__fsModuleCompile`
+   becomes a lookup in it, so `import()` of a bundled module behaves as in
+   `run`, and any other specifier rejects with a TypeError ("module not
+   bundled").
+4. Keys are paths relative to the entry's directory, so the loader does
+   not depend on where the artifact runs; the table covers every static and
+   literal edge exactly, and a computed `import()` resolves its relative
+   specifier lexically against the referrer's key. `import.meta.url` is the
+   `file:` URL of the module's compile-time location (an embedder-supplied
+   base is a later option).
+
+As built, the bundle carries only the prelude parts the graph needs (core
+records and linking; `import.meta`; namespaces for namespace imports,
+`export * as` and `import()`; async evaluation with top-level await; and
+`import()`), plus the module natives. RegExp and normalizer linking is
+decided by analyzing the modules themselves (the support code is trusted).
+A one-module graph that prints compiles to 1,486,379 bytes against 1,446,545
+for the same script (+2.8%); the async generator driver comes only with
+top-level await or async iteration. `run --link whole` runs a bundle.
+
+The runtime support whole modules need is the prelude, the `$ModuleImport`
+read in `fs_scope_read` and the module natives. They are added only when the
+program contains a module, so programs without modules keep byte-identical
+output; the cost for programs with modules is measured (expected: the
+prelude's code, one type and a type test on scope reads in that program).
+`compile --link runtime` (implemented) instead emits a program unit with
+every graph source embedded as a string and the same table, whose loader
+hands each source to the linked runtime's compiler when the module is
+first loaded; embedded modules keep their relative keys. A three-file
+graph (two modules and a JSON file) is 24 KB this way, and runs without
+its sources.
+
+**TypeScript.** Once the native path covers the bundler's cases, TypeScript
+graphs can keep TypeScript 7 for checking and emit ES modules (`module:
+esnext`) instead of CommonJS, each lowered by `module_units`, so both
+languages get one module semantics. Until then they stay on the bundler.
+
+**Tests.** `js_regressions` runs single scripts; module graphs would live in
+`tests/js/<name>/main.mjs` with `<name>/main.stdout`, run through `run` in
+both configurations, and a `compile` of each graph run whole. That changes
+the existing `tests/js_regressions.rs` harness (no new test binary). The
+first graphs: live bindings across a cycle, re-export through `export *`
+with an ambiguity, a namespace, top-level await ordering, `import()` of a
+bundled and an unbundled module, JSON.
+
+**Order of work.** `run` first (it is the Test262 path with a file loader),
+then `compile` bundling, then `--link runtime` embedding (these three are
+done), then TypeScript.
+Each step reports compile time, artifact size and startup for a small graph
+and keeps every script's output byte-identical.
 
 ## Units that work in any store
 
@@ -260,7 +360,8 @@ needs WithClause in both declarations and attributes in the module requests.
 3. Namespace objects.
 4. Top-level await.
 5. `import()` from scripts and modules; `import.meta`.
-6. CLI `run` of module graphs and `compile` by static bundling.
+6. CLI `run` of module graphs and `compile` by static bundling (planned
+   below; stages 2 to 5 and the dynamic import attributes are done).
 7. Import attributes and JSON modules, if small; units that work in any
    store.
 
