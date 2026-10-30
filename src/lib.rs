@@ -19,6 +19,7 @@ mod constant_strings;
 mod deno;
 mod dynamic;
 mod module_units;
+pub mod module_bundle;
 mod ecmascript;
 mod empty_arguments;
 mod exceptions;

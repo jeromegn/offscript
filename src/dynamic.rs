@@ -17,6 +17,24 @@ pub(crate) const SOURCE: &str = include_str!("dynamic.js");
 /// Module records and their algorithms (docs/modules.md).
 pub(crate) const MODULES_SOURCE: &str = include_str!("modules.js");
 
+/// The core of `MODULES_SOURCE` and those of its `//#section` parts named in
+/// `sections` (meta, namespace, async, import), for a bundle that needs only
+/// some; the runtime unit carries all of it.
+pub(crate) fn modules_source(sections: &[&str]) -> String {
+    let mut out = String::new();
+    let mut keep = true;
+    for line in MODULES_SOURCE.lines() {
+        if let Some(section) = line.strip_prefix("//#section ") {
+            keep = sections.contains(&section.trim());
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// Bits of a Bloom filter over every string a property map interned under a
 /// map-local (negative) key. A dynamic unit may not make such a string a
 /// canonical name: maps holding it would keep the other key.
@@ -223,7 +241,21 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
            local.get $value local.get $flags call $fs_regexp_record call $fs_regexp_from_record
          end",
     );
-    install_modules(module, &js)?;
+    install_module_runtime(module)?;
+    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
+    // module a specifier names (7: referrer key, specifier), through the host.
+    crate::ecmascript::raw(
+        module,
+        "fs_module_compile_builtin",
+        &js,
+        Some(T::Anyref),
+        &[],
+        "local.get $arguments i32.const 0 call $get_arguments_element call $ToNumber
+         struct.get $Number $value i32.trunc_sat_f64_s
+         local.get $arguments i32.const 1 call $get_arguments_element
+         local.get $arguments i32.const 2 call $get_arguments_element
+         call $fs_dynamic_compile",
+    );
     // __fsDynamicCompile(kind, parameters, body, newTarget): see dynamic.js.
     let (prototype, _) = module.add_data(utf16("prototype"));
     let (name, _) = module.add_data(utf16("name"));
@@ -444,11 +476,8 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
     ]);
-    // The natives of src/modules.js.
-    for (name, function, arity) in [
-        ("__fsModuleNative", "$fs_module_native", 5),
-        ("__fsModuleCompile", "$fs_module_compile_builtin", 3),
-    ] {
+    // The natives of src/modules.js that compile through the host.
+    for (name, function, arity) in [("__fsModuleCompile", "$fs_module_compile_builtin", 3)] {
         let (name, _) = module.add_data(utf16(name));
         setup.add_instructions(vec![
             W::global_get("$global_scope"),
@@ -507,10 +536,18 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     Ok(())
 }
 
-/// Runtime support for module units (docs/modules.md): the environment hook
-/// of module wrappers, import bindings that read another module's binding on
-/// every access, and the natives `src/modules.js` calls.
-fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
+/// Runtime support for modules (docs/modules.md), in the separately compiled
+/// runtime and in whole modules that bundle a module graph: the environment
+/// hook of module wrappers, import bindings that read another module's
+/// binding on every access, and the native `src/modules.js` calls.
+pub(crate) fn install_module_runtime(module: &mut WatModule) -> Result<()> {
+    let js = [
+        ("$scope", T::r#ref("$Scope")),
+        ("$this", T::Anyref),
+        ("$arguments", T::r#ref("$JSArgs")),
+        ("$meta", T::Anyref),
+    ];
+    let js = &js[..];
     module.add_type(
         "$ModuleImport",
         T::Struct(vec![
@@ -618,22 +655,28 @@ fn install_modules(module: &mut WatModule, js: &[(&str, T)]) -> Result<()> {
             key2 = number(2),
         ),
     );
-    // __fsModuleCompile(kind, a, b): a module unit (6: key, source) or the
-    // module a specifier names (7: referrer key, specifier), through the host.
-    crate::ecmascript::raw(
-        module,
-        "fs_module_compile_builtin",
-        js,
-        Some(T::Anyref),
-        &[],
-        &format!(
-            "{kind}
-             local.get $arguments i32.const 1 call $get_arguments_element
-             local.get $arguments i32.const 2 call $get_arguments_element
-             call $fs_dynamic_compile",
-            kind = number(0)
-        ),
-    );
+    let (name, _) = module.add_data(utf16("__fsModuleNative"));
+    let mut setup = WatFunction::new("fs_module_install");
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_module_native"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(name as i32),
+        W::i32_const(5),
+        W::call("$fs_named_builtin"),
+        W::global_get("$VARIABLE_VAR"),
+        W::call("$declare_variable"),
+    ]);
+    module.add_function(setup);
+    module
+        .get_function_mut("install_globals")
+        .context("global initialization")?
+        .add_instruction(W::call("$fs_module_install"));
     Ok(())
 }
 

@@ -1228,7 +1228,7 @@ impl Runtime {
             let module = Parser::new(Source::from_bytes(&request.body))
                 .parse_module(&Scope::default(), &mut interner)
                 .map_err(|error| DynamicError::Syntax(error.to_string()))?;
-            crate::syntax_support::check_module(&module, &interner).map_err(unsupported)?;
+            crate::syntax_support::check_module(&module, &interner, true).map_err(unsupported)?;
             return compile_dynamic_unit(self, request, Unit::Module(&module), interner).map_err(unsupported);
         }
         let source = match request.kind {

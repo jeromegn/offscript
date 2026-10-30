@@ -227,8 +227,9 @@ dependency is printed with its path, since the SyntaxError the program
 sees carries no location. Until bundling exists, `compile` of a module is
 an error.
 
-**`compile`: static bundling into one whole module.** A whole module has no
-compiler, so its graph must be known at compile time:
+**`compile`: static bundling into one whole module (implemented,
+`src/module_bundle.rs`).** A whole module has no compiler, so its graph must
+be known at compile time:
 
 1. Walk the graph from the entry: static imports and re-exports, plus
    `import()` calls whose specifier is a string literal, with their
@@ -245,10 +246,21 @@ compiler, so its graph must be known at compile time:
    becomes a lookup in it, so `import()` of a bundled module behaves as in
    `run`, and any other specifier rejects with a TypeError ("module not
    bundled").
-4. Keys are paths relative to the entry's directory, so the artifact does
-   not depend on where it was built; `import.meta.url` is that relative
-   path resolved against a base the embedder passes, or a `file:` URL of
-   the compile-time path if it passes none (to decide).
+4. Keys are paths relative to the entry's directory, so the loader does
+   not depend on where the artifact runs; the table covers every static and
+   literal edge exactly, and a computed `import()` resolves its relative
+   specifier lexically against the referrer's key. `import.meta.url` is the
+   `file:` URL of the module's compile-time location (an embedder-supplied
+   base is a later option).
+
+As built, the bundle carries only the prelude parts the graph needs (core
+records and linking; `import.meta`; namespaces for namespace imports,
+`export * as` and `import()`; async evaluation with top-level await; and
+`import()`), plus the module natives. RegExp and normalizer linking is
+decided by analyzing the modules themselves (the support code is trusted).
+A one-module graph that prints compiles to 1,486,379 bytes against 1,446,545
+for the same script (+2.8%); the async generator driver comes only with
+top-level await or async iteration. `run --link whole` runs a bundle.
 
 The runtime support whole modules need is the prelude, the `$ModuleImport`
 read in `fs_scope_read` and the module natives. They are added only when the

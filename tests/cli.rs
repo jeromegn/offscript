@@ -299,6 +299,36 @@ fn run_loads_es_module_graphs_as_linked_units() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("bad.mjs"));
     file("missing.mjs", "import { nothing } from './dep.mjs';\n");
     assert!(!dir.call(&["run", "missing.mjs"]).status.success());
-    // compile does not bundle module graphs yet.
-    assert!(!dir.call(&["compile", "main.mjs"]).status.success());
+}
+
+#[test]
+fn compile_bundles_es_module_graphs_into_one_whole_module() {
+    let dir = Directory::new();
+    let file = |name: &str, source: &str| fs::write(dir.0.join(name), source).unwrap();
+    fs::create_dir(dir.0.join("lib")).unwrap();
+    file("lib/dep.mjs", "export let n = 1;\nexport function inc() { n++; }\nimport { fromMain } from '../main.mjs';\nexport const readMain = () => fromMain;\n");
+    file("lib/later.mjs", "export const later = 'later';\n");
+    file("data.json", "{\"x\": [1, 2]}");
+    file(
+        "main.mjs",
+        "import { n, inc, readMain } from './lib/dep.mjs';\nimport * as ns from './lib/dep.mjs';\nexport const fromMain = 'main';\ninc();\nconst json = await import('./data.json', { with: { type: 'json' } });\nconst computed = await import('./lib/' + 'later.mjs');\nlet unbundled = 'none';\ntry { await import('./' + 'missing.mjs'); } catch (e) { unbundled = e.constructor.name; }\nconsole.log(n, ns.n, readMain(), json.default.x.length, computed.later, unbundled, import.meta.url.endsWith('/main.mjs'));\n",
+    );
+    // lib/later.mjs is reached only by a computed import(): bundle it with
+    // a literal one elsewhere.
+    file("keep.mjs", "import('./lib/later.mjs');\n");
+    file("entry.mjs", "import './keep.mjs';\nimport './main.mjs';\n");
+    success(dir.call(&["compile", "entry.mjs", "-o", "bundle.wasm"]));
+    let moved = dir.0.join("moved.wasm");
+    fs::rename(dir.0.join("bundle.wasm"), &moved).unwrap();
+    fs::remove_file(dir.0.join("lib/dep.mjs")).unwrap();
+    // The bundle does not read the sources again.
+    assert_eq!(success(dir.call(&["run", "moved.wasm"])), "2 2 main 2 later TypeError true\n");
+    // run --link whole bundles too; an unresolvable static import is a
+    // compile error naming the file.
+    file("lib/dep.mjs", "export let n = 1;\nexport function inc() { n++; }\nimport { fromMain } from '../main.mjs';\nexport const readMain = () => fromMain;\n");
+    assert_eq!(success(dir.call(&["run", "entry.mjs", "--link", "whole"])), "2 2 main 2 later TypeError true\n");
+    file("broken.mjs", "import './nope.mjs';\n");
+    let output = dir.call(&["compile", "broken.mjs"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("broken.mjs"));
 }

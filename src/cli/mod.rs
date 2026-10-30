@@ -84,6 +84,8 @@ struct Options {
     /// The input is an ES module (`.mjs` or `--module`): a module graph with
     /// the native module records (docs/modules.md).
     module: bool,
+    /// --link was given; `run` of a module links unless it says whole.
+    link_explicit: bool,
     regexp_engine: Option<ferroscript::RegExpEngine>,
     normalizer: Option<ferroscript::Normalizer>,
     heap: u64,
@@ -112,6 +114,7 @@ impl Options {
             },
             link_runtime: false,
             module: false,
+            link_explicit: false,
             regexp_engine: None,
             normalizer: None,
             heap: 2 * 1024 * 1024,
@@ -156,6 +159,7 @@ impl Options {
                 }
                 "--module" if command == "compile" || command == "run" => result.module = true,
                 "--link" if command == "compile" || command == "run" => {
+                    result.link_explicit = true;
                     result.link_runtime = match value()?.as_str() {
                         "whole" => false,
                         "runtime" => true,
@@ -297,13 +301,24 @@ impl Options {
                 language == Language::Js && mode == Mode::Js && self.runtime == Runtime::Script,
                 "modules are JavaScript scripts for the script runtime"
             );
-            // Until static bundling exists, a module graph runs as linked
-            // units that load their imports from the file system.
+            // run links units that load the graph from the file system,
+            // unless --link whole; compile bundles the graph into one module.
+            let run = output.is_none();
+            if run && !(self.link_explicit && !self.link_runtime) {
+                return ferroscript::units::compile_module_entry(path);
+            }
             ensure!(
-                output.is_none(),
-                "compile does not bundle module graphs yet; use run (docs/modules.md)"
+                !self.link_runtime,
+                "compile --link runtime does not embed module graphs yet (docs/modules.md)"
             );
-            return ferroscript::units::compile_module_entry(path);
+            return ferroscript::module_bundle::compile(
+                path,
+                ferroscript::JavascriptOptions {
+                    regexp_engine: self.regexp_engine.unwrap_or_default(),
+                    normalizer: self.normalizer.unwrap_or_default(),
+                    ..Default::default()
+                },
+            );
         }
         if mode == Mode::Native {
             let source =

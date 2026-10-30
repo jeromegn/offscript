@@ -72,7 +72,7 @@ fn named_default(expression: &Expression, name: Identifier) -> Option<Expression
 
 /// Whether the module, nested functions included, uses `import.meta` and
 /// `import()`.
-fn meta_and_import(module: &boa_ast::Module) -> (bool, bool) {
+pub(crate) fn meta_and_import(module: &boa_ast::Module) -> (bool, bool) {
     struct Uses(bool, bool);
     impl<'ast> Visitor<'ast> for Uses {
         type BreakTy = ();
