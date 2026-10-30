@@ -569,7 +569,8 @@ class QjsWasm(Engine):
     label = 'QuickJS-NG (Wasm)'
 
     def paths(self):
-        return (Path(os.environ.get('BENCH_QJS_WASM_HOST') or ROOT / 'target/test262/qjs-wasm-host'),
+        release, profile = ROOT / 'target/release/qjs-wasm-host', ROOT / 'target/test262/qjs-wasm-host'
+        return (Path(os.environ.get('BENCH_QJS_WASM_HOST') or (release if release.exists() else profile)),
                 Path(os.environ.get('BENCH_QJS_WASM') or TOOLS / 'quickjs-wasm/quickjs.wasm'))
 
     def available(self):
@@ -1558,7 +1559,7 @@ def cmd_profile(args):
     if unit is None:
         sys.exit(f'compile failed: {record["error"]}')
     env = ferro.env()
-    env['FERROSCRIPT_PERFMAP'] = '1'
+    env['FERROSCRIPT_PERF_MAP'] = '1'
     data = directory / f'{workload.id}.perf.data'
     control, ack = directory / 'perf.ctl', directory / 'perf.ack'
     for fifo in (control, ack):

@@ -9,7 +9,8 @@ list of where Ferroscript loses.
 ```sh
 scripts/agent-cargo.sh build --bin ferroscript   # target/test262/ferroscript (the `ferro-t262` engine)
 # the scoreboard's Ferroscript is a release build (jemalloc's build needs `make` on PATH):
-cargo build --release --bin ferroscript --bin qjs-wasm-host      # target/release/ferroscript
+cargo build --release --bin ferroscript                          # target/release/ferroscript
+cargo build --release --features bench-tools --bin qjs-wasm-host  # the QuickJS-in-Wasm host (feature `bench-tools`, off by default)
 bench/qjs-wasm/build.sh                          # QuickJS-NG compiled to Wasm, like Bowser's (needs clang with wasm32)
 scripts/bench.py tools                           # QuickJS-NG (bowser flavour), Node.js, Hermes, Deno: pinned, SHA-256 checked
 scripts/bench.py fetch                           # third-party sources, verified by SHA-256
@@ -78,7 +79,8 @@ percent.
 * **`qjs-wasm`: QuickJS-NG as Bowser runs it**: the same sources compiled to
   `wasm32-unknown-unknown` by `bench/qjs-wasm/build.sh` (Bowser's flags, shim and
   wasi-libc, a minimal embedding in `bench/qjs-wasm/runtime.c`), hosted by
-  `src/bin/qjs-wasm-host.rs` on Ferroscript's own Wasmtime configuration with
+  `src/bin/qjs-wasm-host.rs` (built only with `--features bench-tools`, so no other
+  target depends on it) on Ferroscript's own Wasmtime configuration with
   its native code cached beside the module. No fuel metering
   (`QJS_WASM_FUEL=1` adds it).
 * **`v8-jitless`: V8 without JIT**: Node.js v26.13.0 (V8 14.6) as

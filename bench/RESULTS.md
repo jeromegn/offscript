@@ -85,7 +85,7 @@ Ranked by how far behind Ferroscript is and how many workloads share the cause. 
 cycles over QuickJS-NG native (the first two numbers), then cycles over QuickJS-Wasm, Hermes and V8 jitless. The mechanism
 is read from the profile and the source; the profile is a `perf record` of the execution of the unit (sampling starts
 after the runtime is loaded; `scripts/bench.py profile WORKLOAD`, Wasm functions named through a perf map written by
-`FERROSCRIPT_PERFMAP=1`, release build, 2 kHz). "variablemap_get" and friends are Ferroscript runtime functions
+`FERROSCRIPT_PERF_MAP=1`, release build, 2 kHz). "variablemap_get" and friends are Ferroscript runtime functions
 (`vendor/jawsm/src/wasm.rs`). Callers are not available: `perf record -g` is refused on this host
 (`kernel.perf_event_paranoid` is 2), so the attribution of shared functions such as `variablemap_get` and
 `fs_call_scalar_explicit` to the code that calls them is inferred from the source and from micro workloads.
@@ -134,19 +134,26 @@ and the top level of YouTube's `base.js` on cached code (0.67 G cycles against Q
 
 ### Correctness gaps the suite found (not performance)
 
-* **RegExp match results are not iterable**: `var [a, b] = 'ab'.match(/(a)(b)/)`, spread, `for-of` and `Array.from` on a
-  non-global `match`/`exec` result give `undefined` elements (`m[1]` and `m.length` work). It makes `tooling-terser` fail
-  (`Cannot read property of null or undefined`; with that one line changed to index access it runs, digest identical) and
-  probably `tooling-prettier` (`Invalid value used as weak collection key`) and the TypeScript compiler (`ts.transpileModule`
-  throws `TypeError`).
-* **`Proxy` traps get corrupt keys** (`app-proxy` digest differs): a `set` trap calling `Reflect.set(t, k, v, receiver)` for
-  `p['i' + 0] = 1` leaves `Object.keys(target)` printing `undefined`; `get` traps see `NaN` for `+k` on `arr[-1]`;
-  a handler with a `get` trap and no `set` trap once raised `wasm trap: cast failure` in `fs_reflect_set`.
+Minimal reproductions are in `bench/repros/` (`bench/repros/README.md` has the status table). At the baseline commit
+3662c9d:
+
+* **RegExp match results were not iterable**: `var [a, b] = 'ab'.match(/(a)(b)/)`, spread, `for-of` and `Array.from` on a
+  non-global `match`/`exec` result gave `undefined` elements (`m[1]` and `m.length` worked). It made `tooling-terser` fail
+  (`Cannot read property of null or undefined`), and probably `tooling-prettier` (`Invalid value used as weak collection
+  key`) and the TypeScript compiler (`ts.transpileModule` threw `TypeError`). Fixed on trunk 4c95a3f8.
+* **`Proxy` traps got corrupt keys** (`app-proxy` digest differed): a `set` trap calling `Reflect.set(t, k, v, receiver)`
+  for `p['i' + 0] = 1` left `Object.keys(target)` printing `undefined`; `get` traps saw `undefined` keys for `arr[-1]`.
+  Fixed on trunk 4c95a3f8.
 * **`octane-earley-boyer` does not compile**: legacy octal escapes in sloppy-script string literals (`"\034"`) are rejected
-  ("Octal escape sequences are not allowed"), though scripts allow them.
-* **`octane-code-load` fails at run time**: `dynamic compilation failed: name out of bounds` from `fs_dynamic_compile`.
+  ("Octal escape sequences are not allowed"), though Annex B allows them. **Still failing on trunk 4c95a3f8.**
+* **`octane-code-load` failed at run time**: `dynamic compilation failed: name out of bounds` from `link_names` in
+  `src/dynamic.rs` when the jQuery source is evaluated after the Closure Library's. Fixed on trunk 4c95a3f8; evaluating
+  the two sources in the other order is still refused ("Dynamic compilation of this source is not supported").
 * `Array.prototype.shift` on a long array is O(n) with a large constant (loss 3), and `uglify-js` needs an `atob`/`btoa`
   polyfill because Ferroscript has neither (nor `console`, `performance`, `setTimeout`, `TextEncoder`, `structuredClone`).
+
+On trunk 4c95a3f8 `app-proxy`, `tooling-terser`, `tooling-prettier`, `octane-code-load` and the TypeScript compiler run with
+digests identical to QuickJS's (checked with `bench.py try`); they were not rerun for the scoreboard.
 
 ### Suggested order of work
 
@@ -800,7 +807,8 @@ Digest mismatch: app-proxy: {'ferro': '3706,7202,count=3500,ANN3480140,0,true,un
 ## Reproducing
 
 ```sh
-cargo build --release --bin ferroscript --bin qjs-wasm-host    # jemalloc needs make on PATH
+cargo build --release --bin ferroscript                         # jemalloc needs make on PATH
+cargo build --release --features bench-tools --bin qjs-wasm-host
 bench/qjs-wasm/build.sh && scripts/bench.py tools               # Node, Hermes, Deno, QuickJS-NG: pinned and checked
 scripts/bench.py run --engines ferro,qjs,qjs-wasm,v8-jitless,hermes,v8 --jobs 3 --output new.json
 scripts/bench.py compare bench/results/baseline.json new.json   # Ferroscript columns, per workload

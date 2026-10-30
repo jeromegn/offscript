@@ -62,6 +62,9 @@ http = ["wasmtime/call-hook", "dep:bytes", "dep:hyper", "dep:hyper-util", "dep:h
 http-quickjs = ["http", "dep:rquickjs"]
 http-memory-diagnostics = ["http"]
 test262-cache = ["wasmtime/incremental-cache"]
+# Builds src/bin/qjs-wasm-host.rs, which hosts QuickJS-NG compiled to Wasm for
+# the benchmark scoreboard (bench/README.md); no other target needs it.
+bench-tools = []
 # Carry every locale's Intl data instead of the default set (docs/intl.md).
 intl-all-locales = ["ferroscript-intl-host/all-locales"]
 # Carry Intl.Segmenter's word dictionaries and LSTM models (4 MB).
@@ -76,6 +79,11 @@ required-features = ["http"]
 name = "http-bench"
 path = "src/bin/http-bench.rs"
 required-features = ["http"]
+
+[[bin]]
+name = "qjs-wasm-host"
+path = "src/bin/qjs-wasm-host.rs"
+required-features = ["bench-tools"]
 
 # JavaScript regression scripts in tests/js; see tests/js_regressions.rs.
 [[test]]
