@@ -1263,6 +1263,10 @@ pub struct WasmTranslator {
     pub async_generator_functions: Vec<String>,
     pub has_async_iteration: bool,
     pub legacy_timers: bool,
+    /// Whether the program may create or run a RegExp, which links the
+    /// regex engine. Ferroscript's feature analysis clears it for programs
+    /// that provably cannot; it stays set wherever the analysis did not run.
+    pub may_use_regexp: bool,
     pub function_name_counters: HashMap<String, u32>,
     /// Functions emitted from JS syntax (as opposed to runtime helpers).
     pub translated_functions: Vec<String>,
@@ -1354,6 +1358,7 @@ impl WasmTranslator {
             async_generator_functions: Default::default(),
             has_async_iteration: false,
             legacy_timers: true,
+            may_use_regexp: true,
             function_name_counters: Default::default(),
             translated_functions: Vec::new(),
             optimize_argument_forwarding: false,

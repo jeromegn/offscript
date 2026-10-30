@@ -145,6 +145,54 @@ fn start_configured(
     start_scripts(&[js], forwarding, scalar_arguments, legacy_timers)
 }
 
+/// The runtime's own JavaScript: the preludes every compilation path
+/// prepends and the drain call appended after the program. The RegExp
+/// analysis (src/feature_use.rs) covers every other script; these never name
+/// the engine's entry points, which a test checks.
+pub(crate) const RUNTIME_SOURCES: &[&str] = &[
+    include_str!("../vendor/jawsm/prepend.js"),
+    include_str!("javascript.js"),
+    crate::ecmascript::SOURCE,
+    include_str!("iterables.js"),
+    include_str!("collections.js"),
+    crate::ecmascript::ASYNC_ITERATION_SOURCE,
+    "__fsDrain();",
+    #[cfg(feature = "http")]
+    include_str!("http/guest.js"),
+    #[cfg(feature = "http")]
+    include_str!("http/web.js"),
+    #[cfg(feature = "http")]
+    include_str!("http/url.js"),
+    #[cfg(feature = "http")]
+    include_str!("http/timers.js"),
+];
+
+fn is_runtime_source(source: &str) -> bool {
+    RUNTIME_SOURCES.iter().any(|runtime| {
+        runtime.len() == source.len() && (runtime.as_ptr() == source.as_ptr() || *runtime == source)
+    })
+}
+
+/// Export name prefix of the regex engine's placeholder memory and stubs
+/// (docs/regexp-engine.md); a module without them is never linked.
+const REGEXP_ENGINE_EXPORTS: &str = "fs-regex:";
+
+/// Whether the regex engine is linked: as the analysis decided unless the
+/// options override it. A runtime that script units link against always
+/// carries it, since the units are not known yet.
+fn link_regexp_engine(
+    translator: &WasmTranslator,
+    options: crate::JavascriptOptions,
+    partition: &Partition<'_>,
+) -> bool {
+    matches!(partition, Partition::Runtime(_))
+        || match options.regexp_engine {
+            crate::RegExpEngine::Auto => translator.may_use_regexp,
+            crate::RegExpEngine::Always => true,
+            crate::RegExpEngine::Never => false,
+        }
+}
+
 /// Parse source units independently: runtime declarations must not consume a
 /// user's directive prologue or hide script-level early errors.
 pub(crate) fn start_scripts(
@@ -195,7 +243,27 @@ pub(crate) fn start_scripts_with_hook(
                 .map_err(|e| anyhow!("JAWSM parse: {e}"))
         })
         .transpose()?;
+    let program: Vec<&boa_ast::Script> = std::iter::once(include_str!("../vendor/jawsm/prepend.js"))
+        .chain(sources.iter().copied())
+        .zip(&scripts)
+        .filter(|(source, _)| !is_runtime_source(source))
+        .map(|(_, script)| script)
+        .collect();
+    // FERROSCRIPT_REGEXP_REASONS=1 reports why the engine is needed.
+    let may_use_regexp = if std::env::var_os("FERROSCRIPT_REGEXP_REASONS").is_some() {
+        let analysis = crate::feature_use::analyze(&program, &interner);
+        let reasons: Vec<String> = analysis.reasons.iter().map(ToString::to_string).collect();
+        eprintln!(
+            "ferroscript: RegExp use: {}{}",
+            if reasons.is_empty() { "none".into() } else { reasons.join(", ") },
+            if analysis.keys.is_empty() { String::new() } else { format!("; keys: {}", analysis.keys.join(" | ")) }
+        );
+        !reasons.is_empty()
+    } else {
+        crate::feature_use::may_use_regexp(&program, &interner)
+    };
     let mut translator = WasmTranslator::new(interner, jawsm::wasm::generate_module());
+    translator.may_use_regexp = may_use_regexp;
     translator.optimize_argument_forwarding = forwarding;
     translator.optimize_scalar_arguments = scalar_arguments;
     if scalar_arguments {
@@ -234,6 +302,7 @@ pub fn finish(translator: WasmTranslator) -> Result<crate::Artifact> {
             optimize_function_tables: false,
             optimize_call_arguments: false,
             optimize_properties: false,
+            regexp_engine: crate::RegExpEngine::Auto,
         },
     )
 }
@@ -453,6 +522,11 @@ pub(crate) fn finish_with_partition(
     .then(|| crate::call_arguments::lower(&mut module, None))
     .transpose()?;
     finish(&mut module)?;
+    let regexp_engine = link_regexp_engine(&translator, options, &partition);
+    if !regexp_engine {
+        // Unlinked, the engine stubs throw an internal error if reached.
+        module.exports.retain(|(name, _, _)| !name.starts_with(REGEXP_ENGINE_EXPORTS));
+    }
     if let Partition::Runtime(state) = &mut partition {
         state.counters = translator.function_name_counters.clone();
         state.template_source = translator.tagged_template_source;
@@ -470,6 +544,14 @@ pub(crate) fn finish_with_partition(
     wat.insert_str(
         0,
         &format!(";; Numeric helper inlining: {numeric_stats:?}\n"),
+    );
+    wat.insert_str(
+        0,
+        &format!(
+            ";; RegExp engine: {} ({:?})\n",
+            if regexp_engine { "linked" } else { "omitted" },
+            options.regexp_engine
+        ),
     );
     if let Some(stats) = binding_stats {
         wat.insert_str(0, &format!(";; JS binding pass: {stats:?}\n"));
