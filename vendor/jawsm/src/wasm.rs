@@ -18291,6 +18291,146 @@ pub fn generate_module() -> WatModule {
         // The lower and upper margins represent half the adjacent binary64
         // spacing; powers of two have an asymmetric lower margin except at
         // the normal/subnormal boundary. Even significands include endpoints.
+        // The digits of fs_number_radix_to_string's interval algorithm, as
+        // there, with r, s and the margins held in two 56-bit limbs (high,
+        // low) instead of 64-limb arrays: for binary exponents -104..50 every
+        // value stays below 2^112. Returns the digit count, with the point
+        // position in fs_radix_fast_n.
+        static mut fs_radix_fast_n: i32 = 0;
+
+        fn fs_radix_fast_digits(mantissa: i64, exponent: i32, radix: i32, inclusive: i32, lower_margin: i64, digits: I32Array) -> i32 {
+            let limb: i64 = 72057594037927936;
+            let mask: i64 = 72057594037927935;
+            let rad: i64 = radix as i64;
+            let fifty_six: i64 = 56 as i64;
+            // r = 4 * mantissa * 2^max(exponent - 2, 0), s = 2^max(2 - exponent, 0).
+            let rh: i64 = 0 as i64; let rl: i64 = mantissa * (4 as i64);
+            let sh: i64 = 0 as i64; let sl: i64 = 1 as i64;
+            let lh: i64 = 0 as i64; let ll: i64 = lower_margin;
+            let uh: i64 = 0 as i64; let ul: i64 = 2 as i64;
+            let shift: i32 = 0;
+            if exponent >= 2 {
+                shift = exponent - 2;
+                // Shift the three numerator-side values left by `shift` bits.
+                let k: i32 = 0;
+                while k < shift {
+                    rh = rh * (2 as i64) + (rl >> (55 as i64)); rl = (rl * (2 as i64)) & mask;
+                    lh = lh * (2 as i64) + (ll >> (55 as i64)); ll = (ll * (2 as i64)) & mask;
+                    uh = uh * (2 as i64) + (ul >> (55 as i64)); ul = (ul * (2 as i64)) & mask;
+                    k += 1;
+                }
+            } else {
+                shift = 2 - exponent;
+                if shift >= 56 { sh = (1 as i64) << ((shift - 56) as i64); sl = 0 as i64; }
+                else { sl = (1 as i64) << (shift as i64); }
+            }
+            // Normalize into [1, radix).
+            let n: i32 = 1;
+            if rh > sh || (rh == sh && rl >= sl) {
+                while 1 == 1 {
+                    let th: i64 = sh * rad; let tl: i64 = sl * rad;
+                    th = th + (tl >> fifty_six); tl = tl & mask;
+                    if rh < th || (rh == th && rl < tl) { break; }
+                    sh = th; sl = tl;
+                    n += 1;
+                }
+            } else {
+                while rh < sh || (rh == sh && rl < sl) {
+                    rl = rl * rad; rh = rh * rad + (rl >> fifty_six); rl = rl & mask;
+                    ll = ll * rad; lh = lh * rad + (ll >> fifty_six); ll = ll & mask;
+                    ul = ul * rad; uh = uh * rad + (ul >> fifty_six); ul = ul & mask;
+                    n -= 1;
+                }
+            }
+            let count: i32 = 0;
+            let parity: i32 = 0;
+            while 1 == 1 {
+                let digit: i32 = 0;
+                while rh > sh || (rh == sh && rl >= sl) {
+                    rl = rl - sl; rh = rh - sh;
+                    if rl < (0 as i64) { rl = rl + limb; rh = rh - (1 as i64); }
+                    digit += 1;
+                }
+                if digit >= radix { fs_radix_capacity_error(); }
+                if count >= 64 { fs_radix_capacity_error(); }
+                digits[count] = digit;
+                count += 1;
+                parity = parity * radix + digit;
+                parity = parity - (parity / 2) * 2;
+                let below: i32 = rh < lh || (rh == lh && rl < ll);
+                let equal_lower: i32 = rh == lh && rl == ll;
+                let down: i32 = below || (inclusive && equal_lower);
+                let ah: i64 = rh + uh; let al: i64 = rl + ul;
+                if al >= limb { al = al - limb; ah = ah + (1 as i64); }
+                let above: i32 = ah > sh || (ah == sh && al > sl);
+                let equal_upper: i32 = ah == sh && al == sl;
+                let up: i32 = above || (inclusive && equal_upper);
+                if down || up {
+                    let round_up: i32 = 0;
+                    if up {
+                        if !down { round_up = 1; }
+                        else {
+                            let dh: i64 = rh + rh; let dl: i64 = rl + rl;
+                            if dl >= limb { dl = dl - limb; dh = dh + (1 as i64); }
+                            let midpoint: i32 = 0;
+                            if dh > sh || (dh == sh && dl > sl) { midpoint = 1; }
+                            else if dh < sh || (dh == sh && dl < sl) { midpoint = -1; }
+                            if midpoint > 0 || (midpoint == 0 && parity != 0) { round_up = 1; }
+                        }
+                    }
+                    if round_up {
+                        let i: i32 = count - 1;
+                        while i >= 0 {
+                            digits[i] = digits[i] + 1;
+                            if digits[i] < radix { break; }
+                            digits[i] = 0;
+                            i -= 1;
+                        }
+                        if i < 0 { digits[0] = 1; count = 1; n += 1; }
+                    }
+                    while count > 1 {
+                        if digits[count - 1] != 0 { break; }
+                        count -= 1;
+                    }
+                    break;
+                }
+                rl = rl * rad; rh = rh * rad + (rl >> fifty_six); rl = rl & mask;
+                ll = ll * rad; lh = lh * rad + (ll >> fifty_six); ll = ll & mask;
+                ul = ul * rad; uh = uh * rad + (ul >> fifty_six); ul = ul & mask;
+            }
+            fs_radix_fast_n = n;
+            return count;
+        }
+
+        // The radix string of `count` digits with the point after `n` (or
+        // n <= 0 leading zeros after "0.").
+        fn fs_radix_output(digits: I32Array, count: i32, n: i32, negative: i32) -> String {
+            let length: i32 = count;
+            if n <= 0 { length = 2 - n + count; }
+            else if n >= count { length = n; }
+            else { length = count + 1; }
+            length += negative;
+            if length > 1080 { fs_radix_capacity_error(); }
+            let out: StringBytes = [0; length];
+            let pos: i32 = 0;
+            if negative { out[pos] = '-'; pos += 1; }
+            if n <= 0 {
+                out[pos] = '0'; out[pos + 1] = '.'; pos += 2;
+                let zeros: i32 = -n;
+                while zeros > 0 { out[pos] = '0'; pos += 1; zeros -= 1; }
+            }
+            let i: i32 = 0;
+            while i < count {
+                if n > 0 && i == n { out[pos] = '.'; pos += 1; }
+                let digit: i32 = digits[i];
+                let code: i32 = '0' + digit;
+                if digit >= 10 { code = 'a' + digit - 10; }
+                out[pos] = code; pos += 1; i += 1;
+            }
+            while i < n { out[pos] = '0'; pos += 1; i += 1; }
+            return fs_string_wrap(out, length, 1);
+        }
+
         fn fs_number_radix_to_string(value: f64, radix: i32) -> String {
             let negative: i32 = value < 0.0;
             let scaled: f64 = value;
@@ -18301,6 +18441,13 @@ pub fn generate_module() -> WatModule {
             while exponent < -1074 { scaled = scaled / 2.0; exponent += 1; }
             let mantissa: i64 = scaled as i64;
             let inclusive: i32 = mantissa - (mantissa / (2 as i64)) * (2 as i64) == (0 as i64);
+            if exponent >= -104 && exponent <= 50 {
+                let fast_margin: i64 = 2 as i64;
+                if scaled == 4503599627370496.0 && exponent > -1074 { fast_margin = 1 as i64; }
+                let fast_digits: I32Array = [0; 64];
+                let fast_count: i32 = fs_radix_fast_digits(mantissa, exponent, radix, inclusive, fast_margin, fast_digits);
+                return fs_radix_output(fast_digits, fast_count, fs_radix_fast_n, negative);
+            }
 
             let r: I32Array = [0; 64];
             let s: I32Array = [0; 64];
@@ -18391,30 +18538,7 @@ pub fn generate_module() -> WatModule {
                 fs_radix_big_mul(upper, radix);
             }
 
-            let length: i32 = count;
-            if n <= 0 { length = 2 - n + count; }
-            else if n >= count { length = n; }
-            else { length = count + 1; }
-            length += negative;
-            if length > 1080 { fs_radix_capacity_error(); }
-            let out: StringBytes = [0; length];
-            let pos: i32 = 0;
-            if negative { out[pos] = '-'; pos += 1; }
-            if n <= 0 {
-                out[pos] = '0'; out[pos + 1] = '.'; pos += 2;
-                let zeros: i32 = -n;
-                while zeros > 0 { out[pos] = '0'; pos += 1; zeros -= 1; }
-            }
-            let i: i32 = 0;
-            while i < count {
-                if n > 0 && i == n { out[pos] = '.'; pos += 1; }
-                let digit: i32 = digits[i];
-                let code: i32 = '0' + digit;
-                if digit >= 10 { code = 'a' + digit - 10; }
-                out[pos] = code; pos += 1; i += 1;
-            }
-            while i < n { out[pos] = '0'; pos += 1; i += 1; }
-            return fs_string_wrap(out, length, 1);
+            return fs_radix_output(digits, count, n, negative);
         }
 
         fn Number_valueOf(scope: Scope, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
