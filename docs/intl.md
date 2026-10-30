@@ -1,0 +1,715 @@
+# Intl (ECMA-402): measured design
+
+Status: design and measurements only. No Intl API is implemented, and no
+runtime behavior changed. Lane intl-design. The measurement code is in
+`bench/intl/`, and the results it writes are in `bench/intl/results/`.
+
+## Summary
+
+The working recommendation holds, with four changes. It was: ICU4X 2.3 for
+the code, linked per component only into programs that can reach it, with
+locale data that the host provides and that is loaded lazily.
+
+1. **Host-provided data works and costs little.** A prototype engine asks
+   the host for one postcard payload per (marker, locale) through two
+   imports. It formats numbers in ten locales, fallback included, exactly as
+   the same engine does with ICU4X compiled data linked in. A request costs
+   about 0.27 us, and the guest's memory stays at 3 pages. An operation
+   needs few, small payloads. `NumberFormat` makes 2 requests (24-40 B).
+   `DateTimeFormat` with a date and a time makes 8-9 requests (175-370 B).
+   Only time zone names are large: 18-31 KB per locale for
+   `timeZoneName: "long"`.
+2. **Use one prebuilt engine, pruned at link time, not one module per
+   component.** Pruning the all-components engine to the exports a program
+   reaches keeps 42-49 KB of code for `NumberFormat` or `PluralRules` alone
+   and 151 KB for `DateTimeFormat`. That is within 1.5-13 KB of building
+   each component separately, and the components then share the 25 KB base
+   (allocator, locale parsing, glue) and one memory. Separate modules would
+   each repeat that base, and `DateTimeFormat` already contains
+   `NumberFormat`.
+3. **The engine should live in the shared runtime (R), not in each
+   program.** The reachability analysis cannot prove the computed keys in 5
+   of the 6 Zoo workloads (docs/regexp-elision.md), so they would link the
+   whole engine: 206 KB for the 2.3 components, or 11% of a 1.9 MB program.
+   Linked units, which `run` and the browser use, carry no engine code: R
+   carries it once per host, and Wasmtime compiles it once (about 0.2 s,
+   then cached). Whole modules (`compile`) use the analysis, with new entry
+   points per component (below).
+4. **Move locale services to the host.** The host already knows which
+   locales it has, so it should canonicalize locale lists, negotiate
+   locales (ResolveLocale) and answer `Intl.Locale` queries. In the guest
+   they would cost 43 KB of code and 87 KB of alias and likely-subtag data,
+   and every Intl constructor needs them.
+
+Per-program cost for whole modules (module bytes without names, with the
+data the host sends at run time):
+
+| Program | Engine code linked | Data at run time |
+| --- | ---: | --- |
+| No Intl | 0 | none |
+| `(1234.5).toLocaleString("en-US")` only | 46 KB (decimal), or 144 KB if the receiver is not provably a primitive (below) | 2 requests, 38 B of postcard |
+| `DateTimeFormat` in two locales, date and time | 144 KB (172 KB with `timeZoneName`) | 2 × (8-9 requests, 175-370 B); with long zone names 2 × 18-31 KB |
+| Linked unit (`run`, browser), any of the above | 0 (in R, once per host) | the same |
+
+Host binary growth (x86-64, measured): carrying the number, plural, date,
+calendar and time zone data the formatters above load adds 0.97 MB for 47
+common locale tags and 4.2 MB for all of ICU4X's locales (about 340). Time
+zone names are about half of it. Word segmentation dictionaries would add
+another 3.07 MB. A browser whose text layout links ICU4X's segmenter
+(Blitz/Parley do) already carries those dictionaries.
+
+Missing offline: icu_collator, icu_list, icu_experimental, icu_casemap,
+icu_provider_blob, icu_provider_adapters, databake and the data pipeline,
+plus 2.3 releases of icu_segmenter and icu_locale ("Crates to fetch").
+
+## How it was measured
+
+`bench/intl/probe` is a `no_std` cdylib for `wasm32-unknown-unknown`, built
+like `crates/normalizer`: dlmalloc, `panic = "abort"`, `opt-level = "z"`,
+LTO, one codegen unit. Each Cargo feature adds one exported entry point that
+uses a component the way an ECMA-402 built-in would, so LTO keeps what a
+runtime would need:
+
+| Feature | What the entry point does |
+| --- | --- |
+| (base) | parse and write a BCP-47 tag (`icu_locale_core`), I/O buffers, allocator |
+| `decimal` | `DecimalFormatter` with default options, formatting a decimal string |
+| `plurals` | `PluralRules` cardinal or ordinal, `category_for` |
+| `datetime_gregorian` | `FixedCalendarDateTimeFormatter<Gregorian, YMD>` (field set fixed at compile time) |
+| `datetime` | `DateTimeFormatter` with a field set built at run time (`FieldSetBuilder`) and the calendar from the locale: the shape of `Intl.DateTimeFormat` |
+| `datetime_zoned` | the same with `timeZoneName` (any zone style) and an IANA zone |
+| `calendar` | `AnyCalendar` conversion from ISO, for all 16 calendars (Temporal) |
+| `time` | `IanaParserExtended`: canonical IANA id and BCP-47 zone id |
+| `segmenter_*` | grapheme, word (dictionaries, or `auto` with LSTM) and sentence segmentation of UTF-16 |
+| `locale` | `LocaleCanonicalizer` (extended) and `LocaleExpander::maximize` |
+| `normalizer` | NFC through `icu_normalizer`, only to measure overlap |
+
+Data modes: `buffer` links no locale data. Every constructor goes through
+`try_new_with_buffer_provider` with the host provider
+(`probe/src/provider.rs`); with the `unstable_ctors` feature, DateTimeFormat
+uses `try_new_unstable` over `as_deserializing()` instead (below). `baked` links ICU4X's compiled data, either for
+all locales or for a subset. `bench/intl/tools` has three tools:
+
+- `subset-data` writes an `ICU4X_DATA_DIR` that keeps only the chosen
+  locales. Each marker's trie is rebuilt and only the values it reaches
+  stay. The `icu_*_data` crates read that directory instead of their own
+  data. It also reports each marker's bytes per locale and per identifier.
+- `wasm-sizes` splits a module into sections, code bytes and data bytes,
+  and attributes function bodies to crates by their demangled names.
+- `wasm-reach` computes the code reachable from a set of exports.
+
+`bench/intl/measure.py` builds every configuration and writes
+`results/sizes.json` and `results/data-*.json`.
+
+Cargo admits only one semver-compatible version of a crate per graph. The
+offline icu_segmenter 2.4 requires icu_collections and icu_locale_fallback
+`~2.4`, and icu_locale 2.2 requires icu_collections `~2.2`, so neither can
+share a graph with the 2.3 components. They are measured from their own
+manifests (`probe-segmenter`, `probe-locale`) over the same source. All three
+graphs resolve the shared crates exactly as `crates/normalizer/Cargo.lock`
+does (icu_provider 2.4.0, icu_locale_core 2.4.0, zerovec 0.11.9, yoke
+0.8.4), plus postcard 1.1.3 for the host-data path.
+
+```sh
+bench/intl/cargo.sh build --offline --locked --release \
+    --manifest-path bench/intl/tools/Cargo.toml --target-dir target/intl-tools
+python3 -I bench/intl/measure.py            # about 16 minutes, 85 builds
+python3 -I bench/intl/measure.py --reports-only
+bench/intl/cargo.sh build --offline --locked --release \
+    --manifest-path bench/intl/host/Cargo.toml --target-dir target/intl-host
+target/intl-host/release/ferroscript-intl-host \
+    target/intl-measure/wasm/decimal.buffer.wasm target/intl-measure/wasm/decimal.baked.wasm
+target/intl-host/release/request-log target/intl-measure/keys-2.3.json
+# The 64 KiB-stack runs: build the probe with this, then pass it to
+# ferroscript-intl-host (decimal) or ferroscript-intl-host --datetime.
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C link-arg=-zstack-size=65536" \
+    bench/intl/cargo.sh build --offline --locked --release --target wasm32-unknown-unknown \
+    --manifest-path bench/intl/probe/Cargo.toml --target-dir target/intl-bench-stack64 \
+    --features baked,datetime
+```
+
+`bench/intl/cargo.sh` takes a build slot and a memory-limited scope like
+`scripts/agent-cargo.sh`, off the perf gate's CPUs. Sizes are deterministic.
+Times come from a shared, loaded host (Ryzen 9 7950X): use the ratios, not
+the absolute values.
+
+## Code size per component
+
+Bytes are module sizes without the name section (what ships stripped).
+"Deser." counts serde, postcard and the `Deserialize` impls of data structs.
+Data with host-provided data is constant tables only.
+
+| Component | Host data: module | code | data | deser. | Compiled data, all locales: module | data |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| base | 25,047 | 24,103 | 508 | 0 | | |
+| decimal (NumberFormat core) | 45,793 | 43,909 | 1,106 | 761 | 58,964 | 10,098 |
+| plurals (PluralRules) | 42,234 | 40,584 | 933 | 1,503 | 57,552 | 13,169 |
+| decimal + plurals | 54,219 | 51,829 | 1,510 | 2,115 | | |
+| datetime, Gregorian YMD fixed | 86,867 | 83,702 | 2,160 | 1,127 | 283,752 | 204,516 |
+| datetime (DateTimeFormat shape) | 143,977 | 137,644 | 5,048 | 3,765 | 813,040 | 676,716 |
+| datetime with time zone names | 172,226 | 165,616 | 5,184 | 7,934 | 3,831,086 | 3,678,572 |
+| calendar (all 16, Temporal) | 44,695 | 40,968 | 2,936 | 285 | 39,182 | 2,892 |
+| time (IANA ids) | 36,539 | 35,063 | 846 | 185 | 48,164 | 20,045 |
+| all 2.3 components | 205,540 | 197,796 | 5,908 | 9,313 | 3,877,224 | 3,696,024 |
+| segmenter, grapheme (2.4) | 33,369 | 32,184 | 547 | 1,035 | 38,030 | 10,912 |
+| segmenter, sentence (2.4) | 33,415 | 32,230 | 547 | 1,035 | 42,382 | 15,264 |
+| segmenter, word with dictionaries (2.4) | 59,441 | 54,448 | 4,200 | 4,627 | 3,111,404 | 3,070,894 |
+| segmenter, word with LSTM (2.4) | 74,847 | 69,737 | 4,197 | 4,162 | 2,396,475 | 2,344,922 |
+| segmenter, all three (2.4) | 61,534 | 56,472 | 4,200 | 4,627 | 3,126,907 | 3,085,650 |
+| locale canonicalize + maximize (2.2) | 68,471 | 66,315 | 1,256 | 5,512 | 128,477 | 86,921 |
+
+- **The base is 25 KB and every component pays it once per module.** It is
+  dlmalloc (5.4 KB), icu_locale_core with tinystr and litemap (8 KB), and
+  core, alloc and compiler builtins (3 KB). The rest is the probe's
+  buffers and entry points. The buffer-provider path adds about 9 KB on top
+  (icu_provider, postcard, zerovec, fixed_decimal). That is what `decimal`
+  and `plurals` share: their sum minus their union is 33.8 KB.
+- **Deserialization is cheap: 9.3 KB for all 2.3 components.** ICU4X data
+  structs are zero-copy (`VarZeroCow`, `ZeroVec`, `ZeroTrie`), so
+  deserializing validates bytes and borrows them. With host data, decimal
+  code is even smaller than with compiled data (43.9 KB against 48.1 KB),
+  because the fallback algorithm and its data move to the host.
+- **Use the version-pinned `_unstable` constructors for DateTimeFormat.**
+  `DateTimeFormatter::try_new_with_buffer_provider` wraps the provider in a
+  compatibility layer that converts 2.0-era time zone data at run time:
+  `metazone_timezone_compat` and a ZeroTrie builder, about 29 KB.
+  `try_new_unstable(&provider.as_deserializing(), ...)` skips it. The table
+  uses that form, as the probe does with the `unstable_ctors` feature;
+  `results/sizes.json` also has the `with_buffer_provider` rows (201,467
+  and 146,022 bytes). The `_unstable` constructors are tied to the exact
+  ICU4X version, which the engine pins anyway.
+- **Compiled data is mostly date patterns, time zone names and segmenter
+  dictionaries.** Number and plural data for all locales is 10-13 KB, and
+  6 KB of that is the fallback algorithm's own data (likely subtags,
+  parents).
+- **Calendars need almost no data.** `calendar` is 20 KB above the base and
+  links 2.9 KB of tables. Those are packed year tables compiled into
+  icu_calendar for the Chinese and Korean calendars (from 1912, 1900 for
+  Qing) and Hijri Umm al-Qura, with arithmetic approximations outside their
+  range. The other calendars are arithmetic, and the Japanese eras are a
+  singleton built in code.
+
+Wasmtime compile time (`Module::new`, one thread, loaded host, modules with
+names): base 28 ms, decimal 50 ms, plurals 35 ms, datetime 102 ms, datetime
+with zones 157 ms, all 2.3 components 195 ms, segmenter 66 ms, locale 75 ms.
+For comparison, `src/normalizer.wasm` takes 25 ms and
+`src/regex_engine.wasm` 162 ms.
+
+### One engine, pruned per program
+
+`wasm-reach` over the all-components engine (`all_2_3_unstable`, 197,796
+bytes of code) follows direct calls and `ref.func` from the exports a
+program would use. Once any reachable function makes an indirect call, it
+also keeps every function in an element segment. That table holds only 9
+functions (1,142 bytes), so the bound is tight.
+
+| Exports kept | Reachable code | Same component built alone |
+| --- | ---: | ---: |
+| base only | 24,397 | 24,103 |
+| decimal | 49,371 | 43,909 |
+| plurals | 42,060 | 40,584 |
+| decimal + plurals | 53,550 | 51,829 |
+| datetime | 150,987 | 137,644 |
+| datetime with zones | 174,688 | 165,616 |
+| calendar | 46,937 | 40,968 |
+| time | 37,836 | 35,063 |
+| all | 197,796 | |
+| segmenter grapheme / sentence / word (from all three: 56,472) | 48,871 / 48,484 / 55,100 | 32,184 / 32,230 / 54,448 |
+
+Pruning gets within 1.5-13 KB of a separate build. The gap comes from LTO
+inlining decisions made for the larger engine. Segmentation is the
+exception: the three granularities share one generic rule iterator, so
+each keeps about 48 KB. Pruning fits the existing linker:
+`regex_engine::link` already re-encodes the engine's code with new
+indices, so dropping unreachable bodies means changing that index map,
+roughly a hundred lines. Data segments are not pruned, but with
+host-provided data the engine's data is 6 KB.
+
+### Overlap with the normalizer
+
+`src/normalizer.wasm` is 22,256 bytes of code: dlmalloc 5,361, core 4,242,
+icu_normalizer 3,943, its wrapper 2,724, icu_collections 2,302, smallvec
+1,190, alloc 954 and compiler builtins 702 (rebuilt with names). An Intl
+engine would share only dlmalloc, the builtins, smallvec and part of core
+and alloc, about 8-10 KB. icu_collections is used only by the segmenter
+(2.4) and icu_locale (2.2), which are different versions offline. Merging
+the normalizer into the Intl engine therefore saves about 9 KB, and only in
+programs that use both. In the probe, merging decimal and NFC saved 26 KB,
+but most of that was the probe's own locale parsing, which the real
+normalizer does not have. The normalizer's 100 KB of baked data cannot be
+pruned per program. **Keep the normalizer separate.** Both share one
+version family: the same icu_provider, icu_locale_core and zerovec
+versions.
+
+## Data per locale and per component
+
+### Compiled into the guest
+
+These are data-segment bytes of `baked` builds with `ICU4X_DATA_DIR`
+subsets. The `und` column includes the root locale and the fallback
+algorithm's data. Each `+` column is the increase over the column before
+it, the `ar` and `ru` columns are increases over und plus en, and the last
+two columns are totals:
+
+| Component | und | + en | + ja | + pl | ar (over en) | ru (over en) | 47 tags | all |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| decimal | 7,398 | 0 | 0 | 36 | 80 | 36 | 8,070 | 10,098 |
+| plurals | 5,869 | 308 | 0 | 220 | 148 | 252 | 8,705 | 13,169 |
+| datetime, Gregorian YMD | 9,220 | 1,296 | 896 | 1,424 | 1,320 | 1,872 | 55,660 | 204,516 |
+| datetime (all field sets, all calendars) | 15,748 | 4,240 | 7,488 | 4,312 | 5,088 | 7,064 | 216,916 | 676,716 |
+| datetime with time zone names | 47,548 | 8,544 | 23,904 | 15,888 | 24,440 | 26,616 | 832,316 | 3,678,572 |
+
+Several cells are 0 because ICU4X's data removes entries equal to their
+parent: `en` number symbols are the root's. Segmenter data does not depend
+on the locale. Word segmentation needs the Chinese and Japanese dictionary
+(2.0 MB) and the Thai, Lao, Khmer and Burmese dictionaries (1.0 MB), or
+LSTM models for those four (0.31 MB). Which one is needed depends on the
+*text*, not on the locale.
+
+### Sent by the host
+
+`host/src/bin/request-log.rs` constructs each formatter against ICU4X's
+compiled data through a provider that logs every request. It puts all 2.3
+components behind one `AllBaked`, with fallback done as the host would do
+it. It then looks up the bytes of the identifier that answered each
+request. These are the payloads a host sends. Sizes are zero-copy bytes;
+postcard adds a few bytes of length prefixes per payload (decimal: 18 B
+encoded for 14 B of symbols). Each cell is requests / bytes
+(`results/requests.json`):
+
+| Operation | en-US | ja-JP | pl-PL | ar-EG | ru-RU | th-TH |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| NumberFormat | 2 / 24 | 2 / 24 | 2 / 25 | 2 / 40 | 2 / 25 | 2 / 24 |
+| PluralRules cardinal | 1 / 30 | 1 / 0 | 1 / 180 | 1 / 75 | 1 / 180 | 1 / 0 |
+| DateTimeFormat Gregorian YMD, fixed | 5 / 248 | 5 / 127 | 5 / 226 | 5 / 189 | 5 / 323 | 5 / 312 |
+| DateTimeFormat date + time (medium) | 9 / 338 | 8 / 175 | 8 / 274 | 9 / 263 | 8 / 371 | 8 / 352 |
+| DateTimeFormat full date with weekday | 7 / 413 | 7 / 228 | 7 / 401 | 7 / 491 | 7 / 552 | 7 / 729 |
+| + `timeZoneName: "short"` | 12 / 7,246 | 11 / 6,981 | 11 / 7,111 | 12 / 7,073 | 11 / 7,163 | 11 / 7,144 |
+| + `timeZoneName: "long"` | 15 / 18,210 | 14 / 21,004 | 14 / 23,383 | 15 / 23,367 | 14 / 24,233 | 14 / 30,739 |
+
+- **A date-and-time formatter loads 8-9 payloads.** They are the calendar
+  preference, the glue pattern, the date pattern for the requested field
+  set and length, the time pattern, month, year and day-period names, and
+  number symbols and digits. `th-TH` gets the Buddhist calendar's data and
+  `ja-JP-u-ca-japanese` the Japanese era names.
+- **Time zone names are the only large payloads.** `timeZoneName: "short"`
+  adds `TimezonePeriodsV1` (6,762 B, the same for every locale, loaded
+  once). `"long"` adds the location names of every zone for the locale
+  (8-16 KB), the specific names (2-6 KB) and the standard names (0.8-1.9
+  KB).
+- **Locale-independent requests:** `IanaParser` loads 9,511 B of IANA ids
+  once. Of the calendars, only the Japanese loads anything (its era table).
+
+So "lazily per component and per locale" can be finer than that: per
+(marker, field set, length, locale). That granularity is what keeps
+payloads this small.
+
+### Carried by the host
+
+Measured with the `request-log` binary built against `ICU4X_DATA_DIR`
+subsets. That binary links number symbols and digits, plural rules, every
+calendar's date and time patterns and names, every time zone name style,
+calendar data and the IANA parser: everything the formatters above can
+load.
+
+| Data in the x86-64 binary | Bytes | Increase |
+| --- | ---: | ---: |
+| root (`und`) only | 1,020,912 | |
+| 47 tags (`REASONABLE` in measure.py: und; en with 001, GB, AU, CA, IN; es with 419, MX; fr with CA; de, it; pt with PT; nl, sv, da, nb, fi, pl, cs, sk, hu, ro, ru, uk, bg, hr, sr, el, tr, he, ar, fa, hi, bn, th, vi, id, ms, ja, ko; zh with Hant, Hant-HK) | 1,987,432 | +966,520 |
+| every locale (about 340) | 5,233,120 | +4,212,208 |
+
+Locale canonicalization data (aliases, likely subtags, parents, script
+direction) adds 87 KB for every locale. Segmenter rules for the three
+granularities add about 42 KB. Dictionaries add 3.07 MB, or 2.3 MB with
+LSTM models plus the CJ dictionary. Per-marker and per-locale byte counts for every locale are in
+`results/data-*-all.json`.
+
+- **About half the per-locale cost is time zone names.** Before
+  deduplication the 47 tags' data is 1.39 MB of zero-copy bytes, of which
+  time zone names are 632 KB and date patterns and names 741 KB.
+- **Deduplication shrinks this.** A blob generated with deduplication
+  (below) shares identical values across calendars (the Gregorian,
+  Buddhist, Japanese and ROC month names are identical), as LLVM already
+  does for the baked statics: linked data is about 70% of the summed
+  literal bytes.
+
+## Host-provided data: prototype
+
+### Interface
+
+The engine imports two functions from `ferroscript:intl`:
+
+| Import | Meaning |
+| --- | --- |
+| `data_len(marker, id, id_len, flags) -> i32` | find the payload for marker `marker` (ICU4X's 32-bit `DataMarkerIdHash`) and identifier `id` (`locale`, then `\x1E` and the marker attributes if any) after locale fallback; returns its length, -1 if the host has no such marker, -2 if no locale in the fallback chain has it. `flags` bit 0 asks for a prefix match of the attributes. |
+| `data_read(dst)` | copy the payload found by the last `data_len` to `dst` in the engine's memory |
+
+The guest side (`probe/src/provider.rs`) works as follows:
+
+- It implements `DynamicDataProvider<BufferMarker>`. ICU4X's own
+  `try_new_with_buffer_provider` or `_unstable` constructors over
+  `as_deserializing()` turn the payloads into data structs that borrow from
+  the buffer.
+- The payload is copied once into an exact-size `Box<[u8]>` that the
+  structs borrow (`DataPayload::from_owned_buffer`). There is no other
+  copy.
+- Payloads are cached by request, bounded by 32 entries and 256 KiB. An
+  evicted payload stays alive only while a formatter holds it, through
+  ICU4X's reference-counted cart.
+
+The host (`host/src/main.rs`) answers from the compiled data linked into the
+native binary, including ICU4X's locale fallback. The guest therefore links
+neither the fallback code nor its 6 KB of data. Each (marker, identifier) is
+encoded once and kept. ICU4X derives `Serialize` only with its `datagen`
+feature, whose `databake` dependency is not in the offline cache, so the prototype encodes
+the two markers `DecimalFormatter` loads by hand: a zero-copy field is its
+bytes with a varint length.
+
+### Results
+
+The probe was built with `buffer,decimal`, and with `baked,decimal` for
+comparison. Times are from three runs, each the best of five inner loops,
+of the default build. The memory row is from the same builds linked with a
+64 KiB stack (`-zstack-size=65536`, as for the normalizer):
+
+| | Host data | Compiled data in guest |
+| --- | ---: | ---: |
+| Module (stripped) | 45,793 B | 58,964 B |
+| Wasmtime compile (module with names) | 36 ms | 39-54 ms |
+| Instantiation | 47-55 us | 56-70 us |
+| Format with a cached formatter | 323-358 ns | 327-346 ns |
+| New formatter, payloads cached | 1,002-1,019 ns | 1,077-1,081 ns |
+| New formatter, no cached payload (2 requests) | 1,542-1,589 ns | |
+| Host `data_len` / `data_read` per request | 90-93 / 60-62 ns | |
+| Host's first encoding of a payload | 360-660 ns | |
+| Guest memory with a 64 KiB stack: start / after 10 locales / after 120 formats in 40 locales | 128 / 192 / 192 KiB | 128 / 192 KiB |
+
+Outputs are identical in both modes. For `-1234567.891`:
+
+| Locale | Output |
+| --- | --- |
+| `en-US`, `ja`, `xx` (root) | `-1,234,567.891` |
+| `de` | `-1.234.567,891` |
+| `fr` | `-1 234 567,891` (narrow no-break space) |
+| `pl` | `-1 234 567,891` |
+| `ar` | `‎-1,234,567.891` |
+| `ar-EG` | `؜-١٬٢٣٤٬٥٦٧٫٨٩١` |
+| `hi-IN` | `-12,34,567.891` |
+| `en-u-nu-thai` | `-๑,๒๓๔,๕๖๗.๘๙๑` |
+
+`en-u-nu-thai` first asks for Thai symbols, which the host does not have
+(`-2`). The formatter then falls back to `en` symbols with Thai digits, as
+ICU4X does with compiled data.
+
+- **A request costs about 270 ns.** The cold path minus the warm one is
+  550 ns for two requests. That covers two host calls, the host's hash
+  lookup (it allocates its key, which a production host would not), the
+  copy, the guest's allocation and the cache insert. Deserialization is
+  in the warm path.
+- **Constructing from cached payloads is slightly faster than compiled
+  data.** Compiled data walks the fallback chain inside the guest.
+- **Memory:** after formatting in about 50 locale tags, the host holds 51
+  distinct payloads totalling 1,043 bytes. The probe's default 1 MiB Rust
+  stack makes the guest's memory 17 pages; a 64 KiB stack makes it 2.
+- **DateTimeFormat in Wasm fits a 64 KiB stack.** It was run with compiled
+  data in the guest (`intl-host --datetime`, `results/datetime-wasm.json`;
+  the host's hand-written encoders cover only the decimal markers). A new
+  formatter plus one format of a medium date and time takes 8.1-8.7 us per
+  call in `ja-JP`. Outputs: `Oct 30, 2025, 2:05 PM` (en-US), `30.10.2025, 14:05`
+  (de-DE), `30 paź 2025, 14:05` (pl-PL), `30 ต.ค. 2568 14:05` (th-TH,
+  Buddhist), `令和7年10月30日 14:05` (ja-JP-u-ca-japanese).
+
+### Production data pipeline
+
+Serving slices of a blob, instead of encoding from compiled data, removes
+the per-payload encoding and the hand-written encoders. Options:
+
+- **Blob (recommended).** At host build time, `icu4x-datagen` (or
+  `icu_provider_export` as a library) writes a postcard blob for the
+  chosen markers and locales, with deduplication (`--format blob`). The
+  host loads it with `icu_provider_blob::BlobDataProvider`, adds
+  `icu_provider_adapters`' `LocaleFallbackProvider`, and copies each
+  `DataResponse<BufferMarker>`'s bytes into the guest. The CLI embeds the
+  blob (`include_bytes!`), and a browser host loads it once for all pages.
+  The blob is one byte array with no relocations, unlike baked statics on
+  a 64-bit PIE.
+- **Compiled data with `datagen`.** The host links ICU4X compiled data
+  (`ICU4X_DATA_DIR` to choose locales, as `subset-data` does) and
+  serializes payloads with `postcard::to_allocvec` on first request. This
+  needs only databake. It is what a Rust host that already links ICU4X
+  compiled data (Blitz/Parley: icu_segmenter, icu_properties,
+  icu_normalizer) could do to share that data.
+
+Either way the guest ABI above stays the same. Its marker ids are ICU4X's
+hashes, so host and guest must agree on marker versions (`V1`, `V2`).
+ICU4X's provider modules guarantee that the serde representation of data
+structs is stable, and incompatible changes get a new marker version, so a
+2.4 host can serve a 2.3 guest the markers they share.
+
+## Crates to fetch
+
+None of these are in `~/.cargo/registry`. Items 3-7 have no entries in the
+local index cache either, so their exact dependency trees can only be
+resolved online (`cargo update` on a branch).
+
+| Crate(s) | Needed for | Notes |
+| --- | --- | --- |
+| 1. `icu_segmenter` 2.3.x, `icu_segmenter_data` 2.3.x | Intl.Segmenter on the 2.3 family | 2.3.0 is published (index). The cached 2.4.0 pins icu_collections and icu_locale_fallback `~2.4`, so it cannot share a graph with icu_normalizer 2.3. Without it, move everything to 2.4, which brings Unicode 18 normalization data (docs/string-normalize.md). |
+| 2. `icu_locale` 2.3.x, `icu_locale_data` 2.3.x | canonicalization, maximize/minimize, script direction (Intl.Locale, getCanonicalLocales, every constructor's CanonicalizeLocaleList) | 2.3.0 and 2.3.1 published. The cached 2.2.0 pins icu_collections `~2.2`. Needed in whichever graph does locale services; recommended in the host. |
+| 3. `icu_collator` 2.3, `icu_collator_data` 2.3 | Intl.Collator, `localeCompare` with locales | |
+| 4. `icu_list` 2.3, `icu_list_data` 2.3 | Intl.ListFormat, list patterns in DurationFormat | |
+| 5. `icu_experimental` (the release paired with 2.3), `icu_experimental_data` | RelativeTimeFormat, DisplayNames, NumberFormat units and currencies, DurationFormat | Compact notation is already in icu_decimal 2.3 behind `unstable` (offline). |
+| 6. `icu_casemap` 2.3, `icu_casemap_data` 2.3 | locale-sensitive `toLocaleUpperCase` / `toLocaleLowerCase` (tr, az, lt) | blitz-dom 0.3.0-beta.4 also names it as an optional dependency. |
+| 7. `icu_provider_blob` 2.3, `icu_provider_adapters` 2.3, `icu_provider_export` 2.3 (or the `icu4x-datagen` 2.3 CLI) with `icu_provider_source` 2.3, `databake` and `databake-derive` 0.2 | the data pipeline: generating and serving blobs, and every component's `datagen` feature (`Serialize` derives) | erased-serde (0.4.10, 0.4.11), postcard 1.1.3 and serde are cached. `icu_provider_source` reads CLDR 48 JSON and ICU 78 icuexport archives, which are downloads, not crates. |
+
+Offline and used here: icu_decimal, icu_plurals, icu_datetime,
+icu_calendar, icu_time (2.3.0, with their `_data` crates), fixed_decimal
+0.7.2, icu_pattern 0.5.0, calendrical_calculations 0.2.4, ixdtf 0.6.5,
+icu_locale_fallback 2.3.0 and 2.4.0, icu_provider 2.4.0, postcard 1.1.3.
+temporal_rs 0.2.6 is cached too; it depends on icu_calendar `^2.2.1` with
+compiled data, so a Temporal built on it would share icu_calendar 2.3.
+
+## Design
+
+### Engine and linking
+
+- **One engine module.** `crates/intl` would be a `no_std` cdylib like
+  `crates/normalizer`, with every component on one version family. Its
+  exports are C-ABI functions over buffers in its own linear memory, and
+  its two imports serve data.
+- **Linking into the runtime.** The runtime declares a placeholder memory
+  `fs-intl:memory` and stubs `fs-intl:NAME`, as for the other engines.
+  Two changes to `src/regex_engine.rs`:
+  - *Imports.* An engine may not import anything today. The runtime would
+    declare the `ferroscript:intl` host imports itself when it declares
+    the Intl stubs. The linker maps the engine's imported function indices
+    to those runtime imports, which are already in the runtime's index
+    space, so the runtime's sections are still copied byte for byte.
+  - *Memory.* The engine memory stays exported (`fs-intl:memory`) so that
+    the host can write payloads into it.
+- **Pruning.** The linker keeps only the functions reachable from the
+  stubs the runtime declares, plus the element table ("One engine, pruned
+  per program").
+- **Linked units and R.** A runtime for script units (docs/runtime-split.md)
+  links the whole engine, as it does the RegExp engine and normalizer.
+  Units then carry no Intl code, and R's native code is cached, so Intl
+  costs nothing per program with `run` (linked by default) or in the
+  browser, where R is shared by every page. Expected cost: R grows by the
+  engine (206 KB for the 2.3 components, plus segmenter and future
+  components) and its first compile by about 0.2 s, once per host.
+- **Whole modules (`compile`)** decide per component with the analysis
+  below. Without the analysis, every whole module would link the engine.
+  Note that a whole module that uses Intl already depends on a host
+  implementing `ferroscript:intl`.
+
+### Reachability (src/feature_use.rs)
+
+Each component becomes a `Feature` with its own entry names, sharing
+`COMMON_TRIGGERS`, the computed-key rules and the dynamic-code rules:
+
+| Feature | Entry names |
+| --- | --- |
+| Intl glue (constructors, options, ResolveLocale) | `Intl` and every entry below |
+| NumberFormat (decimal, plurals) | `NumberFormat`, `toLocaleString` |
+| PluralRules | `PluralRules` |
+| DateTimeFormat (datetime, calendar, time) | `DateTimeFormat`, `toLocaleString`, `toLocaleDateString`, `toLocaleTimeString` |
+| Segmenter | `Segmenter` |
+| Locale services (host calls) | `Locale`, `getCanonicalLocales`, `supportedLocalesOf`, `supportedValuesOf` |
+| Calendars (Temporal) | the Temporal entry points that accept a calendar |
+
+Soundness follows the same argument as for RegExp. Intl's properties are
+non-enumerable built-ins, so `Object.values(Intl)` and `for-in` yield none,
+and `getOwnPropertyNames` and `ownKeys` are common triggers. Two prelude
+facts must be checked by tests as they are for RegExp:
+
+- The preludes *define* `toLocaleString` and its siblings by name
+  (`src/javascript.js`, `prepend.js`, `case_mapping.js`), so the existing
+  "no prelude names an entry point" test must allow definitions.
+- No prelude *calls* them, except `Array.prototype.toLocaleString` (and the
+  TypedArray one), which is itself reachable only through the same name.
+
+**Refine `toLocaleString` by receiver.** As a bare name, `toLocaleString`
+must link both NumberFormat and DateTimeFormat (144 KB instead of 46 KB).
+A sound refinement applies when *every* appearance of the name is a call
+whose receiver is provably a non-string primitive. Such calls reach only
+Number, BigInt, Boolean or Symbol `toLocaleString`, so DateTimeFormat is
+not needed. The analysis already tracks bindings that hold only non-string
+primitives (for harmless keys); a numeric literal or such a binding as the
+receiver qualifies.
+
+### Runtime side and objects
+
+- **Option reading stays in the runtime.** ECMA-402 reads options in
+  specified order through getters and `ToString`/`ToNumber`, which can run
+  user code, so the runtime must do it. To keep that code small in every
+  program that links it, make option reading table-driven: one generic
+  `GetOptionsObject`/`GetOption` interpreter over a compact descriptor per
+  constructor (name, type, allowed values, default). It passes the
+  resolved values to the engine as a few bytes. The objects keep their
+  resolved locale and options in internal slots, which `resolvedOptions`
+  needs anyway.
+- **Formatter lifetime.** Wasm GC has no finalizers, so the engine cannot
+  know when an `Intl.NumberFormat` dies. Like compiled RegExp programs
+  (docs/regexp-engine.md), engine formatters live in a bounded LRU keyed by
+  (component, resolved locale, resolved options). An object holds a handle
+  and recreates its formatter from its slots after eviction. Recreating is
+  cheap: 1.0 us for NumberFormat from cached payloads in the prototype.
+  `toLocaleString` without an object uses the same cache. Bound both the
+  payload cache (bytes, since time zone name payloads are 8-16 KB) and the
+  formatter cache (count).
+- **Number input.** The runtime already produces the exact decimal digits
+  of a Number (`toFixed`, `toPrecision`, docs/test262-number-formatting.md),
+  so the engine takes a digit string (`Decimal::try_from_utf8`) and needs
+  no float-to-decimal code. BigInt passes its decimal digits the same way.
+
+### Locale selection
+
+- **The host decides the default locale.** A browser uses the user's
+  languages (the `Accept-Language` list). The CLI uses `LC_ALL`, then
+  `LC_MESSAGES`, then `LANG` (`en_US.UTF-8` becomes `en-US`, `C` or
+  `POSIX` becomes `en-US`), with `en` as a fallback. The default must be an
+  available locale (Test262 `default-locale-is-supported.js`), and the
+  Test262 executor should pin it (`en-US`) so results do not depend on the
+  machine.
+- **The host owns locale services.** The host knows which locales it has
+  data for, and it already links ICU4X, so it provides through host calls:
+  CanonicalizeLocaleList (syntax, aliases, and the error for invalid
+  tags), ResolveLocale with `localeMatcher` "lookup" and "best fit" per
+  constructor, `supportedLocalesOf`, `Intl.Locale` maximize and minimize,
+  and the locale-info getters (week data from `calendar_week_v1`, text
+  direction, hour cycles, calendars). In the guest this would be the
+  `locale` component (66 KB of code with the base) plus 87 KB of data on
+  first use, and every constructor needs it. As a host call it is one
+  crossing per constructor with a short tag.
+- **Unsupported locales fall back per specification.** ResolveLocale's
+  LookupMatcher strips subtags, then uses the default locale. The resolved
+  locale reported by `resolvedOptions().locale` is the negotiated one.
+  Data fallback inside ICU4X (`en-AU` to `en-001` to `en`) is separate and
+  invisible.
+- **Unicode extensions are applied by the engine.** `-u-nu-`, `-u-ca-`,
+  `-u-hc-` and `-u-co-` are validated against the host's supported values
+  (`supportedValuesOf`), and the engine passes them to ICU4X preferences.
+- **A host without Intl data.** A whole module run by a host that does not
+  implement `ferroscript:intl` would fail to instantiate. If that matters,
+  the engine can carry root (`und`) data for each linked component
+  (about 1-16 KB, the `und` column above) and treat a missing host as
+  "every request returns -2". Then `und` is the only available locale.
+
+### Segmenter
+
+ICU4X's dictionary and LSTM word segmenters load their data at
+construction. For `Intl.Segmenter(..., {granularity: "word"})` that would
+copy 3 MB (dictionaries) or 2.3 MB (LSTM plus the CJ dictionary) into the
+guest, even for ASCII text. The engine should instead:
+
+- construct `WordSegmenter::try_new_for_non_complex_scripts` first;
+- build the full segmenter only when a `segment()` input contains a script
+  that needs it (Han, Hiragana, Katakana, Thai, Lao, Khmer, Myanmar), found
+  by a scan of the UTF-16 input.
+
+Grapheme and sentence segmentation need 11-15 KB of locale-independent
+rules each.
+
+A browser whose text layout already links ICU4X's segmenter has all of
+this data in its binary. Two caveats:
+
+- Parley 0.12 depends on icu_segmenter `^2.3.0`, which resolves to 2.4
+  offline, so marker versions must match what the engine requests.
+- For such a host, segmentation could also be a host service: text in,
+  boundaries out, no engine code. Not measured.
+
+### Time zones and Temporal
+
+- **Time zone data stays the host's.** Following the Temporal decision
+  (host-provided IANA data), the host gives UTC offsets and canonical zone
+  ids. The engine needs ICU4X's time zone data only for `timeZoneName`
+  formatting: `TimezonePeriodsV1` (6.8 KB, once) plus per-locale names. It
+  maps IANA ids to BCP-47 ids with `IanaParser` (9.5 KB, once).
+- **Calendars can come first.** `icu_calendar` is the cheapest component
+  (20 KB of code over the base, essentially no data), and it covers the
+  1,548 intl402 Temporal files that need non-ISO calendars. It could land
+  before the rest of Intl, as the Temporal calendar backend.
+- **Default calendars follow ICU4X's resolution, which may not match
+  CLDR's first preference.** `ar-SA` resolved to Gregorian in the request
+  log (CLDR lists `islamic-umalqura` first for SA); check this against the
+  intl402 DateTimeFormat tests.
+
+### Alternatives considered
+
+| Option | Why not (or not yet) |
+| --- | --- |
+| Compiled data for all locales in the engine | 3.9 MB for the 2.3 components (3.7 MB of it data), plus 3.1 MB for word segmentation, in every program that links the engine. |
+| Compiled data for a chosen locale set per program | Which locales a program will see is a run-time property (browser languages, `LANG`). It also needs a data rebuild per set. |
+| One engine module per component | Repeats the 25-34 KB base and the overlapping components (DateTimeFormat contains NumberFormat), and gives each its own memory and allocator. Pruning one engine gets within 1.5-13 KB of separate builds. |
+| Merge the normalizer into the Intl engine | Saves about 9 KB, only in programs that use both. Its 100 KB of baked data cannot be pruned. |
+| Whole ECMA-402 as host services (host formats, guest passes values) | Smallest programs and native speed. With `externref` handles, formatter lifetime would follow the GC instead of an LRU. A JavaScript host could map it onto the browser's own `Intl`. But every host must implement ECMA-402 formatting itself, and each format call crosses the host boundary with string copies. Not measured; worth evaluating for the browser target. |
+| Retry-based data loading (engine reports missing data, runtime fetches, retry) | Avoids engine imports, but reruns each constructor once per missing payload (up to 15 for DateTimeFormat). Direct imports are simpler. |
+
+## Test262 intl402 coverage
+
+The pinned suite has 3,382 test files under `test/intl402`, outside the main
+inventory. By directory, with the component each needs:
+
+| Directory | Files | Needs | Offline? |
+| --- | ---: | --- | --- |
+| Temporal | 2,029 | 1,548 non-ISO calendars (`Intl.Era-monthcode`): calendar. 177 time zones: host tzdb. 98 `toLocaleString`/DateTimeFormat: datetime. 206 other (era fields, calendar ids): calendar | yes |
+| NumberFormat | 251 | 164 decimal and plurals (options, rounding, signDisplay, scientific). 16 compact: icu_decimal `unstable`. 53 units or currencies: icu_experimental. 18 formatRange: range patterns not in the offline crates | 180 of 251 |
+| DateTimeFormat | 245 | 143 datetime and calendar. 68 formatRange (icu_datetime 2.3's `range` module, behind `unstable`). 34 Temporal objects | yes |
+| Locale | 190 | 113 canonicalization and maximize/minimize. 77 Locale-info getters (week data, text direction, hour cycles, calendars, collations, numbering systems, time zones): locale services | needs icu_locale 2.3 |
+| DurationFormat | 110 | icu_experimental (or ListFormat plus NumberFormat) | no |
+| ListFormat | 81 | icu_list | no |
+| RelativeTimeFormat | 80 | icu_experimental | no |
+| Segmenter | 79 | segmenter | 2.4 only |
+| Intl | 66 | 38 getCanonicalLocales: locale services. 25 supportedValuesOf: lists from the host and engine. 3 other | needs icu_locale 2.3 |
+| Collator | 65 | icu_collator | no |
+| DisplayNames | 57 | icu_experimental | no |
+| PluralRules | 53 | 44 select: plurals. 9 selectRange: plural ranges (icu_plurals `unstable`) | yes |
+| String | 19 | 10 localeCompare: icu_collator. 9 toLocaleUpper/LowerCase: icu_casemap | no |
+| Date | 12 | datetime | yes |
+| BigInt | 11 | decimal | yes |
+| Number | 7 | decimal | yes |
+| Array, TypedArray | 3 | decimal (and datetime for Date elements) | yes |
+| FallbackSymbol | 2 | NumberFormat/DateTimeFormat legacy construction | yes |
+| top-level files | 22 | locale negotiation (supportedLocalesOf, canonicalization, default locale) | needs icu_locale 2.3 |
+
+Shared needs and the overall reach:
+
+- **The Intl glue is a prerequisite everywhere.** 185 files include
+  `testIntl.js`, and most constructor tests exercise CanonicalizeLocaleList,
+  option reading and ResolveLocale: the runtime glue plus locale services.
+- **Offline crates reach 2,542 files (75%).** That is Temporal (2,029),
+  DateTimeFormat (245), NumberFormat without units, currencies and ranges
+  (180), PluralRules (53), and Date, BigInt, Number, Array, TypedArray and
+  FallbackSymbol (35).
+- **Two version-aligned fetches raise that to 2,899 (86%).** icu_locale 2.3
+  for the locale services adds Locale, Intl and the top-level files (278),
+  and icu_segmenter 2.3 adds Segmenter (79).
+- **The remaining 483 files need the crates that are not offline.** They
+  are Collator (65), ListFormat (81), RelativeTimeFormat (80), DisplayNames
+  (57), DurationFormat (110), String (19) and NumberFormat units, currencies
+  and ranges (71).
+- **These are files that become *runnable*, not expected passes.** Many
+  compare exact output strings against CLDR 48 or ICU 78 data.
+
+## Remaining costs and open questions
+
+- **The runtime glue is not measured.** ECMA-402 option processing,
+  `resolvedOptions`, `formatToParts` arrays, `supportedLocalesOf` and the
+  constructors are runtime code in every program that links them. The
+  table-driven design above is meant to keep that small; measure it with
+  the first component.
+- **Engine stack size.** NumberFormat and DateTimeFormat ran with a 64 KiB
+  stack. The deepest paths (time zone names, segmenter dictionaries) were
+  not run in Wasm.
+- **DateTimeFormat through host data was not run.** The hand-written
+  encoders cover only the decimal markers. Construction with compiled data
+  costs 8.1-8.7 us, including the format. From host data it adds 8-15
+  deserializations and, when cold, as many requests (about 0.27 us each).
+  Expected: about 10-15 us cold; not measured.
+- **The prototype host allocates a key per lookup and encodes payloads by
+  hand.** A blob-backed host removes both.
+- **Linear memory only grows.** The engine's high-water mark follows the
+  largest payload set cached (bounded) and the largest string formatted.
+- **The 2.3 component crates must stay on one family.** icu_segmenter and
+  icu_locale need 2.3 releases (or the whole family moves to 2.4, with
+  Unicode 18 normalization data).
