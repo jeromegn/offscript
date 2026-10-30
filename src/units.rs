@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use tarnik_ast::{Global, TypeDefinition, WasmType as T, WatFunction, WatInstruction as W, WatModule};
 
 /// Bumped whenever the manifest or the linkage changes meaning.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 /// Precedes every name a runtime exports for units.
 const IMPORT_NAMESPACE: &str = "ferroscript-runtime:";
 const UNIT_DATA: &str = "$fs_unit_data";
@@ -83,12 +83,14 @@ pub struct Manifest {
     /// Code tables: element signature and entries, which units extend.
     pub tables: BTreeMap<String, Table>,
     /// Name (with `$`) to import declaration and definition hash.
-    pub functions: BTreeMap<String, Entity>,
-    pub globals: BTreeMap<String, GlobalEntity>,
+    pub functions: Entities,
+    pub globals: Entities,
     /// Tag name to its type name.
     pub tags: BTreeMap<String, String>,
-    /// The name table: offset and UTF-16 bytes as hex.
-    pub names: Vec<(u32, String)>,
+    /// The name table: each name's offset and UTF-16 length in bytes, and
+    /// all names' bytes as hex, in order.
+    pub names: Vec<(u32, u32)>,
+    pub name_bytes: String,
     pub data_end: u32,
     pub memory_pages: u32,
 }
@@ -99,19 +101,82 @@ pub struct Table {
     pub functions: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A runtime function or global as a unit sees it.
+#[derive(Clone, Debug)]
 pub struct Entity {
     /// For example `(func $name (param i32) (result anyref))`.
     pub import: String,
-    pub hash: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GlobalEntity {
-    pub import: String,
-    pub hash: String,
+    /// The definition's `fnv` hash.
+    pub hash: u64,
     /// The value of an immutable `i32.const` global.
     pub constant: Option<i32>,
+}
+
+/// Entities by name, in one string and one index rather than a map of
+/// strings, so that loading a manifest allocates little.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Entities {
+    /// Each entity's name, then its import declaration, in name order.
+    text: String,
+    /// Each entity's end of name and end of import in `text`, hash and
+    /// constant.
+    index: Vec<(u32, u32, u64, Option<i32>)>,
+}
+
+/// An entry of `Entities`.
+#[derive(Clone, Copy, Debug)]
+pub struct EntityRef<'a> {
+    pub name: &'a str,
+    pub import: &'a str,
+    pub hash: u64,
+    pub constant: Option<i32>,
+}
+
+impl Entities {
+    fn new(entities: BTreeMap<String, Entity>) -> Result<Self> {
+        let mut text = String::new();
+        let mut index = Vec::with_capacity(entities.len());
+        for (name, entity) in entities {
+            text.push_str(&name);
+            let name_end = u32::try_from(text.len())?;
+            text.push_str(&entity.import);
+            index.push((name_end, u32::try_from(text.len())?, entity.hash, entity.constant));
+        }
+        Ok(Self { text, index })
+    }
+
+    fn entry(&self, at: usize) -> EntityRef<'_> {
+        let start = at.checked_sub(1).map_or(0, |previous| self.index[previous].1 as usize);
+        let (name_end, end, hash, constant) = self.index[at];
+        EntityRef {
+            name: &self.text[start..name_end as usize],
+            import: &self.text[name_end as usize..end as usize],
+            hash,
+            constant,
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<EntityRef<'_>> {
+        let (mut low, mut high) = (0, self.index.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            let entry = self.entry(middle);
+            match entry.name.cmp(name) {
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+                std::cmp::Ordering::Equal => return Some(entry),
+            }
+        }
+        None
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = EntityRef<'_>> {
+        (0..self.index.len()).map(|at| self.entry(at))
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
 }
 
 impl Manifest {
@@ -134,10 +199,6 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     })
-}
-
-fn hash(text: &str) -> String {
-    format!("{:016x}", fnv(text.as_bytes()))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -324,11 +385,15 @@ fn unit_baseline_from(
     if scalar {
         crate::call_arguments::install_stub(&mut module);
     }
-    let names: Vec<(usize, Vec<u8>)> = manifest
-        .names
-        .iter()
-        .map(|(offset, bytes)| Ok((*offset as usize, unhex(bytes)?)))
-        .collect::<Result<_>>()?;
+    let bytes = unhex(&manifest.name_bytes)?;
+    let mut at = 0;
+    let mut names: Vec<(usize, Vec<u8>)> = Vec::with_capacity(manifest.names.len());
+    for (offset, length) in &manifest.names {
+        let name = bytes.get(at..at + *length as usize).context("name table")?;
+        names.push((*offset as usize, name.to_vec()));
+        at += *length as usize;
+    }
+    ensure!(at == bytes.len(), "name table");
     // Literals that the runtime already has keep its canonical offsets,
     // including the installers' own; new data follows the runtime's.
     module.data_offsets = names.iter().map(|(o, b)| (b.clone(), *o)).collect();
@@ -353,9 +418,9 @@ fn unit_baseline_from(
     translator.tagged_template_source = manifest.template_source;
     translator.tagged_template_site_count = manifest.template_sites;
     // Fold the runtime's final configuration, not the pre-pass values.
-    for (name, global) in &manifest.globals {
+    for global in manifest.globals.iter() {
         if let (Some(value), Some(local)) =
-            (global.constant, translator.module.globals.get_mut(name))
+            (global.constant, translator.module.globals.get_mut(global.name))
         {
             if !local.mutable {
                 local.init = vec![W::I32Const(value)];
@@ -374,6 +439,8 @@ pub struct Runtime {
     pub wasm: Vec<u8>,
     pub manifest: Manifest,
     baseline: WasmTranslator,
+    /// The baseline's globals, which a unit does not define again.
+    baseline_globals: HashSet<String>,
     fingerprint: String,
 }
 
@@ -399,8 +466,9 @@ impl Runtime {
         manifest.names = state
             .names
             .iter()
-            .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, hex(bytes))))
+            .map(|(offset, bytes)| Ok((u32::try_from(*offset)?, u32::try_from(bytes.len())?)))
             .collect::<Result<_>>()?;
+        manifest.name_bytes = state.names.iter().map(|(_, bytes)| hex(bytes)).collect();
         manifest.counters = state.counters.into_iter().collect();
         manifest.template_source = state.template_source;
         manifest.template_sites = state.template_sites;
@@ -412,6 +480,7 @@ impl Runtime {
             options,
             wasm: artifact.wasm,
             manifest,
+            baseline_globals: baseline.module.globals.keys().cloned().collect(),
             baseline,
             fingerprint,
         })
@@ -519,7 +588,8 @@ fn describe(
             name,
             Entity {
                 import: function_import(function),
-                hash: hash(&function.to_string()),
+                hash: fnv(function.to_string().as_bytes()),
+                constant: None,
             },
         );
     }
@@ -540,8 +610,9 @@ fn describe(
             functions.insert(
                 name.clone(),
                 Entity {
-                    hash: hash(&import),
+                    hash: fnv(import.as_bytes()),
                     import,
+                    constant: None,
                 },
             );
         }
@@ -554,9 +625,9 @@ fn describe(
         };
         globals.insert(
             global.name.clone(),
-            GlobalEntity {
+            Entity {
                 import: format!("(global {} {})", global.name, global_type(global)),
-                hash: hash(&global_text(global)),
+                hash: fnv(global_text(global).as_bytes()),
                 constant,
             },
         );
@@ -601,14 +672,15 @@ fn describe(
         id: String::new(),
         types,
         tables,
-        functions,
-        globals,
+        functions: Entities::new(functions)?,
+        globals: Entities::new(globals)?,
         tags: module
             .tags
             .iter()
             .map(|(name, ty)| (name.clone(), ty.clone()))
             .collect(),
         names: Vec::new(),
+        name_bytes: String::new(),
         data_end: u32::try_from(data_end)?,
         memory_pages: u32::try_from(module.memories["$memory"].0)?,
     })
@@ -708,7 +780,6 @@ fn compile_unit(
     let forking = crate::timings::phase("fork runtime view");
     let mut translator = runtime.baseline.fork_unit(interner);
     translator.direct_eval = true;
-    let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
     detach_runtime_bodies(&mut translator.module);
     drop(forking);
     let lowering = crate::timings::phase("lower");
@@ -730,7 +801,7 @@ fn compile_unit(
     }
     drop(lowering);
     crate::timings::time("drop parsed scripts", || drop(scripts));
-    finish_unit(translator, runtime, &baseline_globals, page.then(|| sources.len() - 1))
+    finish_unit(translator, runtime, &runtime.baseline_globals, page.then(|| sources.len() - 1))
 }
 
 /// The passes of `backend::finish_with_partition`, over a unit's functions;
@@ -1515,7 +1586,7 @@ fn print_unit<'m>(
         if let Some(existing) = manifest.globals.get(&global.name) {
             // Immutable pooled values may be shared; state never is.
             ensure!(
-                !global.mutable && existing.hash == hash(&text),
+                !global.mutable && existing.hash == fnv(text.as_bytes()),
                 "unit global {} conflicts",
                 global.name
             );
@@ -1535,7 +1606,7 @@ fn print_unit<'m>(
         let name = format!("${}", function.name);
         // The unit's top-level code has the same name as the runtime's.
         if let Some(existing) = manifest.functions.get(&name).filter(|_| name != "$init") {
-            ensure!(existing.hash == hash(&function.to_string()), "unit function {name} conflicts");
+            ensure!(existing.hash == fnv(function.to_string().as_bytes()), "unit function {name} conflicts");
             continue;
         }
         defined_functions.insert(name);
@@ -2053,7 +2124,7 @@ fn compile_dynamic_unit(
 ) -> Result<DynamicUnit> {
     let manifest = &runtime.manifest;
     let mut translator = runtime.baseline.fork_unit(interner);
-    let baseline_globals: HashSet<String> = translator.module.globals.keys().cloned().collect();
+    let baseline_globals = &runtime.baseline_globals;
     {
         let module = &mut translator.module;
         detach_runtime_bodies(module);
@@ -2208,7 +2279,7 @@ fn compile_dynamic_unit(
          local.get $result"
     ))));
     module.add_function(entry);
-    let (_, wasm) = emit_unit(&module, manifest, &baseline_globals, Entry::Dynamic)?;
+    let (_, wasm) = emit_unit(&module, manifest, baseline_globals, Entry::Dynamic)?;
     let wasm = crate::wasm_names::prune(wasm)?;
     Ok(DynamicUnit { wasm, data, names })
 }
@@ -2313,7 +2384,16 @@ pub fn runtime(variant: Variant, options: crate::JavascriptOptions) -> Result<st
             let baseline = unit_baseline(variant, options, &built.manifest)?;
             let fingerprint = fingerprint(&baseline.module);
             ensure!(fingerprint == built.manifest.fingerprint, "runtime baseline does not match its manifest");
-            Runtime { variant, options, wasm: built.wasm.clone(), manifest: built.manifest.clone(), baseline, fingerprint }
+            let baseline_globals = baseline.module.globals.keys().cloned().collect();
+            Runtime {
+                variant,
+                options,
+                wasm: built.wasm.clone(),
+                manifest: built.manifest.clone(),
+                baseline,
+                baseline_globals,
+                fingerprint,
+            }
         }
     };
     let runtime = std::rc::Rc::new(runtime);
@@ -2656,11 +2736,12 @@ fn load(variant: Variant, options: crate::JavascriptOptions) -> Option<Runtime> 
     }
     let baseline = unit_baseline(variant, options, &manifest).ok()?;
     let fingerprint = fingerprint(&baseline.module);
-    (fingerprint == manifest.fingerprint).then_some(Runtime {
+    (fingerprint == manifest.fingerprint).then(|| Runtime {
         variant,
         options,
         wasm,
         manifest,
+        baseline_globals: baseline.module.globals.keys().cloned().collect(),
         baseline,
         fingerprint,
     })

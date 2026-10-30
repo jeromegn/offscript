@@ -44,6 +44,9 @@ pub(crate) fn split(module: &mut WatModule) -> Result<Stats> {
         .filter(|function| has_split_blocks(&function.body.borrow()))
         .map(|function| function.name.clone())
         .collect();
+    if names.is_empty() {
+        return Ok(stats);
+    }
     let mut taken: HashSet<String> = module.all_functions().iter().map(|f| f.name.clone()).collect();
     for name in names {
         let function = module.get_function_mut(&name).expect("listed function");
