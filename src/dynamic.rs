@@ -88,6 +88,14 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
     );
     global(module, "$fs_dynamic_error", T::I32, true, W::I32Const(0));
     global(module, "$fs_interned_filter", T::I32, false, W::I32Const(0));
+    // PROPERTY_CONFIGURABLE while sloppy indirect eval code declares its var
+    // and function bindings, which become deletable global properties.
+    global(module, "$fs_eval_configurable", T::I32, true, W::I32Const(0));
+    let binding = module.get_function("fs_declare_binding").context("declare binding")?;
+    let mut patched = crate::call_arguments::detach(&binding.body.borrow());
+    let sites = add_eval_configurable(&mut patched);
+    ensure!(sites == 2, "global binding properties changed ({sites} sites)");
+    module.get_function_mut("fs_declare_binding").unwrap().set_body(patched);
     let scope = T::r#ref("$Scope");
     let js = [
         ("$scope", scope.clone()),
@@ -301,6 +309,20 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         ),
     );
 
+    // eval(x): PerformEval for an indirect call.
+    crate::ecmascript::raw(
+        module,
+        "fs_eval_builtin",
+        &js,
+        Some(T::Anyref),
+        &[("$x", T::Anyref)],
+        "local.get $arguments i32.const 0 call $get_arguments_element local.tee $x
+         ref.test (ref $String) local.get $x ref.test (ref $StaticString) i32.or i32.eqz
+         if local.get $x return end
+         i32.const 4 i32.const -1 i32.const 0 call $new_static_string local.get $x
+         call $fs_dynamic_compile",
+    );
+    let (eval_name, _) = module.add_data(utf16("eval"));
     let (compile_name, _) = module.add_data(utf16("__fsDynamicCompile"));
     let mut setup = WatFunction::new("fs_dynamic_install");
     setup.add_instructions(vec![
@@ -319,12 +341,76 @@ pub(crate) fn install(module: &mut WatModule) -> Result<()> {
         W::global_get("$VARIABLE_VAR"),
         W::call("$declare_variable"),
     ]);
+    // Like the other global functions: writable, configurable, not enumerable.
+    setup.add_instruction(W::Identifier(crate::allocator::flat_body(&format!(
+        "global.get $global_this ref.cast (ref $GlobalThis) struct.get $GlobalThis $properties
+         i32.const {eval_name} ref.null any i32.const 5 i32.const 0 struct.new $Property
+         call $propertymap_set drop"
+    ))));
+    setup.add_instructions(vec![
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::i32_const(eval_name as i32),
+        W::global_get("$global_scope"),
+        W::ref_cast(T::r#ref("$Scope")),
+        W::ref_func("$fs_eval_builtin"),
+        W::ref_null_any(),
+        W::call("$new_function"),
+        W::i32_const(eval_name as i32),
+        W::i32_const(1),
+        W::call("$fs_named_builtin"),
+        W::global_get("$VARIABLE_VAR"),
+        W::call("$declare_variable"),
+    ]);
     module.add_function(setup);
     module
         .get_function_mut("install_globals")
         .context("global initialization")?
         .add_instruction(W::call("$fs_dynamic_install"));
     Ok(())
+}
+
+/// Make global binding properties configurable when `$fs_eval_configurable`
+/// says so: append it to `PROPERTY_WRITABLE | PROPERTY_ENUMERABLE`.
+fn add_eval_configurable(body: &mut Vec<W>) -> usize {
+    let pattern = [
+        W::global_get("$PROPERTY_WRITABLE"),
+        W::global_get("$PROPERTY_ENUMERABLE"),
+        W::I32Or,
+    ];
+    let mut sites = 0;
+    let mut i = 0;
+    while i < body.len() {
+        if body[i..].starts_with(&pattern) {
+            body.splice(i + 3..i + 3, [W::global_get("$fs_eval_configurable"), W::I32Or]);
+            sites += 1;
+            i += 5;
+            continue;
+        }
+        match &mut body[i] {
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                sites += add_eval_configurable(&mut instructions.borrow_mut());
+            }
+            W::If { then, r#else } => {
+                sites += add_eval_configurable(&mut then.borrow_mut());
+                if let Some(other) = r#else {
+                    sites += add_eval_configurable(&mut other.borrow_mut());
+                }
+            }
+            W::Try { try_block, catches, catch_all } => {
+                sites += add_eval_configurable(&mut try_block.borrow_mut());
+                for (_, body) in catches.iter() {
+                    sites += add_eval_configurable(&mut body.borrow_mut());
+                }
+                if let Some(body) = catch_all {
+                    sites += add_eval_configurable(&mut body.borrow_mut());
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    sites
 }
 
 /// Reserve the interned-string filter after the runtime's names and caches.

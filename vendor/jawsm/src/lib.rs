@@ -1286,6 +1286,10 @@ pub struct WasmTranslator {
     /// For eval code: the global that receives the script's completion
     /// value. Only top-level statements (not function bodies) update it.
     pub completion: Option<String>,
+    /// Lower the script as indirect eval code (EvalDeclarationInstantiation):
+    /// sloppy var and function bindings become deletable global bindings,
+    /// and lexical declarations live in a new environment.
+    pub eval_code: bool,
     /// Unique across REPL cells; normal modules use the default namespace.
     pub tagged_template_namespace: String,
     pub tagged_template_source: u64,
@@ -1376,6 +1380,7 @@ impl WasmTranslator {
             tagged_template_sites: HashMap::new(),
             tagged_template_site_count: 0,
             completion: None,
+            eval_code: false,
             private_name_environments: Vec::new(),
             annex_b_lexical_scopes: Vec::new(),
             resource_stack_locals: Vec::new(),
@@ -1485,7 +1490,44 @@ impl WasmTranslator {
         }
         let mut var_names: Vec<_> = boa_ast::operations::var_declared_names(script).into_iter().collect();
         var_names.sort_by_key(|name| name.to_interned_string(&self.interner));
-        if !lexical_names.is_empty() || !var_names.is_empty() {
+        if self.eval_code {
+            if self.strict {
+                // Strict eval code declares everything in a new environment.
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
+                ]);
+            } else {
+                // Its var and function bindings are deletable global ones.
+                let mut validation = vec![W::i32_const(4), W::global_set("$fs_eval_configurable")];
+                for name in var_names {
+                    let offset = self.add_identifier(&name);
+                    validation.extend([
+                        W::local_get("$scope"), W::i32_const(offset), W::call("$fs_validate_global_var"),
+                    ]);
+                }
+                function_names.sort_by_key(|name| name.to_interned_string(&self.interner));
+                function_names.dedup();
+                for name in function_names {
+                    let offset = self.add_identifier(&name);
+                    validation.extend([W::i32_const(offset), W::call("$fs_validate_global_function")]);
+                }
+                self.current_function().add_instructions(validation);
+            }
+            // Hoisting places var and function bindings after this marker.
+            self.current_function().add_instruction(W::call("$fs_script_lexicals_instantiated"));
+            if !self.strict {
+                self.current_function().add_instructions(vec![
+                    W::i32_const(0), W::global_set("$fs_eval_configurable"),
+                    W::local_get("$scope"), W::call("$new_scope"), W::local_set("$scope"),
+                ]);
+            }
+            for (name, var_type) in &lexical_names {
+                self.current_function().add_instructions(vec![
+                    W::local_get("$scope"), W::i32_const(*name), W::i32_const(*var_type),
+                    W::call("$fs_predeclare_lexical"),
+                ]);
+            }
+        } else if !lexical_names.is_empty() || !var_names.is_empty() {
             // Validate all names before changing the global environment.
             for (name, _) in &lexical_names {
                 self.current_function().add_instructions(vec![
@@ -3740,7 +3782,9 @@ impl WasmTranslator {
             } else {
                 // TODO: throw TypeError
             }
-        } else if function_name == "eval" {
+        } else if function_name == "eval" && new_target == W::ref_null_any() {
+            // `new eval(...)` (with constructor metadata) is an ordinary
+            // construction; only a call can be a direct eval.
             if let Some(Expression::Literal(Literal::String(sym))) = call.args().first() {
                 let code = self.interner.resolve_expect(*sym).to_string();
 

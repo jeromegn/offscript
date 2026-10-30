@@ -250,28 +250,84 @@ are byte-identical to before.
   on the link state (data placement, table length and canonical names) as
   well as the source.
 
+Indirect eval (`(0, eval)(src)`, `globalThis.eval(src)`, an alias) is the
+global `eval`, a native that returns a non-string argument unchanged and
+otherwise compiles the source as an eval unit. The translator's eval mode
+performs EvalDeclarationInstantiation for the global environment: sloppy var
+and function bindings are validated as for scripts and created as deletable
+global properties (the runtime build patches `fs_declare_binding` to add
+`$fs_eval_configurable` to their attributes, set only while those bindings
+are declared); lexical declarations live in a new environment; strict eval
+code declares everything there. The completion value follows UpdateEmpty:
+expression statements set it, `if`, loops, `switch` and `try` reset it to
+undefined, and a normally completing `finally` keeps the try's value.
+`new eval()` is an ordinary construction (TypeError), no longer rejected as
+direct eval. Known gaps: functions declared by sloppy eval close over the
+global scope rather than the eval's lexical environment, and redeclaring an
+existing configurable global function keeps its old attributes.
+
 Measured on `built-ins/eval`, `built-ins/Function`, `language/eval-code` and
 the 99 `resizableArrayBufferUtils.js` dependents under `built-ins/TypedArray`
-(1,565 variants, shipping configuration): 404 passes before, 847 after, no
-regressions. `built-ins/Function` went from 392 to 641 of 893 and the
-TypedArray files from 2 to 196 of 198; eval itself is not yet supported. The
-stratified sample gained 10 passes in both configurations.
+(1,565 variants, shipping configuration), with no regressions:
+
+| Selection | Before | Dynamic functions | And indirect eval |
+| --- | ---: | ---: | ---: |
+| `built-ins/Function` | 392 / 893 | 641 | 642 |
+| TypedArray `resizableArrayBufferUtils.js` dependents | 2 / 198 | 196 | 196 |
+| `built-ins/eval` | 0 / 20 | 0 | 18 |
+| `language/eval-code/indirect` | 10 / 118 | 10 | 108 |
+| `language/eval-code/direct` | 0 / 336 | 0 | 0 |
+| Total | 404 / 1,565 | 847 | 964 |
+
+The stratified sample gained 12 passes (472 to 484) in both configurations.
+The remaining `built-ins/Function` failures are mostly regular-expression
+literals (142), `$262.createRealm` (28) and restricted `arguments`/`caller`
+(19); nearly all of `language/eval-code/direct` is direct eval.
 
 ## Compiling more code into a running instance
 
 The same mechanism is the foundation for code that appears at run time:
 
-- **Indirect eval and `Function()`.** A host import receives the source,
-  compiles it as a unit against R and the instance's link state (its data
-  end, code-table lengths and registered name tables, which the host tracks
-  per store), instantiates it in the same store with the same R instance, and
-  calls its entry with the global scope. The unit registry generalizes from one
-  unit to a short list of name tables searched in order. Each evaluated unit
-  is a separate Wasmtime module; repeated identical sources can share one.
-- **Direct eval.** The unit's entry also receives the caller's `$Scope`,
-  `this` and `new.target`, and its code resolves names dynamically, which the
-  translator already supports. The caller must keep eval-visible bindings
-  addressable rather than in Wasm locals (`docs/direct-eval-design.md`).
+- **Indirect eval and `Function()`.** Implemented as described in "Dynamic
+  units" above: one linked-unit name table that grows, rather than a list.
+- **Direct eval** (`eval(src)` where `eval` is the intrinsic), designed as
+  follows:
+  1. *Call site.* A call whose callee is the identifier `eval` (also
+     parenthesized) evaluates the callee and arguments as usual, then calls
+     the runtime with the callee, the arguments, the current `$scope` (the
+     lexical environment), the function's variable-environment scope, `this`,
+     `new.target` and static flags: caller strictness, and whether the code
+     is in a function, a method, a derived constructor, a class field
+     initializer or a parameter list (these decide the early errors for
+     `new.target`, `super` and `arguments`). If the callee is not the
+     intrinsic `eval`, which the runtime records when it installs it, the
+     call is ordinary.
+  2. *Addressable bindings.* Eval code resolves the caller's names through
+     the scope chain, so a function that contains a direct eval, and every
+     function lexically enclosing one, keeps its bindings in `Scope`
+     storage: the binding optimizer treats them as opaque, and they
+     materialize `arguments` when they have one. Other functions keep every
+     optimization. The unoptimized configuration needs no change.
+  3. *The unit.* Its entry takes the two scopes, `this` and `new.target`.
+     `init` starts with the lexical environment `new_scope(scope)`. Sloppy var
+     and function declarations are hoisted into the variable environment
+     (strict ones stay in the new environment), after the
+     EvalDeclarationInstantiation checks: no var may collide with a lexical
+     declaration between the two scopes (SyntaxError), and global ones use
+     the script validations. Var bindings that sloppy direct eval creates in
+     a function are deletable, which needs a scope-entry flag. `this` and
+     `new.target` at the unit's top level read unit globals the entry sets;
+     functions declared by the eval close over its lexical environment.
+  4. *Strictness.* Eval code is strict if the caller is or its own directive
+     prologue says so; a strict caller's eval is parsed in strict mode
+     rather than by prefixing a directive, which would change the completion
+     value.
+  5. *Private names.* Code in a class body can name its private fields; until
+     the private environment is passed too, such sources are refused
+     (TypeError) instead of resolved wrongly.
+  6. *Cost.* Each direct eval compiles a unit (about 8 ms); a cache keyed by
+     source, caller flags and link state would serve repeated evaluations in
+     one store, and must be bounded.
 - **Modules.** Each module record compiles to a unit; the host links the
   graph, instantiating units in dependency order, with environment records
   passed or registered at run time.

@@ -1176,6 +1176,7 @@ fn compile_dynamic_unit(
         );
     }
     translator.completion = Some(COMPLETION.into());
+    translator.eval_code = request.kind == DynamicKind::Eval;
     translator
         .translate_script(script)
         .map_err(|error| anyhow::anyhow!("JAWSM lowering: {error}"))?;
@@ -1515,6 +1516,13 @@ mod tests {
                try { Function("a", "}"); } catch (e) { caught = e.constructor.name; }
                var G = Object.getPrototypeOf(function* () {}).constructor;
                print(add(1, 1) + " " + add.name + " " + nested + " " + caught + " " + [...new G("yield 3")()].join());"#,
+            // Indirect eval: completion values, deletable global vars and
+            // lexical declarations in their own environment.
+            r#"var e = eval, outer = 1;
+               var r = e("var evalVar = outer + 1; let hidden = 3; if (true) { evalVar * hidden; }");
+               var deleted = delete globalThis.evalVar;
+               print(r + " " + deleted + " " + typeof hidden + " " + e({}).constructor.name + " " +
+                     e("2; try { 3 } finally { 4 }") + " " + e("'use strict'; var local = 1; local") + typeof local);"#,
             r#"try { Function("return 1"); } catch (e) { print(e.constructor.name); }"#,
         ]);
         assert_eq!(
@@ -1525,6 +1533,7 @@ mod tests {
                 "undefined undefined tpl 2\n",
                 "3-6-9 4.5 2\n",
                 "42 anonymous nestedundefined SyntaxError 3\n",
+                "6 true undefined Object 3 1undefined\n",
                 "EvalError\n",
             ]
         );

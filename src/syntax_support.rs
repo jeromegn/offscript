@@ -348,6 +348,18 @@ pub(crate) fn check(script: &Script, interner: &Interner) -> anyhow::Result<()> 
             self.derived_constructor = outer;
             result
         }
+        fn visit_new(&mut self, value: &'ast boa_ast::expression::New) -> ControlFlow<Self::BreakTy> {
+            // `new eval(...)` is an ordinary construction, never a direct eval.
+            try_break!(self.visit_expression(value.constructor()));
+            for argument in value.arguments() {
+                if let Expression::Spread(spread) = argument {
+                    try_break!(self.visit_expression(spread.target()));
+                } else {
+                    try_break!(self.visit_expression(argument));
+                }
+            }
+            ControlFlow::Continue(())
+        }
         fn visit_call(&mut self, value: &'ast Call) -> ControlFlow<Self::BreakTy> {
             if value.function().to_interned_string(self.interner) == "eval" {
                 return ControlFlow::Break("eval");
