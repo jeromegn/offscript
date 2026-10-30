@@ -5510,6 +5510,14 @@ pub fn generate_module() -> WatModule {
             let is_accessor: i32 = has_get || has_set;
             let is_data: i32 = has_value || has_writable;
             if is_accessor && is_data { fs_invalid_descriptor(); }
+            // An indexed property defined on Array.prototype or Object.prototype can be an
+            // inherited setter or read-only element; the dense-hole fast paths must see it.
+            if ref_test!(key, String) {
+                let key_text: String = key as String;
+                let key_offset: i32 = get_data_offset_str(key_text);
+                if key_offset == 0 { current_string_lookup = key_text; }
+                fs_invalidate_array_indexed_prototype(target, key_offset);
+            }
             if ref_test!(target, Object) && ref_test!(key, String) {
                 let intrinsic: Nullable<Property> = fs_string_exotic_property(target as Object, key as String);
                 if !ref_test!(intrinsic, null) {
@@ -9755,6 +9763,17 @@ pub fn generate_module() -> WatModule {
         }
         fn fs_array_iterator_length(target: anyref) -> f64 {
             if ref_test!(target, Array) { return (target as Array).length as f64; }
+            // %ArrayIteratorPrototype%.next reads a typed array's length with IsTypedArrayOutOfBounds:
+            // an out-of-bounds view throws rather than reporting length 0.
+            if fs_is_uint8array(target) {
+                let view: Uint8ArrayRecord = fs_uint8array_record(target);
+                let buffer: ArrayBufferRecord = fs_arraybuffer_record(view.buffer);
+                let view_length: i32 = fs_uint8array_length_for(view, buffer);
+                if view_length < 0 {
+                    throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypedArray is out of bounds")));
+                }
+                return view_length as f64;
+            }
             return LengthOfArrayLike(target).value;
         }
         fn fs_array_iterator_value(target: anyref, index: f64) -> anyref {
@@ -23704,7 +23723,9 @@ pub fn generate_module() -> WatModule {
 
         fn get_property_value(target: anyref, offset: i32) -> anyref {
             if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_get(target, offset_to_string(offset), target);
+                let proxy_text: Nullable<String> = current_string_lookup;
+                if offset != 0 { proxy_text = offset_to_string(offset); }
+                return fs_proxy_get(target, proxy_text as String, target);
             }
             return fs_get_property_value_ordinary(target, offset);
         }
@@ -23830,6 +23851,22 @@ pub fn generate_module() -> WatModule {
                 }
                 let property: Nullable<Property> = get_own_property(current, name);
                 if !ref_test!(property, null) { return get_value_of_property(property, target); }
+                // A dense element of an Array in the chain has no Property record, so the
+                // walk reads it here, as fs_apply_get_index does for indexed keys.
+                if ref_test!(current, Array) {
+                    let array: Array = current as Array;
+                    let text: Nullable<String> = null;
+                    if name == 0 { text = current_string_lookup; }
+                    else { text = offset_to_string(name); }
+                    if !ref_test!(text, null) {
+                        let index: i64 = fs_array_index_key(text as String);
+                        if index >= (0 as i64) && index < (array.length as i64) && index < (2147483647 as i64) {
+                            let values: AnyrefArray = array.array;
+                            let value: anyref = values[index as i32];
+                            if !is_empty(value) { return value; }
+                        }
+                    }
+                }
                 current = get_own_prototype(current);
             }
             return null;
@@ -23888,7 +23925,9 @@ pub fn generate_module() -> WatModule {
                 throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Cannot read super property from null prototype")));
             }
             if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_get(target, offset_to_string(offset), receiver);
+                let proxy_text: Nullable<String> = current_string_lookup;
+                if offset != 0 { proxy_text = offset_to_string(offset); }
+                return fs_proxy_get(target, proxy_text as String, receiver);
             }
             let property: Nullable<Property> = get_property(target, offset);
             if !ref_test!(property, null) {
@@ -23917,7 +23956,9 @@ pub fn generate_module() -> WatModule {
 
         fn fs_reflect_set_named(target: anyref, name: i32, value: anyref, receiver: anyref) -> i32 {
             if !ref_test!(fs_proxy_record(target), null) {
-                return fs_proxy_set(target, offset_to_string(name), value, receiver);
+                let set_text: Nullable<String> = current_string_lookup;
+                if name != 0 { set_text = offset_to_string(name); }
+                return fs_proxy_set(target, set_text as String, value, receiver);
             }
             let mut current: anyref = target;
             let mut descriptor: Nullable<Property> = null;
@@ -24514,7 +24555,7 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_invalidate_array_indexed_prototype(target: anyref, name: i32) {
-            if fs_array_indexed_prototype_clean == 0 || ref_test!(global_this, null) || !ref_test!(target, Object) { return; }
+            if ref_test!(global_this, null) || !ref_test!(target, Object) { return; }
             let object: Object = target as Object;
             let intrinsic: i32 = 0;
             if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { intrinsic = 1; } }
@@ -24523,8 +24564,25 @@ pub fn generate_module() -> WatModule {
             let text: Nullable<String> = null;
             if name == 0 { text = current_string_lookup; }
             else { text = offset_to_string(name); }
-            if !ref_test!(text, null) {
-                if fs_array_index_key(text as String) >= (0 as i64) { fs_array_indexed_prototype_clean = 0; }
+            if ref_test!(text, null) { return; }
+            let index: i64 = fs_array_index_key(text as String);
+            if index < (0 as i64) { return; }
+            if fs_array_indexed_prototype_clean != 0 { fs_array_indexed_prototype_clean = 0; }
+            // Array.prototype is an Array exotic object: an index at or beyond its length raises
+            // the length (ArraySetLength), as long as the length is writable.
+            if object == (global_array_prototype as Object) && index < (2147483647 as i64) {
+                let length_property: Nullable<Property> = propertymap_get(object.properties, data!("length"));
+                if !ref_test!(length_property, null) {
+                    let current: Property = length_property as Property;
+                    if current.flags & PROPERTY_WRITABLE != 0 && ref_test!(current.value, Number) {
+                        let old_length: f64 = (current.value as Number).value;
+                        if (index as f64) + 1.0 > old_length {
+                            propertymap_set(object.properties, data!("length"), Property {
+                                value: new_number((index + 1) as f64), flags: current.flags, key: 0
+                            });
+                        }
+                    }
+                }
             }
         }
 
