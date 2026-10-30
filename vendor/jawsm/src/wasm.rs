@@ -387,6 +387,9 @@ pub fn generate_module() -> WatModule {
         static VARIABLE_FUNC: i32      = 0b00010000;
         // Bindings backed by the global object's environment record.
         static VARIABLE_GLOBAL_OBJECT: i32 = 0b00100000;
+        // Marks a global read cache entry (see get_variable) whose index is
+        // a declarative binding's slot in the global scope.
+        static GLOBAL_LEXICAL_READ: i32 = 1073741824;
         // Unlike intrinsic properties, declared global vars prevent later
         // global lexical declarations with the same name.
         static VARIABLE_GLOBAL_DECLARED: i32 = 0b01000000;
@@ -22032,6 +22035,33 @@ pub fn generate_module() -> WatModule {
         }
 
         fn fs_global_read(scope: Scope, name: i32) -> anyref {
+            // A declarative (let, const, class) binding cached by get_variable's
+            // read cache: its slot in the global scope, tagged by
+            // GLOBAL_LEXICAL_READ. Global bindings only move when the epoch
+            // changes.
+            let way: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+            if memory::<i32>[way] != name { way = way + 16; }
+            if memory::<i32>[way] == name && memory::<i32>[way + 8] == fs_global_read_epoch {
+                let index: i32 = memory::<i32>[way + 4];
+                if index >= GLOBAL_LEXICAL_READ {
+                    let slot: i32 = index - GLOBAL_LEXICAL_READ;
+                    if slot < scope.size {
+                        let entries: EntriesArray = scope.entries;
+                        let metadata: anyref = entries[slot * 2];
+                        let value: anyref = entries[slot * 2 + 1];
+                        // ref_test!(_, i31ref) also holds for null (undefined).
+                        let uninitialized: i32 = 0;
+                        if !ref_test!(value, null) {
+                            if ref_test!(value, i31ref) {
+                                uninitialized = (value as i31ref) == (4 as i31ref);
+                            }
+                        }
+                        if uninitialized == 0 && !ref_test!(metadata, null) {
+                            if fs_binding_key(metadata) == name { return value; }
+                        }
+                    }
+                }
+            }
             let map: PropertyMap = (global_this as GlobalThis).properties;
             if name != 0 && ref_test!(map.shape, null) {
                 // The global index keeps a lexical binding ahead of an
@@ -22040,6 +22070,36 @@ pub fn generate_module() -> WatModule {
                 if slot >= 0 {
                     let entries: EntriesArray = scope.entries;
                     let metadata: anyref = entries[slot * 2];
+                    // Remember an initialized declarative binding's slot.
+                    // Object-backed bindings carry VARIABLE_GLOBAL_OBJECT and
+                    // var/function flags, and read the global object instead.
+                    let declarative: i32 = 0;
+                    if !ref_test!(metadata, null) {
+                        declarative = fs_binding_flags(metadata) & (VARIABLE_VAR | VARIABLE_FUNC | VARIABLE_GLOBAL_OBJECT) == 0
+                            && fs_binding_key(metadata) == name;
+                    }
+                    if declarative {
+                        let value: anyref = entries[slot * 2 + 1];
+                        // ref_test!(_, i31ref) also holds for null (undefined).
+                        let uninitialized: i32 = 0;
+                        if !ref_test!(value, null) {
+                            if ref_test!(value, i31ref) {
+                                uninitialized = (value as i31ref) == (4 as i31ref);
+                            }
+                        }
+                        if uninitialized == 0 {
+                            let set: i32 = fs_global_reads_offset + ((name ^ (name >> 9)) & 255) * 32;
+                            if memory::<i32>[set] != name {
+                                memory::<i32>[set + 16] = memory::<i32>[set];
+                                memory::<i32>[set + 20] = memory::<i32>[set + 4];
+                                memory::<i32>[set + 24] = memory::<i32>[set + 8];
+                                memory::<i32>[set] = name;
+                            }
+                            memory::<i32>[set + 4] = GLOBAL_LEXICAL_READ + slot;
+                            memory::<i32>[set + 8] = fs_global_read_epoch;
+                            return value;
+                        }
+                    }
                     if ref_test!(metadata, BindingMetadata) {
                         let binding: BindingMetadata = metadata as BindingMetadata;
                         if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 {
