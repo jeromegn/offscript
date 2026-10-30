@@ -16686,13 +16686,6 @@ pub fn generate_module() -> WatModule {
             }
         }
 
-        // OrdinaryCallBindThis for a sloppy function body.
-        fn fs_sloppy_this(this: anyref) -> anyref {
-            if is_null_or_undefined(this) != 0 { return global_this; }
-            if is_object(this) != 0 { return this; }
-            return ToObject(this);
-        }
-
         // ClassDefinitionEvaluation: the constructor's [[Prototype]] is the heritage,
         // or Function.prototype when the heritage is null.
         fn fs_set_class_heritage_prototype(constructor: anyref, heritage: anyref) {
