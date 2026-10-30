@@ -886,7 +886,14 @@ impl<'a> Compiler<'a> {
                     .module
                     .get_function(n)
                     .with_context(|| format!("async call {n}"))?;
-                (f.params.len(), f.results.first().cloned())
+                // Numeric pair helpers return an unboxed value and its box.
+                ensure!(
+                    stack.len() >= f.params.len(),
+                    "async operand stack underflow at {op:?}"
+                );
+                stack.truncate(stack.len() - f.params.len());
+                stack.extend(f.results.iter().cloned());
+                return Ok(());
             }
             W::RefNull(t) => (
                 0,

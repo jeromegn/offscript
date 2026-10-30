@@ -729,6 +729,18 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
     let suspending = crate::timings::phase("generators, async, await");
     GeneratorFunctionsTransformer::new(&mut module, translator).transform();
     if native_async {
+        // Prove numeric locals before the coroutine split, so they become
+        // f64 frame fields and continuations compute without boxing.
+        if options.optimize_numbers {
+            // Type hints apply to the typed entries of the main pass only.
+            crate::numeric_locals::optimize(
+                &mut module,
+                &translator.async_functions,
+                options.optimize_additions,
+                &Default::default(),
+                &Default::default(),
+            )?;
+        }
         crate::ecmascript::async_lower::lower(&mut module, &translator.async_functions)?;
         translator.async_functions.clear();
     }

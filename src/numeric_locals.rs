@@ -427,11 +427,36 @@ impl Pass<'_> {
         }
     }
 
-    fn list(&mut self, input: &[W], mut assigned: BTreeSet<String>) -> Result<InstructionsList> {
+    fn list(&mut self, input: &[W], assigned: BTreeSet<String>) -> Result<InstructionsList> {
+        self.list_from(input, assigned, 0)
+    }
+
+    /// `inputs` generic values are on the stack at entry, such as the
+    /// exception a catch clause receives.
+    fn list_from(
+        &mut self,
+        input: &[W],
+        mut assigned: BTreeSet<String>,
+        inputs: usize,
+    ) -> Result<InstructionsList> {
         let mut stack = Vec::<Value>::new();
         // Keep each producer's output together. A later numeric consumer can
         // remove its box without moving operands, calls, tees or side effects.
         let mut groups = Vec::<InstructionsList>::new();
+        for _ in 0..inputs {
+            stack.push(Value {
+                number: false,
+                producer: groups.len(),
+                addition: None,
+                callee: None,
+                tagged: false,
+                element: false,
+                undefined: false,
+                read: None,
+                known_true: false,
+            });
+            groups.push(Vec::new());
+        }
         // i32 locals known to be 1 here (`Value::known_true`), in this list
         // only: forgotten after any nested block or branch.
         let mut flags = BTreeSet::<String>::new();
@@ -477,6 +502,7 @@ impl Pass<'_> {
                 W::Block { .. }
                     | W::Loop { .. }
                     | W::If { .. }
+                    | W::Try { .. }
                     | W::Br(_)
                     | W::Return
                     | W::Throw(_)
@@ -512,6 +538,43 @@ impl Pass<'_> {
                         instructions: Rc::new(RefCell::new(
                             self.list(&instructions.borrow(), assigned.clone())?,
                         )),
+                    })
+                }
+                // Like blocks, no facts flow out of a try region. Each catch
+                // starts with its tag's single generic payload; a value-less
+                // catch_all starts empty. Facts from before the region hold
+                // in every clause, since none of them reassigns.
+                W::Try {
+                    try_block,
+                    catches,
+                    catch_all,
+                } => {
+                    ensure!(stack.is_empty(), "live stack across try");
+                    let body = self.list(&try_block.borrow(), assigned.clone())?;
+                    let mut clauses = Vec::new();
+                    for (tag, clause) in catches {
+                        ensure!(
+                            matches!(tag.as_str(), "$JSException" | "$GeneratorReturn"),
+                            "exception tag {tag}"
+                        );
+                        clauses.push((
+                            tag.clone(),
+                            Rc::new(RefCell::new(self.list_from(
+                                &clause.borrow(),
+                                assigned.clone(),
+                                1,
+                            )?)),
+                        ));
+                    }
+                    let fallback = catch_all
+                        .as_ref()
+                        .map(|clause| self.list(&clause.borrow(), assigned.clone()))
+                        .transpose()?
+                        .map(|list| Rc::new(RefCell::new(list)));
+                    Some(W::Try {
+                        try_block: Rc::new(RefCell::new(body)),
+                        catches: clauses,
+                        catch_all: fallback,
                     })
                 }
                 W::If { then, r#else } => {
@@ -1728,20 +1791,28 @@ pub(crate) fn optimize(
         module.add_function(typed_call(false, mask));
         module.add_function(typed_call(true, mask));
     }
+    // The pass may run more than once (async functions before their
+    // coroutine split, then everything else); add each helper once.
+    let mut add = |module: &mut WatModule, function: WatFunction| {
+        if module.get_function(&function.name).is_none() {
+            module.add_function(function);
+        }
+    };
     for (name, mask) in needed {
-        module.add_function(helper(&name, mask));
+        add(module, helper(&name, mask));
     }
     for helper in needed_pairs {
-        module.add_function(helper.function());
+        add(module, helper.function());
     }
     for name in needed_elements {
         module.add_function(crate::element_reads::function(name));
     }
     for (name, mask) in needed_bitwise {
-        module.add_function(bitwise_helper(&name, mask));
+        add(module, bitwise_helper(&name, mask));
     }
     if stats.integer_conversions != 0 {
-        module.add_function(integer_conversion_helper(module)?);
+        let function = integer_conversion_helper(module)?;
+        add(module, function);
     }
     Ok((stats, typed_entries))
 }
