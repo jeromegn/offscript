@@ -91,6 +91,8 @@ pub const ZONE_IDENTIFIER: u32 = 901;
 pub const ZONE_EQUALS: u32 = 902;
 pub const NOW_INSTANT: u32 = 903;
 pub const NOW_ZONE: u32 = 904;
+/// ParseDateTimeUTCOffset: an offset string's nanoseconds.
+pub const OFFSET_PARSE: u32 = 905;
 
 pub fn run(op: u32, args: &mut Args) -> Result<Value> {
     match op {
@@ -418,6 +420,10 @@ pub fn run(op: u32, args: &mut Args) -> Result<Value> {
             let one = one.primary_identifier_with_provider(&HostZones)?;
             let two = two.primary_identifier_with_provider(&HostZones)?;
             Ok(Value::Boolean(zone_fields(&one).0 == zone_fields(&two).0 && zone_fields(&one).1 == zone_fields(&two).1))
+        }
+        OFFSET_PARSE => {
+            let offset = UtcOffset::from_utf8(args.text()?.as_bytes())?;
+            Ok(Value::Number(offset.nanoseconds() as f64))
         }
         NOW_INSTANT => instant(&Instant::try_new(crate::zones::now_ns())?),
         NOW_ZONE => {
