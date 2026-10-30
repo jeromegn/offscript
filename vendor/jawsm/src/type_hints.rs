@@ -22,4 +22,9 @@ pub struct FunctionHint {
     pub facts: Vec<Option<Fact>>,
     /// The declared or inferred return type.
     pub returns: Option<Fact>,
+    /// A class constructor: it may only run through `new`.
+    pub constructor: bool,
+    /// The name callers use: the declared name, or the variable or
+    /// property it initializes. Typed calls are tried for these names.
+    pub name: Option<String>,
 }

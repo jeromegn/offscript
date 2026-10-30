@@ -654,6 +654,7 @@ fn unit_passes(translator: &mut WasmTranslator, options: crate::JavascriptOption
             &translator.translated_functions,
             options.optimize_additions,
             &translator.translated_function_hints,
+            &translator.strict_hinted_functions,
         )?;
     }
     crate::numeric_helpers::inline(&mut module)?;

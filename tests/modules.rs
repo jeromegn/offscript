@@ -225,6 +225,12 @@ fn reported(wat: &str, field: &str) -> usize {
 /// identical output. Returns the output and how many functions the hints
 /// gave a typed entry, so tests also show that the guarded code runs.
 fn hinted_and_plain(p: &Project, name: &str) -> (String, usize) {
+    let (output, functions, _) = hinted_calls_and_plain(p, name);
+    (output, functions)
+}
+
+/// `hinted_and_plain`, also returning the number of typed call sites.
+fn hinted_calls_and_plain(p: &Project, name: &str) -> (String, usize, usize) {
     let bundle = p.bundle(name).unwrap();
     assert!(!bundle.hints.is_empty(), "no hints for {name}");
     let hinted = ferroscript::compile_javascript_with_hints(
@@ -235,10 +241,11 @@ fn hinted_and_plain(p: &Project, name: &str) -> (String, usize) {
     .unwrap();
     let plain = ferroscript::compile_javascript(&bundle.javascript).unwrap();
     let functions = reported(&hinted.wat, "hinted_functions");
+    let calls = reported(&hinted.wat, "typed_calls");
     assert_eq!(reported(&plain.wat, "hinted_functions"), 0, "plain build used hints");
     let output = ferroscript::execute_javascript(&hinted.wasm).unwrap();
     assert_eq!(output, ferroscript::execute_javascript(&plain.wasm).unwrap());
-    (output, functions)
+    (output, functions, calls)
 }
 
 #[test]
@@ -300,6 +307,70 @@ fn type_hints_follow_functions_across_typed_and_untyped_modules() {
     let (output, functions) = hinted_and_plain(&p, "main.ts");
     assert_eq!(output, "6.25,4,m1,m1x,16\n6.25 4.5 3 5\n");
     assert!(functions >= 2, "{functions} typed entries");
+}
+
+#[test]
+fn typed_calls_keep_receivers_exceptions_and_untyped_callers_intact() {
+    // Typed calls skip the execution-context protocol only where it is
+    // unobservable: arrow and method receivers, exceptions, constructors,
+    // defaults, `arguments`, closures, `super`, generators, reassigned and
+    // bound callees, and calls from the runtime must all behave as before.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function mix(a: number, b: number): number { return a * 0.5 + b; }
+function fib(n: number): number { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+function thrower(x: number): number { if (x > 2) { throw new Error("big " + x); } return x * 2; }
+function defaulted(x: number = 5): number { return x * 3; }
+function viaArguments(x: number): number { return x + arguments.length; }
+function maker(k: number): (x: number) => number { return (x: number): number => x * k; }
+class Counter {
+    total = 0;
+    step = (by: number): number => { this.total = this.total + by * 2; return this.total; };
+    add(by: number): number { this.total = this.total + by; return this.total; }
+}
+class Base { scale(v: number): number { return v * 10; } }
+class Derived extends Base { scale(v: number): number { return super.scale(v) + 1; } }
+function* gen(n: number) { yield n * 2; }
+function run(n: number): string {
+    const out: (number | string)[] = [];
+    for (let i = 0; i < n; i++) { out.push(mix(i, i + 1)); }
+    out.push(fib(15));
+    try { thrower(1); thrower(5); } catch (e) { out.push(String(e)); }
+    out.push(thrower(2));
+    out.push(defaulted(), defaulted(2), defaulted(undefined));
+    out.push(viaArguments(1), (viaArguments as any)(1, 2, 3));
+    const triple = maker(3);
+    out.push(triple(4), maker(0.5)(3));
+    const c = new Counter();
+    out.push(c.add(2), c.step(3), c.add(1));
+    const detached = c.step;
+    out.push(detached(1), c.total);
+    out.push(new Derived().scale(2), new Base().scale(2));
+    out.push(gen(4).next().value as number);
+    let f = mix;
+    out.push(f(2, 2));
+    f = ((a: number, b: number): number => a - b) as typeof mix;
+    out.push(f(2, 2));
+    const viaNew: any = new (mix as any)(1, 2);
+    out.push(typeof viaNew, viaNew instanceof (mix as any) ? "instance" : "not");
+    const loose: any = mix;
+    out.push(loose("a", 1), loose(), loose({ valueOf() { return 4; } }, 1));
+    const bound = mix.bind(null, 10);
+    out.push(bound(1));
+    out.push([1, 2, 3].map((x: number): number => mix(x, x)).join("/"));
+    return out.join(",");
+}
+console.log(run(3));
+console.log(run(1));
+"#,
+    )]);
+    let (output, functions, calls) = hinted_calls_and_plain(&p, "main.ts");
+    assert!(calls >= 3, "{calls} typed call sites");
+    // The expected output is QuickJS's for the emitted JavaScript.
+    let tail = "610,Error: big 5,4,15,6,15,2,4,12,1.5,2,8,9,11,11,21,20,8,3,0,object,instance,NaN,NaN,3,6,1.5/3/4.5";
+    assert_eq!(output, format!("1,2.5,4,{tail}\n1,{tail}\n"));
+    assert!(functions >= 3, "{functions} typed entries");
 }
 
 #[test]

@@ -51,6 +51,7 @@ mod stateful;
 mod string_lengths;
 mod syntax_support;
 mod type_hints;
+mod typed_calls;
 #[cfg(all(feature = "test262-cache", target_os = "linux"))]
 mod test262_cache;
 #[cfg(target_os = "linux")]

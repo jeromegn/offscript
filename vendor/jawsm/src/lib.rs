@@ -1317,6 +1317,8 @@ pub struct WasmTranslator {
     /// in `translated_function_hints`.
     pub function_hints: HashMap<usize, type_hints::FunctionHint>,
     pub translated_function_hints: HashMap<String, type_hints::FunctionHint>,
+    /// Hinted functions whose code is strict.
+    pub strict_hinted_functions: HashSet<String>,
     /// Opt in only for the generic compiler with binding optimization enabled.
     pub optimize_argument_forwarding: bool,
     /// Rename non-escaping lexical bindings (see `lexicals_localizable`)
@@ -1479,6 +1481,7 @@ impl WasmTranslator {
             translated_functions: Vec::new(),
             function_hints: HashMap::new(),
             translated_function_hints: HashMap::new(),
+            strict_hinted_functions: HashSet::new(),
             optimize_argument_forwarding: false,
             localize_lexicals: false,
             localized_lexicals: Default::default(),
@@ -3262,6 +3265,9 @@ impl WasmTranslator {
         self.translated_functions.push(function_name.clone());
         if let Some(hint) = self.function_hints.get(&(body as *const FunctionBody as usize)) {
             self.translated_function_hints.insert(function_name.clone(), hint.clone());
+            if self.strict {
+                self.strict_hinted_functions.insert(function_name.clone());
+            }
         }
         let wat_function = WatFunction::new(function_name.clone());
         self.enter_function(wat_function);

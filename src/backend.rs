@@ -580,7 +580,7 @@ pub(crate) fn finish_with_partition(
     }
     AsyncFunctionsTransformer::new(&mut module, &mut translator).transform();
     AwaitKeywordTransformer::new(&mut module).transform();
-    let number_stats = options
+    let (number_stats, typed_entries) = options
         .optimize_numbers
         .then(|| {
             crate::numeric_locals::optimize(
@@ -588,9 +588,11 @@ pub(crate) fn finish_with_partition(
                 &translator.translated_functions,
                 options.optimize_additions,
                 &translator.translated_function_hints,
+                &translator.strict_hinted_functions,
             )
         })
-        .transpose()?;
+        .transpose()?
+        .unzip();
     let numeric_stats = crate::numeric_helpers::inline(&mut module)?;
     let constant_stats = options
         .optimize_constants
@@ -608,7 +610,15 @@ pub(crate) fn finish_with_partition(
         crate::string_lengths::install(&mut module)?;
     }
     if options.optimize_lookups {
-        crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
+        // Typed functions (docs/typescript-hints.md) are translated code too.
+        let typed = typed_entries.iter().flatten();
+        if typed.clone().next().is_none() {
+            crate::lookups::read_sites(&mut module, &translator.translated_functions)?;
+        } else {
+            let mut functions = translator.translated_functions.clone();
+            functions.extend(typed.map(|(_, entry, _)| entry.trim_start_matches('$').to_owned()));
+            crate::lookups::read_sites(&mut module, &functions)?;
+        }
     }
     let small_indices = options
         .optimize_lookups
@@ -674,6 +684,10 @@ pub(crate) fn finish_with_partition(
         && options.optimize_function_tables
         && module.get_function("fs_call_scalar").is_some())
     .then(|| crate::call_arguments::lower(&mut module, None))
+    .transpose()?;
+    let typed_call_stats = (call_argument_stats.is_some()
+        && matches!(partition, Partition::Whole))
+    .then(|| crate::typed_calls::install(&mut module, typed_entries.as_deref().unwrap_or_default()))
     .transpose()?;
     finish(&mut module)?;
     let regexp_engine = link_engine(
@@ -760,6 +774,9 @@ pub(crate) fn finish_with_partition(
     }
     if let Some(stats) = call_argument_stats {
         wat.insert_str(0, &format!(";; JS scalar argument ABI: {stats:?}\n"));
+    }
+    if let Some(Some(stats)) = typed_call_stats {
+        wat.insert_str(0, &format!(";; JS typed calls: {stats:?}\n"));
     }
     let wasm = crate::wasm_names::prune(crate::regex_engine::link(wat::parse_str(&wat)?)?)?;
     let wasm = crate::script_sources::embed(wasm, translator.source_table.scripts());

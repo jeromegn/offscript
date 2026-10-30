@@ -70,6 +70,28 @@ fn is_hinted_function(node: P<Node>) -> bool {
     ) && node.body().is_some()
 }
 
+fn identifier(node: Option<P<Node>>) -> Option<String> {
+    node.filter(|n| n.kind() == Kind::Identifier)
+        .map(|n| n.text().to_owned())
+}
+
+/// The name a call to this function most likely uses: its own name, or the
+/// variable, property or class member it initializes.
+fn caller_name(node: P<Node>) -> Option<String> {
+    if node.kind() != Kind::ArrowFunction
+        && let Some(name) = identifier(node.name())
+    {
+        return Some(name);
+    }
+    let parent = node.parent()?;
+    match parent.kind() {
+        Kind::VariableDeclaration | Kind::PropertyAssignment | Kind::PropertyDeclaration => {
+            identifier(parent.name())
+        }
+        _ => None,
+    }
+}
+
 /// Async functions and generators are rewritten into state machines after
 /// lowering; their facts would not reach the code that runs.
 fn suspends(node: P<Node>) -> bool {
@@ -86,7 +108,11 @@ fn suspends(node: P<Node>) -> bool {
 }
 
 fn function_hint(node: P<Node>, checker: &mut Checker) -> FunctionHint {
-    let mut hint = FunctionHint::default();
+    let mut hint = FunctionHint {
+        constructor: node.kind() == Kind::Constructor,
+        name: caller_name(node),
+        ..Default::default()
+    };
     let suspends = suspends(node);
     for &parameter in node.parameters() {
         let declaration = parameter.as_parameter_declaration();
@@ -202,31 +228,154 @@ pub(crate) fn attach(
         else {
             continue;
         };
-        if hint.facts.iter().any(Option::is_some) || hint.returns.is_some() {
-            attached.insert(body, hint.clone());
-        }
+        // Every matched function is recorded: typed calls also need to know
+        // which callers are (strict) TypeScript code.
+        attached.insert(body, hint.clone());
     }
     attached
 }
 
 /// A typed entry for a function's hinted Number parameters.
 pub(crate) struct TypedEntry {
-    /// The function's new body: the prologue, a guard on the hinted
-    /// parameters, the typed copy of the rest of the body (which always
-    /// returns), then the original rest.
+    /// For an inline entry, the function's new body: the prologue, a guard
+    /// on the hinted parameters, the typed copy of the rest of the body
+    /// (which always returns), then the original rest. For a typed
+    /// function, its body: the prologue reading the arguments from tagged
+    /// slots, then the rest of the body.
     pub body: InstructionsList,
-    /// The typed copy's renamed locals.
+    /// An inline entry's renamed locals, or a typed function's own.
     pub locals: Vec<(String, WasmType)>,
-    /// Hinted parameters that are never reassigned: they keep the caller's
-    /// Number box.
+    /// Hinted parameters of an inline entry that are never reassigned: they
+    /// keep the caller's Number box.
     pub boxed: BTreeSet<String>,
     /// Instructions copied into the typed entry.
     pub copied: usize,
+    /// What reading the hinted parameters alone adds to the numeric pass's
+    /// score (an unboxed local and a removed box each, in a typed
+    /// function): no gain by itself.
+    pub setup_score: usize,
+    /// For a typed function, which typed calls reach without the
+    /// execution-context protocol.
+    pub separate: Option<Separate>,
+}
+
+/// A separate typed function in the typed-call ABI.
+pub(crate) struct Separate {
+    pub params: Vec<(Option<String>, WasmType)>,
+    /// The argument slots its hinted parameters read: a typed call takes
+    /// this function only when those slots hold Numbers (tagged or boxed).
+    pub required: u8,
+    /// For the original function's body after its prologue: a test whether
+    /// the hinted arguments are Number boxes, and the arguments of a call
+    /// to the typed function with their values.
+    pub guard: InstructionsList,
+    pub arguments: InstructionsList,
 }
 
 /// Bodies above this size are not copied (code growth stays proportional
 /// to the hinted functions that are small enough to profit).
 const MAX_COPIED_INSTRUCTIONS: usize = 4096;
+
+/// Argument slots of the typed-call ABI (docs/typescript-hints.md): as many
+/// as the scalar argument ABI passes in Wasm parameters.
+pub(crate) const TYPED_SLOTS: usize = 4;
+pub(crate) const TYPED_FUNCTION: &str = "$fs_typed_function";
+pub(crate) const TYPED_COUNT: &str = "$fs_typed_count";
+
+pub(crate) fn slot_number(index: usize) -> String {
+    format!("$fs_typed_f{index}")
+}
+
+pub(crate) fn slot_value(index: usize) -> String {
+    format!("$fs_typed_r{index}")
+}
+
+/// The globals the execution-context protocol (`fs_call_scalar_explicit`)
+/// sets for its callee. Strictness is the fourth, and equal for strict
+/// callers and strict callees.
+pub(crate) const PROTOCOL_GLOBALS: [&str; 3] = [
+    "$current_function",
+    "$current_home_object",
+    "$current_generator_function",
+];
+
+/// Functions that observe the protocol's state for the code that called
+/// them: they read one of its globals without first setting it (the
+/// protocol itself saves and sets them), directly or through a call.
+pub(crate) fn protocol_readers(module: &tarnik_ast::WatModule) -> BTreeSet<String> {
+    let mut readers = BTreeSet::new();
+    let mut callers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for function in module.all_functions() {
+        let name = format!("${}", function.name);
+        let body = function.body.borrow();
+        let reads = any(
+            &body,
+            &|w| matches!(w, W::GlobalGet(g) if PROTOCOL_GLOBALS.contains(&g.as_str())),
+        );
+        let sets = any(
+            &body,
+            &|w| matches!(w, W::GlobalSet(g) if PROTOCOL_GLOBALS.contains(&g.as_str())),
+        );
+        if reads && !sets {
+            readers.insert(name.clone());
+        }
+        if sets {
+            continue;
+        }
+        let mut callees = BTreeSet::new();
+        calls(&body, &mut callees);
+        for callee in callees {
+            callers.entry(callee).or_default().insert(name.clone());
+        }
+    }
+    let mut pending: Vec<String> = readers.iter().cloned().collect();
+    while let Some(reader) = pending.pop() {
+        for caller in callers.get(&reader).into_iter().flatten() {
+            if readers.insert(caller.clone()) {
+                pending.push(caller.clone());
+            }
+        }
+    }
+    readers
+}
+
+fn calls(list: &[W], out: &mut BTreeSet<String>) {
+    for w in list {
+        match w {
+            W::Call(name) | W::ReturnCall(name) => {
+                out.insert(name.clone());
+            }
+            W::Block { instructions, .. } | W::Loop { instructions, .. } => {
+                calls(&instructions.borrow(), out)
+            }
+            W::If { then, r#else } => {
+                calls(&then.borrow(), out);
+                if let Some(e) = r#else {
+                    calls(&e.borrow(), out);
+                }
+            }
+            W::Try {
+                try_block,
+                catches,
+                catch_all,
+            } => {
+                calls(&try_block.borrow(), out);
+                for (_, c) in catches {
+                    calls(&c.borrow(), out);
+                }
+                if let Some(c) = catch_all {
+                    calls(&c.borrow(), out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a body has a loop, at any depth.
+pub(crate) fn contains_loop(list: &[W]) -> bool {
+    any(list, &|w| matches!(w, W::Loop { .. }))
+}
 
 fn count(list: &[W]) -> usize {
     list.iter()
@@ -411,14 +560,34 @@ fn parameter_read(window: &[W]) -> Option<(usize, &String)> {
     None
 }
 
+fn slot(index: usize, read: &str) -> [W; 3] {
+    [
+        W::local_get(slot_number(index)),
+        W::local_get(slot_value(index)),
+        W::call(read),
+    ]
+}
+
 /// Build a typed entry for a translated function whose hint names Number
-/// parameters. The generic prologue reads the arguments as before; a guard
-/// then tests each hinted parameter. When all are Numbers, a copy of the
-/// rest of the body runs in which those parameters are proven Numbers (the
-/// numeric pass keeps them and the values derived from them unboxed). Any
-/// other argument runs the original body. Both copies start from the same
-/// state, so behavior does not depend on which one runs.
-pub(crate) fn specialize(function: &WatFunction, hint: &FunctionHint) -> Option<TypedEntry> {
+/// parameters. The generic prologue reads the arguments as before.
+///
+/// With `callable`, a strict non-constructor whose body does not observe
+/// the execution-context protocol (no call reaches `readers`) becomes a
+/// separate typed function: the same body, its prologue reading arguments
+/// from tagged slots, the hinted ones as proven Numbers. Typed calls reach
+/// it with those arguments already unboxed; the original function keeps
+/// its body and can forward Number boxes to it.
+///
+/// Otherwise the entry is inline: a guard tests each hinted parameter, and
+/// when all are Numbers a copy of the rest of the body runs in which those
+/// parameters are proven Numbers; any other argument runs the original
+/// body. Both copies start from the same state.
+pub(crate) fn specialize(
+    function: &WatFunction,
+    hint: &FunctionHint,
+    callable: bool,
+    readers: &BTreeSet<String>,
+) -> Option<TypedEntry> {
     let body = function.body.borrow();
     let split = body
         .iter()
@@ -426,8 +595,10 @@ pub(crate) fn specialize(function: &WatFunction, hint: &FunctionHint) -> Option<
         + 1;
     let (prologue, rest) = body.split_at(split);
     let mut parameters = Vec::new();
+    let mut reads = Vec::new();
     for window in prologue.windows(4) {
         if let Some((index, local)) = parameter_read(window) {
+            reads.push((index, local.clone()));
             if hint.facts.get(index) == Some(&Some(Fact::Number))
                 && function.locals.get(local) == Some(&WasmType::Anyref)
                 && !parameters.iter().any(|(_, p)| p == local)
@@ -465,7 +636,31 @@ pub(crate) fn specialize(function: &WatFunction, hint: &FunctionHint) -> Option<
     if copied > MAX_COPIED_INSTRUCTIONS {
         return None;
     }
+    let arguments_reads = prologue
+        .iter()
+        .filter(|w| **w == W::local_get("$arguments"))
+        .count();
+    let separate = callable
+        && !hint.constructor
+        && arguments_reads == reads.len()
+        && reads.iter().all(|(index, _)| *index < TYPED_SLOTS)
+        && function.params.len() == 4
+        && !any(&body, &|w| match w {
+            W::GlobalGet(g) | W::GlobalSet(g) => PROTOCOL_GLOBALS.contains(&g.as_str()),
+            W::Call(name) | W::ReturnCall(name) => readers.contains(name),
+            _ => false,
+        });
     let hinted = |local: &String| parameters.iter().any(|(_, p)| p == local);
+    if separate {
+        return Some(typed_function(
+            function,
+            prologue,
+            rest,
+            &parameters,
+            &reads,
+            copied,
+        ));
+    }
     // Only anyref locals can change representation. Only one of the two
     // copies runs, so they can share every other local.
     let mut names = BTreeMap::new();
@@ -522,6 +717,8 @@ pub(crate) fn specialize(function: &WatFunction, hint: &FunctionHint) -> Option<
         locals,
         boxed,
         copied,
+        setup_score: 0,
+        separate: None,
     })
 }
 
@@ -538,4 +735,104 @@ fn number_guard(parameters: &[(usize, String)]) -> Vec<W> {
         }
     }
     guard
+}
+
+fn typed_function(
+    function: &WatFunction,
+    prologue: &[W],
+    rest: &[W],
+    parameters: &[(usize, String)],
+    reads: &[(usize, String)],
+    copied: usize,
+) -> TypedEntry {
+    let hinted = |local: &String| parameters.iter().any(|(_, p)| p == local);
+    // The prologue as it runs, reading each argument from its slot: the
+    // hinted ones are tagged Numbers, which the numeric pass keeps unboxed.
+    let mut head = Vec::new();
+    let mut numbers = Vec::new();
+    let mut at = 0;
+    while at < prologue.len() {
+        if let Some((index, local)) = prologue.get(at..at + 4).and_then(parameter_read) {
+            if hinted(local) {
+                // A tagged Number or a Number box, which the call checked.
+                // Inline: this runs on every typed call.
+                let number = format!("$fs_typed_number{index}");
+                head.extend([
+                    W::local_get(slot_number(index)),
+                    W::local_set(&number),
+                    W::local_get(slot_value(index)),
+                    W::ref_test(WasmType::r#ref(crate::addition_pairs::NUMBER_TAG_TYPE)),
+                    W::I32Eqz,
+                    W::r#if(
+                        vec![
+                            W::local_get(slot_value(index)),
+                            W::ref_cast(WasmType::r#ref("$Number")),
+                            W::struct_get("$Number", "$value"),
+                            W::local_set(&number),
+                        ],
+                        None,
+                    ),
+                    W::local_get(&number),
+                    W::call("$new_number"),
+                ]);
+                numbers.push((number, WasmType::F64));
+            } else {
+                head.extend(slot(index, crate::numeric_locals::TAGGED_VALUE));
+            }
+            head.push(W::local_set(local));
+            at += 4;
+            continue;
+        }
+        head.push(prologue[at].clone());
+        at += 1;
+    }
+    head.extend(rest.iter().cloned());
+    let name = |i: usize| function.params[i].0.clone();
+    let mut params = vec![
+        (
+            Some(TYPED_FUNCTION.to_owned()),
+            WasmType::ref_null("$Function"),
+        ),
+        (name(0), function.params[0].1.clone()),
+        (name(1), function.params[1].1.clone()),
+    ];
+    for i in 0..TYPED_SLOTS {
+        params.push((Some(slot_number(i)), WasmType::F64));
+        params.push((Some(slot_value(i)), WasmType::Anyref));
+    }
+    params.push((Some(TYPED_COUNT.to_owned()), WasmType::I32));
+    params.push((name(3), function.params[3].1.clone()));
+    // The original function's guarded forward: hinted arguments as their
+    // unboxed values, the others as themselves, and the same count.
+    let get = |i: usize| W::local_get(function.params[i].0.clone().unwrap());
+    let mut call = vec![W::ref_null(WasmType::ref_null("$Function")), get(0), get(1)];
+    for i in 0..TYPED_SLOTS {
+        match reads.iter().find(|(index, _)| *index == i) {
+            Some((_, local)) if hinted(local) => call.extend([
+                W::local_get(local),
+                W::ref_cast(WasmType::r#ref("$Number")),
+                W::struct_get("$Number", "$value"),
+                W::global_get(crate::addition_pairs::NUMBER_TAG),
+            ]),
+            Some((_, local)) => call.extend([W::F64Const(0.0), W::local_get(local)]),
+            None => call.extend([W::F64Const(0.0), W::ref_null_any()]),
+        }
+    }
+    call.extend([get(2), W::ArrayLen, get(3)]);
+    let required = parameters
+        .iter()
+        .fold(0u8, |mask, (index, _)| mask | (1 << index));
+    TypedEntry {
+        body: head,
+        locals: numbers,
+        boxed: BTreeSet::new(),
+        copied,
+        setup_score: 2 * parameters.len(),
+        separate: Some(Separate {
+            params,
+            required,
+            guard: number_guard(parameters),
+            arguments: call,
+        }),
+    }
 }
