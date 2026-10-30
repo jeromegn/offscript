@@ -1,0 +1,146 @@
+# Global reads and name-keyed lookups
+
+Status: references that can only resolve in the global environment start
+there; scopes with many name-keyed bindings and the global object's property
+map have exact key indexes; hole fast paths survive the creation of further
+realms. Lane: global-reads. Code: `vendor/jawsm/src/global_names.rs`,
+`resolves_globally` in `vendor/jawsm/src/lib.rs`, `fs_global_get`,
+`fs_scope_slot`, `fs_global_own_property_index` and `fs_is_intrinsic_prototype`
+in `vendor/jawsm/src/wasm.rs`. Regressions: `tests/js/global-reads.js`,
+`tests/js/undefined-reads.js`, `tests/js/undefined-shadowing.js`.
+
+## Where name-keyed lookups came from
+
+Every identifier is lowered to `get_variable(scope, name)`, and the binding
+optimizer (`src/bindings.rs`) turns the ones it can resolve into Wasm locals
+and scope slots. What remains walks the scope chain: `variablemap_get` on each
+scope, then the global environment. Measured on trunk `066a045` (release
+build, instructions per iteration):
+
+| pattern | cost |
+| --- | ---: |
+| global read in a function the optimizer handles (its scope is skipped) | about 20 |
+| global read from a function that captures 200 `let`s (scope kept by name) | 10,039 |
+| global read in a class method | 2,574 (a loop of 1,000,000 calls) |
+| global read in a function with try/catch | 1,883 |
+| `typeof notDeclared` | 4,499 |
+| one of 800 distinct names read from a 5,000-binding function scope | 12,868 per read |
+| 16,000 global `var` declarations | 17.4 G in total (1,000: 0.13 G) |
+
+Three causes: a name-keyed walk visits every scope between a reference and the
+global environment even when none of them can hold the name; `variablemap_get`
+scans a scope linearly whenever its 512-entry slot cache (shared by every
+scope, keyed by name) misses, which is every time in a large scope read with
+many names, and always for a name the scope lacks; and the global object's
+property index (`fs_global_own_property_index`) was a cache of hints whose
+misses scanned every global, as `propertymap_set` did for every global write.
+The YouTube watch page's base.js top level (a function with tens of thousands
+of bindings and try statements) is the third row's pattern at scale: 78% of the
+Wasm cycles of a cached visit were `variablemap_get`.
+
+## Starting at the global environment
+
+`global_names::nested_bindings` scans a script once for the names some
+declaration binds below its top level: parameters, `var`, `let`, `const` and
+function declarations in functions, lexical and function declarations in
+blocks, catch parameters, class names (their inner binding shadows the outer
+one in the class body), function expressions' own names. Top-level `var` and
+function declarations bind on the global object and top-level lexical ones in
+the global declarative record, which is where a lookup from the global scope
+starts. A script with `with` or a direct `eval(...)` call gets no set.
+
+A reference to any other name, and not to `arguments`, compiles to
+`i32.const name; call $fs_global_get` (typeof: `$fs_global_typeof`;
+assignments: `$fs_global_resolve_binding`): every environment in between lacks
+the name, so the lookup's result is the global environment's. Other scripts
+cannot add bindings to this script's function or block environments, and eval
+code is compiled without the set. `fs_global_get` reads `global_scope`, the
+running realm's, which is the root of every environment of code running in
+that realm (calls switch realms, docs/realms.md). It holds the global read
+cache's hit inline, so a unit, which calls the runtime through an import, pays
+one call.
+
+The scan is conservative where syntax is ambiguous (assignment patterns and
+assigning `for` heads count as bindings), and it is per script: a name declared
+anywhere below the top level keeps the walk for every reference to it. The
+binding optimizer never sees the new calls take `$scope`, so no function loses
+its optimization.
+
+## Large scopes
+
+`Scope` has an `index` field, null until a lookup in a scope of 32 or more
+bindings needs it. `fs_scope_slot` keeps an open-addressed key-to-slot table
+covering the first `index[0]` entries; scope entries are only appended, except
+by `variablemap_delete` (deletable eval bindings), which drops the index, so
+entries appended since are added before a probe and the table answers misses
+exactly. Capacity is at least twice the bindings: at most 8 bytes per binding,
+for scopes that already hold 8 bytes per binding in their entries. The field
+fits in the struct's 16-byte allocation (16-byte header, three 4-byte fields
+before), so no scope grows; `src/bindings.rs`'s `struct.new $Scope` passes a
+null.
+
+The global object's map gets the same treatment: `fs_global_own_property_index`
+is exact for the first `fs_global_property_hints` entries, extended on lookup,
+and dropped by `propertymap_delete` of that map. `propertymap_get` and
+`propertymap_set` use it for the running realm's global map, so global writes,
+declarations and misses no longer scan every global.
+
+## Hole fast paths with several realms
+
+`fs_array_indexed_prototype_clean` (no intrinsic Array.prototype or
+Object.prototype has an indexed property, so a hole reads as absent) was
+cleared for good when a program created its second realm, because code of one
+realm can give another realm's prototypes indexed properties and the checks
+only recognized the running realm's. Every realm's two prototypes are now in
+the agent-wide `fs_watched_prototypes`, which the invalidation and
+`Object.setPrototypeOf` checks consult; creating a realm no longer clears the
+flag. Bowser runs each iframe as a realm.
+
+## Measurements
+
+Release builds, user-space instructions, trunk `91d7276` against this branch
+on it. Micro cases, per iteration of a loop of 1,000,000 inside a function:
+
+| case | trunk | branch |
+| --- | ---: | ---: |
+| global read, function capturing 200 `let`s | 10,039 | 1,428 |
+| global read in a class method | 2,574 | 1,766 |
+| global read in a try/catch function | 1,883 | 1,114 |
+| global function call from an IIFE | 568 | 540 |
+| `typeof notDeclared` | 4,499 | 1,085 |
+| one of 800 names from a 5,000-binding scope (per read) | 12,868 | 764 |
+| 16,000 global `var` declarations (whole run) | 17.4 G | 0.12 G |
+
+Benchmark-lane workloads, instructions per iteration (digests unchanged):
+
+| workload | trunk | branch | change |
+| --- | ---: | ---: | ---: |
+| tooling-typescript-transpile | 25.232 G | 5.191 G | -79.4% |
+| tooling-prettier | 37.258 G | 22.329 G | -40.1% |
+| app-classes | 1.152 G | 1.049 G | -9.0% |
+| app-functional | 1.767 G | 1.659 G | -6.1% |
+| micro-global-vars | 0.081 G | 0.077 G | -5.1% |
+| app-proxy | 1.657 G | 1.604 G | -3.2% |
+| app-generators | 2.505 G | 2.455 G | -2.0% |
+| micro-calls | 0.129 G | 0.128 G | -0.8% |
+| tooling-acorn | 13.389 G | 13.341 G | -0.4% |
+| app-objects | 2.612 G | 2.610 G | -0.1% |
+| micro-array-callbacks | 0.052 G | 0.052 G | -0.0% |
+| micro-arrays | 0.090 G | 0.090 G | +0.2% |
+
+Perf gate (Zoo, against `91d7276`): instructions richards -1.7%, deltablue and
+splay -0.7%, raytrace -0.3%, crypto -0.1%, navier-stokes +0.0%; outputs -0.1%
+(the preludes' own global reads are shorter); compile instructions -0.3 to
+-0.6%.
+
+## Remaining costs
+
+- Per script, not per reference: one nested declaration of a name, anywhere in
+  the script, keeps every reference to it walking. Resolving each reference
+  against its own scope chain needs the translator to track Boa's scopes.
+- Scopes the binding optimizer keeps by name (lexical, catch and class scopes,
+  functions with try statements) still look their own and outer bindings up by
+  name; agent/bindings-lexical resolves those to slots.
+- Global function calls still read the binding each time (about 15
+  instructions on a cache hit); the direct-call check for perf-calls reuses
+  that read (Design 1).

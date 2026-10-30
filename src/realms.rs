@@ -46,6 +46,9 @@ const AGENT_GLOBALS: &[&str] = &[
     "$fs_module_environment",
     // Atomics.waitAsync promises pending in this agent, by host id.
     "$fs_atomics_promises",
+    // Every realm's intrinsic Array.prototype and Object.prototype, whose
+    // indexed properties clear the agent-wide hole fast path flag.
+    "$fs_watched_prototypes",
 ];
 
 /// Agent-wide prefixes: the well-known symbols, per-site caches that

@@ -797,6 +797,11 @@ pub fn generate_module() -> WatModule {
         // Once an indexed property appears on an intrinsic array prototype,
         // holes take the general prototype-aware path for the instance lifetime.
         static mut fs_array_indexed_prototype_clean: i32 = 1;
+        // Once a program has several realms, the intrinsic Array.prototype and
+        // Object.prototype of each (agent state, src/realms.rs): code of any
+        // realm can add an indexed property to another realm's, which must
+        // clear the agent-wide flag above as the running realm's do.
+        static mut fs_watched_prototypes: AnyrefArray = [];
         // Weak collection slots: each live collection with entries owns a slot,
         // whose generation changes when the collection dies. Dead slots wait on
         // a stack of free slots. fs_weak_epoch changes whenever slots die.
@@ -28804,13 +28809,35 @@ pub fn generate_module() -> WatModule {
             return 0;
         }
 
+        // Whether `object` is the running realm's intrinsic Array.prototype or
+        // Object.prototype, or another realm's (fs_watched_prototypes).
+        fn fs_is_intrinsic_prototype(object: Object) -> i32 {
+            if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { return 1; } }
+            if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { return 1; } }
+            let watched: AnyrefArray = fs_watched_prototypes;
+            let i: i32 = 0;
+            while i < len!(watched) {
+                if ref_test!(watched[i], Object) { if (watched[i] as Object) == object { return 1; } }
+                i += 1;
+            }
+            return 0;
+        }
+
+        // Adds the running realm's intrinsic prototypes to fs_watched_prototypes.
+        fn fs_watch_realm_prototypes() {
+            let previous: AnyrefArray = fs_watched_prototypes;
+            let length: i32 = len!(previous);
+            let next: AnyrefArray = [null; length + 2];
+            array_copy(AnyrefArray, AnyrefArray, next, 0, previous, 0, length);
+            next[length] = global_array_prototype;
+            next[length + 1] = global_object_prototype;
+            fs_watched_prototypes = next;
+        }
+
         fn fs_invalidate_array_indexed_prototype(target: anyref, name: i32) {
             if ref_test!(global_this, null) || !ref_test!(target, Object) { return; }
             let object: Object = target as Object;
-            let intrinsic: i32 = 0;
-            if !ref_test!(global_array_prototype, null) { if object == (global_array_prototype as Object) { intrinsic = 1; } }
-            if !ref_test!(global_object_prototype, null) { if object == (global_object_prototype as Object) { intrinsic = 1; } }
-            if !intrinsic { return; }
+            if !fs_is_intrinsic_prototype(object) { return; }
             let text: Nullable<String> = null;
             if name == 0 { text = current_string_lookup; }
             else { text = offset_to_string(name); }
@@ -30952,12 +30979,11 @@ pub fn generate_module() -> WatModule {
                 fs_realm = first;
                 fs_realm_link(first);
                 fs_realm_save_all(first);
+                fs_watch_realm_prototypes();
             }
             let previous: Realm = fs_realm as Realm;
             fs_realm_save(previous);
             fs_realm_count += 1;
-            // Holes no longer trust one realm's intrinsic prototypes.
-            fs_array_indexed_prototype_clean = 0;
             let realm: Realm = fs_realm_allocate(fs_realm_count << 8);
             fs_realm = realm;
             fs_realm_tag = realm.tag;
@@ -30974,6 +31000,8 @@ pub fn generate_module() -> WatModule {
                 fs_intrinsic_registry_ready = ready;
                 fs_realm_prelude();
                 fs_register_js_intrinsics();
+                // Its prototypes now have the preludes' properties, none indexed.
+                fs_watch_realm_prototypes();
                 global = global_this;
             } catch(JSException, exception: anyref) {
                 fs_intrinsic_registry_ready = ready;
@@ -32210,8 +32238,8 @@ pub fn generate_module() -> WatModule {
                     current = get_own_prototype(current);
                 }
             }
-            if ref_test!(target, Object) && !ref_test!(global_array_prototype, null) {
-                if (target as Object) == (global_array_prototype as Object) { fs_array_indexed_prototype_clean = 0; }
+            if ref_test!(target, Object) {
+                if fs_is_intrinsic_prototype(target as Object) { fs_array_indexed_prototype_clean = 0; }
             }
             if is_null(prototype) { set_own_prototype(target, null); }
             else { set_own_prototype(target, prototype); }
