@@ -611,7 +611,8 @@ impl FunctionScopes {
     }
 
     /// Returns the effective body scope for this function.
-    pub(crate) fn body_scope(&self) -> Scope {
+    #[must_use]
+    pub fn body_scope(&self) -> Scope {
         if let Some(lexical_scope) = &self.lexical_scope {
             return lexical_scope.clone();
         }

@@ -316,6 +316,9 @@ pub(crate) fn start_scripts_with_driver(
     translator.may_use_regexp = may_use_regexp;
     translator.may_use_normalizer = may_use_normalizer;
     translator.optimize_argument_forwarding = forwarding;
+    // Forwarding is enabled only together with the binding optimizer, which
+    // keeps the renamed lexical bindings in Wasm locals.
+    translator.localize_lexicals = forwarding;
     translator.optimize_scalar_arguments = scalar_arguments;
     if scalar_arguments {
         crate::call_arguments::install_stub(&mut translator.module);
@@ -486,6 +489,12 @@ pub(crate) fn finish_with_partition(
             .chain(&translator.async_generator_functions)
             .cloned()
             .collect();
+        crate::lexical_locals::promote(
+            &mut module,
+            &translator.localized_lexicals,
+            &translator.translated_functions,
+            &suspended,
+        );
         crate::bindings::optimize(&mut module, &translator.translated_functions, &suspended)
     });
     GeneratorFunctionsTransformer::new(&mut module, &mut translator).transform();

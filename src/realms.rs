@@ -288,6 +288,11 @@ pub(crate) fn install(module: &mut WatModule, runtime: bool) -> Result<()> {
     }
     find.push_str("ref.null any");
     let realm = [("$realm", realm_param())];
+    // The global read cache is agent-wide; its entries describe the
+    // global environment that was running when they were filled.
+    let invalidate = "global.get $fs_global_read_epoch i32.const 1 i32.add global.set $fs_global_read_epoch ";
+    load.push_str(invalidate);
+    reset.push_str(invalidate);
     replace(module, raw("fs_realm_save", &realm, None, &record, &save))?;
     replace(module, raw("fs_realm_save_all", &realm, None, &record, &save_all))?;
     replace(module, raw("fs_realm_load", &realm, None, &record, &load))?;

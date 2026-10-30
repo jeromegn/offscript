@@ -19536,7 +19536,46 @@ pub fn generate_module() -> WatModule {
         }
 
         fn create_reference_error(name: i32) -> anyref {
+            // A renamed lexical binding's key (the translator's
+            // push_lexical_renames) carries its source name's offset in its
+            // low 21 bits.
+            if name >= 1073741824 { name = name & 2097151; }
             return create_error(data!("ReferenceError"), ToString(offset_to_string(name)));
+        }
+
+        // A renamed lexical binding (see the translator's lexical_locals) is
+        // unique to its block, which has no environment of its own: each entry
+        // makes the binding uninitialized again in the current scope.
+        fn fs_predeclare_local_lexical(scope: Scope, name: i32, var_flag: i32) {
+            let slot: i32 = variablemap_get(scope, name);
+            let uninitialized: i31ref = 4 as i31ref;
+            if slot >= 0 {
+                let entries: EntriesArray = scope.entries;
+                entries[slot * 2 + 1] = uninitialized;
+                return;
+            }
+            variablemap_set(scope, fs_binding_metadata(name, var_flag), uninitialized);
+        }
+
+        // Accesses of a lexical binding kept in a Wasm local: `value` is the
+        // local, holding the private uninitialized marker during its TDZ.
+        fn fs_lexical_read(value: anyref, name: i32) -> anyref {
+            if !ref_test!(value, null) {
+                if ref_test!(value, i31ref) {
+                    if (value as i31ref) == (4 as i31ref) { throw!(JSException, create_reference_error(name)); }
+                }
+            }
+            return value;
+        }
+
+        fn fs_lexical_write(value: anyref, current: anyref, name: i32) -> anyref {
+            fs_lexical_read(current, name);
+            return value;
+        }
+
+        fn fs_const_write(value: anyref, current: anyref, name: i32) -> anyref {
+            fs_lexical_read(current, name);
+            throw!(JSException, create_error(data!("TypeError"), create_string_from_array("Assignment to constant binding")));
         }
 
         // This is doing the same thing that get_variable, but if it can't find a variable it just

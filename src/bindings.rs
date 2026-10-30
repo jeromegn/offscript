@@ -101,6 +101,9 @@ fn scope_snapshots(cursor: &mut InstructionsCursor<'_>) -> BTreeSet<String> {
         if !name.starts_with("$try_scope-")
             && !name.starts_with("$iteration_scope-")
             && !name.starts_with("$block_scope-")
+            && !name.starts_with("$for_lexical_outer-")
+            && !name.starts_with("$for_of_scope-")
+            && !name.starts_with("$for_in_scope-")
         {
             return;
         }
@@ -170,7 +173,9 @@ fn analyze(cursor: &mut InstructionsCursor<'_>, info: &mut Function) {
             // stays in its Scope, read through the checked helpers: the function
             // takes the fallback path, which never promotes or caches a shadowed
             // name, so its var and parameter bindings can still become locals.
-            if name == "$fs_predeclare_lexical" {
+            // Renamed lexical bindings that stayed in their Scope (see
+            // lexical_locals.rs) are predeclared the same way.
+            if name == "$fs_predeclare_lexical" || name == "$fs_predeclare_local_lexical" {
                 let args = cursor.get_call_arguments().unwrap();
                 match identifier(&args).filter(|_| scope_argument(&args)) {
                     Some(id) => {
