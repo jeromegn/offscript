@@ -18043,7 +18043,43 @@ pub fn generate_module() -> WatModule {
             return null;
         }
 
+        // A var or function binding of the global scope whose slot and
+        // global-object property are both found through the slot caches: small
+        // enough for the engine to inline at reads in top-level functions. Any
+        // other case, including lexical bindings, accessors and cache misses,
+        // takes the complete lookup.
         fn get_variable(scope: Scope, name: i32) -> anyref {
+            if fs_lookup_cache_enabled && !ref_test!(global_scope, null) && !ref_test!(global_this, null) {
+                if scope == (global_scope as Scope) {
+                    let slot: i32 = memory::<i32>[fs_variable_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                    if slot < scope.size {
+                        let entries: EntriesArray = scope.entries;
+                        let metadata: anyref = entries[slot * 2];
+                        if ref_test!(metadata, BindingMetadata) {
+                            let binding: BindingMetadata = metadata as BindingMetadata;
+                            let possible: i64 = fs_global_lexical_filter & ((1 as i64) << (((name ^ (name >> 9)) & 63) as i64));
+                            if binding.key == name && (binding.flags & VARIABLE_GLOBAL_OBJECT) != 0 && possible == (0 as i64) {
+                                let map: PropertyMap = (global_this as GlobalThis).properties;
+                                if ref_test!(map.shape, null) {
+                                    let index: i32 = memory::<i32>[fs_property_slots_offset + ((name ^ (name >> 9)) & 511) * 4];
+                                    if index < map.size {
+                                        let properties: PropertyEntriesArray = map.entries;
+                                        let property: Property = properties[index] as Property;
+                                        if property.key == name {
+                                            let value: anyref = property.value;
+                                            if !ref_test!(value, AccessorMethod) { return value; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return get_variable_slow(scope, name);
+        }
+
+        fn get_variable_slow(scope: Scope, name: i32) -> anyref {
             let mut current_scope: Nullable<Scope> = scope;
             let slot: i32;
 
@@ -19288,7 +19324,15 @@ pub fn generate_module() -> WatModule {
             let first: i32 = 1;
             while !ref_test!(current, null) {
                 let proxy: Nullable<ProxyRecord> = null;
-                if !first { proxy = fs_proxy_record(current); }
+                if !first {
+                    // An Object is a Proxy only through its internal value.
+                    if ref_test!(current, Object) {
+                        let internal: anyref = (current as Object).value;
+                        if ref_test!(internal, ProxyRecord) { proxy = internal as ProxyRecord; }
+                    } else {
+                        proxy = fs_proxy_record(current);
+                    }
+                }
                 first = 0;
                 if !ref_test!(proxy, null) {
                     if !key_ready {
@@ -21000,9 +21044,11 @@ pub fn generate_module() -> WatModule {
                     if !ref_test!(fs_string_exotic_named_property(target, name), null) { fs_assignment_rejected(); return 1; }
                 }
             }
-            fs_invalidate_array_indexed_prototype(target, name);
             let map: PropertyMap = target.properties;
-            if ref_test!(map.shape, null) { return 0; }
+            // Array.prototype and Object.prototype hold non-enumerable
+            // built-ins, so their maps are never compact: only the general
+            // path below can add an index property to them.
+            if ref_test!(map.shape, null) { fs_invalidate_array_indexed_prototype(target, name); return 0; }
             if ref_test!(value, AccessorMethod) { fs_materialize_propertymap(map); return 0; }
             let slot: i32 = fs_compact_slot(map, name);
             if slot >= 0 { let values: PropertyValuesArray = map.values; values[slot] = value; return 1; }
@@ -21346,12 +21392,18 @@ pub fn generate_module() -> WatModule {
         fn __yield_drop__() {
         }
 
+        // Out of line: the message's inline character array would make every
+        // call path too large for the engine to inline.
+        fn fs_not_callable_error() -> anyref {
+            return create_error(data!("TypeError"), create_string_from_array("TypeError: Can't call a non-function object"));
+        }
+
         fn call_function(func: anyref, this: anyref, arguments: JSArgs, meta: anyref) -> anyref {
             let function: Function;
             let current_this: anyref;
 
             if !ref_test!(func, Function) {
-                throw!(JSException, create_error(data!("TypeError"), create_string_from_array("TypeError: Can't call a non-function object")));
+                throw!(JSException, fs_not_callable_error());
             }
 
             function = func as Function;
