@@ -2,7 +2,7 @@ use tarnik::wasm;
 use tarnik_ast::WatModule;
 
 pub fn generate_module() -> WatModule {
-    wasm! {
+    let mut module = wasm! {
         // Not sure where to put this info, but here is the mapping of WASM values
         // to JS values:
         //
@@ -30298,5 +30298,20 @@ pub fn generate_module() -> WatModule {
             set_property_sym(atomics, symbol_to_string_tag as Symbol, Property { value: new_static_string(fs_shared_text(43), 7), flags: PROPERTY_CONFIGURABLE, key: 0 });
             declare_variable(global_scope as Scope, fs_shared_text(43), atomics, VARIABLE_VAR);
         }
-    }
+    };
+    add_decimal_table(&mut module);
+    module
+}
+
+// The decimal conversion's table of powers of ten (scripts/generate_pow10_table.py)
+// and the raw function that gives its address. The DSL reads the table through
+// that address, since it cannot load a binary segment by name. Every runtime
+// comes from generate_module, so every build defines the function once here.
+fn add_decimal_table(module: &mut WatModule) {
+    use tarnik_ast::{WasmType as T, WatFunction, WatInstruction as W};
+    let (offset, _) = module.add_data(include_bytes!("pow10_table.bin").to_vec());
+    let mut function = WatFunction::new("fs_decimal_pow10_base");
+    function.add_result(T::I32);
+    function.add_instruction(W::I32Const(offset as i32));
+    module.add_function(function);
 }
