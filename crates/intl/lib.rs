@@ -34,6 +34,7 @@ mod locale;
 mod number;
 mod parts;
 mod provider;
+mod relative;
 
 #[cfg(target_arch = "wasm32")]
 #[global_allocator]
@@ -192,6 +193,7 @@ pub extern "C" fn fs_intl_call(op: u32, count: u32) -> i32 {
         200..=299 => datetime::call(op, &args),
         300..=399 => collator::call(op, &args),
         400..=499 => list::call(op, &args),
+        500..=599 => relative::call(op, &args),
         _ => Err(Error::Type("unknown Intl operation")),
     };
     match result {

@@ -705,6 +705,26 @@ Test262: intl402/ListFormat 160 of 162; the other two are
 `proto-from-ctor-realm.js`. `src/intl.wasm` grows by 20,648 bytes, to
 332,651.
 
+### Step 3: RelativeTimeFormat
+
+`crates/intl/relative.rs` loads only the pattern data: one of 24 markers
+(8 units × 3 styles). It caches up to 4 of them, each with its locale's
+cardinal plural rules. It returns either the named relative time
+(`numeric: "auto"`, such as "yesterday") or the pattern for the value's
+plural category. It rounds the value as the default NumberFormat and
+PluralRules do: at most 3 fraction digits, half expand.
+
+The JavaScript layer formats the number with its own NumberFormat, built
+as ECMA-402 says from the locale and the numbering system. It puts that
+number, or the number's parts each tagged with `unit`, into the pattern.
+Some patterns have no number at all (Arabic's "one second ago"), and those
+come back as a single literal.
+
+Test262: intl402/RelativeTimeFormat 158 of 160; the other two are
+`proto-from-ctor-realm.js`. `src/intl.wasm` grows by 13,264 bytes, to
+345,915. With ListFormat and RelativeTimeFormat, `print((1).toLocaleString())`
+is 1,398,332 bytes, 491 KB over `print(1)`.
+
 ## Fetched crates
 
 Fetched on 2026-10-30 with network access, after the user approved it. Each

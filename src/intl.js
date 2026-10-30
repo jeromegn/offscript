@@ -50,11 +50,12 @@
     OP_DTF_HOUR_CYCLE = 203;
   var OP_COLL_COMPARE = 300, OP_COLL_HAS_COLLATION = 301, OP_COLL_DEFAULT_IGNORE_PUNCTUATION = 302;
   var OP_LIST_FORMAT = 400;
+  var OP_RELATIVE_PATTERN = 500;
   var OP_NF_FORMAT = 100, OP_NF_FORMAT_PARTS = 101, OP_NF_FORMAT_RANGE = 102, OP_NF_FORMAT_RANGE_PARTS = 103,
     OP_PR_SELECT = 110, OP_PR_CATEGORIES = 111, OP_PR_SELECT_RANGE = 112;
 
   // ==== Kinds of Intl objects ====
-  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3, COLLATOR = 4, LIST_FORMAT = 5;
+  var NUMBER_FORMAT = 1, PLURAL_RULES = 2, DATE_TIME_FORMAT = 3, COLLATOR = 4, LIST_FORMAT = 5, RELATIVE_TIME_FORMAT = 6;
 
   // ==== Abstract operations of ECMA-262 ====
 
@@ -1099,6 +1100,133 @@
     } }).resolvedOptions,
   ]);
 
+  // ==== Intl.RelativeTimeFormat (17) ====
+
+  var R_LOCALE = 0, R_STYLE = 1, R_NUMERIC = 2, R_NUMBERING_SYSTEM = 3, R_DATA_LOCALE = 4, R_NUMBER_FORMAT = 5;
+  var RELATIVE_UNITS = ['second', 'minute', 'hour', 'day', 'week', 'month', 'quarter', 'year'];
+  var RELATIVE_STYLES = ['long', 'short', 'narrow'];
+
+  var RelativeTimeFormat = function RelativeTimeFormat() {
+    if (new.target === undefined) throw new TypeErrorCtor('Constructor Intl.RelativeTimeFormat requires new');
+    var locales = arguments[0], options = arguments[1];
+    var proto = new.target.prototype;
+    var object = create(isObject(proto) ? proto : RelativeTimeFormatPrototype);
+    var requestedLocales = CanonicalizeLocaleList(locales);
+    options = CoerceOptionsToObject(options);
+    var opt = create(null);
+    GetOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    var numberingSystem = GetOption(options, 'numberingSystem', 'string', undefined, undefined);
+    if (numberingSystem !== undefined && !isUnicodeType(numberingSystem)) {
+      throw new RangeErrorCtor('Invalid numberingSystem');
+    }
+    opt.nu = numberingSystem;
+    var r = ResolveLocale(requestedLocales, opt, ['nu'], numberingSystemData);
+    var style = GetOption(options, 'style', 'string', RELATIVE_STYLES, 'long');
+    var numeric = GetOption(options, 'numeric', 'string', ['always', 'auto'], 'always');
+    // [[NumberFormat]]: Construct(%NumberFormat%, « locale, nfOptions »)
+    // with the numbering system, which observes nothing.
+    var nfOptions = create(null);
+    nfOptions.numberingSystem = r.nu;
+    var numberFormat = slotsOf(InitializeNumberFormat(create(NumberFormatPrototype), r.locale, nfOptions), NUMBER_FORMAT);
+    return init(object, RELATIVE_TIME_FORMAT, [r.locale, style, numeric, r.nu, r.dataLocale, numberFormat]);
+  };
+  var RelativeTimeFormatPrototype = create(ObjectCtor.prototype);
+  constructorFor(RelativeTimeFormat, RelativeTimeFormatPrototype, 'Intl.RelativeTimeFormat', 0);
+  methods(RelativeTimeFormat, ['supportedLocalesOf', ({ supportedLocalesOf(locales) {
+    var options = arguments[1];
+    return SupportedLocales(CanonicalizeLocaleList(locales), options);
+  } }).supportedLocalesOf]);
+
+  function relativeTimeFormatSlots(value, name) {
+    var r = slotsOf(value, RELATIVE_TIME_FORMAT);
+    if (r === undefined) {
+      throw new TypeErrorCtor(`Method Intl.RelativeTimeFormat.prototype.${name} called on incompatible receiver`);
+    }
+    return r;
+  }
+
+  // SingularRelativeTimeUnit (17.5.1).
+  function SingularRelativeTimeUnit(unit) {
+    var singular = unit;
+    if (unit.length > 1 && invoke(charCodeAt, unit, unit.length - 1) === 115) {
+      singular = invoke(stringSlice, unit, 0, unit.length - 1);
+    }
+    for (var i = 0; i < RELATIVE_UNITS.length; i++) {
+      if (RELATIVE_UNITS[i] === unit || RELATIVE_UNITS[i] === singular) return i;
+    }
+    throw new RangeErrorCtor(`Invalid unit argument: ${unit}`);
+  }
+
+  // PartitionRelativeTimePattern (17.5.2): the pattern's literals and,
+  // between them, the number's parts (null for a named relative time).
+  function PartitionRelativeTimePattern(r, value, unit) {
+    value = ToNumber(value);
+    unit = ToString(unit);
+    if (value !== value || value === Infinity || value === -Infinity) {
+      throw new RangeErrorCtor('Invalid number value');
+    }
+    var unitIndex = SingularRelativeTimeUnit(unit);
+    var named = r[R_NUMERIC] === 'auto' && floor(value) === value && value >= -128 && value <= 127 ? value : undefined;
+    var past = value < 0 || objectIs(value, -0);
+    var absolute = past ? -value : value;
+    var result = call(OP_RELATIVE_PATTERN, r[R_DATA_LOCALE], unitIndex, indexIn(RELATIVE_STYLES, r[R_STYLE]), named,
+      past ? 1 : 0, numberToDecimal(absolute));
+    return { unit: RELATIVE_UNITS[unitIndex], absolute: absolute, named: invoke(charCodeAt, result, 0) === 114,
+      text: invoke(stringSlice, result, 1) };
+  }
+
+  function relativeDataPart(result, count, type, value, unit) {
+    var part = {};
+    defineProperty(part, 'type', { value: type, writable: true, enumerable: true, configurable: true });
+    defineProperty(part, 'value', { value: value, writable: true, enumerable: true, configurable: true });
+    if (unit !== undefined) {
+      defineProperty(part, 'unit', { value: unit, writable: true, enumerable: true, configurable: true });
+    }
+    defineProperty(result, count, { value: part, writable: true, enumerable: true, configurable: true });
+  }
+
+  methods(RelativeTimeFormatPrototype, [
+    'format', ({ format(value, unit) {
+      var r = relativeTimeFormatSlots(this, 'format');
+      var p = PartitionRelativeTimePattern(r, value, unit);
+      var pieces = invoke(stringSplit, p.text, '\x1f');
+      // A named relative time, or a pattern without the number ("one
+      // second ago" in Arabic).
+      if (p.named || pieces.length === 1) return p.text;
+      return pieces[0] + FormatNumeric(r[R_NUMBER_FORMAT], numberToDecimal(p.absolute)) + pieces[1];
+    } }).format,
+    'formatToParts', ({ formatToParts(value, unit) {
+      var r = relativeTimeFormatSlots(this, 'formatToParts');
+      var p = PartitionRelativeTimePattern(r, value, unit);
+      var result = [];
+      var pieces = invoke(stringSplit, p.text, '\x1f');
+      if (p.named || pieces.length === 1) {
+        relativeDataPart(result, 0, 'literal', p.text, undefined);
+        return result;
+      }
+      var count = 0;
+      if (pieces[0] !== '') relativeDataPart(result, count++, 'literal', pieces[0], undefined);
+      var encoded = numberCall(OP_NF_FORMAT_PARTS, r[R_NUMBER_FORMAT], numberToDecimal(p.absolute));
+      var records = invoke(stringSplit, encoded, '\x1e');
+      for (var i = 0; i < records.length; i++) {
+        var record = invoke(stringSplit, records[i], '\x1f');
+        relativeDataPart(result, count++, record[0], record[1], p.unit);
+      }
+      if (pieces[1] !== '') relativeDataPart(result, count++, 'literal', pieces[1], undefined);
+      return result;
+    } }).formatToParts,
+    'resolvedOptions', ({ resolvedOptions() {
+      var r = relativeTimeFormatSlots(this, 'resolvedOptions');
+      var result = {};
+      defineProperty(result, 'locale', { value: r[R_LOCALE], writable: true, enumerable: true, configurable: true });
+      defineProperty(result, 'style', { value: r[R_STYLE], writable: true, enumerable: true, configurable: true });
+      defineProperty(result, 'numeric', { value: r[R_NUMERIC], writable: true, enumerable: true, configurable: true });
+      defineProperty(result, 'numberingSystem',
+        { value: r[R_NUMBERING_SYSTEM], writable: true, enumerable: true, configurable: true });
+      return result;
+    } }).resolvedOptions,
+  ]);
+
   // ==== Intl.DateTimeFormat (11) ====
 
   var CALENDARS = ['buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory', 'hebrew',
@@ -1497,6 +1625,7 @@
   define(Intl, 'DateTimeFormat', DateTimeFormat);
   define(Intl, 'Collator', Collator);
   define(Intl, 'ListFormat', ListFormat);
+  define(Intl, 'RelativeTimeFormat', RelativeTimeFormat);
   defineProperty(Intl, toStringTag, { value: 'Intl', writable: false, enumerable: false, configurable: true });
   es.intl_install(Intl);
 })(__es, Object, Symbol, Number.prototype, BigInt.prototype, TypeError, RangeError,
