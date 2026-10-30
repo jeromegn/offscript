@@ -797,7 +797,7 @@ pub(crate) fn specialize(
     // reads that feed arithmetic are already unboxed: only a body that
     // repeats work (a loop) earns them back. `numeric_locals` also drops
     // them where they rewrite no element access.
-    if !use_arrays || !contains_loop(rest) {
+    if !use_arrays {
         arrays.clear();
     }
     if parameters.is_empty() && arrays.is_empty() {

@@ -869,3 +869,40 @@ console.log(out.join("\n"));
          TypeError\n"
     );
 }
+
+#[test]
+fn loop_free_typed_array_functions_with_several_accesses_take_the_fact() {
+    // Six element reads and three writes without a loop earn the guard back.
+    // Short, non-typed-array and other-kind arguments behave as without hints.
+    let p = Project::new(&[(
+        "main.ts",
+        r#"
+function add(out: Float64Array, a: Float64Array, b: Float64Array): Float64Array {
+    out[0] = a[0]! + b[0]!;
+    out[1] = a[1]! + b[1]!;
+    out[2] = a[2]! + b[2]!;
+    return out;
+}
+const a = new Float64Array([1, 2, 3]), b = new Float64Array([0.5, 0.5, 0.5]);
+const results: string[] = [];
+results.push(Array.from(add(new Float64Array(3), a, b)).join());
+results.push(Array.from(add(new Float64Array(2), a, b)).join());
+results.push(Array.from(add(new Float64Array(3), new Float64Array(1), b)).join());
+results.push((add([0, 0, 0] as any, a, b) as any).join());
+results.push((add([0, 0, 0] as any, ["x", "y", "z"] as any, b) as any).join());
+results.push(Array.from(add(new Int8Array(3) as any, new Float32Array([1.5, 200, -1]) as any, b)).join());
+console.log(results.join(" | "));
+"#,
+    )]);
+    let bundle = p.bundle("main.ts").unwrap();
+    let hinted = ferroscript::compile_javascript_with_hints(
+        &bundle.javascript,
+        Default::default(),
+        &bundle.hints,
+    )
+    .unwrap();
+    assert!(reported(&hinted.wat, "element_accesses") >= 9);
+    let (output, _) = hinted_and_plain(&p, "main.ts");
+    // QuickJS's output for the emitted JavaScript.
+    assert_eq!(output, "1.5,2.5,3.5 | 1.5,2.5 | 0.5,NaN,NaN | 1.5,2.5,3.5 | x0.5,y0.5,z0.5 | 2,-56,0\n");
+}

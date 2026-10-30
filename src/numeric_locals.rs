@@ -114,6 +114,10 @@ struct Pass<'a> {
     written_undefined: BTreeSet<String>,
 }
 
+/// A typed-array guard and record read on every call: a body without a
+/// loop must rewrite this many element accesses to earn them back.
+const ELEMENT_ACCESSES_WITHOUT_LOOP: usize = 4;
+
 /// `(ref $Uint8ArrayRecord, f64) -> f64`: a typed array's element at an
 /// index, NaN when there is none (`undefined`).
 pub(crate) const ELEMENT_GET: &str = "$fs_typedarray_get_f64";
@@ -1506,7 +1510,11 @@ pub(crate) fn optimize(
                     false,
                     Some(&typed.views),
                 )
-                .is_ok_and(|specialized| specialized.stats.element_accesses != 0)
+                .is_ok_and(|specialized| {
+                    let accesses = specialized.stats.element_accesses;
+                    accesses >= ELEMENT_ACCESSES_WITHOUT_LOOP
+                        || (accesses != 0 && crate::type_hints::contains_loop(&typed.body))
+                })
             {
                 array_entries.insert(name.clone());
             }

@@ -390,8 +390,11 @@ and a typed-array store converts `undefined` to NaN itself.
   512) flags. The typed copy reads the record once into a non-nullable
   local: a typed array's internal slots never change. The parameter must
   never be reassigned in the body, or it keeps no fact. The guard runs on
-  every call, so a typed-array fact is used only in a body with a loop
-  whose typed copy rewrites at least one element access; such a function
+  every call, so a typed-array fact is used only where the typed copy
+  rewrites at least one element access in a body with a loop, or at least
+  four in one without (`vec3.add(out, a, b)` style: 8.53 G to 4.57 G for a
+  million calls each of a three-component add and scale-and-add); such a
+  function
   gets the inline entry (the typed-call ABI tests only Number slots), and
   any other keeps its Number facts and, where it qualifies, its typed
   function. A small helper such as `(a: Float64Array, i: number) => a[i]
