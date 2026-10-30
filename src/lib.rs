@@ -36,6 +36,7 @@ pub mod http;
 mod hybrid;
 mod ir;
 mod javascript;
+mod late_cleanup;
 mod lexical_locals;
 mod lookups;
 mod lower;

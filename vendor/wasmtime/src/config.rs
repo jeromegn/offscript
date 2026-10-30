@@ -194,6 +194,7 @@ pub struct Config {
     pub(crate) memory_guaranteed_dense_image_size: u64,
     pub(crate) force_memory_init_memfd: bool,
     pub(crate) wmemcheck: bool,
+    pub(crate) host_entries_for_exports_only: bool,
     #[cfg(feature = "coredump")]
     pub(crate) coredump_on_trap: bool,
     pub(crate) macos_use_mach_ports: bool,
@@ -307,6 +308,7 @@ impl Config {
             memory_guaranteed_dense_image_size: 16 << 20,
             force_memory_init_memfd: false,
             wmemcheck: false,
+            host_entries_for_exports_only: false,
             #[cfg(feature = "coredump")]
             coredump_on_trap: false,
             macos_use_mach_ports: !cfg!(miri),
@@ -2246,6 +2248,22 @@ impl Config {
         }
         self.module_version = strategy;
         Ok(self)
+    }
+
+    /// Ferroscript: compile the host entry (array-to-wasm trampoline) only of
+    /// a module's exported functions.
+    ///
+    /// Every function that escapes (exported, in a table or element segment,
+    /// or named by `ref.func`) normally gets one, so that the host can call it
+    /// through a `Func`, about 200 bytes of machine code each. An embedder
+    /// whose host calls guest functions only through exports does not need
+    /// the others; a reference to such a function that the host nevertheless
+    /// calls aborts the process. Calls from Wasm (`call_ref`,
+    /// `call_indirect`) do not use the host entry. Native code only: Pulley
+    /// has no such stub. The default is `false`.
+    pub fn ferroscript_host_entries_for_exports_only(&mut self, enable: bool) -> &mut Self {
+        self.host_entries_for_exports_only = enable;
+        self
     }
 
     /// Configure whether wasmtime should compile a module using multiple

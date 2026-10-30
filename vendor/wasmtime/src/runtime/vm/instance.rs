@@ -19,6 +19,7 @@ use crate::runtime::vm::{
 };
 use crate::store::{InstanceId, StoreId, StoreInstanceId, StoreOpaque, StoreResourceLimiter};
 use crate::vm::{VMWasmCallFunction, ValRaw};
+use crate::runtime::vm::vmcontext::VMArrayCallFunction;
 use alloc::sync::Arc;
 use core::alloc::Layout;
 use core::marker;
@@ -953,8 +954,17 @@ impl Instance {
         )
         .expect("module not in store");
 
-        let array_call =
-            VmPtr::from(NonNull::from(module_with_code.function(array_to_wasm_key)).cast());
+        // Ferroscript: a module compiled with
+        // `Config::ferroscript_host_entries_for_exports_only` has no host
+        // entry for unexported functions.
+        let array_call = match module_with_code.try_function(array_to_wasm_key) {
+            Some(code) => VmPtr::from(NonNull::from(code).cast()),
+            None => VmPtr::from(
+                NonNull::new(host_entry_unavailable as *mut u8)
+                    .unwrap()
+                    .cast::<VMArrayCallFunction>(),
+            ),
+        };
 
         let wasm_call = Some(VmPtr::from(
             NonNull::new(
@@ -1886,4 +1896,19 @@ impl PassiveElementSegment {
     pub(crate) fn elements_mut(&mut self) -> &mut [ValRaw] {
         &mut self.elements
     }
+}
+
+/// Ferroscript: the host entry of a function compiled without one (see
+/// `Config::ferroscript_host_entries_for_exports_only`).
+unsafe extern "C" fn host_entry_unavailable(
+    _callee: NonNull<VMOpaqueContext>,
+    _caller: NonNull<VMContext>,
+    _args_and_results: NonNull<ValRaw>,
+    _len: usize,
+) -> bool {
+    eprintln!(
+        "wasmtime: the host called a function compiled without a host entry \
+         (Config::ferroscript_host_entries_for_exports_only)"
+    );
+    std::process::abort()
 }

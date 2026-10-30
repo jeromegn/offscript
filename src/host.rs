@@ -273,7 +273,10 @@ pub fn runtime_config() -> Config {
         .gc_heap_initial_size(8 * 1024 * 1024)
         // Lets a SharedArrayBuffer create the cluster's shared memory; no
         // generated code changes (docs/atomics.md).
-        .shared_memory(true);
+        .shared_memory(true)
+        // Hosts call guest functions only through exports, so other functions
+        // need no host entry trampolines (docs/large-scripts.md).
+        .ferroscript_host_entries_for_exports_only(true);
     config
 }
 
@@ -488,5 +491,76 @@ mod membership_allocation_probe {
         let allocations = instance.get_global(&mut store, "ferroscript.allocations").unwrap().get(&mut store).i64().unwrap();
         let numbers = instance.get_global(&mut store, "ferroscript.number_allocations").unwrap().get(&mut store).i64().unwrap();
         println!("membership-probe calls={} gc_allocations={allocations} number_allocations={numbers}", store.data().import_calls);
+    }
+}
+
+/// Modules compile host entries only for exports
+/// (`Config::ferroscript_host_entries_for_exports_only`, docs/large-scripts.md):
+/// every way the host enters guest code must go through an export. This
+/// program drives each of them that a script reaches (the run export,
+/// microtasks, timers, FinalizationRegistry cleanup, lazily loaded engines,
+/// dynamic eval and Function units, shared memory and Atomics.waitAsync,
+/// generators and async functions); a raw function reference called from
+/// the host would abort the process instead of finishing.
+#[cfg(test)]
+mod host_entry_tests {
+    const PROGRAM: &str = r#"
+var log = [];
+setTimeout(function () { log.push('timeout'); }, 0);
+queueMicrotask(function () { log.push('microtask'); });
+Promise.resolve(1).then(function (v) { log.push('then ' + v); });
+(async function () { await null; log.push('async'); })();
+function* g() { yield 1; yield 2; } for (var v of g()) log.push('gen ' + v);
+// Cleanup runs when a collection finds the target dead, which this cannot
+// time; its drain is guest code either way.
+var cleaned = [];
+var registry = new FinalizationRegistry(function (held) { cleaned.push(held); });
+registry.register({}, 'x');
+log.push('regexp ' + /a(b+)c/.exec('xabbc')[1]);
+log.push('normalize ' + 'é'.normalize('NFD').length);
+DYNAMIC
+var sab = new SharedArrayBuffer(16), ia = new Int32Array(sab);
+Atomics.add(ia, 0, 5);
+log.push('atomics ' + Atomics.load(ia, 0) + ' ' + Atomics.waitAsync(ia, 1, 0, 1).async);
+setTimeout(function () { print(log.join(', ')); }, 1);
+"#;
+
+    fn run(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn linked_units_enter_guest_code_only_through_exports() {
+        run(|| {
+            let source = PROGRAM.replace(
+                "DYNAMIC",
+                "log.push('eval ' + eval('1 + 2')); log.push('Function ' + Function('a', 'return a * 2')(21));",
+            );
+            let artifact = crate::units::compile_script(&source, Default::default()).unwrap();
+            let output = super::run_program(&artifact.wasm, super::RunOptions::default()).unwrap();
+            assert_eq!(
+                output,
+                "gen 1, gen 2, regexp bb, normalize 2, eval 3, Function 42, atomics 5 true, \
+                 microtask, then 1, async, timeout\n"
+            );
+        });
+    }
+
+    #[test]
+    fn whole_modules_enter_guest_code_only_through_exports() {
+        run(|| {
+            let artifact = crate::compile_javascript(&PROGRAM.replace("DYNAMIC", "")).unwrap();
+            let output = super::execute_javascript(&artifact.wasm).unwrap();
+            assert_eq!(
+                output,
+                "gen 1, gen 2, regexp bb, normalize 2, atomics 5 true, \
+                 microtask, then 1, async, timeout\n"
+            );
+        });
     }
 }

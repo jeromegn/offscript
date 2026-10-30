@@ -141,6 +141,8 @@ JSON.parse = (function () {
   return internalize(root, '', rootNode);
   }}).parse;
 })();
+// Large literals of JSON values evaluate through this parse (docs/large-scripts.md).
+__es.json_capture_parse(JSON.parse);
 JSON.stringify = (function () {
   var invoke = Function.prototype.call.bind(Function.prototype.call);
   var arrayJoin = Array.prototype.join;

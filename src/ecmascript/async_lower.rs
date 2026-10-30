@@ -244,6 +244,7 @@ impl<'a> Compiler<'a> {
                     .collect(),
             ),
         );
+        self.module.add_function(self.settle_function());
         for id in 0..self.nodes.len() {
             self.emit_node(id)?;
         }
@@ -625,7 +626,29 @@ impl<'a> Compiler<'a> {
         ]);
         f
     }
+    /// Settle the activation with `$value` and return. Every continuation
+    /// that can complete calls one function per async function, rather than
+    /// repeating it: clearing the frame takes three instructions per field.
+    /// A call rather than a tail call keeps the caller's exception handler
+    /// around the settlement, as when it was inline.
     fn settle(&self, fulfilled: bool) -> Vec<W> {
+        vec![
+            W::local_get("$value"),
+            W::i32_const(i32::from(fulfilled)),
+            W::local_get("$frame"),
+            W::call(format!("${}", self.settle_name())),
+            W::Return,
+        ]
+    }
+    fn settle_name(&self) -> String {
+        format!("fs_async_{}_settle", self.original.name)
+    }
+    fn settle_function(&self) -> WatFunction {
+        let mut f = WatFunction::new(self.settle_name());
+        f.add_param("$value", &T::Anyref);
+        f.add_param("$fulfilled", &T::I32);
+        f.add_param("$frame", &T::r#ref(&self.frame));
+        f.add_result(T::Anyref);
         // The frame is the native Promise capability. Mark it used before
         // adoption can call user code, just like a resolver's once-only guard.
         // This scalar survives reference cleanup and prevents a second settle
@@ -637,7 +660,7 @@ impl<'a> Compiler<'a> {
         ];
         settle.extend(self.get("$async_promise"));
         settle.extend([
-            W::i32_const(i32::from(fulfilled)),
+            W::local_get("$fulfilled"),
             W::local_get("$value"),
             W::call("$fs_async_settle"),
         ]);
@@ -648,8 +671,9 @@ impl<'a> Compiler<'a> {
         for name in self.fields.keys() {
             code.extend(self.clear(name));
         }
-        code.extend([W::ref_null_any(), W::Return]);
-        code
+        code.push(W::ref_null_any());
+        f.set_body(code);
+        f
     }
     fn jump(&self, target: &Target, count: usize) -> Vec<W> {
         let mut code: Vec<_> = (0..target.base)

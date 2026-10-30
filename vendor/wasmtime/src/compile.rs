@@ -29,8 +29,8 @@ use crate::prelude::*;
 use std::{any::Any, borrow::Cow, mem, ops::Range};
 use wasmtime_environ::{
     Abi, CompiledFunctionBody, CompiledFunctionsTable, CompiledFunctionsTableBuilder,
-    CompiledModuleInfo, Compiler, DefinedFuncIndex, FilePos, FinishedObject, FuncKey,
-    FunctionBodyData, Inlining, InliningCompiler, ModuleEnvironment, ModuleTranslation,
+    CompiledModuleInfo, Compiler, DefinedFuncIndex, EntityIndex, FilePos, FinishedObject, FuncIndex,
+    FuncKey, FunctionBodyData, Inlining, InliningCompiler, ModuleEnvironment, ModuleTranslation,
     ModuleTypes, ModuleTypesBuilder, ObjectKind, PrimaryMap, StaticModuleIndex, Tunables,
     graphs::{EntityGraph, Graph as _},
 };
@@ -88,7 +88,12 @@ pub(crate) fn build_module_artifacts<T: FinishedObject>(
     prepare_translation(engine, compiler, &mut translation, &mut types);
     let functions = mem::take(&mut translation.function_body_inputs);
 
-    let compile_inputs = CompileInputs::for_module(&types, &translation, functions);
+    let compile_inputs = CompileInputs::for_module(
+        &types,
+        &translation,
+        functions,
+        engine.config().host_entries_for_exports_only,
+    );
     let unlinked_compile_outputs = compile_inputs.compile(engine, &types)?;
     let PreLinkOutput {
         needs_gc_heap,
@@ -277,6 +282,10 @@ struct CompileOutput<'a> {
 
     // Only present when `self.key` is a `FuncKey::DefinedWasmFunction(..)`.
     func_body: Option<wasmparser::FunctionBody<'a>>,
+
+    // Ferroscript: what translating the function again needs (with
+    // `func_body` and `translation`), for a `FuncKey::DefinedWasmFunction`.
+    validator: Option<wasmparser::FuncToValidate<wasmparser::ValidatorResources>>,
 }
 
 /// Inputs to our inlining heuristics.
@@ -309,11 +318,16 @@ impl<'a> CompileInputs<'a> {
         types: &'a ModuleTypesBuilder,
         translation: &'a ModuleTranslation<'a>,
         functions: PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
+        host_entries_for_exports_only: bool,
     ) -> Self {
         let mut ret = CompileInputs { inputs: vec![] };
 
         let module_index = StaticModuleIndex::from_u32(0);
-        ret.collect_inputs_in_translations(types, [(module_index, translation, functions)]);
+        ret.collect_inputs_in_translations(
+            types,
+            [(module_index, translation, functions)],
+            host_entries_for_exports_only,
+        );
 
         ret
     }
@@ -337,7 +351,7 @@ impl<'a> CompileInputs<'a> {
 
         let mut ret = CompileInputs { inputs: vec![] };
 
-        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations);
+        ret.collect_inputs_in_translations(types.module_types_builder(), module_translations, false);
         let tunables = engine.tunables();
 
         for i in component
@@ -370,6 +384,7 @@ impl<'a> CompileInputs<'a> {
                         start_srcloc: FilePos::default(),
                         translation: None,
                         func_body: None,
+                        validator: None,
                     })
                 });
             }
@@ -400,6 +415,7 @@ impl<'a> CompileInputs<'a> {
                         start_srcloc: FilePos::default(),
                         translation: None,
                         func_body: None,
+                        validator: None,
                     })
                 });
             }
@@ -430,6 +446,7 @@ impl<'a> CompileInputs<'a> {
                         start_srcloc: FilePos::default(),
                         translation: None,
                         func_body: None,
+                        validator: None,
                     })
                 });
             }
@@ -478,8 +495,21 @@ impl<'a> CompileInputs<'a> {
                 PrimaryMap<DefinedFuncIndex, FunctionBodyData<'a>>,
             ),
         >,
+        host_entries_for_exports_only: bool,
     ) {
         for (module, translation, functions) in translations {
+            // Ferroscript: see `Config::ferroscript_host_entries_for_exports_only`.
+            let exported: Option<HashSet<FuncIndex>> = host_entries_for_exports_only.then(|| {
+                translation
+                    .module
+                    .exports
+                    .values()
+                    .filter_map(|entity| match entity {
+                        EntityIndex::Function(func) => Some(*func),
+                        _ => None,
+                    })
+                    .collect()
+            });
             for (def_func_index, func_body_data) in functions {
                 self.push_input(move |compiler| {
                     let key = FuncKey::DefinedWasmFunction(module, def_func_index);
@@ -506,6 +536,7 @@ impl<'a> CompileInputs<'a> {
                     let data = func_body.get_binary_reader();
                     let offset = data.original_position();
                     let start_srcloc = FilePos::new(u32::try_from(offset).unwrap());
+                    let validator = Some(copy_validator(&func_body_data.validator));
                     let function = compiler
                         .compile_function(translation, key, func_body_data, types, &symbol)
                         .with_context(|| format!("failed to compile: {symbol}"))?;
@@ -517,11 +548,14 @@ impl<'a> CompileInputs<'a> {
                         start_srcloc,
                         translation: Some(translation),
                         func_body: Some(func_body),
+                        validator,
                     })
                 });
 
                 let func_index = translation.module.func_index(def_func_index);
-                if translation.module.functions[func_index].is_escaping() {
+                if translation.module.functions[func_index].is_escaping()
+                    && exported.as_ref().is_none_or(|exported| exported.contains(&func_index))
+                {
                     self.push_input(move |compiler| {
                         let key = FuncKey::ArrayToWasmTrampoline(module, def_func_index);
                         let func_index = translation.module.func_index(def_func_index);
@@ -540,6 +574,7 @@ impl<'a> CompileInputs<'a> {
                             start_srcloc: FilePos::default(),
                             translation: None,
                             func_body: None,
+                        validator: None,
                         })
                     });
                 }
@@ -560,6 +595,7 @@ impl<'a> CompileInputs<'a> {
                             start_srcloc: FilePos::default(),
                             translation: None,
                             func_body: None,
+                        validator: None,
                         })
                     });
                 }
@@ -588,6 +624,7 @@ impl<'a> CompileInputs<'a> {
                     start_srcloc: FilePos::default(),
                     translation: None,
                     func_body: None,
+                    validator: None,
                 })
             });
         }
@@ -622,7 +659,7 @@ the use case.
 
         let mut raw_outputs = if let Some(inlining_compiler) = compiler.inlining_compiler() {
             if engine.tunables().inlining != Inlining::No {
-                self.compile_with_inlining(engine, compiler, inlining_compiler)?
+                self.compile_with_inlining(engine, compiler, inlining_compiler, types)?
             } else {
                 // Inlining compiler but inlining is disabled: compile each
                 // input and immediately finish its output in parallel, skipping
@@ -672,6 +709,7 @@ the use case.
         engine: &Engine,
         compiler: &dyn Compiler,
         inlining_compiler: &dyn InliningCompiler,
+        types: &ModuleTypesBuilder,
     ) -> Result<Vec<CompileOutput<'a>>, Error> {
         // Ferroscript: every function's IR waits here for the call graph, so
         // compiling a large module took far more memory than compiling its
@@ -688,28 +726,42 @@ the use case.
         //   `should_inline` checks first) cannot take part, so it is finished
         //   as soon as it is translated. Its calls stay in the call graph, so
         //   the strata, and with them every inlining decision, are unchanged.
+        // * A Wasm function over the callee ceiling that can still take a
+        //   callee is needed only when its layer comes: its IR is dropped
+        //   after translation and translated again then, which gives the
+        //   same IR (most of the IR kept otherwise; YouTube's player:
+        //   1.22 GiB peak instead of 0.66 GiB without inlining).
         //
-        // `early` holds the calls of the functions finished at translation
-        // (the call graph's closure takes and drops it); `finished` marks
-        // every output whose IR is gone.
+        // `early` holds the calls of the functions finished or dropped at
+        // translation (the call graph's closure takes and drops it);
+        // `finished` marks every output whose IR is gone for good.
         let tunables = engine.tunables();
         let (outputs, early): (Vec<_>, Vec<_>) = engine
             .run_maybe_parallel(self.inputs, |f| {
                 let mut output = f(compiler)?;
-                let finish = is_inlining_function(output.key) && {
-                    let size = inlining_compiler.size(&output.function);
-                    size > INLINING_CALLEE_CEILING && size > tunables.inlining_sum_size_threshold
-                };
                 let mut calls = None;
-                if finish {
-                    let mut keys = IndexSet::default();
-                    inlining_compiler.calls(&output.function, &mut keys)?;
-                    inlining_compiler.finish_compiling(
-                        &mut output.function,
-                        output.func_body.take(),
-                        &output.symbol,
-                    )?;
-                    calls = Some(keys);
+                let size = is_inlining_function(output.key)
+                    .then(|| inlining_compiler.size(&output.function))
+                    .filter(|&size| size > INLINING_CALLEE_CEILING);
+                if let Some(size) = size {
+                    let finish = size > tunables.inlining_sum_size_threshold;
+                    if finish || output.validator.is_some() {
+                        let mut keys = IndexSet::default();
+                        inlining_compiler.calls(&output.function, &mut keys)?;
+                        calls = Some((keys, finish));
+                    }
+                    if finish {
+                        inlining_compiler.finish_compiling(
+                            &mut output.function,
+                            output.func_body.take(),
+                            &output.symbol,
+                        )?;
+                    } else if calls.is_some() {
+                        output.function = CompiledFunctionBody {
+                            code: Box::new(Dropped),
+                            needs_gc_heap: output.function.needs_gc_heap,
+                        };
+                    }
                 }
                 compiler.release_caches();
                 crate::error::Ok((Some(output), calls))
@@ -718,9 +770,11 @@ the use case.
             .unzip();
         // Our list of unlinked outputs.
         let mut outputs = PrimaryMap::<OutputIndex, Option<CompileOutput<'_>>>::from(outputs);
-        let early = PrimaryMap::<OutputIndex, Option<IndexSet<FuncKey>>>::from(early);
+        let early = PrimaryMap::<OutputIndex, Option<(IndexSet<FuncKey>, bool)>>::from(early);
         let mut finished: PrimaryMap<OutputIndex, bool> =
-            early.values().map(Option::is_some).collect();
+            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| *finished)).collect();
+        let dropped: PrimaryMap<OutputIndex, bool> =
+            early.values().map(|early| early.as_ref().is_some_and(|(_, finished)| !*finished)).collect();
 
         // A map from a `FuncKey` to its index in our unlinked outputs.
         //
@@ -752,7 +806,7 @@ the use case.
                 // Get this function's call graph edges as `FuncKey`s.
                 func_keys.clear();
                 match &early[output_index] {
-                    Some(calls) => func_keys.extend(calls.iter().copied()),
+                    Some((calls, _)) => func_keys.extend(calls.iter().copied()),
                     None => inlining_compiler.calls(&output.function, &mut func_keys)?,
                 }
 
@@ -804,6 +858,18 @@ the use case.
                     log::trace!("processing inlining for {:?}", output.key);
                     debug_assert!(is_inlining_function(output.key));
 
+                    // Ferroscript: translate a dropped function again.
+                    if output.function.code.is::<Dropped>() {
+                        let data = FunctionBodyData {
+                            body: output.func_body.clone().unwrap(),
+                            validator: output.validator.take().unwrap(),
+                        };
+                        let symbol = &output.symbol;
+                        output.function = compiler
+                            .compile_function(output.translation.unwrap(), output.key, data, types, symbol)
+                            .with_context(|| format!("failed to compile: {symbol}"))?;
+                    }
+
                     let caller_key = output.key;
                     let caller_needs_gc_heap =
                         output.translation.is_some_and(|t| t.module.needs_gc_heap);
@@ -814,9 +880,10 @@ the use case.
                     inlining_compiler.inline(caller, &mut |callee_key: FuncKey| {
                         log::trace!("  --> considering call to {callee_key:?}");
                         let callee_output_index: OutputIndex = key_to_output[&callee_key];
-                        // Ferroscript: a finished function was too large to
-                        // inline, which `should_inline` would also decide.
-                        if finished[callee_output_index] {
+                        // Ferroscript: a finished or dropped function is too
+                        // large to inline, which `should_inline` would also
+                        // decide.
+                        if finished[callee_output_index] || dropped[callee_output_index] {
                             return None;
                         }
 
@@ -1026,6 +1093,21 @@ the use case.
 /// Ferroscript: the largest callee `should_inline` accepts.
 const INLINING_CALLEE_CEILING: u32 = 250;
 
+/// Ferroscript: the code of a function whose IR waits to be translated again.
+struct Dropped;
+
+/// Ferroscript: a second validator for a function, to translate it again.
+fn copy_validator(
+    validator: &wasmparser::FuncToValidate<wasmparser::ValidatorResources>,
+) -> wasmparser::FuncToValidate<wasmparser::ValidatorResources> {
+    wasmparser::FuncToValidate {
+        resources: validator.resources.clone(),
+        index: validator.index,
+        ty: validator.ty,
+        features: validator.features,
+    }
+}
+
 /// The index of a function (of any kind: Wasm function, trampoline, or
 /// etc...) in our list of unlinked outputs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1108,6 +1190,7 @@ fn compile_required_builtins<'a>(
                 start_srcloc: FilePos::default(),
                 translation: None,
                 func_body: None,
+                validator: None,
             })
         })
     };
