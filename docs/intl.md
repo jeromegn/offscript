@@ -989,6 +989,15 @@ Shared needs and the overall reach:
 
 ## Remaining costs and open questions
 
+- **Whole modules pay Wasmtime's compile for the whole engine.** The
+  shared triggers (`Proxy`, `eval`, reflection) link Intl as well as Temporal.
+  tests/js/class-construction-sites.js names `Proxy`. Its whole module
+  grows from 1,758,940 to 2,102,298 bytes, and its uncached run from 1.61
+  to 1.84 GB peak RSS and 8.2 to 8.8 s. At 4 threads, js_regressions'
+  adjacent `class-*` cases then need more than agent-cargo's default 8 GiB
+  (trunk already needs 7.8 GB). The merge queue's 14 GiB passes. Pruning
+  the engine per component, and loading engines on first use in linked
+  mode (agent/lazy-engines), are the fixes.
 - **The runtime glue is not measured.** ECMA-402 option processing,
   `resolvedOptions`, `formatToParts` arrays, `supportedLocalesOf` and the
   constructors are runtime code in every program that links them. The
